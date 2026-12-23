@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/app",
+    "crates/i18n",
+    "crates/theme-intui",
+    "crates/syntax",
+    "crates/updater",
+    "crates/agent-manager",
+    "crates/ui-shell",
+    "crates/git-core",
+    "crates/diff-engine",
+    "crates/views",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/wwenhao200/graft"
+authors = ["Graft Contributors"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "sync", "time", "macros"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust-i18n = "3"
+sys-locale = "0.3"
+semver = "1"
+sha2 = "0.10"
+hex = "0.4"
+tempfile = "3"
+
+graft-i18n = { path = "crates/i18n" }
+graft-theme-intui = { path = "crates/theme-intui" }
+graft-updater = { path = "crates/updater" }
+graft-agent-manager = { path = "crates/agent-manager" }
+graft-ui-shell = { path = "crates/ui-shell" }
+graft-git-core = { path = "crates/git-core" }
+graft-views = { path = "crates/views" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

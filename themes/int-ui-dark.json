@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/longbridge/gpui-kit/main/.theme-schema.json",
+  "name": "Graft Int UI Dark",
+  "themes": [
+    {
+      "name": "Int UI Dark",
+      "mode": "dark",
+      "font_family": "Inter",
+      "font_size": 13,
+      "mono_font_family": "JetBrains Mono",
+      "mono_font_size": 13,
+      "radius": 4,
+      "radius_lg": 6,
+      "shadow": false,
+      "colors": {
+        "background": "#1E1F22",
+        "secondary": "#2B2D30",
+        "foreground": "#BCBEC4",
+        "muted_foreground": "#6F737A",
+        "border": "#393B40",
+        "primary": "#3574F0",
+        "primary_foreground": "#FFFFFF",
+        "list_active": "#2E436E",
+        "list_hover": "#2B2D30",
+        "danger": "#DB5C5C",
+        "warning": "#E0A82E",
+        "success": "#549159"
+      },
+      "highlight": {
+        "keyword": "#CF8E6D",
+        "function": "#56A8F5",
+        "type": "#B5B6E3",
+        "string": "#6AAB73",
+        "number": "#2AACB8",
+        "comment": "#7A7E85",
+        "property": "#C77DBB",
+        "attribute": "#B3AE60"
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+[package]
+name = "graft-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rust-i18n.workspace = true
+sys-locale.workspace = true
+serde.workspace = true

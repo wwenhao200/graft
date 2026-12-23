@@ -1,0 +1,9 @@
+[package]
+name = "graft-views"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+graft-git-core.workspace = true
+graft-agent-manager.workspace = true
