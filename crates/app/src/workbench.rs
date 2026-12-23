@@ -1,0 +1,2067 @@
+// Copyright 2026 Graft Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::app_theme::{apply_intui_locale, apply_intui_mode, init_intui_theme_and_fonts};
+use crate::assets::GraftAssets;
+use crate::config::{AppSettings, AppState, save_json_atomic};
+use gpui_kit::component::Root;
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::theme::Theme;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use graft_agent_manager::presets::AgentPreset;
+use graft_agent_manager::runner::{AgentProcessEvent, AgentProcessHandle};
+use graft_agent_manager::state::AgentState;
+use graft_agent_manager::{ManagedAgent, summarize_agents};
+use graft_diff_engine::merge::MergeSession;
+use graft_diff_engine::{
+    DiffHunk, DiffOptions, build_unified_hunks, format_hunk_patch, is_binary_or_non_utf8,
+    is_git_lfs_pointer,
+};
+use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken, ReflogEntry};
+use graft_git_core::pool::{ChangeKind, CommitDetails, GitReadPool};
+use graft_git_core::watch::should_ignore_watch_path;
+use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRemovalGuard};
+use graft_i18n::{AppLocale, translate};
+use graft_syntax::detect_language;
+use graft_theme_intui::IntUiMode;
+use graft_ui_shell::components::IntUiPalette;
+use graft_ui_shell::keymap::{CommandId, DoubleShiftTracker, Platform};
+use graft_ui_shell::{
+    ActivePane, BottomPanel, GitLogPlacement, RightPanel, ShellState, ToolPanel, WorkspaceMode,
+};
+use graft_views::WorkbenchState;
+use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc::{self, UnboundedSender};
+
+pub(crate) const MAX_CONSOLE_ENTRIES: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffViewMode {
+    Unified,
+    SideBySide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffStagedScope {
+    Unstaged,
+    Staged,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DiffSource {
+    None,
+    WorkingFile {
+        path: String,
+        scope: DiffStagedScope,
+        has_both_staged_and_unstaged: bool,
+        old_bytes: Vec<u8>,
+        new_bytes: Vec<u8>,
+    },
+    CommitFile {
+        oid: String,
+        path: String,
+        old_bytes: Vec<u8>,
+        new_bytes: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DiffContent {
+    Empty,
+    Binary,
+    LfsPointer,
+    Hunks(Vec<DiffHunk>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GitCommandLogEntry {
+    pub timestamp_secs: u64,
+    pub command: String,
+    pub output: String,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingConfirm {
+    DiscardFile {
+        path: String,
+        is_untracked: bool,
+    },
+    ForceRemoveWorktree {
+        path: PathBuf,
+        guard: WorktreeRemovalGuard,
+    },
+    ResetHard {
+        target_ref: String,
+    },
+}
+
+pub struct GraftWindow {
+    pub(crate) repo_root: PathBuf,
+    pub(crate) settings_path: PathBuf,
+    pub(crate) state_path: PathBuf,
+    pub(crate) settings: AppSettings,
+    pub(crate) state: AppState,
+    pub(crate) shell: ShellState,
+    pub(crate) workbench: WorkbenchState,
+    pub(crate) pool: GitReadPool,
+    pub(crate) is_loading: bool,
+    pub(crate) status_message: String,
+
+    // Selection & Diff / Commit Inspection state
+    pub(crate) selected_commit_oid: Option<String>,
+    pub(crate) selected_commit_details: Option<CommitDetails>,
+    pub(crate) selected_commit_file: Option<String>,
+    pub(crate) selected_file_path: Option<String>,
+    pub(crate) selected_agent_id: Option<String>,
+    pub(crate) diff_view_mode: DiffViewMode,
+    pub(crate) diff_options: DiffOptions,
+    pub(crate) diff_source: DiffSource,
+    pub(crate) diff_content: DiffContent,
+    pub(crate) diff_syntax_cache: Option<crate::views::diff::DiffSyntaxCache>,
+
+    // Tree collapse toggles
+    pub(crate) local_branches_expanded: bool,
+    pub(crate) remote_branches_expanded: bool,
+
+    // Commit / Agents / Console / Reflog state
+    pub(crate) amend_commit: bool,
+    pub(crate) next_agent_seq: usize,
+    pub(crate) agent_handles: HashMap<String, AgentProcessHandle>,
+    pub(crate) agent_wake_tx: UnboundedSender<String>,
+    pub(crate) console_logs: VecDeque<GitCommandLogEntry>,
+    pub(crate) reflog_entries: Vec<ReflogEntry>,
+
+    // 3-Way Merge state
+    pub(crate) active_merge: Option<(String, MergeSession)>,
+    pub(crate) merge_editor: Entity<EditorState>,
+    pub(crate) merge_editor_syncing: bool,
+
+    // Overlays & modals
+    pub(crate) branch_picker_open: bool,
+    pub(crate) branch_picker_query: String,
+    pub(crate) palette_open: bool,
+    pub(crate) palette_query: String,
+    pub(crate) palette_selected_idx: usize,
+    pub(crate) settings_open: bool,
+    pub(crate) pending_confirm: Option<PendingConfirm>,
+
+    // Focus, keyboard & text input entities
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) double_shift: DoubleShiftTracker,
+    pub(crate) commit_input: Entity<TextareaState>,
+    pub(crate) palette_input: Entity<InputState>,
+    pub(crate) branch_picker_input: Entity<InputState>,
+    pub(crate) worktree_branch_input: Entity<InputState>,
+    pub(crate) worktree_template_input: Entity<InputState>,
+    pub(crate) agent_input: Entity<InputState>,
+
+    // Event-driven filesystem watcher (zero idle polling)
+    pub(crate) auto_refresh_flag: Arc<AtomicBool>,
+    pub(crate) _fs_watcher: Option<RecommendedWatcher>,
+    pub(crate) _subscriptions: Vec<Subscription>,
+}
+
+impl GraftWindow {
+    pub fn new(
+        repo_root: PathBuf,
+        settings_path: PathBuf,
+        state_path: PathBuf,
+        settings: AppSettings,
+        state: AppState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let commit_placeholder = translate("changes.commit_placeholder");
+        let palette_placeholder = translate("palette.search_placeholder");
+        let picker_placeholder = translate("toolbar.picker_search");
+        let wt_placeholder = translate("worktree.branch_placeholder");
+        let agent_placeholder = translate("agent.input_placeholder");
+        let template_val = settings.worktree_path_template.clone();
+
+        let commit_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(commit_placeholder)
+                .rows(3)
+        });
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(palette_placeholder));
+        let branch_picker_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(picker_placeholder));
+        let worktree_branch_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(wt_placeholder));
+        let worktree_template_input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(template_val, window, cx);
+            input
+        });
+        let agent_input = cx.new(|cx| InputState::new(window, cx).placeholder(agent_placeholder));
+        let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+
+        let palette_sub = cx.subscribe(
+            &palette_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.palette_query = input.read(cx).value().to_string();
+                    this.palette_selected_idx = 0;
+                    cx.notify();
+                }
+            },
+        );
+        let picker_sub = cx.subscribe(
+            &branch_picker_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.branch_picker_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let template_sub = cx.subscribe(
+            &worktree_template_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.settings.worktree_path_template = input.read(cx).value().to_string();
+                    let _ = save_json_atomic(&this.settings_path, &this.settings);
+                    cx.notify();
+                }
+            },
+        );
+        let merge_sub = cx.subscribe(
+            &merge_editor,
+            |this: &mut Self, editor, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && !this.merge_editor_syncing {
+                    let current = editor.read(cx).value().to_string();
+                    if let Some((_, session)) = this.active_merge.as_mut()
+                        && session.sync_manual_document(&current)
+                    {
+                        cx.notify();
+                    }
+                }
+            },
+        );
+
+        let mut shell = ShellState::default();
+        shell.set_compact_density(settings.compact_density);
+        shell.set_left_dock_width(state.left_dock_width_px);
+        shell.set_right_dock_width(state.right_dock_width_px);
+        shell.set_bottom_dock_height(state.bottom_dock_height_px);
+        if settings.git_log_placement_bottom {
+            shell.set_git_log_placement(GitLogPlacement::BottomDock);
+        }
+
+        let auto_refresh_flag = Arc::new(AtomicBool::new(settings.auto_refresh));
+        let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
+        let fs_watcher = Self::start_fs_watcher(&repo_root, fs_tx, Arc::clone(&auto_refresh_flag));
+
+        // Event-driven filesystem watcher consumer (parks at 0% CPU when idle).
+        cx.spawn(async move |this, cx| {
+            while fs_rx.recv().await.is_some() {
+                cx.background_executor()
+                    .timer(Duration::from_millis(220))
+                    .await;
+                while fs_rx.try_recv().is_ok() {}
+                let alive = this.update(cx, |this, cx| {
+                    if this.settings.auto_refresh && !this.is_loading {
+                        this.reload_repo(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Event-driven agent process output consumer (parks at 0% CPU when no agent emits events).
+        let (agent_wake_tx, mut agent_wake_rx) = mpsc::unbounded_channel::<String>();
+        cx.spawn(async move |this, cx| {
+            while let Some(first_id) = agent_wake_rx.recv().await {
+                let mut ids = vec![first_id];
+                while let Ok(more) = agent_wake_rx.try_recv() {
+                    if !ids.contains(&more) {
+                        ids.push(more);
+                    }
+                }
+                let alive = this.update(cx, |this, cx| {
+                    this.drain_agent_events(&ids, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let mut view = Self {
+            repo_root,
+            settings_path,
+            state_path,
+            settings,
+            state,
+            shell,
+            workbench: WorkbenchState::default(),
+            pool: GitReadPool::default(),
+            is_loading: false,
+            status_message: "Ready".to_string(),
+            selected_commit_oid: None,
+            selected_commit_details: None,
+            selected_commit_file: None,
+            selected_file_path: None,
+            selected_agent_id: None,
+            diff_view_mode: DiffViewMode::Unified,
+            diff_options: DiffOptions::default(),
+            diff_source: DiffSource::None,
+            diff_content: DiffContent::Empty,
+            diff_syntax_cache: None,
+            local_branches_expanded: true,
+            remote_branches_expanded: false,
+            amend_commit: false,
+            next_agent_seq: 1,
+            agent_handles: HashMap::new(),
+            agent_wake_tx,
+            console_logs: VecDeque::new(),
+            reflog_entries: Vec::new(),
+            active_merge: None,
+            merge_editor,
+            merge_editor_syncing: false,
+            branch_picker_open: false,
+            branch_picker_query: String::new(),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected_idx: 0,
+            settings_open: false,
+            pending_confirm: None,
+            focus_handle,
+            double_shift: DoubleShiftTracker::default(),
+            commit_input,
+            palette_input,
+            branch_picker_input,
+            worktree_branch_input,
+            worktree_template_input,
+            agent_input,
+            auto_refresh_flag,
+            _fs_watcher: fs_watcher,
+            _subscriptions: vec![palette_sub, picker_sub, template_sub, merge_sub],
+        };
+        view.reload_repo(cx);
+        view
+    }
+
+    fn start_fs_watcher(
+        repo_root: &Path,
+        tx: UnboundedSender<()>,
+        enabled: Arc<AtomicBool>,
+    ) -> Option<RecommendedWatcher> {
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
+            if !enabled.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(event) = res {
+                let interesting = event.paths.iter().any(|p| !should_ignore_watch_path(p));
+                if interesting {
+                    let _ = tx.send(());
+                }
+            }
+        })
+        .ok()?;
+        let _ = watcher.watch(repo_root, RecursiveMode::Recursive);
+        Some(watcher)
+    }
+
+    pub(crate) fn active_repo_path(&self) -> PathBuf {
+        self.workbench
+            .active_worktree()
+            .map(|w| w.path.clone())
+            .unwrap_or_else(|| self.repo_root.clone())
+    }
+
+    pub(crate) fn current_platform() -> Platform {
+        if cfg!(target_os = "macos") {
+            Platform::MacOS
+        } else {
+            Platform::Windows
+        }
+    }
+
+    pub(crate) fn any_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.commit_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self
+                .palette_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .branch_picker_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .worktree_branch_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .worktree_template_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .agent_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .merge_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+    }
+
+    pub(crate) fn record_console_log(&mut self, command: String, output: String, ok: bool) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if self.console_logs.len() >= MAX_CONSOLE_ENTRIES {
+            self.console_logs.pop_front();
+        }
+        self.console_logs.push_back(GitCommandLogEntry {
+            timestamp_secs: ts,
+            command,
+            output,
+            ok,
+        });
+    }
+
+    pub(crate) fn sync_status_bar(&mut self) {
+        let counts = summarize_agents(&self.workbench.agents);
+        self.shell.status.active_branch = self
+            .workbench
+            .active_worktree()
+            .and_then(|w| w.branch.clone());
+        self.shell.status.worktree_count = self.workbench.worktrees.len();
+        self.shell.status.dirty_files = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.len())
+            .unwrap_or(0);
+        self.shell.status.blocked_agents = counts.blocked;
+        self.shell.status.done_agents = counts.done;
+    }
+
+    pub(crate) fn persist_settings(&self) {
+        let _ = save_json_atomic(&self.settings_path, &self.settings);
+    }
+
+    pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading {
+            return;
+        }
+        self.is_loading = true;
+        let repo = self.repo_root.clone();
+        let active_wt = self.active_repo_path();
+        let pool = self.pool.clone();
+
+        cx.spawn(async move |this, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let result = match rt {
+                Ok(rt) => rt.block_on(async {
+                    let wts = pool.list_worktrees(&repo).await.unwrap_or_default();
+                    let branches = pool.list_branches(&repo).await.unwrap_or_default();
+                    let commits = pool
+                        .load_commit_log(&repo, 0, 500)
+                        .await
+                        .unwrap_or_default();
+                    let status = pool.read_status(&active_wt).await.unwrap_or_default();
+                    (wts, branches, commits, status)
+                }),
+                Err(_) => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                let (wts, branches, commits, status) = result;
+                view.workbench.worktrees = wts;
+                view.workbench.branches = branches;
+                view.workbench.load_shared_commits(commits);
+                if let Some(active) = view.workbench.active_worktree().map(|w| w.path.clone()) {
+                    view.workbench.update_worktree_status(active, status);
+                }
+                view.sync_status_bar();
+                view.is_loading = false;
+                view.status_message = format!(
+                    "Loaded {} commits across {} worktree(s)",
+                    view.workbench.commits.len(),
+                    view.workbench.worktrees.len()
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn reload_active_worktree_status(&mut self, cx: &mut Context<Self>) {
+        let active_wt = self.active_repo_path();
+        let pool = self.pool.clone();
+        cx.spawn(async move |this, cx| {
+            let status = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| rt.block_on(pool.read_status(&active_wt)).ok())
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                view.workbench.update_worktree_status(active_wt, status);
+                view.sync_status_bar();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn reload_reflog(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        cx.spawn(async move |this, cx| {
+            let entries = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| rt.block_on(ops::read_reflog(&repo, 50)).ok())
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                view.reflog_entries = entries;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        self.selected_commit_oid = Some(oid.clone());
+        self.selected_file_path = None;
+        self.shell.set_active_pane(ActivePane::CommitLog);
+        if self.shell.git_log_placement == GitLogPlacement::MainCenter {
+            self.shell.active_right_panel = Some(RightPanel::Diff);
+        }
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+
+        cx.spawn(async move |this, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let outcome = match rt {
+                Ok(rt) => rt.block_on(async {
+                    let details = pool.read_commit_details(&repo, &oid).await.ok()?;
+                    let first_file = details.files.first().map(|f| f.path.clone());
+                    let pair = if let Some(ref p) = first_file {
+                        pool.read_commit_file_pair(&repo, &oid, p).await.ok()
+                    } else {
+                        None
+                    };
+                    Some((details, first_file, pair))
+                }),
+                Err(_) => None,
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                if let Some((details, first_file, pair)) = outcome {
+                    view.selected_commit_details = Some(details);
+                    view.selected_commit_file = first_file.clone();
+                    if let (Some(path), Some((old_bytes, new_bytes))) = (first_file, pair) {
+                        view.diff_source = DiffSource::CommitFile {
+                            oid,
+                            path,
+                            old_bytes,
+                            new_bytes,
+                        };
+                        view.recompute_diff();
+                    } else {
+                        view.diff_source = DiffSource::None;
+                        view.diff_content = DiffContent::Empty;
+                        view.diff_syntax_cache = None;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_commit_file(&mut self, oid: String, path: String, cx: &mut Context<Self>) {
+        self.selected_commit_file = Some(path.clone());
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+        cx.spawn(async move |this, cx| {
+            let pair = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| {
+                    rt.block_on(pool.read_commit_file_pair(&repo, &oid, &path))
+                        .ok()
+                })
+                .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                view.diff_source = DiffSource::CommitFile {
+                    oid,
+                    path,
+                    old_bytes: pair.0,
+                    new_bytes: pair.1,
+                };
+                view.recompute_diff();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_working_file(
+        &mut self,
+        path: String,
+        scope: DiffStagedScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_file_path = Some(path.clone());
+        self.selected_commit_oid = None;
+        self.selected_commit_details = None;
+        self.selected_commit_file = None;
+        if self.shell.git_log_placement == GitLogPlacement::MainCenter {
+            self.shell.active_right_panel = Some(RightPanel::Diff);
+        }
+
+        let entry = self
+            .workbench
+            .active_context()
+            .and_then(|c| c.status_entries.iter().find(|e| e.path == path))
+            .cloned();
+        let has_both = entry
+            .as_ref()
+            .is_some_and(|e| e.staged.is_some() && e.unstaged.is_some());
+        let is_conflicted = entry.as_ref().is_some_and(|e| {
+            e.staged == Some(ChangeKind::Conflicted) || e.unstaged == Some(ChangeKind::Conflicted)
+        });
+        let effective_scope = if entry
+            .as_ref()
+            .is_some_and(|e| e.staged.is_some() && e.unstaged.is_none())
+        {
+            DiffStagedScope::Staged
+        } else {
+            scope
+        };
+
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+        let window_handle = window.window_handle();
+
+        cx.spawn(async move |this, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let result = match rt {
+                Ok(rt) => rt.block_on(async {
+                    let stages = if is_conflicted {
+                        pool.read_merge_stages(&repo, &path).await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    let pair = match effective_scope {
+                        DiffStagedScope::Unstaged => pool
+                            .read_index_working_pair(&repo, &path)
+                            .await
+                            .unwrap_or_default(),
+                        DiffStagedScope::Staged => pool
+                            .read_head_index_pair(&repo, &path)
+                            .await
+                            .unwrap_or_default(),
+                    };
+                    (stages, pair)
+                }),
+                Err(_) => (None, (Vec::new(), Vec::new())),
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                let (stages, (old_bytes, new_bytes)) = result;
+                if let Some((base, local, remote)) = stages {
+                    let session = MergeSession::from_three_way(&base, &local, &remote);
+                    let preview = session.render_preview_text();
+                    let lang = detect_language(Path::new(&path), local.lines().next())
+                        .gpui_language_name()
+                        .unwrap_or("text");
+                    view.active_merge = Some((path.clone(), session));
+                    view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
+                    view.shell.set_active_pane(ActivePane::DiffOrMerge);
+                    let editor = view.merge_editor.clone();
+                    view.merge_editor_syncing = true;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        editor.update(cx, |ed, cx| {
+                            ed.set_value(preview, window, cx);
+                            ed.set_highlighter(lang, cx);
+                        });
+                    });
+                    view.merge_editor_syncing = false;
+                } else {
+                    let new_text = String::from_utf8_lossy(&new_bytes);
+                    if new_text.contains("<<<<<<<") && new_text.contains(">>>>>>>") {
+                        let session = MergeSession::from_conflict_markers(&new_text);
+                        if session.remaining_conflicts() > 0 {
+                            let preview = session.render_preview_text();
+                            let lang = detect_language(Path::new(&path), new_text.lines().next())
+                                .gpui_language_name()
+                                .unwrap_or("text");
+                            view.active_merge = Some((path.clone(), session));
+                            view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
+                            view.shell.set_active_pane(ActivePane::DiffOrMerge);
+                            let editor = view.merge_editor.clone();
+                            view.merge_editor_syncing = true;
+                            let _ = window_handle.update(cx, |_, window, cx| {
+                                editor.update(cx, |ed, cx| {
+                                    ed.set_value(preview, window, cx);
+                                    ed.set_highlighter(lang, cx);
+                                });
+                            });
+                            view.merge_editor_syncing = false;
+                        }
+                    }
+                }
+
+                view.diff_source = DiffSource::WorkingFile {
+                    path,
+                    scope: effective_scope,
+                    has_both_staged_and_unstaged: has_both,
+                    old_bytes,
+                    new_bytes,
+                };
+                view.recompute_diff();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn recompute_diff(&mut self) {
+        // Immediately drop previous syntax cache to obey memory budget.
+        self.diff_syntax_cache = None;
+        let (path, old_bytes, new_bytes) = match &self.diff_source {
+            DiffSource::None => {
+                self.diff_content = DiffContent::Empty;
+                return;
+            }
+            DiffSource::WorkingFile {
+                path,
+                old_bytes,
+                new_bytes,
+                ..
+            }
+            | DiffSource::CommitFile {
+                path,
+                old_bytes,
+                new_bytes,
+                ..
+            } => (path.as_str(), old_bytes.as_slice(), new_bytes.as_slice()),
+        };
+
+        if is_binary_or_non_utf8(old_bytes) || is_binary_or_non_utf8(new_bytes) {
+            self.diff_content = DiffContent::Binary;
+            return;
+        }
+        let old_text = String::from_utf8_lossy(old_bytes);
+        let new_text = String::from_utf8_lossy(new_bytes);
+        if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
+            self.diff_content = DiffContent::LfsPointer;
+            return;
+        }
+        let hunks = build_unified_hunks(&old_text, &new_text, self.diff_options);
+        if hunks.is_empty() {
+            self.diff_content = DiffContent::Empty;
+        } else {
+            let lang = detect_language(Path::new(path), new_text.lines().next());
+            self.diff_syntax_cache = Some(crate::views::diff::build_diff_syntax_cache(
+                &old_text, &new_text, lang,
+            ));
+            self.diff_content = DiffContent::Hunks(hunks);
+        }
+    }
+
+    pub(crate) fn sync_merge_editor_from_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, session)) = self.active_merge.as_ref() else {
+            return;
+        };
+        let preview = session.render_preview_text();
+        self.merge_editor_syncing = true;
+        self.merge_editor.update(cx, |ed, cx| {
+            ed.set_value(preview, window, cx);
+        });
+        self.merge_editor_syncing = false;
+    }
+
+    pub(crate) fn drain_agent_events(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        let mut changed = false;
+        let mut exited_ids = Vec::new();
+        for id in ids {
+            if let Some(handle) = self.agent_handles.get_mut(id) {
+                let events = handle.poll_events();
+                if !events.is_empty()
+                    && let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == *id)
+                {
+                    for ev in events {
+                        match ev {
+                            AgentProcessEvent::Output(line) => {
+                                agent.ingest_pty_output(&format!("{line}\n"));
+                            }
+                            AgentProcessEvent::Exited(code) => {
+                                agent.ingest_pty_output(&format!(
+                                    "\x1b]7501;done\x07[Process exited: {code:?}]\n"
+                                ));
+                                exited_ids.push(id.clone());
+                            }
+                        }
+                    }
+                    changed = true;
+                }
+            }
+        }
+        for id in exited_ids {
+            self.agent_handles.remove(&id);
+        }
+        if changed {
+            self.workbench.agents.sort_by_key(|a| a.state);
+            self.sync_status_bar();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn register_agent_preset(&mut self, preset: AgentPreset, cx: &mut Context<Self>) {
+        let wt_path = self.active_repo_path();
+        let id = format!("agent-{}", self.next_agent_seq);
+        self.next_agent_seq += 1;
+        let spec = preset.launch_spec(&wt_path, Vec::new());
+        let mut agent = ManagedAgent::new(id.clone(), spec);
+        agent.ingest_pty_output(&format!(
+            "\x1b]7501;idle\x07[{}] Bound to worktree: {}\n",
+            preset.display_name(),
+            wt_path.display()
+        ));
+        self.workbench.agents.push(agent);
+        self.workbench.agents.sort_by_key(|a| a.state);
+        self.selected_agent_id = Some(id);
+        self.shell.active_right_panel = Some(RightPanel::AgentLogs);
+        self.sync_status_bar();
+        cx.notify();
+    }
+
+    pub(crate) fn action_start_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        if self.agent_handles.contains_key(&agent_id) {
+            self.status_message = format!("Agent {agent_id} is already running");
+            cx.notify();
+            return;
+        }
+        let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id) else {
+            return;
+        };
+        let wake_tx = self.agent_wake_tx.clone();
+        let wake_id = agent_id.clone();
+        match AgentProcessHandle::spawn_with_wakeup(
+            &agent.spec,
+            Arc::new(move || {
+                let _ = wake_tx.send(wake_id.clone());
+            }),
+        ) {
+            Ok(handle) => {
+                agent.ingest_pty_output(&format!(
+                    "\x1b]7501;working\x07[Started: {} {}]\n",
+                    agent.spec.program,
+                    agent.spec.args.join(" ")
+                ));
+                self.agent_handles.insert(agent_id.clone(), handle);
+                self.status_message = format!("Started agent {}", agent.spec.name);
+            }
+            Err(e) => {
+                agent.ingest_pty_output(&format!(
+                    "\x1b]7501;idle\x07[Spawn failed for '{}': {e}]\n",
+                    agent.spec.program
+                ));
+                self.status_message = format!("Failed to start {}: {e}", agent.spec.program);
+            }
+        }
+        self.workbench.agents.sort_by_key(|a| a.state);
+        self.sync_status_bar();
+        cx.notify();
+    }
+
+    pub(crate) fn action_stop_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        if let Some(mut handle) = self.agent_handles.remove(&agent_id) {
+            let _ = handle.send_interrupt_or_stop();
+        }
+        if let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id) {
+            agent.ingest_pty_output("\x1b]7501;idle\x07[Stopped by user]\n");
+            self.status_message = format!("Stopped agent {}", agent.spec.name);
+        }
+        self.workbench.agents.sort_by_key(|a| a.state);
+        self.sync_status_bar();
+        cx.notify();
+    }
+
+    pub(crate) fn action_send_agent_text(
+        &mut self,
+        agent_id: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(handle) = self.agent_handles.get_mut(&agent_id) {
+            match handle.send_input(&text) {
+                Ok(()) => {
+                    if let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id)
+                    {
+                        agent.ingest_pty_output(&format!("> {text}\n"));
+                    }
+                    self.status_message = "Sent input to agent".to_string();
+                }
+                Err(e) => {
+                    self.status_message = format!("Failed to send input: {e}");
+                }
+            }
+        } else {
+            self.status_message = "Agent is not running; click Start first".to_string();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn action_send_agent_input(
+        &mut self,
+        agent_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.agent_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.agent_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        self.action_send_agent_text(agent_id, text, cx);
+    }
+
+    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings.theme_mode {
+            IntUiMode::Dark => IntUiMode::Light,
+            IntUiMode::Light => IntUiMode::Dark,
+        };
+        self.set_theme_mode(next, cx);
+    }
+
+    pub(crate) fn set_theme_mode(&mut self, mode: IntUiMode, cx: &mut Context<Self>) {
+        self.settings.theme_mode = mode;
+        apply_intui_mode(mode, cx);
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_locale(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings.locale {
+            AppLocale::En => AppLocale::ZhCn,
+            AppLocale::ZhCn => AppLocale::En,
+        };
+        self.set_locale(next, cx);
+    }
+
+    pub(crate) fn set_locale(&mut self, locale: AppLocale, cx: &mut Context<Self>) {
+        self.settings.locale = locale;
+        apply_intui_locale(locale);
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn set_compact_density(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.settings.compact_density = compact;
+        self.shell.set_compact_density(compact);
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_auto_refresh(&mut self, cx: &mut Context<Self>) {
+        self.settings.auto_refresh = !self.settings.auto_refresh;
+        self.auto_refresh_flag
+            .store(self.settings.auto_refresh, Ordering::Relaxed);
+        self.persist_settings();
+        self.status_message = if self.settings.auto_refresh {
+            "Auto-refresh watcher enabled".to_string()
+        } else {
+            "Auto-refresh watcher paused".to_string()
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_git_log_placement(&mut self, cx: &mut Context<Self>) {
+        self.shell.toggle_git_log_placement();
+        self.settings.git_log_placement_bottom =
+            self.shell.git_log_placement == GitLogPlacement::BottomDock;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn set_git_log_placement(
+        &mut self,
+        placement: GitLogPlacement,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell.set_git_log_placement(placement);
+        self.settings.git_log_placement_bottom = placement == GitLogPlacement::BottomDock;
+        self.persist_settings();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.branch_picker_open = !self.branch_picker_open;
+        if self.branch_picker_open {
+            self.palette_open = false;
+            self.settings_open = false;
+            self.branch_picker_query.clear();
+            self.branch_picker_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus_handle(cx).focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = !self.palette_open;
+        if self.palette_open {
+            self.branch_picker_open = false;
+            self.settings_open = false;
+            self.palette_query.clear();
+            self.palette_selected_idx = 0;
+            self.palette_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus_handle(cx).focus(window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        if self.settings_open {
+            self.branch_picker_open = false;
+            self.palette_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn run_git_write_action<F>(
+        &mut self,
+        cmd_label: String,
+        in_progress: String,
+        op: F,
+        cx: &mut Context<Self>,
+    ) where
+        F: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.status_message = in_progress;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(op),
+                Err(e) => Err(anyhow::anyhow!(e)),
+            };
+            let _ = this.update(cx, |view, cx| match outcome {
+                Ok(msg) => {
+                    view.record_console_log(cmd_label, msg.clone(), true);
+                    view.status_message = msg;
+                    view.reload_repo(cx);
+                }
+                Err(err) => {
+                    let err_text = format!("{err}");
+                    view.record_console_log(cmd_label, err_text.clone(), false);
+                    view.status_message = format!("Error: {err_text}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_fetch(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            "git fetch origin --prune".to_string(),
+            "Fetching origin...".to_string(),
+            async move {
+                ops::fetch(&repo, "origin").await?;
+                Ok("Fetched origin (--prune)".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_pull(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+        let cmd_label = format!("git pull --ff-only origin {branch}");
+        self.run_git_write_action(
+            cmd_label,
+            format!("Pulling origin/{branch}..."),
+            async move {
+                ops::pull(&repo, "origin", &branch).await?;
+                Ok(format!("Pulled origin/{branch} (ff-only)"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_push(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+        let cmd_label = format!("git push origin {branch}");
+        self.run_git_write_action(
+            cmd_label,
+            format!("Pushing origin/{branch}..."),
+            async move {
+                ops::push(&repo, "origin", &branch, false).await?;
+                Ok(format!("Pushed origin/{branch}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_stash(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            "git stash push -m \"WIP from Graft\"".to_string(),
+            "Stashing changes...".to_string(),
+            async move {
+                ops::stash_push(&repo, "WIP from Graft").await?;
+                Ok("Saved working changes to stash".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_prune_worktrees(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo_root.clone();
+        self.run_git_write_action(
+            "git worktree prune --verbose".to_string(),
+            "Pruning stale worktrees...".to_string(),
+            async move {
+                let out = worktree::prune_worktrees(&repo, false).await?;
+                let summary = if out.trim().is_empty() {
+                    "Pruned stale worktrees".to_string()
+                } else {
+                    format!("Pruned: {}", out.trim())
+                };
+                Ok(summary)
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_toggle_lock_worktree(
+        &mut self,
+        path: PathBuf,
+        locked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.repo_root.clone();
+        let cmd_label = if locked {
+            format!("git worktree unlock {}", path.display())
+        } else {
+            format!("git worktree lock {}", path.display())
+        };
+        self.run_git_write_action(
+            cmd_label,
+            if locked {
+                "Unlocking worktree...".to_string()
+            } else {
+                "Locking worktree...".to_string()
+            },
+            async move {
+                if locked {
+                    worktree::unlock_worktree(&repo, &path).await?;
+                    Ok(format!("Unlocked worktree {}", path.display()))
+                } else {
+                    worktree::lock_worktree(&repo, &path, Some("Locked in Graft")).await?;
+                    Ok(format!("Locked worktree {}", path.display()))
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let branch = self
+            .worktree_branch_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if branch.is_empty() {
+            self.status_message = "Enter a branch name to create a worktree".to_string();
+            cx.notify();
+            return;
+        }
+        let repo = self.repo_root.clone();
+        let template = self.settings.worktree_path_template.clone();
+        let target_path = worktree::resolve_worktree_path(&repo, &template, &branch);
+        self.worktree_branch_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        let branch_exists = self.workbench.branches.iter().any(|b| b.name == branch);
+        let cmd_label = format!("git worktree add {} {branch}", target_path.display());
+        self.run_git_write_action(
+            cmd_label,
+            format!("Creating worktree '{branch}'..."),
+            async move {
+                if let Some(parent) = target_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if branch_exists {
+                    worktree::add_worktree(&repo, &target_path, &branch, None).await?;
+                } else {
+                    worktree::add_worktree(&repo, &target_path, "HEAD", Some(&branch)).await?;
+                }
+                Ok(format!("Created worktree at {}", target_path.display()))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_request_remove_worktree(
+        &mut self,
+        wt: WorktreeInfo,
+        cx: &mut Context<Self>,
+    ) {
+        if wt.is_main {
+            self.status_message = "Main worktree cannot be removed".to_string();
+            cx.notify();
+            return;
+        }
+        let repo = self.repo_root.clone();
+        self.status_message = format!("Checking worktree {}...", wt.path.display());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let outcome: anyhow::Result<Option<WorktreeRemovalGuard>> = match rt {
+                Ok(rt) => rt.block_on(async {
+                    let guard = worktree::check_worktree_dirty_guard(&wt).await?;
+                    if guard.requires_confirmation {
+                        Ok(Some(guard))
+                    } else {
+                        worktree::remove_worktree(&repo, &wt.path, None).await?;
+                        Ok(None)
+                    }
+                }),
+                Err(e) => Err(e.into()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Some(guard)) => {
+                        this.pending_confirm = Some(PendingConfirm::ForceRemoveWorktree {
+                            path: wt.path.clone(),
+                            guard,
+                        });
+                    }
+                    Ok(None) => {
+                        this.record_console_log(
+                            format!("git worktree remove {}", wt.path.display()),
+                            "Removed cleanly".to_string(),
+                            true,
+                        );
+                        this.status_message = format!("Removed worktree {}", wt.path.display());
+                        this.reload_repo(cx);
+                    }
+                    Err(e) => {
+                        this.status_message = format!("Remove worktree failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_confirm_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.pending_confirm.take() else {
+            return;
+        };
+        match confirm {
+            PendingConfirm::ForceRemoveWorktree { path, .. } => {
+                let repo = self.repo_root.clone();
+                let cmd_label = format!("git worktree remove --force {}", path.display());
+                self.run_git_write_action(
+                    cmd_label,
+                    format!("Force-removing worktree {}...", path.display()),
+                    async move {
+                        worktree::remove_worktree(
+                            &repo,
+                            &path,
+                            Some(ConfirmationToken::confirmed_by_user()),
+                        )
+                        .await?;
+                        Ok(format!("Force-removed worktree {}", path.display()))
+                    },
+                    cx,
+                );
+            }
+            PendingConfirm::DiscardFile { path, is_untracked } => {
+                let repo = self.active_repo_path();
+                let cmd_label = if is_untracked {
+                    format!("rm {path}")
+                } else {
+                    format!("git checkout -- {path}")
+                };
+                self.run_git_write_action(
+                    cmd_label,
+                    format!("Rolling back {path}..."),
+                    async move {
+                        ops::discard_file(
+                            &repo,
+                            &path,
+                            is_untracked,
+                            ConfirmationToken::confirmed_by_user(),
+                        )
+                        .await?;
+                        Ok(format!("Rolled back {path}"))
+                    },
+                    cx,
+                );
+            }
+            PendingConfirm::ResetHard { target_ref } => {
+                let repo = self.active_repo_path();
+                let cmd_label = format!("git reset --hard {target_ref}");
+                self.run_git_write_action(
+                    cmd_label,
+                    format!("Hard resetting to {target_ref}..."),
+                    async move {
+                        ops::reset_hard(&repo, &target_ref, ConfirmationToken::confirmed_by_user())
+                            .await?;
+                        Ok(format!("Reset HEAD to {target_ref}"))
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn action_open_worktree_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let cmd = worktree::build_launcher_command(ExternalLauncher::SystemTerminal, &path);
+        match std::process::Command::new(cmd.program)
+            .args(&cmd.args)
+            .spawn()
+        {
+            Ok(_) => {
+                self.status_message = format!("Opened terminal in {}", path.display());
+            }
+            Err(e) => {
+                self.status_message = format!("Failed to launch terminal ({}): {e}", cmd.program);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn action_stage_hunk(
+        &mut self,
+        file_path: String,
+        hunk: DiffHunk,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let patch = format_hunk_patch(&file_path, &hunk);
+        self.run_git_write_action(
+            format!("git apply --cached ({file_path})"),
+            format!("Staging hunk in {file_path}..."),
+            async move {
+                ops::stage_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Staged hunk in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unstage_hunk(
+        &mut self,
+        file_path: String,
+        hunk: DiffHunk,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let patch = format_hunk_patch(&file_path, &hunk);
+        self.run_git_write_action(
+            format!("git apply --cached --reverse ({file_path})"),
+            format!("Unstaging hunk in {file_path}..."),
+            async move {
+                ops::unstage_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Unstaged hunk in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_revert_hunk(
+        &mut self,
+        file_path: String,
+        hunk: DiffHunk,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let patch = format_hunk_patch(&file_path, &hunk);
+        self.run_git_write_action(
+            format!("git apply --reverse ({file_path})"),
+            format!("Reverting hunk in {file_path}..."),
+            async move {
+                ops::revert_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Reverted hunk in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_save_merge_result(&mut self, cx: &mut Context<Self>) {
+        let Some((rel_path, session)) = self.active_merge.as_ref() else {
+            return;
+        };
+        let Some(merged) = session.render_merged_output() else {
+            self.status_message = format!(
+                "Cannot save: {} conflict(s) remaining",
+                session.remaining_conflicts()
+            );
+            cx.notify();
+            return;
+        };
+        let repo = self.active_repo_path();
+        let rel_path = rel_path.clone();
+        let full_path = repo.join(&rel_path);
+        self.active_merge = None;
+        self.shell.workspace_mode = WorkspaceMode::Workbench;
+        self.run_git_write_action(
+            format!("git add -- {rel_path}"),
+            format!("Saving resolved merge for {rel_path}..."),
+            async move {
+                std::fs::write(&full_path, merged.as_bytes())?;
+                ops::stage_files(&repo, &[rel_path.as_str()]).await?;
+                Ok(format!("Saved & staged resolved file {rel_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_click_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        match ops::resolve_branch_action(&self.workbench.worktrees, &branch) {
+            BranchClickAction::SwitchToWorktree(path) => {
+                if let Some(idx) = self.workbench.worktrees.iter().position(|w| w.path == path)
+                    && self.workbench.switch_worktree(idx)
+                {
+                    self.sync_status_bar();
+                    self.reload_active_worktree_status(cx);
+                    self.status_message = format!("Switched to worktree holding '{branch}'");
+                    cx.notify();
+                }
+            }
+            BranchClickAction::Checkout => {
+                let repo = self.active_repo_path();
+                let cmd_label = format!("git checkout {branch}");
+                self.run_git_write_action(
+                    cmd_label,
+                    format!("Checking out {branch}..."),
+                    async move {
+                        ops::checkout_branch(&repo, &branch).await?;
+                        Ok(format!("Checked out branch '{branch}'"))
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn action_stage_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git add -- {path}"),
+            format!("Staging {path}..."),
+            async move {
+                ops::stage_files(&repo, &[path.as_str()]).await?;
+                Ok(format!("Staged {path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unstage_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git restore --staged -- {path}"),
+            format!("Unstaging {path}..."),
+            async move {
+                ops::unstage_files(&repo, &[path.as_str()]).await?;
+                Ok(format!("Unstaged {path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_stage_all(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let paths: Vec<String> = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.iter().map(|e| e.path.clone()).collect())
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return;
+        }
+        self.run_git_write_action(
+            format!("git add ({} files)", paths.len()),
+            "Staging all changes...".to_string(),
+            async move {
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                ops::stage_files(&repo, &refs).await?;
+                Ok(format!("Staged {} file(s)", refs.len()))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unstage_all(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let paths: Vec<String> = self
+            .workbench
+            .active_context()
+            .map(|c| {
+                c.status_entries
+                    .iter()
+                    .filter(|e| e.staged.is_some())
+                    .map(|e| e.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return;
+        }
+        self.run_git_write_action(
+            format!("git restore --staged ({} files)", paths.len()),
+            "Unstaging all changes...".to_string(),
+            async move {
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                ops::unstage_files(&repo, &refs).await?;
+                Ok(format!("Unstaged {} file(s)", refs.len()))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_commit(
+        &mut self,
+        also_push: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let amend = self.amend_commit;
+        let msg = self.commit_input.read(cx).value().to_string();
+        if !amend && msg.trim().is_empty() {
+            self.status_message = "Enter a commit message before committing".to_string();
+            cx.notify();
+            return;
+        }
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+        let commit_input = self.commit_input.clone();
+        commit_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+
+        let cmd_label = if amend {
+            "git commit --amend".to_string()
+        } else if also_push {
+            format!("git commit && git push origin {branch}")
+        } else {
+            "git commit".to_string()
+        };
+        let progress = if amend {
+            "Amending last commit...".to_string()
+        } else if also_push {
+            "Committing and pushing...".to_string()
+        } else {
+            "Creating commit...".to_string()
+        };
+
+        self.run_git_write_action(
+            cmd_label,
+            progress,
+            async move {
+                let out = if amend {
+                    let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
+                    ops::commit_amend(&repo, msg_opt).await?
+                } else {
+                    ops::commit(&repo, &msg).await?
+                };
+                if also_push {
+                    ops::push(&repo, "origin", &branch, false).await?;
+                    Ok(format!("Committed & pushed to origin/{branch}"))
+                } else {
+                    Ok(format!("Committed: {}", out.trim()))
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn execute_palette_command(
+        &mut self,
+        cmd: CommandId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        match cmd {
+            CommandId::Fetch => self.action_fetch(cx),
+            CommandId::Pull => self.action_pull(cx),
+            CommandId::Push => self.action_push(cx),
+            CommandId::Commit => {
+                self.shell.active_left_panel = Some(ToolPanel::Commit);
+                self.shell
+                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                self.commit_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+                cx.notify();
+            }
+            CommandId::AmendCommit => {
+                self.amend_commit = !self.amend_commit;
+                self.shell.active_left_panel = Some(ToolPanel::Commit);
+                self.shell
+                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                cx.notify();
+            }
+            CommandId::BranchesPopup => self.toggle_branch_picker(window, cx),
+            CommandId::WorktreeSwitcher => {
+                self.shell.active_left_panel = Some(ToolPanel::Worktrees);
+                self.shell
+                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Worktrees));
+                cx.notify();
+            }
+            CommandId::ToggleAgentsPanel => {
+                self.shell.toggle_left_panel(ToolPanel::Agents);
+                cx.notify();
+            }
+            CommandId::ToggleGitLogPlacement => self.toggle_git_log_placement(cx),
+            CommandId::ToggleDiff => {
+                self.shell.toggle_right_panel(RightPanel::Diff);
+                cx.notify();
+            }
+            CommandId::ToggleConsole => {
+                self.shell.toggle_bottom_panel(BottomPanel::Console);
+                cx.notify();
+            }
+            CommandId::ToggleReflog => {
+                self.shell.toggle_bottom_panel(BottomPanel::Reflog);
+                if self.reflog_entries.is_empty() {
+                    self.reload_reflog(cx);
+                }
+                cx.notify();
+            }
+            CommandId::OpenSettings => self.toggle_settings(cx),
+            CommandId::SearchEverywhere => self.toggle_palette(window, cx),
+            CommandId::NextDiffChange | CommandId::PrevDiffChange => {
+                self.status_message = format!("Command: {cmd:?}");
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn handle_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = ev.keystroke.key.as_str();
+        let mods = &ev.keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform
+        } else {
+            mods.control
+        };
+
+        // Topmost-only Escape dismissal hierarchy
+        if key == "escape" {
+            self.double_shift.reset();
+            if self.pending_confirm.is_some() {
+                self.pending_confirm = None;
+                cx.notify();
+                return;
+            }
+            if self.settings_open {
+                self.settings_open = false;
+                cx.notify();
+                return;
+            }
+            if self.branch_picker_open {
+                self.branch_picker_open = false;
+                cx.notify();
+                return;
+            }
+            if self.palette_open {
+                self.palette_open = false;
+                cx.notify();
+                return;
+            }
+            if self.shell.speed_search.active {
+                self.shell.speed_search.clear();
+                cx.notify();
+                return;
+            }
+            return;
+        }
+
+        // Double-Shift Search Everywhere
+        if key == "shift" && !mods.control && !mods.platform && !mods.alt {
+            if self.double_shift.record_shift(Instant::now()) {
+                self.toggle_palette(window, cx);
+            }
+            return;
+        }
+        self.double_shift.reset();
+
+        // Palette keyboard navigation
+        if self.palette_open {
+            match key {
+                "down" => {
+                    self.palette_selected_idx = self.palette_selected_idx.saturating_add(1);
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.palette_selected_idx = self.palette_selected_idx.saturating_sub(1);
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.activate_selected_palette_item(window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Spec Section 4.4 IntelliJ keymap
+        if key == "f5" || (primary && key == "r") {
+            self.reload_repo(cx);
+            return;
+        }
+        if primary && mods.shift && key == "a" {
+            self.toggle_palette(window, cx);
+            return;
+        }
+        if primary && mods.shift && key == "b" {
+            self.toggle_branch_picker(window, cx);
+            return;
+        }
+        if primary && !mods.shift && !mods.alt && key == "k" {
+            self.execute_palette_command(CommandId::Commit, window, cx);
+            return;
+        }
+        if primary && mods.shift && key == "k" {
+            self.action_push(cx);
+            return;
+        }
+        if primary && !mods.shift && !mods.alt && key == "t" {
+            self.action_pull(cx);
+            return;
+        }
+        if primary && mods.shift && key == "t" {
+            self.action_fetch(cx);
+            return;
+        }
+        if primary && !mods.shift && !mods.alt && key == "d" {
+            self.shell.toggle_right_panel(RightPanel::Diff);
+            cx.notify();
+            return;
+        }
+        if (cfg!(target_os = "macos") && mods.platform && key == ",")
+            || (!cfg!(target_os = "macos") && mods.control && mods.alt && key == "s")
+        {
+            self.toggle_settings(cx);
+            return;
+        }
+        if (cfg!(target_os = "macos") && mods.platform && key == "9")
+            || (!cfg!(target_os = "macos") && mods.alt && key == "9")
+        {
+            self.toggle_git_log_placement(cx);
+            return;
+        }
+
+        // Speed Search on focused lists/trees (strictly bypassed whenever any text input is focused)
+        let input_focused = self.any_text_input_focused(window, cx)
+            || self.palette_open
+            || self.branch_picker_open
+            || self.settings_open
+            || self.pending_confirm.is_some();
+
+        if !input_focused && !primary && !mods.alt {
+            if key == "backspace" && self.shell.speed_search.pop_char() {
+                cx.notify();
+                return;
+            }
+            if let Some(kc) = ev.keystroke.key_char.as_deref() {
+                let mut chars = kc.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next())
+                    && self.shell.speed_search.handle_printable_char(
+                        ch,
+                        self.shell.active_pane,
+                        false,
+                    )
+                {
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn agent_state_label(state: AgentState) -> String {
+        match state {
+            AgentState::Blocked => translate("agent.state.blocked"),
+            AgentState::Done => translate("agent.state.done"),
+            AgentState::Working => translate("agent.state.working"),
+            AgentState::Idle => translate("agent.state.idle"),
+            AgentState::Unknown => translate("agent.state.unknown"),
+        }
+    }
+
+    pub(crate) fn agent_state_color(state: AgentState, p: &IntUiPalette) -> u32 {
+        let t = p.tokens;
+        match state {
+            AgentState::Blocked => t.agent_blocked,
+            AgentState::Done => t.agent_done,
+            AgentState::Working => t.agent_working,
+            AgentState::Idle => t.agent_idle,
+            AgentState::Unknown => t.agent_unknown,
+        }
+    }
+
+    fn render_left_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = self.shell.active_left_panel else {
+            return div().into_any_element();
+        };
+        match panel {
+            ToolPanel::Commit => self.render_changes_panel(p, cx),
+            ToolPanel::Worktrees => self.render_worktrees_panel(p, cx),
+            ToolPanel::Agents => self.render_agents_panel(p, cx),
+            ToolPanel::Branches => self.render_branches_panel(p, cx),
+            _ => div().into_any_element(),
+        }
+    }
+
+    fn render_right_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = self.shell.active_right_panel else {
+            return div().into_any_element();
+        };
+        match panel {
+            RightPanel::Diff => self.render_diff_pane(p, cx),
+            RightPanel::AgentLogs => self.render_agent_log_pane(p, cx),
+        }
+    }
+
+    fn render_bottom_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(panel) = self.shell.active_bottom_panel else {
+            return div().into_any_element();
+        };
+        match panel {
+            BottomPanel::GitLog => self.render_commit_log(p, cx),
+            BottomPanel::Console => self.render_git_console(p, cx),
+            BottomPanel::Reflog => self.render_reflog_panel(p, cx),
+        }
+    }
+
+    fn render_center_column(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let primary_view = match self.shell.git_log_placement {
+            GitLogPlacement::MainCenter => self.render_commit_log(p, cx),
+            GitLogPlacement::BottomDock => self.render_diff_pane(p, cx),
+        };
+
+        if self.shell.active_bottom_panel.is_some() {
+            let bottom_view = self.render_bottom_dock_panel(p, cx);
+            v_resizable("center-v-split")
+                .child(resizable_panel().child(primary_view))
+                .child(
+                    resizable_panel()
+                        .size(px(self.shell.docks.bottom_height_px as f32))
+                        .size_range(px(150.0)..px(640.0))
+                        .child(bottom_view),
+                )
+                .into_any_element()
+        } else {
+            div().size_full().child(primary_view).into_any_element()
+        }
+    }
+}
+
+impl Render for GraftWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        let t = p.tokens;
+
+        let main_area: AnyElement = match self.shell.workspace_mode {
+            WorkspaceMode::ThreeWayMerge => {
+                let mut row = h_resizable("merge-h-split");
+                if self.shell.active_left_panel.is_some() {
+                    row = row.child(
+                        resizable_panel()
+                            .size(px(self.shell.docks.left_width_px as f32))
+                            .size_range(px(180.0)..px(560.0))
+                            .child(self.render_left_dock_panel(&p, cx)),
+                    );
+                }
+                row.child(resizable_panel().child(self.render_merge_workspace(&p, cx)))
+                    .into_any_element()
+            }
+            WorkspaceMode::Workbench => {
+                let mut row = h_resizable("workbench-h-split");
+                if self.shell.active_left_panel.is_some() {
+                    row = row.child(
+                        resizable_panel()
+                            .size(px(self.shell.docks.left_width_px as f32))
+                            .size_range(px(180.0)..px(560.0))
+                            .child(self.render_left_dock_panel(&p, cx)),
+                    );
+                }
+                row = row.child(resizable_panel().child(self.render_center_column(&p, cx)));
+                if self.shell.active_right_panel.is_some() {
+                    row = row.child(
+                        resizable_panel()
+                            .size(px(self.shell.docks.right_width_px as f32))
+                            .size_range(px(240.0)..px(820.0))
+                            .child(self.render_right_dock_panel(&p, cx)),
+                    );
+                }
+                row.into_any_element()
+            }
+        };
+
+        div()
+            .id("graft-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key_down(ev, window, cx);
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(p.ui_font.clone())
+            .bg(rgb(t.window_canvas))
+            .text_color(rgb(t.text_primary))
+            .child(self.render_toolbar(&p, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .overflow_hidden()
+                    .child(self.render_left_stripe(&p, cx))
+                    .child(div().flex_1().min_w_0().h_full().child(main_area))
+                    .child(self.render_right_stripe(&p, cx)),
+            )
+            .child(self.render_bottom_stripe(&p, cx))
+            .child(self.render_status_bar(&p, cx))
+            .when(self.branch_picker_open, |el| {
+                el.child(self.render_branch_picker_popover(&p, cx))
+            })
+            .when(self.palette_open, |el| {
+                el.child(self.render_command_palette(&p, cx))
+            })
+            .when(self.settings_open, |el| {
+                el.child(self.render_settings_modal(&p, cx))
+            })
+            .when(self.pending_confirm.is_some(), |el| {
+                el.child(self.render_confirm_modal(&p, cx))
+            })
+    }
+}
+
+pub fn run_gui(
+    repo_root: &Path,
+    settings_path: PathBuf,
+    state_path: PathBuf,
+    settings: AppSettings,
+    state: AppState,
+) {
+    let repo = repo_root.to_path_buf();
+    let initial_theme_mode = settings.theme_mode;
+    let initial_locale = settings.locale;
+    gpui_kit::application()
+        .with_assets(GraftAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            init_intui_theme_and_fonts(initial_theme_mode, initial_locale, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(
+                        px(state.window_bounds.width as f32),
+                        px(state.window_bounds.height as f32),
+                    ),
+                    cx,
+                ))),
+                ..TitleBar::window_options()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let repo = repo.clone();
+                let settings_path = settings_path.clone();
+                let state_path = state_path.clone();
+                let settings = settings.clone();
+                let state = state.clone();
+                let view = cx.new(|cx| {
+                    GraftWindow::new(repo, settings_path, state_path, settings, state, window, cx)
+                });
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
+}

@@ -2938,12 +2938,15 @@ dependencies = [
  "graft-ui-shell",
  "graft-updater",
  "graft-views",
+ "notify",
  "serde",
  "serde_json",
+ "syntect",
  "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "two-face",
 ]
 
 [[package]]
@@ -2985,6 +2988,10 @@ dependencies = [
 [[package]]
 name = "graft-ui-shell"
 version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "graft-theme-intui",
+]
 
 [[package]]
 name = "graft-updater"

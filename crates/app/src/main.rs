@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(feature = "gui")]
+mod app_theme;
+#[cfg(feature = "gui")]
 mod assets;
 mod config;
-#[cfg(feature = "gui")]
-mod gui;
 mod logging;
+#[cfg(feature = "gui")]
+mod views;
+#[cfg(feature = "gui")]
+mod workbench;
 
 use graft_theme_intui::GitThemeExt;
 use graft_ui_shell::ShellState;
@@ -67,7 +71,7 @@ fn main() -> anyhow::Result<()> {
             .map(std::path::PathBuf::from)
             .filter(|p| p.exists())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
-        gui::run_gui(&repo_root, settings_path, settings, state);
+        workbench::run_gui(&repo_root, settings_path, state_path, settings, state);
     }
 
     Ok(())

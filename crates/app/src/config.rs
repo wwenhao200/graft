@@ -8,12 +8,26 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_bottom_height() -> u32 {
+    260
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     pub schema_version: u32,
     pub theme_mode: IntUiMode,
     pub locale: AppLocale,
     pub worktree_path_template: String,
+    #[serde(default)]
+    pub compact_density: bool,
+    #[serde(default)]
+    pub git_log_placement_bottom: bool,
+    #[serde(default = "default_true")]
+    pub auto_refresh: bool,
 }
 
 impl Default for AppSettings {
@@ -23,6 +37,9 @@ impl Default for AppSettings {
             theme_mode: IntUiMode::Dark,
             locale: AppLocale::detect_system(),
             worktree_path_template: "../<repo>-worktrees/<branch>".to_string(),
+            compact_density: false,
+            git_log_placement_bottom: false,
+            auto_refresh: true,
         }
     }
 }
@@ -74,6 +91,8 @@ pub struct AppState {
     pub recent_repos: Vec<String>,
     pub left_dock_width_px: u32,
     pub right_dock_width_px: u32,
+    #[serde(default = "default_bottom_height")]
+    pub bottom_dock_height_px: u32,
 }
 
 impl Default for AppState {
@@ -84,8 +103,9 @@ impl Default for AppState {
             last_repo_path: None,
             active_worktree_path: None,
             recent_repos: Vec::new(),
-            left_dock_width_px: 260,
-            right_dock_width_px: 340,
+            left_dock_width_px: 268,
+            right_dock_width_px: 480,
+            bottom_dock_height_px: default_bottom_height(),
         }
     }
 }
@@ -149,5 +169,30 @@ mod tests {
         save_json_atomic(&path, &state).expect("save");
         let loaded = load_or_default_state(&path);
         assert_eq!(loaded, state);
+    }
+
+    #[test]
+    fn config_persists_density_placement_and_auto_refresh_with_backwards_compat() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "theme_mode": "Dark",
+            "locale": "En",
+            "worktree_path_template": "../<repo>-wt/<branch>"
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("legacy settings parse");
+        assert!(!parsed.compact_density);
+        assert!(!parsed.git_log_placement_bottom);
+        assert!(parsed.auto_refresh);
+
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let custom = AppSettings {
+            compact_density: true,
+            git_log_placement_bottom: true,
+            auto_refresh: false,
+            ..AppSettings::default()
+        };
+        save_json_atomic(&path, &custom).expect("save custom");
+        assert_eq!(load_or_default_settings(&path), custom);
     }
 }

@@ -1,0 +1,334 @@
+// Copyright 2026 Graft Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::workbench::GraftWindow;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use graft_i18n::translate;
+use graft_ui_shell::components::{
+    IntButton, IntButtonVariant, IntIconButton, IntUiPalette, icon_svg,
+};
+use graft_ui_shell::{
+    ActivePane, BOTTOM_STRIPE_HEIGHT_PX, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX,
+    STRIPE_WIDTH_PX, ToolPanel,
+};
+
+impl GraftWindow {
+    /// Left 38px IntelliJ Tool Window Stripe (`Commit`, `Worktrees`, `Agents`, `Branches`).
+    pub(crate) fn render_left_stripe(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = p.tokens;
+        let items = [
+            (
+                ToolPanel::Commit,
+                "cm",
+                "icons/ui/commit.svg",
+                translate("panel.commit"),
+                self.shell.status.dirty_files > 0,
+                t.accent,
+            ),
+            (
+                ToolPanel::Worktrees,
+                "wt",
+                "icons/ui/worktree.svg",
+                translate("panel.worktrees"),
+                false,
+                t.accent,
+            ),
+            (
+                ToolPanel::Agents,
+                "ag",
+                "icons/ui/agent.svg",
+                translate("panel.agents"),
+                self.shell.status.blocked_agents > 0,
+                t.agent_blocked,
+            ),
+            (
+                ToolPanel::Branches,
+                "br",
+                "icons/ui/branch.svg",
+                translate("panel.branches"),
+                false,
+                t.accent,
+            ),
+        ];
+
+        div()
+            .w(px(STRIPE_WIDTH_PX as f32))
+            .h_full()
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .bg(rgb(t.panel_surface))
+            .border_r_1()
+            .border_color(rgb(t.hairline_border))
+            .flex_shrink_0()
+            .children(
+                items
+                    .into_iter()
+                    .map(|(panel, short, icon_path, tip, has_dot, dot_col)| {
+                        let active = self.shell.active_left_panel == Some(panel);
+                        let mut btn =
+                            IntIconButton::new(format!("stripe-left-{short}"), icon_path, p)
+                                .stripe_style()
+                                .active(active)
+                                .tooltip(tip)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.shell.toggle_left_panel(panel);
+                                    cx.notify();
+                                }));
+                        if has_dot {
+                            btn = btn.badge_dot(dot_col);
+                        }
+                        btn
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// Right 38px IntelliJ Tool Window Stripe (`Diff` when in MainCenter mode, `Agent Logs`).
+    pub(crate) fn render_right_stripe(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = p.tokens;
+        let panels = self.shell.right_stripe_panels();
+
+        div()
+            .w(px(STRIPE_WIDTH_PX as f32))
+            .h_full()
+            .py(px(6.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.0))
+            .bg(rgb(t.panel_surface))
+            .border_l_1()
+            .border_color(rgb(t.hairline_border))
+            .flex_shrink_0()
+            .children(panels.into_iter().map(|panel| {
+                let (short, icon_path, tip, has_dot, dot_col) = match panel {
+                    RightPanel::Diff => (
+                        "diff",
+                        "icons/ui/diff.svg",
+                        translate("panel.diff"),
+                        false,
+                        t.accent,
+                    ),
+                    RightPanel::AgentLogs => (
+                        "logs",
+                        "icons/ui/terminal.svg",
+                        translate("panel.agent_logs"),
+                        self.shell.status.blocked_agents > 0,
+                        t.agent_blocked,
+                    ),
+                };
+                let active = self.shell.active_right_panel == Some(panel);
+                let mut btn = IntIconButton::new(format!("stripe-right-{short}"), icon_path, p)
+                    .stripe_style()
+                    .active(active)
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shell.toggle_right_panel(panel);
+                        cx.notify();
+                    }));
+                if has_dot {
+                    btn = btn.badge_dot(dot_col);
+                }
+                btn
+            }))
+            .into_any_element()
+    }
+
+    /// Bottom 28px IntelliJ Tool Window Stripe (`Git Log`, `Git Console`, `Reflog`).
+    pub(crate) fn render_bottom_stripe(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = p.tokens;
+        let items = [
+            (
+                BottomPanel::GitLog,
+                "log",
+                "icons/ui/branch.svg",
+                translate("panel.git_log"),
+            ),
+            (
+                BottomPanel::Console,
+                "console",
+                "icons/ui/console.svg",
+                translate("panel.console"),
+            ),
+            (
+                BottomPanel::Reflog,
+                "reflog",
+                "icons/ui/history.svg",
+                translate("panel.reflog"),
+            ),
+        ];
+
+        div()
+            .h(px(BOTTOM_STRIPE_HEIGHT_PX as f32))
+            .w_full()
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .bg(rgb(t.panel_surface))
+            .border_t_1()
+            .border_color(rgb(t.hairline_border))
+            .flex_shrink_0()
+            .children(items.into_iter().map(|(panel, short, icon_path, label)| {
+                let active = self.shell.active_bottom_panel == Some(panel);
+                IntButton::new(format!("stripe-bottom-{short}"), label, p)
+                    .variant(if active {
+                        IntButtonVariant::Toggle(true)
+                    } else {
+                        IntButtonVariant::Ghost
+                    })
+                    .compact()
+                    .icon(icon_path)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shell.toggle_bottom_panel(panel);
+                        if panel == BottomPanel::Reflog && this.reflog_entries.is_empty() {
+                            this.reload_reflog(cx);
+                        }
+                        cx.notify();
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// Compact 25px IntelliJ Status Bar at the bottom edge of the window.
+    pub(crate) fn render_status_bar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let t = p.tokens;
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "detached".to_string());
+        let wt_name = self
+            .active_repo_path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repo")
+            .to_string();
+
+        div()
+            .h(px(STATUS_BAR_HEIGHT_PX as f32))
+            .w_full()
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .text_size(px(12.0))
+            .bg(rgb(t.toolbar_bg))
+            .border_t_1()
+            .border_color(rgb(t.hairline_border))
+            .text_color(rgb(t.text_secondary))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(icon_svg("icons/ui/worktree.svg", 13.0, t.text_muted))
+                    .child(
+                        div()
+                            .text_color(rgb(t.text_bright))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .child(wt_name),
+                    )
+                    .child(div().text_color(rgb(t.text_muted)).child("·"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(rgb(t.text_secondary))
+                            .child(self.status_message.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .flex_shrink_0()
+                    .when(
+                        self.shell.status.blocked_agents > 0 || self.shell.status.done_agents > 0,
+                        |el| {
+                            el.child(
+                                div()
+                                    .id("status-agents-pill")
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shell.active_left_panel = Some(ToolPanel::Agents);
+                                        this.shell.active_right_panel = Some(RightPanel::AgentLogs);
+                                        this.shell.set_active_pane(ActivePane::LeftDock(
+                                            ToolPanel::Agents,
+                                        ));
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(rgb(t.agent_blocked)),
+                                    )
+                                    .child(format!("{}", self.shell.status.blocked_agents))
+                                    .child(
+                                        div()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(rgb(t.agent_done)),
+                                    )
+                                    .child(format!("{}", self.shell.status.done_agents)),
+                            )
+                        },
+                    )
+                    .child(
+                        div()
+                            .id("status-branch-trigger")
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(3.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_branch_picker(window, cx);
+                            }))
+                            .child(icon_svg("icons/ui/branch.svg", 12.0, t.text_muted))
+                            .child(branch),
+                    )
+                    .child(format!("WT {}", self.shell.status.worktree_count))
+                    .child(format!("Dirty {}", self.shell.status.dirty_files))
+                    .child(div().text_color(rgb(t.text_muted)).child("UTF-8 · LF")),
+            )
+            .into_any_element()
+    }
+}
