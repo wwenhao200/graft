@@ -30,6 +30,31 @@ pub enum LanguageId {
     PlainText,
 }
 
+impl LanguageId {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            LanguageId::Rust => "Rust",
+            LanguageId::TypeScript => "TypeScript",
+            LanguageId::JavaScript => "JavaScript",
+            LanguageId::Python => "Python",
+            LanguageId::Java => "Java",
+            LanguageId::Go => "Go",
+            LanguageId::C => "C",
+            LanguageId::Cpp => "C++",
+            LanguageId::Html => "HTML",
+            LanguageId::Css => "CSS",
+            LanguageId::Json => "JSON",
+            LanguageId::Yaml => "YAML",
+            LanguageId::Toml => "TOML",
+            LanguageId::Markdown => "Markdown",
+            LanguageId::Bash => "Shell",
+            LanguageId::Vue => "Vue",
+            LanguageId::Kotlin => "Kotlin",
+            LanguageId::PlainText => "Text",
+        }
+    }
+}
+
 /// Resolve language by exact filename -> extension -> optional shebang line.
 pub fn detect_language(path: &Path, first_line: Option<&str>) -> LanguageId {
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {

@@ -5,6 +5,7 @@ pub mod detector;
 pub mod osc7501;
 pub mod presets;
 pub mod ring_buffer;
+pub mod runner;
 pub mod state;
 
 use crate::detector::{DetectionTier, HookEvent, detect_state};

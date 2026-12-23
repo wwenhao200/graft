@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
-gui = ["dep:gpui-kit", "dep:tokio", "dep:graft-git-core", "dep:graft-diff-engine", "dep:graft-agent-manager"]
+gui = ["dep:gpui-kit", "dep:tokio", "dep:graft-git-core", "dep:graft-diff-engine", "dep:graft-agent-manager", "dep:graft-syntax"]
 
 [dependencies]
 anyhow.workspace = true
@@ -28,6 +28,7 @@ graft-views.workspace = true
 graft-git-core = { workspace = true, optional = true }
 graft-diff-engine = { workspace = true, optional = true }
 graft-agent-manager = { workspace = true, optional = true }
+graft-syntax = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 gpui-kit = { workspace = true, optional = true }
 

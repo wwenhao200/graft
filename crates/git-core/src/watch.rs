@@ -1,8 +1,10 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Directories ignored by the multi-worktree watcher to avoid CPU spikes and feedback loops.
 const IGNORED_COMPONENTS: &[&str] = &[
@@ -85,6 +87,61 @@ impl RefreshCoalescer {
         if self.dirty_while_in_flight {
             self.dirty_while_in_flight = false;
             self.pending_since = Some(now);
+        }
+    }
+}
+
+/// Compute a lightweight metadata fingerprint (mtime + len) of `.git/HEAD`, `.git/index`,
+/// and top-level/first-level non-ignored files to detect external edits without spamming git.
+pub fn compute_repo_fingerprint(repo_root: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let probe_paths = [
+        repo_root.join(".git").join("HEAD"),
+        repo_root.join(".git").join("index"),
+        repo_root.join(".git").join("FETCH_HEAD"),
+        repo_root.join(".git").join("MERGE_HEAD"),
+    ];
+    for p in &probe_paths {
+        hash_path_meta(p, &mut hasher);
+    }
+    hash_dir_shallow(repo_root, 2, &mut hasher);
+    hasher.finish()
+}
+
+fn hash_path_meta(path: &Path, hasher: &mut DefaultHasher) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        path.to_string_lossy().hash(hasher);
+        meta.len().hash(hasher);
+        if let Ok(mtime) = meta.modified()
+            && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
+        {
+            dur.as_secs().hash(hasher);
+            dur.subsec_nanos().hash(hasher);
+        }
+    }
+}
+
+fn hash_dir_shallow(dir: &Path, depth: usize, hasher: &mut DefaultHasher) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name == ".git"
+        {
+            continue;
+        }
+        if should_ignore_watch_path(&path) {
+            continue;
+        }
+        hash_path_meta(&path, hasher);
+        if path.is_dir() && depth > 1 {
+            hash_dir_shallow(&path, depth - 1, hasher);
         }
     }
 }

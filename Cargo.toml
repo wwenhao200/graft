@@ -36,6 +36,7 @@ tempfile = "3"
 
 graft-i18n = { path = "crates/i18n" }
 graft-theme-intui = { path = "crates/theme-intui" }
+graft-syntax = { path = "crates/syntax" }
 graft-updater = { path = "crates/updater" }
 graft-agent-manager = { path = "crates/agent-manager" }
 graft-ui-shell = { path = "crates/ui-shell" }

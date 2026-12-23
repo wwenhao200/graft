@@ -7,6 +7,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_agent_manager::presets::AgentPreset;
+use graft_agent_manager::runner::{AgentProcessEvent, AgentProcessHandle};
 use graft_agent_manager::state::AgentState;
 use graft_agent_manager::{ManagedAgent, summarize_agents};
 use graft_diff_engine::merge::{ConflictType, MergeSession, Resolution};
@@ -17,8 +18,10 @@ use graft_diff_engine::{
 use graft_git_core::dag::{DagRowLayout, EdgeKind};
 use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken};
 use graft_git_core::pool::{ChangeKind, GitReadPool};
+use graft_git_core::watch::compute_repo_fingerprint;
 use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRemovalGuard};
 use graft_i18n::{AppLocale, translate};
+use graft_syntax::detect_language;
 use graft_theme_intui::{GitThemeExt, IntUiMode};
 use graft_ui_shell::keymap::{CommandId, Platform, filter_commands, shortcut_for};
 use graft_ui_shell::{
@@ -26,8 +29,10 @@ use graft_ui_shell::{
     TOOLBAR_HEIGHT_PX, ToolPanel,
 };
 use graft_views::WorkbenchState;
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const LANE_SPACING_PX: f32 = 14.0;
 const MAX_RENDER_LANES: usize = 6;
@@ -190,6 +195,10 @@ pub struct GraftWindow {
     commit_input: Entity<InputState>,
     palette_input: Entity<InputState>,
     worktree_branch_input: Entity<InputState>,
+    agent_input: Entity<InputState>,
+    agent_handles: HashMap<String, AgentProcessHandle>,
+    auto_refresh_enabled: bool,
+    last_repo_fingerprint: u64,
     pending_remove_wt: Option<(PathBuf, WorktreeRemovalGuard)>,
     active_merge: Option<(String, MergeSession)>,
     _subscriptions: Vec<Subscription>,
@@ -208,11 +217,14 @@ impl GraftWindow {
         let commit_placeholder = translate("changes.commit_placeholder");
         let palette_placeholder = translate("palette.search_placeholder");
         let wt_placeholder = translate("worktree.branch_placeholder");
+        let agent_placeholder = translate("agent.input_placeholder");
         let commit_input = cx.new(|cx| InputState::new(window, cx).placeholder(commit_placeholder));
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(palette_placeholder));
         let worktree_branch_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(wt_placeholder));
+        let agent_input = cx.new(|cx| InputState::new(window, cx).placeholder(agent_placeholder));
+        let initial_fp = compute_repo_fingerprint(&repo_root);
         let palette_sub = cx.subscribe(
             &palette_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
@@ -248,12 +260,76 @@ impl GraftWindow {
             commit_input,
             palette_input,
             worktree_branch_input,
+            agent_input,
+            agent_handles: HashMap::new(),
+            auto_refresh_enabled: true,
+            last_repo_fingerprint: initial_fp,
             pending_remove_wt: None,
             active_merge: None,
             _subscriptions: vec![palette_sub],
         };
         window.reload_repo(cx);
+        window.start_background_ticker(cx);
         window
+    }
+
+    fn start_background_ticker(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut tick_count: u64 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                tick_count = tick_count.wrapping_add(1);
+                let check_watch = tick_count.is_multiple_of(4);
+                let alive = this.update(cx, |this, cx| {
+                    let mut changed = false;
+                    let mut exited_ids = Vec::new();
+                    for (id, handle) in &mut this.agent_handles {
+                        let events = handle.poll_events();
+                        if !events.is_empty()
+                            && let Some(agent) =
+                                this.workbench.agents.iter_mut().find(|a| a.id == *id)
+                        {
+                            for ev in events {
+                                match ev {
+                                    AgentProcessEvent::Output(line) => {
+                                        agent.ingest_pty_output(&format!("{line}\n"));
+                                    }
+                                    AgentProcessEvent::Exited(code) => {
+                                        agent.ingest_pty_output(&format!(
+                                            "\x1b]7501;done\x07[Process exited: {code:?}]\n"
+                                        ));
+                                        exited_ids.push(id.clone());
+                                    }
+                                }
+                            }
+                            changed = true;
+                        }
+                    }
+                    for id in exited_ids {
+                        this.agent_handles.remove(&id);
+                    }
+                    if changed {
+                        this.workbench.agents.sort_by_key(|a| a.state);
+                        this.sync_status_bar();
+                        cx.notify();
+                    }
+                    if check_watch && this.auto_refresh_enabled && !this.is_loading {
+                        let active_path = this.active_repo_path();
+                        let fp = compute_repo_fingerprint(&active_path);
+                        if fp != this.last_repo_fingerprint {
+                            this.last_repo_fingerprint = fp;
+                            this.reload_repo(cx);
+                        }
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn active_repo_path(&self) -> PathBuf {
@@ -415,7 +491,7 @@ impl GraftWindow {
         let spec = preset.launch_spec(&wt_path, Vec::new());
         let mut agent = ManagedAgent::new(id.clone(), spec);
         agent.ingest_pty_output(&format!(
-            "\x1b]7501;working\x07[{}] Bound to worktree: {}\n",
+            "\x1b]7501;idle\x07[{}] Bound to worktree: {}\n",
             preset.display_name(),
             wt_path.display()
         ));
@@ -424,6 +500,83 @@ impl GraftWindow {
         self.selected_agent_id = Some(id);
         self.right_pane_mode = RightPaneMode::AgentLogs;
         self.sync_status_bar();
+        cx.notify();
+    }
+
+    fn action_start_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        if self.agent_handles.contains_key(&agent_id) {
+            self.status_message = format!("Agent {agent_id} is already running");
+            cx.notify();
+            return;
+        }
+        let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id) else {
+            return;
+        };
+        match AgentProcessHandle::spawn(&agent.spec) {
+            Ok(handle) => {
+                agent.ingest_pty_output(&format!(
+                    "\x1b]7501;working\x07[Started: {} {}]\n",
+                    agent.spec.program,
+                    agent.spec.args.join(" ")
+                ));
+                self.agent_handles.insert(agent_id.clone(), handle);
+                self.status_message = format!("Started agent {}", agent.spec.name);
+            }
+            Err(e) => {
+                agent.ingest_pty_output(&format!(
+                    "\x1b]7501;idle\x07[Spawn failed for '{}': {e}]\n",
+                    agent.spec.program
+                ));
+                self.status_message = format!("Failed to start {}: {e}", agent.spec.program);
+            }
+        }
+        self.workbench.agents.sort_by_key(|a| a.state);
+        self.sync_status_bar();
+        cx.notify();
+    }
+
+    fn action_stop_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        if let Some(mut handle) = self.agent_handles.remove(&agent_id) {
+            let _ = handle.stop();
+        }
+        if let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id) {
+            agent.ingest_pty_output("\x1b]7501;idle\x07[Stopped by user]\n");
+            self.status_message = format!("Stopped agent {}", agent.spec.name);
+        }
+        self.workbench.agents.sort_by_key(|a| a.state);
+        self.sync_status_bar();
+        cx.notify();
+    }
+
+    fn action_send_agent_input(
+        &mut self,
+        agent_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.agent_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.agent_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        if let Some(handle) = self.agent_handles.get_mut(&agent_id) {
+            match handle.send_input(&text) {
+                Ok(()) => {
+                    if let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id)
+                    {
+                        agent.ingest_pty_output(&format!("> {text}\n"));
+                    }
+                    self.status_message = "Sent input to agent".to_string();
+                }
+                Err(e) => {
+                    self.status_message = format!("Failed to send input: {e}");
+                }
+            }
+        } else {
+            self.status_message = "Agent is not running; click Start first".to_string();
+        }
         cx.notify();
     }
 
@@ -1114,6 +1267,31 @@ impl GraftWindow {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx)))
                             .child(translate("toolbar.update_project")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-auto-refresh")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(if self.auto_refresh_enabled {
+                                p.bg_selected
+                            } else {
+                                p.bg_hover
+                            }))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.auto_refresh_enabled = !this.auto_refresh_enabled;
+                                this.status_message = if this.auto_refresh_enabled {
+                                    "Auto-refresh enabled".to_string()
+                                } else {
+                                    "Auto-refresh paused".to_string()
+                                };
+                                cx.notify();
+                            }))
+                            .child(translate("toolbar.auto_refresh")),
                     )
                     .child(
                         div()
@@ -1952,6 +2130,17 @@ impl GraftWindow {
                 format!("{short} · {summary}")
             }
         };
+        let lang_badge = match &self.diff_source {
+            DiffSource::WorkingFile {
+                path, new_bytes, ..
+            } => {
+                let first_line = std::str::from_utf8(new_bytes)
+                    .ok()
+                    .and_then(|s| s.lines().next());
+                Some(detect_language(Path::new(path), first_line).display_name())
+            }
+            _ => None,
+        };
         let unified_active = self.diff_view_mode == DiffViewMode::Unified;
         let ws_active = self.diff_options.ignore_whitespace;
 
@@ -2019,7 +2208,18 @@ impl GraftWindow {
                                     .text_color(rgb(p.text_secondary))
                                     .overflow_hidden()
                                     .child(subtitle),
-                            ),
+                            )
+                            .when_some(lang_badge, |el, lang| {
+                                el.child(
+                                    div()
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .bg(rgb(p.bg_hover))
+                                        .text_xs()
+                                        .text_color(rgb(p.text_secondary))
+                                        .child(lang),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2614,6 +2814,11 @@ impl GraftWindow {
             .as_deref()
             .and_then(|id| self.workbench.agents.iter().find(|a| a.id == id));
 
+        let selected_id = selected_agent.map(|a| a.id.clone());
+        let is_running = selected_id
+            .as_deref()
+            .is_some_and(|id| self.agent_handles.contains_key(id));
+
         let header_title = selected_agent
             .map(|a| format!("{} ({})", a.spec.name, a.spec.program))
             .unwrap_or_else(|| translate("panel.agents"));
@@ -2636,6 +2841,7 @@ impl GraftWindow {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .bg(rgb(p.bg_panel))
                     .border_b_1()
                     .border_color(rgb(p.border))
@@ -2644,23 +2850,65 @@ impl GraftWindow {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text_primary))
+                            .overflow_hidden()
                             .child(header_title),
                     )
                     .child(
                         div()
-                            .id("btn-back-diff")
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.right_pane_mode = RightPaneMode::Diff;
-                                cx.notify();
-                            }))
-                            .child(translate("agent.action.open_diff")),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(selected_id.clone(), |el, aid| {
+                                if is_running {
+                                    el.child(
+                                        div()
+                                            .id("btn-agent-stop")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(px(4.0))
+                                            .bg(rgb(p.diff_del_fg))
+                                            .text_color(rgb(p.accent_text))
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.action_stop_agent(aid.clone(), cx);
+                                            }))
+                                            .child(translate("agent.action.stop")),
+                                    )
+                                } else {
+                                    el.child(
+                                        div()
+                                            .id("btn-agent-start")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded(px(4.0))
+                                            .bg(rgb(p.accent))
+                                            .text_color(rgb(p.accent_text))
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.action_start_agent(aid.clone(), cx);
+                                            }))
+                                            .child(translate("agent.action.start")),
+                                    )
+                                }
+                            })
+                            .child(
+                                div()
+                                    .id("btn-back-diff")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_hover))
+                                    .text_color(rgb(p.text_primary))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.right_pane_mode = RightPaneMode::Diff;
+                                        cx.notify();
+                                    }))
+                                    .child(translate("agent.action.open_diff")),
+                            ),
                     ),
             )
             .child(
@@ -2678,6 +2926,38 @@ impl GraftWindow {
                         }),
                     ),
             )
+            .when_some(selected_id, |el, aid| {
+                el.child(
+                    div()
+                        .p_2()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .bg(rgb(p.bg_panel))
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.agent_input).cleanable(true)),
+                        )
+                        .child(
+                            div()
+                                .id("btn-agent-send")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .bg(rgb(p.accent))
+                                .text_color(rgb(p.accent_text))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.action_send_agent_input(aid.clone(), window, cx);
+                                }))
+                                .child(translate("agent.action.send")),
+                        ),
+                )
+            })
     }
 
     fn render_command_palette(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
