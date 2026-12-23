@@ -7,6 +7,24 @@ use std::borrow::Cow;
 pub const INT_UI_DARK_THEME_JSON: &str = include_str!("../../../themes/int-ui-dark.json");
 pub const INT_UI_LIGHT_THEME_JSON: &str = include_str!("../../../themes/int-ui-light.json");
 
+/// Embedded SIL OFL-1.1 fonts (`Inter` + `JetBrains Mono`) registered at startup via `add_fonts`.
+pub fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Medium.ttf"
+        )),
+        Cow::Borrowed(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Bold.ttf"
+        )),
+    ]
+}
+
 /// Embedded 16x16 Int UI SVG icons and brand logo implementing GPUI's `AssetSource`.
 pub struct GraftAssets;
 
@@ -96,6 +114,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/ui/chevron-down.svg"),
     ),
     (
+        "icons/ui/chevron-right.svg",
+        include_bytes!("../../../assets/icons/ui/chevron-right.svg"),
+    ),
+    (
         "icons/ui/file.svg",
         include_bytes!("../../../assets/icons/ui/file.svg"),
     ),
@@ -106,6 +128,66 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     (
         "icons/ui/auto.svg",
         include_bytes!("../../../assets/icons/ui/auto.svg"),
+    ),
+    (
+        "icons/ui/check.svg",
+        include_bytes!("../../../assets/icons/ui/check.svg"),
+    ),
+    (
+        "icons/ui/minus.svg",
+        include_bytes!("../../../assets/icons/ui/minus.svg"),
+    ),
+    (
+        "icons/ui/settings.svg",
+        include_bytes!("../../../assets/icons/ui/settings.svg"),
+    ),
+    (
+        "icons/ui/rollback.svg",
+        include_bytes!("../../../assets/icons/ui/rollback.svg"),
+    ),
+    (
+        "icons/ui/wand.svg",
+        include_bytes!("../../../assets/icons/ui/wand.svg"),
+    ),
+    (
+        "icons/ui/undo.svg",
+        include_bytes!("../../../assets/icons/ui/undo.svg"),
+    ),
+    (
+        "icons/ui/redo.svg",
+        include_bytes!("../../../assets/icons/ui/redo.svg"),
+    ),
+    (
+        "icons/ui/history.svg",
+        include_bytes!("../../../assets/icons/ui/history.svg"),
+    ),
+    (
+        "icons/ui/console.svg",
+        include_bytes!("../../../assets/icons/ui/console.svg"),
+    ),
+    (
+        "icons/ui/external.svg",
+        include_bytes!("../../../assets/icons/ui/external.svg"),
+    ),
+    (
+        "icons/ui/trash.svg",
+        include_bytes!("../../../assets/icons/ui/trash.svg"),
+    ),
+    (
+        "icons/ui/play.svg",
+        include_bytes!("../../../assets/icons/ui/play.svg"),
+    ),
+    (
+        "icons/ui/stop.svg",
+        include_bytes!("../../../assets/icons/ui/stop.svg"),
+    ),
+    (
+        "icons/ui/merge.svg",
+        include_bytes!("../../../assets/icons/ui/merge.svg"),
+    ),
+    (
+        "icons/ui/tag.svg",
+        include_bytes!("../../../assets/icons/ui/tag.svg"),
     ),
 ];
 

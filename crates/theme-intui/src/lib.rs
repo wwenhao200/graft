@@ -22,14 +22,49 @@ pub struct ThemeBundle {
 pub struct ThemeEntry {
     pub name: String,
     pub mode: String,
+    #[serde(rename = "font.family")]
     pub font_family: String,
+    #[serde(rename = "font.size")]
     pub font_size: u32,
+    #[serde(rename = "mono_font.family")]
     pub mono_font_family: String,
+    #[serde(rename = "mono_font.size")]
     pub mono_font_size: u32,
     pub radius: u32,
+    #[serde(rename = "radius.lg")]
     pub radius_lg: u32,
     pub shadow: bool,
     pub colors: ThemePalette,
+    pub highlight: ThemeHighlight,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemeHighlight {
+    #[serde(rename = "editor.background")]
+    pub editor_background: Option<String>,
+    #[serde(rename = "editor.foreground")]
+    pub editor_foreground: Option<String>,
+    pub syntax: ThemeSyntaxPalette,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ThemeSyntaxPalette {
+    pub keyword: Option<ThemeSyntaxToken>,
+    pub function: Option<ThemeSyntaxToken>,
+    #[serde(rename = "type")]
+    pub type_: Option<ThemeSyntaxToken>,
+    pub string: Option<ThemeSyntaxToken>,
+    pub number: Option<ThemeSyntaxToken>,
+    pub comment: Option<ThemeSyntaxToken>,
+    pub property: Option<ThemeSyntaxToken>,
+    pub attribute: Option<ThemeSyntaxToken>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemeSyntaxToken {
+    pub color: Option<String>,
+    pub font_style: Option<String>,
+    pub font_weight: Option<u16>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,6 +95,188 @@ pub struct ThemePalette {
 pub fn load_theme_bundle(path: &Path) -> Result<ThemeBundle> {
     let raw = fs::read_to_string(path)?;
     Ok(serde_json::from_str(&raw)?)
+}
+
+/// Complete Int UI desktop visual token table aligned to JetBrains Jewel
+/// (`expUI_dark` / `expUI_light`) and `INT_UI_DESIGN.md`, covering all 7 interactive states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntUiTokens {
+    pub window_canvas: u32,
+    pub editor_bg: u32,
+    pub panel_surface: u32,
+    pub toolbar_bg: u32,
+    pub popover_surface: u32,
+    pub hairline_border: u32,
+    pub control_border: u32,
+    pub hover_surface: u32,
+    pub pressed_surface: u32,
+    pub selected_active: u32,
+    pub selected_inactive: u32,
+    pub focus_ring: u32,
+    pub disabled_bg: u32,
+    pub disabled_fg: u32,
+    pub text_primary: u32,
+    pub text_bright: u32,
+    pub text_secondary: u32,
+    pub text_muted: u32,
+    pub icon_default: u32,
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub accent_pressed: u32,
+    pub accent_fg: u32,
+    pub danger: u32,
+    pub danger_hover: u32,
+    pub danger_pressed: u32,
+    pub danger_fg: u32,
+    pub warning: u32,
+    pub success: u32,
+    pub git_added: u32,
+    pub git_modified: u32,
+    pub git_deleted: u32,
+    pub git_conflict: u32,
+    pub git_untracked: u32,
+    pub diff_add_bg: u32,
+    pub diff_add_word_bg: u32,
+    pub diff_del_bg: u32,
+    pub diff_del_word_bg: u32,
+    pub diff_conflict_bg: u32,
+    pub diff_conflict_border: u32,
+    pub badge_head_bg: u32,
+    pub badge_head_fg: u32,
+    pub badge_local_bg: u32,
+    pub badge_local_fg: u32,
+    pub badge_remote_bg: u32,
+    pub badge_remote_fg: u32,
+    pub badge_worktree_bg: u32,
+    pub badge_worktree_fg: u32,
+    pub speed_search_match_bg: u32,
+    pub agent_blocked: u32,
+    pub agent_done: u32,
+    pub agent_working: u32,
+    pub agent_idle: u32,
+    pub agent_unknown: u32,
+    pub dag_lanes: [u32; 6],
+}
+
+impl IntUiTokens {
+    pub fn for_mode(mode: IntUiMode) -> Self {
+        match mode {
+            IntUiMode::Dark => Self {
+                window_canvas: 0x1E1F22,
+                editor_bg: 0x1E1F22,
+                panel_surface: 0x2B2D30,
+                toolbar_bg: 0x2B2D30,
+                popover_surface: 0x2B2D30,
+                hairline_border: 0x393B40,
+                control_border: 0x4E5157,
+                hover_surface: 0x393B40,
+                pressed_surface: 0x43454A,
+                selected_active: 0x2E436E,
+                selected_inactive: 0x43454A,
+                focus_ring: 0x3574F0,
+                disabled_bg: 0x2B2D30,
+                disabled_fg: 0x5A5D63,
+                text_primary: 0xBCBEC4,
+                text_bright: 0xDFE1E5,
+                text_secondary: 0x9DA0A8,
+                text_muted: 0x6F737A,
+                icon_default: 0x9DA0A8,
+                accent: 0x3574F0,
+                accent_hover: 0x467FF2,
+                accent_pressed: 0x366ACE,
+                accent_fg: 0xFFFFFF,
+                danger: 0xDB5C5C,
+                danger_hover: 0xE06C6C,
+                danger_pressed: 0xC94F4F,
+                danger_fg: 0xFFFFFF,
+                warning: 0xF2C55C,
+                success: 0x57965C,
+                git_added: 0x549159,
+                git_modified: 0x548AF7,
+                git_deleted: 0x6F737A,
+                git_conflict: 0xDB5C5C,
+                git_untracked: 0xD16969,
+                diff_add_bg: 0x223325,
+                diff_add_word_bg: 0x315237,
+                diff_del_bg: 0x3A2527,
+                diff_del_word_bg: 0x5E3135,
+                diff_conflict_bg: 0x3D2628,
+                diff_conflict_border: 0xDB5C5C,
+                badge_head_bg: 0x3D3223,
+                badge_head_fg: 0xF2C55C,
+                badge_local_bg: 0x25324D,
+                badge_local_fg: 0x83ACFC,
+                badge_remote_bg: 0x323438,
+                badge_remote_fg: 0x9DA0A8,
+                badge_worktree_bg: 0x24363A,
+                badge_worktree_fg: 0x58BFC8,
+                speed_search_match_bg: 0x3A4F7A,
+                agent_blocked: 0xE5534B,
+                agent_done: 0x57AB5A,
+                agent_working: 0x3574F0,
+                agent_idle: 0x6F737A,
+                agent_unknown: 0x9E86C8,
+                dag_lanes: [0x3574F0, 0x549159, 0xC77DBB, 0xE0A82E, 0x2AACB8, 0xDB5C5C],
+            },
+            IntUiMode::Light => Self {
+                window_canvas: 0xF7F8FA,
+                editor_bg: 0xFFFFFF,
+                panel_surface: 0xFFFFFF,
+                toolbar_bg: 0xF7F8FA,
+                popover_surface: 0xFFFFFF,
+                hairline_border: 0xEBECF0,
+                control_border: 0xC9CCD6,
+                hover_surface: 0xEBECF0,
+                pressed_surface: 0xDFE1E5,
+                selected_active: 0xD4E2FF,
+                selected_inactive: 0xDFE1E5,
+                focus_ring: 0x3574F0,
+                disabled_bg: 0xF7F8FA,
+                disabled_fg: 0xA8ADBD,
+                text_primary: 0x000000,
+                text_bright: 0x000000,
+                text_secondary: 0x5A5D6B,
+                text_muted: 0x6C707E,
+                icon_default: 0x6C707E,
+                accent: 0x3574F0,
+                accent_hover: 0x3369D6,
+                accent_pressed: 0x2E5EC2,
+                accent_fg: 0xFFFFFF,
+                danger: 0xCC3636,
+                danger_hover: 0xD64545,
+                danger_pressed: 0xB52D2D,
+                danger_fg: 0xFFFFFF,
+                warning: 0xC27D0E,
+                success: 0x067D17,
+                git_added: 0x067D17,
+                git_modified: 0x0033B3,
+                git_deleted: 0x8C8C8C,
+                git_conflict: 0xCC3636,
+                git_untracked: 0x9E2927,
+                diff_add_bg: 0xE6F4EA,
+                diff_add_word_bg: 0xBCE3C7,
+                diff_del_bg: 0xFCE8E6,
+                diff_del_word_bg: 0xF5C2BE,
+                diff_conflict_bg: 0xFDECEE,
+                diff_conflict_border: 0xCC3636,
+                badge_head_bg: 0xFFF6BD,
+                badge_head_fg: 0x9E814A,
+                badge_local_bg: 0xEDF3FF,
+                badge_local_fg: 0x2E5EC2,
+                badge_remote_bg: 0xEBECF0,
+                badge_remote_fg: 0x5A5D6B,
+                badge_worktree_bg: 0xE3F4F6,
+                badge_worktree_fg: 0x00627A,
+                speed_search_match_bg: 0xC2D6FF,
+                agent_blocked: 0xCC3636,
+                agent_done: 0x067D17,
+                agent_working: 0x3574F0,
+                agent_idle: 0x6C707E,
+                agent_unknown: 0x871094,
+                dag_lanes: [0x3574F0, 0x067D17, 0x871094, 0xC27D0E, 0x00627A, 0xCC3636],
+            },
+        }
+    }
 }
 
 /// Git- and Agent-specific semantic colors extending `gpui-component`'s ThemeColor.
@@ -134,9 +351,75 @@ mod tests {
         assert_eq!(dark.themes[0].font_family, "Inter");
         assert_eq!(dark.themes[0].mono_font_family, "JetBrains Mono");
         assert_eq!(dark.themes[0].font_size, 13);
+        assert_eq!(dark.themes[0].mono_font_size, 13);
         assert_eq!(dark.themes[0].radius, 4);
+        assert_eq!(dark.themes[0].radius_lg, 6);
         assert!(!dark.themes[0].shadow);
         assert_eq!(dark.themes[0].colors.primary, "#3574F0");
         assert_eq!(light.themes[0].colors.primary, "#3574F0");
+        assert_eq!(
+            dark.themes[0]
+                .highlight
+                .syntax
+                .keyword
+                .as_ref()
+                .and_then(|s| s.color.as_deref()),
+            Some("#CF8E6D")
+        );
+        assert_eq!(
+            light.themes[0]
+                .highlight
+                .syntax
+                .keyword
+                .as_ref()
+                .and_then(|s| s.color.as_deref()),
+            Some("#0033B3")
+        );
+    }
+
+    #[test]
+    fn int_ui_tokens_define_distinct_active_and_inactive_selection() {
+        let dark = IntUiTokens::for_mode(IntUiMode::Dark);
+        let light = IntUiTokens::for_mode(IntUiMode::Light);
+
+        assert_eq!(dark.window_canvas, 0x1E1F22);
+        assert_eq!(dark.panel_surface, 0x2B2D30);
+        assert_eq!(dark.selected_active, 0x2E436E);
+        assert_eq!(dark.selected_inactive, 0x43454A);
+        assert_eq!(dark.focus_ring, 0x3574F0);
+
+        assert_eq!(light.window_canvas, 0xF7F8FA);
+        assert_eq!(light.editor_bg, 0xFFFFFF);
+        assert_eq!(light.selected_active, 0xD4E2FF);
+        assert_eq!(light.selected_inactive, 0xDFE1E5);
+        assert_eq!(light.focus_ring, 0x3574F0);
+    }
+
+    #[test]
+    fn bundled_fonts_and_ofl_licenses_exist() {
+        let fonts_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let required = [
+            "Inter-Regular.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+            "Inter-OFL.txt",
+            "JetBrainsMono-Regular.ttf",
+            "JetBrainsMono-Medium.ttf",
+            "JetBrainsMono-Bold.ttf",
+            "JetBrainsMono-OFL.txt",
+        ];
+        for file in required {
+            let path = fonts_dir.join(file);
+            let meta = fs::metadata(&path)
+                .unwrap_or_else(|e| panic!("missing bundled font asset {}: {e}", path.display()));
+            assert!(meta.len() > 0, "empty font asset {}", path.display());
+        }
+        for entry in fs::read_dir(&fonts_dir).expect("read fonts dir").flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            assert!(
+                !name.contains("jetbrainssans"),
+                "prohibited proprietary JetBrains Sans found: {name}"
+            );
+        }
     }
 }
