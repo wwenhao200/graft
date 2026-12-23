@@ -13,14 +13,18 @@ use graft_diff_engine::{
     is_binary_or_non_utf8, is_git_lfs_pointer, parse_unified_patch_hunks,
 };
 use graft_git_core::dag::{DagRowLayout, EdgeKind};
+use graft_git_core::ops::{self, BranchClickAction};
 use graft_git_core::pool::{ChangeKind, GitReadPool};
+use graft_git_core::worktree;
 use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::{GitThemeExt, IntUiMode};
+use graft_ui_shell::keymap::{CommandId, Platform, filter_commands, shortcut_for};
 use graft_ui_shell::{
     GitLogPlacement, ROW_HEIGHT_DEFAULT_PX, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ShellState,
     TOOLBAR_HEIGHT_PX, ToolPanel,
 };
 use graft_views::WorkbenchState;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 const LANE_SPACING_PX: f32 = 14.0;
@@ -176,6 +180,10 @@ pub struct GraftWindow {
     diff_content: DiffContent,
     right_pane_mode: RightPaneMode,
     next_agent_seq: usize,
+    palette_open: bool,
+    palette_query: String,
+    amend_commit: bool,
+    commit_message: String,
 }
 
 impl GraftWindow {
@@ -205,6 +213,10 @@ impl GraftWindow {
             diff_content: DiffContent::Empty,
             right_pane_mode: RightPaneMode::Diff,
             next_agent_seq: 1,
+            palette_open: false,
+            palette_query: String::new(),
+            amend_commit: false,
+            commit_message: "chore: update workspace changes".to_string(),
         };
         window.reload_repo(cx);
         window
@@ -403,6 +415,302 @@ impl GraftWindow {
         cx.notify();
     }
 
+    fn current_platform() -> Platform {
+        if cfg!(target_os = "macos") {
+            Platform::MacOS
+        } else {
+            Platform::Windows
+        }
+    }
+
+    fn run_git_write_action<F>(&mut self, in_progress: String, op: F, cx: &mut Context<Self>)
+    where
+        F: Future<Output = anyhow::Result<String>> + Send + 'static,
+    {
+        self.status_message = in_progress;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let outcome = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(op),
+                Err(e) => Err(anyhow::anyhow!(e)),
+            };
+            let _ = this.update(cx, |view, cx| match outcome {
+                Ok(msg) => {
+                    view.status_message = msg;
+                    view.reload_repo(cx);
+                }
+                Err(err) => {
+                    view.status_message = format!("Error: {err}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn action_fetch(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            "Fetching origin...".to_string(),
+            async move {
+                ops::fetch(&repo, "origin").await?;
+                Ok("Fetched origin (--prune)".to_string())
+            },
+            cx,
+        );
+    }
+
+    fn action_pull(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+        self.run_git_write_action(
+            format!("Pulling origin/{branch}..."),
+            async move {
+                ops::pull(&repo, "origin", &branch).await?;
+                Ok(format!("Pulled origin/{branch} (ff-only)"))
+            },
+            cx,
+        );
+    }
+
+    fn action_push(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "main".to_string());
+        self.run_git_write_action(
+            format!("Pushing origin/{branch}..."),
+            async move {
+                ops::push(&repo, "origin", &branch, false).await?;
+                Ok(format!("Pushed origin/{branch}"))
+            },
+            cx,
+        );
+    }
+
+    fn action_stash(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            "Stashing changes...".to_string(),
+            async move {
+                ops::stash_push(&repo, "WIP from Graft").await?;
+                Ok("Saved working changes to stash".to_string())
+            },
+            cx,
+        );
+    }
+
+    fn action_prune_worktrees(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo_root.clone();
+        self.run_git_write_action(
+            "Pruning stale worktrees...".to_string(),
+            async move {
+                let out = worktree::prune_worktrees(&repo, false).await?;
+                let summary = if out.trim().is_empty() {
+                    "Pruned stale worktrees".to_string()
+                } else {
+                    format!("Pruned: {}", out.trim())
+                };
+                Ok(summary)
+            },
+            cx,
+        );
+    }
+
+    fn action_toggle_lock_worktree(&mut self, path: PathBuf, locked: bool, cx: &mut Context<Self>) {
+        let repo = self.repo_root.clone();
+        self.run_git_write_action(
+            if locked {
+                "Unlocking worktree...".to_string()
+            } else {
+                "Locking worktree...".to_string()
+            },
+            async move {
+                if locked {
+                    worktree::unlock_worktree(&repo, &path).await?;
+                    Ok(format!("Unlocked worktree {}", path.display()))
+                } else {
+                    worktree::lock_worktree(&repo, &path, Some("Locked in Graft")).await?;
+                    Ok(format!("Locked worktree {}", path.display()))
+                }
+            },
+            cx,
+        );
+    }
+
+    fn action_click_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        match ops::resolve_branch_action(&self.workbench.worktrees, &branch) {
+            BranchClickAction::SwitchToWorktree(path) => {
+                if let Some(idx) = self.workbench.worktrees.iter().position(|w| w.path == path)
+                    && self.workbench.switch_worktree(idx)
+                {
+                    self.sync_status_bar();
+                    self.status_message = format!("Switched to worktree holding '{branch}'");
+                    cx.notify();
+                }
+            }
+            BranchClickAction::Checkout => {
+                let repo = self.active_repo_path();
+                self.run_git_write_action(
+                    format!("Checking out {branch}..."),
+                    async move {
+                        ops::checkout_branch(&repo, &branch).await?;
+                        Ok(format!("Checked out branch '{branch}'"))
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn action_stage_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("Staging {path}..."),
+            async move {
+                ops::stage_files(&repo, &[path.as_str()]).await?;
+                Ok(format!("Staged {path}"))
+            },
+            cx,
+        );
+    }
+
+    fn action_unstage_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("Unstaging {path}..."),
+            async move {
+                ops::unstage_files(&repo, &[path.as_str()]).await?;
+                Ok(format!("Unstaged {path}"))
+            },
+            cx,
+        );
+    }
+
+    fn action_stage_all(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let paths: Vec<String> = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.iter().map(|e| e.path.clone()).collect())
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return;
+        }
+        self.run_git_write_action(
+            "Staging all changes...".to_string(),
+            async move {
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                ops::stage_files(&repo, &refs).await?;
+                Ok(format!("Staged {} file(s)", refs.len()))
+            },
+            cx,
+        );
+    }
+
+    fn action_unstage_all(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let paths: Vec<String> = self
+            .workbench
+            .active_context()
+            .map(|c| {
+                c.status_entries
+                    .iter()
+                    .filter(|e| e.staged.is_some())
+                    .map(|e| e.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return;
+        }
+        self.run_git_write_action(
+            "Unstaging all changes...".to_string(),
+            async move {
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                ops::unstage_files(&repo, &refs).await?;
+                Ok(format!("Unstaged {} file(s)", refs.len()))
+            },
+            cx,
+        );
+    }
+
+    fn action_commit(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let amend = self.amend_commit;
+        let msg = self.commit_message.clone();
+        self.run_git_write_action(
+            if amend {
+                "Amending last commit...".to_string()
+            } else {
+                "Creating commit...".to_string()
+            },
+            async move {
+                if amend {
+                    let out = ops::commit_amend(&repo, None).await?;
+                    Ok(format!("Amended commit: {}", out.trim()))
+                } else {
+                    let out = ops::commit(&repo, &msg).await?;
+                    Ok(format!("Committed: {}", out.trim()))
+                }
+            },
+            cx,
+        );
+    }
+
+    fn execute_palette_command(&mut self, cmd: CommandId, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        match cmd {
+            CommandId::Fetch => self.action_fetch(cx),
+            CommandId::Pull => self.action_pull(cx),
+            CommandId::Push => self.action_push(cx),
+            CommandId::Commit => {
+                self.shell.active_left_panel = Some(ToolPanel::Commit);
+                cx.notify();
+            }
+            CommandId::AmendCommit => {
+                self.amend_commit = !self.amend_commit;
+                self.shell.active_left_panel = Some(ToolPanel::Commit);
+                cx.notify();
+            }
+            CommandId::BranchesPopup => {
+                self.shell.active_left_panel = Some(ToolPanel::Branches);
+                cx.notify();
+            }
+            CommandId::WorktreeSwitcher => {
+                self.shell.active_left_panel = Some(ToolPanel::Worktrees);
+                cx.notify();
+            }
+            CommandId::ToggleAgentsPanel => {
+                self.shell.toggle_left_panel(ToolPanel::Agents);
+                cx.notify();
+            }
+            CommandId::ToggleGitLogPlacement => {
+                self.shell.toggle_git_log_placement();
+                cx.notify();
+            }
+            CommandId::SearchEverywhere
+            | CommandId::NextDiffChange
+            | CommandId::PrevDiffChange
+            | CommandId::OpenSettings => {
+                self.status_message = format!("Executed command: {cmd:?}");
+                cx.notify();
+            }
+        }
+    }
+
     fn change_code(kind: Option<ChangeKind>) -> char {
         match kind {
             Some(ChangeKind::Added) => 'A',
@@ -485,6 +793,58 @@ impl GraftWindow {
                     .gap_2()
                     .child(
                         div()
+                            .id("btn-fetch")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_fetch(cx)))
+                            .child(translate("toolbar.fetch")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-pull")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_pull(cx)))
+                            .child(translate("toolbar.pull")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-push")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_push(cx)))
+                            .child(translate("toolbar.push")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-stash")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_stash(cx)))
+                            .child(translate("toolbar.stash")),
+                    )
+                    .child(
+                        div()
                             .id("btn-refresh")
                             .px_2()
                             .py_1()
@@ -495,6 +855,22 @@ impl GraftWindow {
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx)))
                             .child(translate("toolbar.update_project")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-palette")
+                            .px_2()
+                            .py_1()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.palette_open = !this.palette_open;
+                                cx.notify();
+                            }))
+                            .child(translate("toolbar.palette")),
                     )
                     .child(
                         div()
@@ -613,7 +989,7 @@ impl GraftWindow {
         };
         let body = match panel {
             ToolPanel::Worktrees => self.render_worktrees_list(p, cx).into_any_element(),
-            ToolPanel::Branches => self.render_branches_list(p).into_any_element(),
+            ToolPanel::Branches => self.render_branches_list(p, cx).into_any_element(),
             ToolPanel::Agents => self.render_agents_panel(p, cx).into_any_element(),
             _ => self.render_changes_list(p, cx).into_any_element(),
         };
@@ -645,6 +1021,23 @@ impl GraftWindow {
             .flex()
             .flex_col()
             .gap_1()
+            .child(
+                div().pb_1().flex().items_center().gap_1().child(
+                    div()
+                        .id("btn-wt-prune")
+                        .px_2()
+                        .py_0p5()
+                        .rounded(px(4.0))
+                        .bg(rgb(p.bg_hover))
+                        .text_color(rgb(p.text_primary))
+                        .text_xs()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.action_prune_worktrees(cx);
+                        }))
+                        .child(translate("worktree.action.prune")),
+                ),
+            )
             .children(
                 self.workbench
                     .worktrees
@@ -656,6 +1049,9 @@ impl GraftWindow {
                             .branch
                             .clone()
                             .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
+                        let wt_path = wt.path.clone();
+                        let locked = wt.is_locked;
+                        let is_main = wt.is_main;
                         div()
                             .id(SharedString::from(format!("wt-{idx}")))
                             .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
@@ -663,6 +1059,7 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap_1()
                             .rounded(px(4.0))
                             .text_xs()
                             .cursor_pointer()
@@ -674,39 +1071,78 @@ impl GraftWindow {
                                     cx.notify();
                                 }
                             }))
-                            .child(label)
-                            .child(div().text_color(rgb(p.text_secondary)).child(
-                                if wt.dirty_count > 0 {
-                                    format!("{}*", wt.dirty_count)
-                                } else {
-                                    String::new()
-                                },
-                            ))
+                            .child(div().flex_1().overflow_hidden().child(label))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .when(!is_main, |el| {
+                                        let lock_path = wt_path.clone();
+                                        el.child(
+                                            div()
+                                                .id(SharedString::from(format!("wt-lock-{idx}")))
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .bg(rgb(p.bg_hover))
+                                                .text_color(rgb(p.text_secondary))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_toggle_lock_worktree(
+                                                        lock_path.clone(),
+                                                        locked,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(if locked { "U" } else { "L" }),
+                                        )
+                                    })
+                                    .child(div().text_color(rgb(p.text_secondary)).child(
+                                        if wt.dirty_count > 0 {
+                                            format!("{}*", wt.dirty_count)
+                                        } else {
+                                            String::new()
+                                        },
+                                    )),
+                            )
                     }),
             )
     }
 
-    fn render_branches_list(&self, p: Palette) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(self.workbench.branches.iter().take(40).map(|b| {
-                div()
-                    .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(rgb(p.text_primary))
-                    .child(b.name.clone())
-                    .child(
-                        div()
-                            .text_color(rgb(p.text_secondary))
-                            .child(b.short_oid.clone()),
-                    )
-            }))
+    fn render_branches_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div().flex().flex_col().gap_1().children(
+            self.workbench
+                .branches
+                .iter()
+                .take(40)
+                .enumerate()
+                .map(|(idx, b)| {
+                    let branch_name = b.name.clone();
+                    let active =
+                        self.shell.status.active_branch.as_deref() == Some(b.name.as_str());
+                    div()
+                        .id(SharedString::from(format!("branch-{idx}")))
+                        .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .rounded(px(4.0))
+                        .text_xs()
+                        .cursor_pointer()
+                        .bg(rgb(if active { p.bg_selected } else { p.bg_panel }))
+                        .text_color(rgb(p.text_primary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.action_click_branch(branch_name.clone(), cx);
+                        }))
+                        .child(div().flex_1().overflow_hidden().child(b.name.clone()))
+                        .child(
+                            div()
+                                .text_color(rgb(p.text_secondary))
+                                .child(b.short_oid.clone()),
+                        )
+                }),
+        )
     }
 
     fn render_changes_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -715,12 +1151,82 @@ impl GraftWindow {
             .active_context()
             .map(|c| c.status_entries.as_slice())
             .unwrap_or(&[]);
+        let amend_active = self.amend_commit;
         div()
             .flex()
             .flex_col()
             .gap_1()
+            .child(
+                div()
+                    .pb_1()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("btn-stage-all")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_stage_all(cx)))
+                            .child(translate("changes.stage_all")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-unstage-all")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_unstage_all(cx)))
+                            .child(translate("changes.unstage_all")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-amend-toggle")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(rgb(if amend_active { p.accent } else { p.bg_hover }))
+                            .text_color(rgb(if amend_active {
+                                p.accent_text
+                            } else {
+                                p.text_primary
+                            }))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.amend_commit = !this.amend_commit;
+                                cx.notify();
+                            }))
+                            .child(translate("changes.commit_amend")),
+                    )
+                    .child(
+                        div()
+                            .id("btn-commit-now")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.accent))
+                            .text_color(rgb(p.accent_text))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| this.action_commit(cx)))
+                            .child(translate("changes.commit_now")),
+                    ),
+            )
             .children(entries.iter().take(40).enumerate().map(|(idx, e)| {
                 let path = e.path.clone();
+                let stage_path = e.path.clone();
+                let is_staged = e.staged.is_some();
                 let selected = self.selected_file_path.as_deref() == Some(e.path.as_str());
                 let badge = format!(
                     "{}{}",
@@ -734,7 +1240,7 @@ impl GraftWindow {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_1()
                     .rounded(px(4.0))
                     .text_xs()
                     .cursor_pointer()
@@ -745,6 +1251,23 @@ impl GraftWindow {
                     }))
                     .child(div().flex_1().overflow_hidden().child(e.path.clone()))
                     .child(div().text_color(rgb(p.text_secondary)).child(badge))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("change-stage-{idx}")))
+                            .px_1()
+                            .rounded(px(3.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.accent))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if is_staged {
+                                    this.action_unstage_file(stage_path.clone(), cx);
+                                } else {
+                                    this.action_stage_file(stage_path.clone(), cx);
+                                }
+                            }))
+                            .child(if is_staged { "-" } else { "+" }),
+                    )
             }))
     }
 
@@ -1352,6 +1875,81 @@ impl GraftWindow {
             )
     }
 
+    fn render_command_palette(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let platform = Self::current_platform();
+        let commands = filter_commands(&self.palette_query);
+        div()
+            .absolute()
+            .top(px(56.0))
+            .left(px(0.0))
+            .right(px(0.0))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(440.0))
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(px(6.0))
+                    .bg(rgb(p.bg_panel))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text_primary))
+                                    .child(translate("palette.title")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-palette-close")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_hover))
+                                    .text_color(rgb(p.text_secondary))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.palette_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(translate("palette.close")),
+                            ),
+                    )
+                    .child(div().flex().flex_col().gap_1().children(
+                        commands.into_iter().enumerate().map(|(idx, kb)| {
+                            let cmd = kb.command;
+                            let shortcut = shortcut_for(cmd, platform).unwrap_or("");
+                            div()
+                                .id(SharedString::from(format!("palette-cmd-{idx}")))
+                                .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .rounded(px(4.0))
+                                .bg(rgb(p.bg_window))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.execute_palette_command(cmd, cx);
+                                }))
+                                .child(div().text_color(rgb(p.text_primary)).child(kb.label))
+                                .child(div().text_color(rgb(p.text_secondary)).child(shortcut))
+                        }),
+                    )),
+            )
+    }
+
     fn render_status_bar(&self, p: Palette) -> impl IntoElement {
         div()
             .h(px(STATUS_BAR_HEIGHT_PX as f32))
@@ -1384,6 +1982,7 @@ impl Render for GraftWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_mode(self.settings.theme_mode);
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -1402,6 +2001,9 @@ impl Render for GraftWindow {
                     .child(self.render_right_pane(p, cx)),
             )
             .child(self.render_status_bar(p))
+            .when(self.palette_open, |el| {
+                el.child(self.render_command_palette(p, cx))
+            })
     }
 }
 
