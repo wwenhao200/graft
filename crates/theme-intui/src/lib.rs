@@ -35,16 +35,25 @@ pub struct ThemeEntry {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ThemePalette {
     pub background: String,
+    #[serde(rename = "secondary.background")]
     pub secondary: String,
     pub foreground: String,
+    #[serde(rename = "muted.foreground")]
     pub muted_foreground: String,
     pub border: String,
+    #[serde(rename = "primary.background")]
     pub primary: String,
+    #[serde(rename = "primary.foreground")]
     pub primary_foreground: String,
+    #[serde(rename = "list.active.background")]
     pub list_active: String,
+    #[serde(rename = "list.hover.background")]
     pub list_hover: String,
+    #[serde(rename = "danger.background")]
     pub danger: String,
+    #[serde(rename = "warning.background")]
     pub warning: String,
+    #[serde(rename = "success.background")]
     pub success: String,
 }
 

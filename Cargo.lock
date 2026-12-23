@@ -2890,6 +2890,7 @@ dependencies = [
  "graft-diff-engine",
  "graft-git-core",
  "graft-i18n",
+ "graft-syntax",
  "graft-theme-intui",
  "graft-ui-shell",
  "graft-updater",

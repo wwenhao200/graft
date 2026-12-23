@@ -1,6 +1,8 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#[cfg(feature = "gui")]
+mod assets;
 mod config;
 #[cfg(feature = "gui")]
 mod gui;

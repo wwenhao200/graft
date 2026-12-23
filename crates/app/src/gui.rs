@@ -1,9 +1,13 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "gui_chrome.rs"]
+mod chrome;
+
+use crate::assets::{GraftAssets, INT_UI_DARK_THEME_JSON, INT_UI_LIGHT_THEME_JSON};
 use crate::config::{AppSettings, AppState, save_json_atomic};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
+use gpui_kit::component::theme::{Theme, ThemeMode, ThemeRegistry};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_agent_manager::presets::AgentPreset;
@@ -25,8 +29,8 @@ use graft_syntax::detect_language;
 use graft_theme_intui::{GitThemeExt, IntUiMode};
 use graft_ui_shell::keymap::{CommandId, Platform, filter_commands, shortcut_for};
 use graft_ui_shell::{
-    GitLogPlacement, ROW_HEIGHT_DEFAULT_PX, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ShellState,
-    TOOLBAR_HEIGHT_PX, ToolPanel,
+    ROW_HEIGHT_DEFAULT_PX, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ShellState, TOOLBAR_HEIGHT_PX,
+    ToolPanel,
 };
 use graft_views::WorkbenchState;
 use std::collections::HashMap;
@@ -38,6 +42,39 @@ const LANE_SPACING_PX: f32 = 14.0;
 const MAX_RENDER_LANES: usize = 6;
 const MAX_DIFF_LINES: usize = 250;
 
+#[cfg(target_os = "windows")]
+const UI_FONT: &str = "Segoe UI";
+#[cfg(not(target_os = "windows"))]
+const UI_FONT: &str = ".AppleSystemUIFont";
+
+#[cfg(target_os = "windows")]
+const MONO_FONT: &str = "Consolas";
+#[cfg(not(target_os = "windows"))]
+const MONO_FONT: &str = "Menlo";
+
+fn icon_svg(path: &'static str, size_px: f32, color: u32) -> Svg {
+    svg()
+        .path(path)
+        .size(px(size_px))
+        .text_color(rgb(color))
+        .flex_shrink_0()
+}
+
+fn apply_intui_theme(mode: IntUiMode, cx: &mut App) {
+    let target_name = match mode {
+        IntUiMode::Dark => "Int UI Dark",
+        IntUiMode::Light => "Int UI Light",
+    };
+    let target_mode = match mode {
+        IntUiMode::Dark => ThemeMode::Dark,
+        IntUiMode::Light => ThemeMode::Light,
+    };
+    if let Some(cfg) = ThemeRegistry::global(cx).themes().get(target_name).cloned() {
+        Theme::global_mut(cx).apply_config(&cfg);
+    }
+    Theme::change(target_mode, None, cx);
+}
+
 fn hex_to_rgb(hex: &str) -> u32 {
     let cleaned = hex.trim().trim_start_matches('#');
     u32::from_str_radix(cleaned, 16).unwrap_or(0x1E1F22)
@@ -48,12 +85,22 @@ struct Palette {
     bg_window: u32,
     bg_panel: u32,
     bg_hover: u32,
+    bg_pressed: u32,
     bg_selected: u32,
     border: u32,
+    border_subtle: u32,
+    border_control: u32,
     text_primary: u32,
     text_secondary: u32,
+    text_muted: u32,
+    icon_default: u32,
     accent: u32,
+    accent_hover: u32,
     accent_text: u32,
+    badge_branch_bg: u32,
+    badge_branch_fg: u32,
+    badge_head_bg: u32,
+    badge_head_fg: u32,
     diff_add_bg: u32,
     diff_add_fg: u32,
     diff_del_bg: u32,
@@ -78,20 +125,31 @@ impl Palette {
             hex_to_rgb(ext.dag_lanes[5]),
         ];
         match mode {
+            // Exact JetBrains IntelliJ New UI Dark tokens (expUI_dark.theme.json)
             IntUiMode::Dark => Self {
-                bg_window: 0x1E1F22,
-                bg_panel: 0x2B2D30,
-                bg_hover: 0x393B40,
-                bg_selected: 0x2E436E,
-                border: 0x3C3F41,
-                text_primary: 0xBCBEC4,
-                text_secondary: 0x868A91,
-                accent: 0x3574F0,
-                accent_text: 0xFFFFFF,
-                diff_add_bg: 0x253629,
+                bg_window: 0x1E1F22,       // Gray1
+                bg_panel: 0x2B2D30,        // Gray2
+                bg_hover: 0x393B40,        // Gray3
+                bg_pressed: 0x43454A,      // Gray4
+                bg_selected: 0x2E436E,     // Blue2
+                border: 0x1E1F22,          // Gray1 structural seam
+                border_subtle: 0x393B40,   // Gray3 hairline divider
+                border_control: 0x4E5157,  // Gray5 button/input border
+                text_primary: 0xDFE1E5,    // Gray12
+                text_secondary: 0x9DA0A8,  // Gray9
+                text_muted: 0x6F737A,      // Gray7
+                icon_default: 0x9DA0A8,    // Gray9
+                accent: 0x3574F0,          // Blue6
+                accent_hover: 0x467FF2,    // Blue7
+                accent_text: 0xFFFFFF,     // Gray14
+                badge_branch_bg: 0x25324D, // Blue1
+                badge_branch_fg: 0x83ACFC, // Blue10
+                badge_head_bg: 0x3D3223,   // Yellow1
+                badge_head_fg: 0xF2C55C,   // Yellow7
+                diff_add_bg: 0x253627,     // Green1
                 diff_add_fg: hex_to_rgb(ext.git_added),
-                diff_del_bg: 0x3F2629,
-                diff_del_fg: hex_to_rgb(ext.git_deleted),
+                diff_del_bg: 0x402929, // Red1
+                diff_del_fg: hex_to_rgb(ext.git_conflict),
                 agent_blocked: hex_to_rgb(ext.agent_blocked),
                 agent_done: hex_to_rgb(ext.agent_done),
                 agent_working: hex_to_rgb(ext.agent_working),
@@ -99,20 +157,31 @@ impl Palette {
                 agent_unknown: hex_to_rgb(ext.agent_unknown),
                 graph_lanes: lanes,
             },
+            // Exact JetBrains IntelliJ New UI Light tokens (expUI_light.theme.json)
             IntUiMode::Light => Self {
-                bg_window: 0xF7F8FA,
-                bg_panel: 0xFFFFFF,
+                bg_window: 0xFFFFFF,
+                bg_panel: 0xF7F8FA,
                 bg_hover: 0xEBECF0,
+                bg_pressed: 0xDFE1E5,
                 bg_selected: 0xD4E2FF,
-                border: 0xD3D5DB,
-                text_primary: 0x080808,
-                text_secondary: 0x6C707E,
+                border: 0xEBECF0,
+                border_subtle: 0xDFE1E5,
+                border_control: 0xC9CCD6,
+                text_primary: 0x000000,
+                text_secondary: 0x5A5D6B,
+                text_muted: 0x6C707E,
+                icon_default: 0x6C707E,
                 accent: 0x3574F0,
+                accent_hover: 0x3369D6,
                 accent_text: 0xFFFFFF,
+                badge_branch_bg: 0xEDF3FF,
+                badge_branch_fg: 0x2E5EC2,
+                badge_head_bg: 0xFFF6BD,
+                badge_head_fg: 0x9E814A,
                 diff_add_bg: 0xE6F4EA,
                 diff_add_fg: hex_to_rgb(ext.git_added),
                 diff_del_bg: 0xFCE8E6,
-                diff_del_fg: hex_to_rgb(ext.git_deleted),
+                diff_del_fg: hex_to_rgb(ext.git_conflict),
                 agent_blocked: hex_to_rgb(ext.agent_blocked),
                 agent_done: hex_to_rgb(ext.agent_done),
                 agent_working: hex_to_rgb(ext.agent_working),
@@ -173,6 +242,7 @@ pub struct GraftWindow {
     repo_root: PathBuf,
     settings_path: PathBuf,
     settings: AppSettings,
+    #[allow(dead_code)]
     state: AppState,
     shell: ShellState,
     workbench: WorkbenchState,
@@ -601,6 +671,7 @@ impl GraftWindow {
             IntUiMode::Dark => IntUiMode::Light,
             IntUiMode::Light => IntUiMode::Dark,
         };
+        apply_intui_theme(self.settings.theme_mode, cx);
         let _ = save_json_atomic(&self.settings_path, &self.settings);
         cx.notify();
     }
@@ -1144,319 +1215,6 @@ impl GraftWindow {
             AgentState::Idle => translate("agent.state.idle"),
             AgentState::Unknown => translate("agent.state.unknown"),
         }
-    }
-
-    fn render_toolbar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let branch_label = self
-            .shell
-            .status
-            .active_branch
-            .clone()
-            .unwrap_or_else(|| "detached".to_string());
-        let theme_label = match self.settings.theme_mode {
-            IntUiMode::Dark => "Light",
-            IntUiMode::Light => "Dark",
-        };
-        let locale_label = match self.settings.locale {
-            AppLocale::En => "中文",
-            AppLocale::ZhCn => "EN",
-        };
-        let dock_label = match self.shell.git_log_placement {
-            GitLogPlacement::MainCenter => "Dock: Bottom",
-            GitLogPlacement::BottomDock => "Dock: Center",
-        };
-
-        div()
-            .h(px(TOOLBAR_HEIGHT_PX as f32))
-            .w_full()
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(rgb(p.bg_panel))
-            .border_b_1()
-            .border_color(rgb(p.border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(rgb(p.text_primary))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(Label::new(translate("app.title"))),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .child(branch_label),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("btn-fetch")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.action_fetch(cx)))
-                            .child(translate("toolbar.fetch")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-pull")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.action_pull(cx)))
-                            .child(translate("toolbar.pull")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-push")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.action_push(cx)))
-                            .child(translate("toolbar.push")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-stash")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.action_stash(cx)))
-                            .child(translate("toolbar.stash")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-refresh")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.accent))
-                            .text_color(rgb(p.accent_text))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx)))
-                            .child(translate("toolbar.update_project")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-auto-refresh")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(if self.auto_refresh_enabled {
-                                p.bg_selected
-                            } else {
-                                p.bg_hover
-                            }))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.auto_refresh_enabled = !this.auto_refresh_enabled;
-                                this.status_message = if this.auto_refresh_enabled {
-                                    "Auto-refresh enabled".to_string()
-                                } else {
-                                    "Auto-refresh paused".to_string()
-                                };
-                                cx.notify();
-                            }))
-                            .child(translate("toolbar.auto_refresh")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-palette")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.palette_open = !this.palette_open;
-                                cx.notify();
-                            }))
-                            .child(translate("toolbar.palette")),
-                    )
-                    .child(
-                        div()
-                            .id("btn-dock")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.shell.toggle_git_log_placement();
-                                cx.notify();
-                            }))
-                            .child(dock_label),
-                    )
-                    .child(
-                        div()
-                            .id("btn-theme")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
-                            .child(theme_label),
-                    )
-                    .child(
-                        div()
-                            .id("btn-locale")
-                            .px_2()
-                            .py_1()
-                            .rounded(px(4.0))
-                            .bg(rgb(p.bg_hover))
-                            .text_color(rgb(p.text_primary))
-                            .text_xs()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_locale(cx)))
-                            .child(locale_label),
-                    ),
-            )
-    }
-
-    fn render_stripe(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let items = [
-            (ToolPanel::Worktrees, "WT"),
-            (ToolPanel::Branches, "BR"),
-            (ToolPanel::Commit, "CM"),
-            (ToolPanel::Agents, "AG"),
-        ];
-        let has_blocked = self.shell.status.blocked_agents > 0;
-        div()
-            .w(px(STRIPE_WIDTH_PX as f32))
-            .h_full()
-            .py_2()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .bg(rgb(p.bg_panel))
-            .border_r_1()
-            .border_color(rgb(p.border))
-            .children(items.into_iter().map(|(panel, short)| {
-                let active = self.shell.active_left_panel == Some(panel);
-                let show_alert = panel == ToolPanel::Agents && has_blocked;
-                div()
-                    .id(SharedString::from(format!("stripe-{short}")))
-                    .relative()
-                    .w(px(28.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .text_xs()
-                    .cursor_pointer()
-                    .bg(rgb(if active { p.accent } else { p.bg_hover }))
-                    .text_color(rgb(if active {
-                        p.accent_text
-                    } else {
-                        p.text_primary
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shell.toggle_left_panel(panel);
-                        cx.notify();
-                    }))
-                    .child(short)
-                    .when(show_alert, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top(px(2.0))
-                                .right(px(2.0))
-                                .w(px(6.0))
-                                .h(px(6.0))
-                                .rounded_full()
-                                .bg(rgb(p.agent_blocked)),
-                        )
-                    })
-            }))
-    }
-
-    fn render_left_dock(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(panel) = self.shell.active_left_panel else {
-            return div().into_any_element();
-        };
-        let title = match panel {
-            ToolPanel::Worktrees => translate("panel.worktrees"),
-            ToolPanel::Branches => translate("panel.branches"),
-            ToolPanel::Commit => translate("panel.commit"),
-            ToolPanel::Agents => translate("panel.agents"),
-            _ => "Panel".to_string(),
-        };
-        let body = match panel {
-            ToolPanel::Worktrees => self.render_worktrees_list(p, cx).into_any_element(),
-            ToolPanel::Branches => self.render_branches_list(p, cx).into_any_element(),
-            ToolPanel::Agents => self.render_agents_panel(p, cx).into_any_element(),
-            _ => self.render_changes_list(p, cx).into_any_element(),
-        };
-
-        div()
-            .w(px(self.shell.docks.left_width_px as f32))
-            .h_full()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(rgb(p.bg_panel))
-            .border_r_1()
-            .border_color(rgb(p.border))
-            .overflow_hidden()
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text_secondary))
-                    .child(title),
-            )
-            .child(
-                div()
-                    .id("left-dock-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-            .into_any_element()
     }
 
     fn render_worktrees_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2048,428 +1806,12 @@ impl GraftWindow {
         )
     }
 
-    fn render_commit_log(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self
-            .workbench
-            .commits
-            .iter()
-            .zip(self.workbench.dag_layout.iter())
-            .take(80)
-            .enumerate()
-            .map(|(idx, (commit, layout))| {
-                let short_oid: String = commit.oid.chars().take(7).collect();
-                let oid = commit.oid.clone();
-                let summary = commit.summary.clone();
-                let selected = self.selected_commit_oid.as_deref() == Some(commit.oid.as_str());
-                div()
-                    .id(SharedString::from(format!("commit-row-{idx}")))
-                    .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
-                    .w_full()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .cursor_pointer()
-                    .bg(rgb(if selected { p.bg_selected } else { p.bg_window }))
-                    .border_b_1()
-                    .border_color(rgb(p.border))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_commit(oid.clone(), summary.clone(), cx);
-                    }))
-                    .child(Self::render_dag_graph_cell(layout.clone(), idx, p))
-                    .child(
-                        div()
-                            .w(px(62.0))
-                            .flex_shrink_0()
-                            .text_color(rgb(p.text_secondary))
-                            .child(short_oid),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_color(rgb(p.text_primary))
-                            .child(commit.summary.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(rgb(p.text_secondary))
-                            .child(commit.author.clone()),
-                    )
-            });
-
-        div()
-            .id("commit-log-scroll")
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.bg_window))
-            .border_r_1()
-            .border_color(rgb(p.border))
-            .overflow_y_scroll()
-            .children(rows)
-    }
-
     fn render_right_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         match self.right_pane_mode {
             RightPaneMode::Diff => self.render_diff_pane(p, cx).into_any_element(),
             RightPaneMode::AgentLogs => self.render_agent_log_pane(p, cx).into_any_element(),
             RightPaneMode::Merge => self.render_merge_pane(p, cx).into_any_element(),
         }
-    }
-
-    fn render_diff_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let subtitle = match &self.diff_source {
-            DiffSource::None => String::new(),
-            DiffSource::WorkingFile { path, .. } => path.clone(),
-            DiffSource::Commit { oid, summary } => {
-                let short: String = oid.chars().take(7).collect();
-                format!("{short} · {summary}")
-            }
-        };
-        let lang_badge = match &self.diff_source {
-            DiffSource::WorkingFile {
-                path, new_bytes, ..
-            } => {
-                let first_line = std::str::from_utf8(new_bytes)
-                    .ok()
-                    .and_then(|s| s.lines().next());
-                Some(detect_language(Path::new(path), first_line).display_name())
-            }
-            _ => None,
-        };
-        let unified_active = self.diff_view_mode == DiffViewMode::Unified;
-        let ws_active = self.diff_options.ignore_whitespace;
-
-        let body = match &self.diff_content {
-            DiffContent::Empty => div()
-                .p_3()
-                .text_xs()
-                .text_color(rgb(p.text_secondary))
-                .child(translate("diff.empty"))
-                .into_any_element(),
-            DiffContent::Binary => div()
-                .p_3()
-                .text_xs()
-                .text_color(rgb(p.text_secondary))
-                .child(translate("diff.binary_file"))
-                .into_any_element(),
-            DiffContent::LfsPointer => div()
-                .p_3()
-                .text_xs()
-                .text_color(rgb(p.text_secondary))
-                .child(translate("diff.lfs_pointer"))
-                .into_any_element(),
-            DiffContent::Hunks(hunks) => match self.diff_view_mode {
-                DiffViewMode::Unified => self.render_unified_hunks(hunks, p, cx).into_any_element(),
-                DiffViewMode::SideBySide => self
-                    .render_side_by_side_hunks(hunks, p, cx)
-                    .into_any_element(),
-            },
-        };
-
-        div()
-            .w(px(460.0))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(p.bg_window))
-            .overflow_hidden()
-            .child(
-                div()
-                    .h(px(34.0))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .bg(rgb(p.bg_panel))
-                    .border_b_1()
-                    .border_color(rgb(p.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text_primary))
-                                    .child(translate("diff.title")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(p.text_secondary))
-                                    .overflow_hidden()
-                                    .child(subtitle),
-                            )
-                            .when_some(lang_badge, |el, lang| {
-                                el.child(
-                                    div()
-                                        .px_1()
-                                        .rounded(px(3.0))
-                                        .bg(rgb(p.bg_hover))
-                                        .text_xs()
-                                        .text_color(rgb(p.text_secondary))
-                                        .child(lang),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id("btn-diff-unified")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(4.0))
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .bg(rgb(if unified_active { p.accent } else { p.bg_hover }))
-                                    .text_color(rgb(if unified_active {
-                                        p.accent_text
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.diff_view_mode = DiffViewMode::Unified;
-                                        cx.notify();
-                                    }))
-                                    .child(translate("diff.unified")),
-                            )
-                            .child(
-                                div()
-                                    .id("btn-diff-sbs")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(4.0))
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .bg(rgb(if !unified_active {
-                                        p.accent
-                                    } else {
-                                        p.bg_hover
-                                    }))
-                                    .text_color(rgb(if !unified_active {
-                                        p.accent_text
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.diff_view_mode = DiffViewMode::SideBySide;
-                                        cx.notify();
-                                    }))
-                                    .child(translate("diff.side_by_side")),
-                            )
-                            .child(
-                                div()
-                                    .id("btn-diff-ws")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded(px(4.0))
-                                    .text_xs()
-                                    .cursor_pointer()
-                                    .bg(rgb(if ws_active { p.accent } else { p.bg_hover }))
-                                    .text_color(rgb(if ws_active {
-                                        p.accent_text
-                                    } else {
-                                        p.text_primary
-                                    }))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.diff_options.ignore_whitespace =
-                                            !this.diff_options.ignore_whitespace;
-                                        this.recompute_working_diff();
-                                        cx.notify();
-                                    }))
-                                    .child(translate("diff.ignore_ws")),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("diff-body-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .child(body),
-            )
-    }
-
-    fn render_unified_hunks(
-        &self,
-        hunks: &[DiffHunk],
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let working_file_path = match &self.diff_source {
-            DiffSource::WorkingFile { path, .. } => Some(path.clone()),
-            _ => None,
-        };
-        let mut rendered = Vec::new();
-        for (hunk_idx, hunk) in hunks.iter().enumerate() {
-            if rendered.len() >= MAX_DIFF_LINES {
-                break;
-            }
-            let hunk_clone = hunk.clone();
-            let header = div()
-                .px_2()
-                .py_0p5()
-                .bg(rgb(p.bg_panel))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .text_xs()
-                .text_color(rgb(p.text_secondary))
-                .child(format!(
-                    "@@ -{},{} +{},{} @@",
-                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
-                ))
-                .when_some(working_file_path.clone(), |el, file_path| {
-                    el.child(
-                        div()
-                            .id(SharedString::from(format!("btn-stage-hunk-u-{hunk_idx}")))
-                            .px_1()
-                            .rounded(px(3.0))
-                            .bg(rgb(p.accent))
-                            .text_color(rgb(p.accent_text))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.action_stage_hunk(file_path.clone(), hunk_clone.clone(), cx);
-                            }))
-                            .child(translate("diff.stage_hunk")),
-                    )
-                });
-            rendered.push(header);
-            for (kind, text) in &hunk.lines {
-                if rendered.len() >= MAX_DIFF_LINES {
-                    break;
-                }
-                let (prefix, bg, fg) = match kind {
-                    DiffLineKind::Added => ('+', p.diff_add_bg, p.diff_add_fg),
-                    DiffLineKind::Removed => ('-', p.diff_del_bg, p.diff_del_fg),
-                    DiffLineKind::Context | DiffLineKind::Padding => {
-                        (' ', p.bg_window, p.text_primary)
-                    }
-                };
-                rendered.push(
-                    div()
-                        .px_2()
-                        .bg(rgb(bg))
-                        .text_xs()
-                        .text_color(rgb(fg))
-                        .child(format!("{prefix}{text}")),
-                );
-            }
-        }
-        div().flex().flex_col().children(rendered)
-    }
-
-    fn render_side_by_side_hunks(
-        &self,
-        hunks: &[DiffHunk],
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let working_file_path = match &self.diff_source {
-            DiffSource::WorkingFile { path, .. } => Some(path.clone()),
-            _ => None,
-        };
-        let mut rendered = Vec::new();
-        for (hunk_idx, hunk) in hunks.iter().enumerate() {
-            if rendered.len() >= MAX_DIFF_LINES {
-                break;
-            }
-            let hunk_clone = hunk.clone();
-            let header = div()
-                .px_2()
-                .py_0p5()
-                .bg(rgb(p.bg_panel))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .text_xs()
-                .text_color(rgb(p.text_secondary))
-                .child(format!(
-                    "@@ -{},{} +{},{} @@",
-                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
-                ))
-                .when_some(working_file_path.clone(), |el, file_path| {
-                    el.child(
-                        div()
-                            .id(SharedString::from(format!("btn-stage-hunk-s-{hunk_idx}")))
-                            .px_1()
-                            .rounded(px(3.0))
-                            .bg(rgb(p.accent))
-                            .text_color(rgb(p.accent_text))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.action_stage_hunk(file_path.clone(), hunk_clone.clone(), cx);
-                            }))
-                            .child(translate("diff.stage_hunk")),
-                    )
-                });
-            rendered.push(header);
-            for row in build_side_by_side_rows(hunk) {
-                if rendered.len() >= MAX_DIFF_LINES {
-                    break;
-                }
-                let (l_bg, l_fg) = match row.left_kind {
-                    DiffLineKind::Removed => (p.diff_del_bg, p.diff_del_fg),
-                    DiffLineKind::Padding => (p.bg_panel, p.text_secondary),
-                    _ => (p.bg_window, p.text_primary),
-                };
-                let (r_bg, r_fg) = match row.right_kind {
-                    DiffLineKind::Added => (p.diff_add_bg, p.diff_add_fg),
-                    DiffLineKind::Padding => (p.bg_panel, p.text_secondary),
-                    _ => (p.bg_window, p.text_primary),
-                };
-                let l_num = row
-                    .left_line_no
-                    .map(|n| format!("{n:>3} "))
-                    .unwrap_or_else(|| "    ".to_string());
-                let r_num = row
-                    .right_line_no
-                    .map(|n| format!("{n:>3} "))
-                    .unwrap_or_else(|| "    ".to_string());
-                rendered.push(
-                    div()
-                        .w_full()
-                        .flex()
-                        .text_xs()
-                        .child(
-                            div()
-                                .flex_1()
-                                .px_1()
-                                .bg(rgb(l_bg))
-                                .text_color(rgb(l_fg))
-                                .overflow_hidden()
-                                .border_r_1()
-                                .border_color(rgb(p.border))
-                                .child(format!("{l_num}{}", row.left_text)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .px_1()
-                                .bg(rgb(r_bg))
-                                .text_color(rgb(r_fg))
-                                .overflow_hidden()
-                                .child(format!("{r_num}{}", row.right_text)),
-                        ),
-                );
-            }
-        }
-        div().flex().flex_col().children(rendered)
     }
 
     fn render_merge_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3042,33 +2384,6 @@ impl GraftWindow {
                     ),
             )
     }
-
-    fn render_status_bar(&self, p: Palette) -> impl IntoElement {
-        div()
-            .h(px(STATUS_BAR_HEIGHT_PX as f32))
-            .w_full()
-            .px_3()
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_xs()
-            .bg(rgb(p.bg_panel))
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .text_color(rgb(p.text_secondary))
-            .child(self.status_message.clone())
-            .child(format!(
-                "WT: {} | Dirty: {} | Agents B:{} D:{} | {}",
-                self.shell.status.worktree_count,
-                self.shell.status.dirty_files,
-                self.shell.status.blocked_agents,
-                self.shell.status.done_agents,
-                format_args!(
-                    "{}x{}",
-                    self.state.window_bounds.width, self.state.window_bounds.height
-                )
-            ))
-    }
 }
 
 impl Render for GraftWindow {
@@ -3084,6 +2399,7 @@ impl Render for GraftWindow {
             .size_full()
             .flex()
             .flex_col()
+            .font_family(UI_FONT)
             .bg(rgb(p.bg_window))
             .text_color(rgb(p.text_primary))
             .child(self.render_toolbar(p, cx))
@@ -3107,26 +2423,35 @@ impl Render for GraftWindow {
 
 pub fn run_gui(repo_root: &Path, settings_path: PathBuf, settings: AppSettings, state: AppState) {
     let repo = repo_root.to_path_buf();
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(
-                    px(state.window_bounds.width as f32),
-                    px(state.window_bounds.height as f32),
-                ),
-                cx,
-            ))),
-            ..WindowOptions::default()
-        };
-        gpui_kit::open_window(options, cx, move |window, cx| {
-            let repo = repo.clone();
-            let settings_path = settings_path.clone();
-            let settings = settings.clone();
-            let state = state.clone();
-            cx.new(|cx| GraftWindow::new(repo, settings_path, settings, state, window, cx))
-        })
-        .detach_and_log_err(cx);
-    });
+    let initial_theme_mode = settings.theme_mode;
+    gpui_kit::application()
+        .with_assets(GraftAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            {
+                let registry = ThemeRegistry::global_mut(cx);
+                let _ = registry.load_themes_from_str(INT_UI_DARK_THEME_JSON);
+                let _ = registry.load_themes_from_str(INT_UI_LIGHT_THEME_JSON);
+            }
+            apply_intui_theme(initial_theme_mode, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(
+                        px(state.window_bounds.width as f32),
+                        px(state.window_bounds.height as f32),
+                    ),
+                    cx,
+                ))),
+                ..WindowOptions::default()
+            };
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let repo = repo.clone();
+                let settings_path = settings_path.clone();
+                let settings = settings.clone();
+                let state = state.clone();
+                cx.new(|cx| GraftWindow::new(repo, settings_path, settings, state, window, cx))
+            })
+            .detach_and_log_err(cx);
+        });
 }
