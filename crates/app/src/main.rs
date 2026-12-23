@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod config;
+#[cfg(feature = "gui")]
+mod gui;
 mod logging;
 
 use graft_theme_intui::GitThemeExt;
@@ -54,6 +56,17 @@ fn main() -> anyhow::Result<()> {
         smoke_test,
         "Graft initialized"
     );
+
+    #[cfg(feature = "gui")]
+    if !smoke_test {
+        let repo_root = state
+            .last_repo_path
+            .as_deref()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
+        gui::run_gui(&repo_root, settings_path, settings, state);
+    }
 
     Ok(())
 }
