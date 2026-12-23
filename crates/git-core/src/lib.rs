@@ -3,4 +3,5 @@
 
 pub mod cli;
 pub mod dag;
+pub mod pool;
 pub mod worktree;

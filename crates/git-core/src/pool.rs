@@ -1,0 +1,359 @@
+// Copyright 2026 Graft Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::cli::run_git;
+use crate::dag::CommitNode;
+use crate::worktree::{WorktreeInfo, parse_porcelain_worktrees};
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+/// Hard upper bound on concurrent read-only Git worker tasks to cap CPU/RSS usage.
+pub const MAX_GIT_READ_WORKERS: usize = 4;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BranchInfo {
+    pub name: String,
+    pub short_oid: String,
+    pub is_remote: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileStatusEntry {
+    pub path: String,
+    pub original_path: Option<String>,
+    pub staged: Option<ChangeKind>,
+    pub unstaged: Option<ChangeKind>,
+}
+
+/// Bounded async read-only Git pool (`<= 4` concurrent subprocesses).
+#[derive(Debug, Clone)]
+pub struct GitReadPool {
+    semaphore: Arc<Semaphore>,
+    max_workers: usize,
+}
+
+impl Default for GitReadPool {
+    fn default() -> Self {
+        Self::new(MAX_GIT_READ_WORKERS)
+    }
+}
+
+impl GitReadPool {
+    pub fn new(requested_workers: usize) -> Self {
+        let max_workers = requested_workers.clamp(1, MAX_GIT_READ_WORKERS);
+        Self {
+            semaphore: Arc::new(Semaphore::new(max_workers)),
+            max_workers,
+        }
+    }
+
+    pub fn max_workers(&self) -> usize {
+        self.max_workers
+    }
+
+    /// Load a paginated slice of commit history using ASCII unit/record separators.
+    pub async fn load_commit_log(
+        &self,
+        repo: &Path,
+        skip: usize,
+        limit: usize,
+    ) -> Result<Vec<CommitNode>> {
+        let _permit = self.semaphore.acquire().await?;
+        let skip_arg = format!("--skip={skip}");
+        let limit_arg = format!("-n{limit}");
+        let out = run_git(
+            repo,
+            &[
+                "log",
+                "--all",
+                "--topo-order",
+                "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ct%x1e",
+                &skip_arg,
+                &limit_arg,
+            ],
+        )
+        .await?;
+        if !out.success() {
+            // Empty repositories return exit 128 ("does not have any commits yet").
+            if out.stderr.contains("does not have any commits yet") {
+                return Ok(Vec::new());
+            }
+            bail!("git log failed: {}", out.stderr.trim());
+        }
+        Ok(parse_commit_log(&out.stdout))
+    }
+
+    /// List local and remote branches with tracking ahead/behind counts.
+    pub async fn list_branches(&self, repo: &Path) -> Result<Vec<BranchInfo>> {
+        let _permit = self.semaphore.acquire().await?;
+        let out = run_git(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)\x1f%(refname:short)\x1f%(objectname:short)\x1f%(upstream:short)\x1f%(upstream:track)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )
+        .await?;
+        if !out.success() {
+            bail!("git for-each-ref failed: {}", out.stderr.trim());
+        }
+        Ok(parse_branches(&out.stdout))
+    }
+
+    /// Read working tree and index status using NUL-delimited porcelain v1 output.
+    pub async fn read_status(&self, repo: &Path) -> Result<Vec<FileStatusEntry>> {
+        let _permit = self.semaphore.acquire().await?;
+        let out = run_git(repo, &["status", "--porcelain=v1", "-z", "-uall"]).await?;
+        if !out.success() {
+            bail!("git status failed: {}", out.stderr.trim());
+        }
+        Ok(parse_status_porcelain_z(&out.stdout))
+    }
+
+    /// List all linked worktrees for a repository (shared `.git` store).
+    pub async fn list_worktrees(&self, repo: &Path) -> Result<Vec<WorktreeInfo>> {
+        let _permit = self.semaphore.acquire().await?;
+        let out = run_git(repo, &["worktree", "list", "--porcelain"]).await?;
+        if !out.success() {
+            bail!("git worktree list failed: {}", out.stderr.trim());
+        }
+        Ok(parse_porcelain_worktrees(&out.stdout))
+    }
+}
+
+pub fn parse_commit_log(raw: &str) -> Vec<CommitNode> {
+    raw.split('\x1e')
+        .filter_map(|record| {
+            let trimmed = record.trim_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                return None;
+            }
+            let mut fields = trimmed.split('\x1f');
+            let oid = fields.next()?.trim().to_string();
+            if oid.is_empty() {
+                return None;
+            }
+            let parents_raw = fields.next().unwrap_or("");
+            let parents = parents_raw
+                .split_whitespace()
+                .map(ToOwned::to_owned)
+                .collect();
+            let summary = fields.next().unwrap_or("").to_string();
+            let author = fields.next().unwrap_or("").to_string();
+            let timestamp = fields
+                .next()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            Some(CommitNode {
+                oid,
+                parents,
+                summary,
+                author,
+                timestamp,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_branches(raw: &str) -> Vec<BranchInfo> {
+    raw.lines()
+        .filter_map(|line| {
+            if line.trim().is_empty() {
+                return None;
+            }
+            let mut fields = line.split('\x1f');
+            let full_ref = fields.next()?;
+            let name = fields.next()?.to_string();
+            let short_oid = fields.next().unwrap_or("").to_string();
+            let upstream_raw = fields.next().unwrap_or("").trim();
+            let upstream = if upstream_raw.is_empty() {
+                None
+            } else {
+                Some(upstream_raw.to_string())
+            };
+            let track = fields.next().unwrap_or("");
+            let (ahead, behind) = parse_upstream_track(track);
+            Some(BranchInfo {
+                name,
+                short_oid,
+                is_remote: full_ref.starts_with("refs/remotes/"),
+                upstream,
+                ahead,
+                behind,
+            })
+        })
+        .collect()
+}
+
+fn parse_upstream_track(track: &str) -> (usize, usize) {
+    let inner = track.trim().trim_start_matches('[').trim_end_matches(']');
+    let mut ahead = 0;
+    let mut behind = 0;
+    for part in inner.split(',') {
+        let p = part.trim();
+        if let Some(n) = p.strip_prefix("ahead ") {
+            ahead = n.trim().parse().unwrap_or(0);
+        } else if let Some(n) = p.strip_prefix("behind ") {
+            behind = n.trim().parse().unwrap_or(0);
+        }
+    }
+    (ahead, behind)
+}
+
+fn map_status_code(ch: char) -> Option<ChangeKind> {
+    match ch {
+        'A' => Some(ChangeKind::Added),
+        'M' => Some(ChangeKind::Modified),
+        'D' => Some(ChangeKind::Deleted),
+        'R' => Some(ChangeKind::Renamed),
+        'C' => Some(ChangeKind::Copied),
+        'U' => Some(ChangeKind::Conflicted),
+        '?' => Some(ChangeKind::Untracked),
+        _ => None,
+    }
+}
+
+pub fn parse_status_porcelain_z(raw: &str) -> Vec<FileStatusEntry> {
+    let mut entries = Vec::new();
+    let mut parts = raw.split('\0').filter(|s| !s.is_empty());
+
+    while let Some(rec) = parts.next() {
+        if rec.len() < 4 {
+            continue;
+        }
+        let mut chars = rec.chars();
+        let x = chars.next().unwrap_or(' ');
+        let y = chars.next().unwrap_or(' ');
+        let path = rec[3..].to_string();
+
+        let (staged, unstaged, original_path) = if x == '?' && y == '?' {
+            (None, Some(ChangeKind::Untracked), None)
+        } else if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+            (
+                Some(ChangeKind::Conflicted),
+                Some(ChangeKind::Conflicted),
+                None,
+            )
+        } else {
+            let orig = if x == 'R' || x == 'C' {
+                parts.next().map(ToOwned::to_owned)
+            } else {
+                None
+            };
+            (map_status_code(x), map_status_code(y), orig)
+        };
+
+        entries.push(FileStatusEntry {
+            path,
+            original_path,
+            staged,
+            unstaged,
+        });
+    }
+
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn clamps_pool_workers_to_budget() {
+        assert_eq!(GitReadPool::new(0).max_workers(), 1);
+        assert_eq!(GitReadPool::new(3).max_workers(), 3);
+        assert_eq!(GitReadPool::new(32).max_workers(), MAX_GIT_READ_WORKERS);
+    }
+
+    #[test]
+    fn parses_commit_log_with_special_chars() {
+        let raw = "abc123\x1fp1 p2\x1fMerge feat | \"quoted\"\x1fAlice\x1f1700000000\x1e\n";
+        let commits = parse_commit_log(raw);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].oid, "abc123");
+        assert_eq!(commits[0].parents, vec!["p1", "p2"]);
+        assert_eq!(commits[0].summary, "Merge feat | \"quoted\"");
+        assert_eq!(commits[0].author, "Alice");
+        assert_eq!(commits[0].timestamp, 1700000000);
+    }
+
+    #[test]
+    fn parses_branches_and_tracking() {
+        let raw = "refs/heads/main\x1fmain\x1f1a2b3c4\x1forigin/main\x1f[ahead 2, behind 1]\n\
+                   refs/remotes/origin/main\x1forigin/main\x1f1a2b3c4\x1f\x1f\n";
+        let branches = parse_branches(raw);
+        assert_eq!(branches.len(), 2);
+        assert!(!branches[0].is_remote);
+        assert_eq!(branches[0].ahead, 2);
+        assert_eq!(branches[0].behind, 1);
+        assert!(branches[1].is_remote);
+    }
+
+    #[test]
+    fn parses_status_porcelain_z_with_rename_and_untracked() {
+        let raw = "R  new_name.rs\0old_name.rs\0 M src/lib.rs\0?? notes.txt\0";
+        let entries = parse_status_porcelain_z(raw);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].staged, Some(ChangeKind::Renamed));
+        assert_eq!(entries[0].original_path.as_deref(), Some("old_name.rs"));
+        assert_eq!(entries[1].unstaged, Some(ChangeKind::Modified));
+        assert_eq!(entries[2].unstaged, Some(ChangeKind::Untracked));
+    }
+
+    #[tokio::test]
+    async fn reads_commits_branches_and_status_from_real_repo() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("README.md"), "# Graft\n").unwrap();
+        run_git(dir.path(), &["add", "README.md"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "initial commit"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("dirty.txt"), "wip\n").unwrap();
+
+        let pool = GitReadPool::default();
+        let commits = pool.load_commit_log(dir.path(), 0, 50).await.unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].summary, "initial commit");
+
+        let branches = pool.list_branches(dir.path()).await.unwrap();
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].name, "main");
+
+        let status = pool.read_status(dir.path()).await.unwrap();
+        assert_eq!(status.len(), 1);
+        assert_eq!(status[0].path, "dirty.txt");
+        assert_eq!(status[0].unstaged, Some(ChangeKind::Untracked));
+
+        let wts = pool.list_worktrees(dir.path()).await.unwrap();
+        assert_eq!(wts.len(), 1);
+        assert!(wts[0].is_main);
+    }
+}

@@ -10,12 +10,28 @@ pub struct CommitNode {
     pub timestamp: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdgeKind {
+    Straight,
+    MergeIn,
+    BranchOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DagEdge {
+    pub from_lane: usize,
+    pub to_lane: usize,
+    pub color_index: usize,
+    pub kind: EdgeKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DagRowLayout {
     pub oid: String,
     pub lane: usize,
     pub color_index: usize,
     pub parent_lanes: Vec<usize>,
+    pub edges: Vec<DagEdge>,
     pub is_merge: bool,
 }
 
@@ -67,11 +83,29 @@ pub fn compute_dag_lanes(commits: &[CommitNode]) -> Vec<DagRowLayout> {
             }
         }
 
+        let mut edges = Vec::with_capacity(parent_lanes.len());
+        for (idx, &target_lane) in parent_lanes.iter().enumerate() {
+            let kind = if target_lane == lane {
+                EdgeKind::Straight
+            } else if idx > 0 {
+                EdgeKind::MergeIn
+            } else {
+                EdgeKind::BranchOut
+            };
+            edges.push(DagEdge {
+                from_lane: lane,
+                to_lane: target_lane,
+                color_index: target_lane % 6,
+                kind,
+            });
+        }
+
         rows.push(DagRowLayout {
             oid: commit.oid.clone(),
             lane,
             color_index: lane % 6,
             parent_lanes,
+            edges,
             is_merge: commit.parents.len() > 1,
         });
     }
@@ -123,5 +157,28 @@ mod tests {
         assert_eq!(layout[0].parent_lanes, vec![0, 1]);
         assert_eq!(layout[1].lane, 1);
         assert_eq!(layout[2].lane, 0);
+        assert_eq!(layout[0].edges[0].kind, EdgeKind::Straight);
+        assert_eq!(layout[0].edges[1].kind, EdgeKind::MergeIn);
+    }
+
+    #[test]
+    fn lays_out_10k_linear_commits_deterministically() {
+        let mut commits = Vec::with_capacity(10_000);
+        for i in (0..10_000).rev() {
+            commits.push(CommitNode {
+                oid: format!("c{i}"),
+                parents: if i == 0 {
+                    vec![]
+                } else {
+                    vec![format!("c{}", i - 1)]
+                },
+                summary: format!("commit {i}"),
+                author: "dev".into(),
+                timestamp: i as i64,
+            });
+        }
+        let layout = compute_dag_lanes(&commits);
+        assert_eq!(layout.len(), 10_000);
+        assert!(layout.iter().all(|r| r.lane == 0));
     }
 }
