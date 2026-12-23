@@ -272,6 +272,72 @@ pub fn format_hunk_patch(file_path: &str, hunk: &DiffHunk) -> String {
     out
 }
 
+/// Parse a standard unified diff patch (`git show --patch` / `git diff`) into structured hunks.
+pub fn parse_unified_patch_hunks(patch: &str) -> Vec<DiffHunk> {
+    let mut hunks = Vec::new();
+    let mut current: Option<DiffHunk> = None;
+
+    for raw_line in patch.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with("@@ ") {
+            if let Some(hunk) = current.take() {
+                hunks.push(hunk);
+            }
+            if let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(line) {
+                current = Some(DiffHunk {
+                    old_start,
+                    old_count,
+                    new_start,
+                    new_count,
+                    lines: Vec::new(),
+                });
+            }
+            continue;
+        }
+        if line.starts_with("diff --git ")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+        {
+            if let Some(hunk) = current.take() {
+                hunks.push(hunk);
+            }
+            continue;
+        }
+        if let Some(hunk) = current.as_mut() {
+            if let Some(rest) = line.strip_prefix('+') {
+                hunk.lines.push((DiffLineKind::Added, rest.to_string()));
+            } else if let Some(rest) = line.strip_prefix('-') {
+                hunk.lines.push((DiffLineKind::Removed, rest.to_string()));
+            } else if let Some(rest) = line.strip_prefix(' ') {
+                hunk.lines.push((DiffLineKind::Context, rest.to_string()));
+            }
+        }
+    }
+    if let Some(hunk) = current {
+        hunks.push(hunk);
+    }
+    hunks
+}
+
+fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
+    let inner = line.strip_prefix("@@ ")?.split(" @@").next()?;
+    let mut parts = inner.split_whitespace();
+    let old_part = parts.next()?.strip_prefix('-')?;
+    let new_part = parts.next()?.strip_prefix('+')?;
+    let (old_start, old_count) = parse_range_pair(old_part)?;
+    let (new_start, new_count) = parse_range_pair(new_part)?;
+    Some((old_start, old_count, new_start, new_count))
+}
+
+fn parse_range_pair(spec: &str) -> Option<(usize, usize)> {
+    if let Some((start, count)) = spec.split_once(',') {
+        Some((start.parse().ok()?, count.parse().ok()?))
+    } else {
+        Some((spec.parse().ok()?, 1))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +398,17 @@ mod tests {
         let patch = format_hunk_patch("src/lib.rs", &hunks[0]);
         assert!(patch.starts_with("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,4 @@\n"));
         assert!(patch.contains("-old2\n+new2a\n+new2b\n"));
+    }
+
+    #[test]
+    fn parses_unified_patch_into_hunks() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -10,3 +10,4 @@\n ctx\n-old\n+new1\n+new2\n end\n";
+        let hunks = parse_unified_patch_hunks(patch);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].old_start, 10);
+        assert_eq!(hunks[0].new_count, 4);
+        assert_eq!(hunks[0].lines.len(), 5);
+        assert_eq!(hunks[0].lines[1], (DiffLineKind::Removed, "old".into()));
+        assert_eq!(hunks[0].lines[2], (DiffLineKind::Added, "new1".into()));
     }
 }

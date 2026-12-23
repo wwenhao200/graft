@@ -138,6 +138,38 @@ impl GitReadPool {
         }
         Ok(parse_porcelain_worktrees(&out.stdout))
     }
+
+    /// Read `(HEAD_bytes, working_tree_bytes)` for a single file path so Diff can
+    /// perform binary/LFS checks and live `DiffOptions` alignment.
+    pub async fn read_working_file_pair(
+        &self,
+        repo: &Path,
+        file_path: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let _permit = self.semaphore.acquire().await?;
+        let spec = format!("HEAD:{file_path}");
+        let old_bytes = match run_git(repo, &["show", &spec]).await {
+            Ok(out) if out.success() => out.stdout.into_bytes(),
+            _ => Vec::new(),
+        };
+        let full_path = repo.join(file_path);
+        let new_bytes = tokio::task::spawn_blocking(move || std::fs::read(full_path))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+        Ok((old_bytes, new_bytes))
+    }
+
+    /// Read unified patch output for a single commit (`git show --format= --patch`).
+    pub async fn read_commit_patch(&self, repo: &Path, oid: &str) -> Result<String> {
+        let _permit = self.semaphore.acquire().await?;
+        let out = run_git(repo, &["show", "--format=", "--patch", "--no-color", oid]).await?;
+        if !out.success() {
+            bail!("git show failed: {}", out.stderr.trim());
+        }
+        Ok(out.stdout)
+    }
 }
 
 pub fn parse_commit_log(raw: &str) -> Vec<CommitNode> {

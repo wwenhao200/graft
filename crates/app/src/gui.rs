@@ -3,10 +3,18 @@
 
 use crate::config::{AppSettings, AppState, save_json_atomic};
 use gpui_kit::component::label::Label;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_agent_manager::summarize_agents;
-use graft_git_core::pool::GitReadPool;
-use graft_i18n::AppLocale;
+use graft_agent_manager::presets::AgentPreset;
+use graft_agent_manager::state::AgentState;
+use graft_agent_manager::{ManagedAgent, summarize_agents};
+use graft_diff_engine::{
+    DiffHunk, DiffLineKind, DiffOptions, build_side_by_side_rows, build_unified_hunks,
+    is_binary_or_non_utf8, is_git_lfs_pointer, parse_unified_patch_hunks,
+};
+use graft_git_core::dag::{DagRowLayout, EdgeKind};
+use graft_git_core::pool::{ChangeKind, GitReadPool};
+use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::{GitThemeExt, IntUiMode};
 use graft_ui_shell::{
     GitLogPlacement, ROW_HEIGHT_DEFAULT_PX, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ShellState,
@@ -14,6 +22,10 @@ use graft_ui_shell::{
 };
 use graft_views::WorkbenchState;
 use std::path::{Path, PathBuf};
+
+const LANE_SPACING_PX: f32 = 14.0;
+const MAX_RENDER_LANES: usize = 6;
+const MAX_DIFF_LINES: usize = 250;
 
 fn hex_to_rgb(hex: &str) -> u32 {
     let cleaned = hex.trim().trim_start_matches('#');
@@ -25,11 +37,21 @@ struct Palette {
     bg_window: u32,
     bg_panel: u32,
     bg_hover: u32,
+    bg_selected: u32,
     border: u32,
     text_primary: u32,
     text_secondary: u32,
     accent: u32,
     accent_text: u32,
+    diff_add_bg: u32,
+    diff_add_fg: u32,
+    diff_del_bg: u32,
+    diff_del_fg: u32,
+    agent_blocked: u32,
+    agent_done: u32,
+    agent_working: u32,
+    agent_idle: u32,
+    agent_unknown: u32,
     graph_lanes: [u32; 6],
 }
 
@@ -49,26 +71,90 @@ impl Palette {
                 bg_window: 0x1E1F22,
                 bg_panel: 0x2B2D30,
                 bg_hover: 0x393B40,
+                bg_selected: 0x2E436E,
                 border: 0x3C3F41,
                 text_primary: 0xBCBEC4,
                 text_secondary: 0x868A91,
                 accent: 0x3574F0,
                 accent_text: 0xFFFFFF,
+                diff_add_bg: 0x253629,
+                diff_add_fg: hex_to_rgb(ext.git_added),
+                diff_del_bg: 0x3F2629,
+                diff_del_fg: hex_to_rgb(ext.git_deleted),
+                agent_blocked: hex_to_rgb(ext.agent_blocked),
+                agent_done: hex_to_rgb(ext.agent_done),
+                agent_working: hex_to_rgb(ext.agent_working),
+                agent_idle: hex_to_rgb(ext.agent_idle),
+                agent_unknown: hex_to_rgb(ext.agent_unknown),
                 graph_lanes: lanes,
             },
             IntUiMode::Light => Self {
                 bg_window: 0xF7F8FA,
                 bg_panel: 0xFFFFFF,
                 bg_hover: 0xEBECF0,
+                bg_selected: 0xD4E2FF,
                 border: 0xD3D5DB,
                 text_primary: 0x080808,
                 text_secondary: 0x6C707E,
                 accent: 0x3574F0,
                 accent_text: 0xFFFFFF,
+                diff_add_bg: 0xE6F4EA,
+                diff_add_fg: hex_to_rgb(ext.git_added),
+                diff_del_bg: 0xFCE8E6,
+                diff_del_fg: hex_to_rgb(ext.git_deleted),
+                agent_blocked: hex_to_rgb(ext.agent_blocked),
+                agent_done: hex_to_rgb(ext.agent_done),
+                agent_working: hex_to_rgb(ext.agent_working),
+                agent_idle: hex_to_rgb(ext.agent_idle),
+                agent_unknown: hex_to_rgb(ext.agent_unknown),
                 graph_lanes: lanes,
             },
         }
     }
+
+    fn agent_color(self, state: AgentState) -> u32 {
+        match state {
+            AgentState::Blocked => self.agent_blocked,
+            AgentState::Done => self.agent_done,
+            AgentState::Working => self.agent_working,
+            AgentState::Idle => self.agent_idle,
+            AgentState::Unknown => self.agent_unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffViewMode {
+    Unified,
+    SideBySide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RightPaneMode {
+    Diff,
+    AgentLogs,
+}
+
+#[derive(Debug, Clone)]
+enum DiffSource {
+    None,
+    WorkingFile {
+        path: String,
+        old_bytes: Vec<u8>,
+        new_bytes: Vec<u8>,
+    },
+    Commit {
+        oid: String,
+        summary: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+enum DiffContent {
+    Empty,
+    Binary,
+    LfsPointer,
+    Hunks(Vec<DiffHunk>),
 }
 
 pub struct GraftWindow {
@@ -81,6 +167,15 @@ pub struct GraftWindow {
     pool: GitReadPool,
     is_loading: bool,
     status_message: String,
+    selected_commit_oid: Option<String>,
+    selected_file_path: Option<String>,
+    selected_agent_id: Option<String>,
+    diff_view_mode: DiffViewMode,
+    diff_options: DiffOptions,
+    diff_source: DiffSource,
+    diff_content: DiffContent,
+    right_pane_mode: RightPaneMode,
+    next_agent_seq: usize,
 }
 
 impl GraftWindow {
@@ -101,9 +196,25 @@ impl GraftWindow {
             pool: GitReadPool::default(),
             is_loading: false,
             status_message: "Ready".to_string(),
+            selected_commit_oid: None,
+            selected_file_path: None,
+            selected_agent_id: None,
+            diff_view_mode: DiffViewMode::Unified,
+            diff_options: DiffOptions::default(),
+            diff_source: DiffSource::None,
+            diff_content: DiffContent::Empty,
+            right_pane_mode: RightPaneMode::Diff,
+            next_agent_seq: 1,
         };
         window.reload_repo(cx);
         window
+    }
+
+    fn active_repo_path(&self) -> PathBuf {
+        self.workbench
+            .active_worktree()
+            .map(|w| w.path.clone())
+            .unwrap_or_else(|| self.repo_root.clone())
     }
 
     fn reload_repo(&mut self, cx: &mut Context<Self>) {
@@ -153,6 +264,110 @@ impl GraftWindow {
         .detach();
     }
 
+    fn select_commit(&mut self, oid: String, summary: String, cx: &mut Context<Self>) {
+        self.selected_commit_oid = Some(oid.clone());
+        self.selected_file_path = None;
+        self.right_pane_mode = RightPaneMode::Diff;
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+
+        cx.spawn(async move |this, cx| {
+            let patch = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| rt.block_on(pool.read_commit_patch(&repo, &oid)).ok())
+                .unwrap_or_default();
+            let hunks = parse_unified_patch_hunks(&patch);
+
+            let _ = this.update(cx, |view, cx| {
+                view.diff_source = DiffSource::Commit { oid, summary };
+                view.diff_content = if hunks.is_empty() {
+                    DiffContent::Empty
+                } else {
+                    DiffContent::Hunks(hunks)
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn select_working_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.selected_file_path = Some(path.clone());
+        self.selected_commit_oid = None;
+        self.right_pane_mode = RightPaneMode::Diff;
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+
+        cx.spawn(async move |this, cx| {
+            let pair = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| rt.block_on(pool.read_working_file_pair(&repo, &path)).ok())
+                .unwrap_or_default();
+
+            let _ = this.update(cx, |view, cx| {
+                let (old_bytes, new_bytes) = pair;
+                view.diff_source = DiffSource::WorkingFile {
+                    path,
+                    old_bytes,
+                    new_bytes,
+                };
+                view.recompute_working_diff();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn recompute_working_diff(&mut self) {
+        let DiffSource::WorkingFile {
+            old_bytes,
+            new_bytes,
+            ..
+        } = &self.diff_source
+        else {
+            return;
+        };
+        if is_binary_or_non_utf8(old_bytes) || is_binary_or_non_utf8(new_bytes) {
+            self.diff_content = DiffContent::Binary;
+            return;
+        }
+        let old_text = String::from_utf8_lossy(old_bytes);
+        let new_text = String::from_utf8_lossy(new_bytes);
+        if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
+            self.diff_content = DiffContent::LfsPointer;
+            return;
+        }
+        let hunks = build_unified_hunks(&old_text, &new_text, self.diff_options);
+        self.diff_content = if hunks.is_empty() {
+            DiffContent::Empty
+        } else {
+            DiffContent::Hunks(hunks)
+        };
+    }
+
+    fn register_agent_preset(&mut self, preset: AgentPreset, cx: &mut Context<Self>) {
+        let wt_path = self.active_repo_path();
+        let id = format!("agent-{}", self.next_agent_seq);
+        self.next_agent_seq += 1;
+        let spec = preset.launch_spec(&wt_path, Vec::new());
+        let mut agent = ManagedAgent::new(id.clone(), spec);
+        agent.ingest_pty_output(&format!(
+            "\x1b]7501;working\x07[{}] Bound to worktree: {}\n",
+            preset.display_name(),
+            wt_path.display()
+        ));
+        self.workbench.agents.push(agent);
+        self.workbench.agents.sort_by_key(|a| a.state);
+        self.selected_agent_id = Some(id);
+        self.right_pane_mode = RightPaneMode::AgentLogs;
+        self.sync_status_bar();
+        cx.notify();
+    }
+
     fn sync_status_bar(&mut self) {
         let counts = summarize_agents(&self.workbench.agents);
         self.shell.status.active_branch = self
@@ -186,6 +401,29 @@ impl GraftWindow {
         self.settings.locale.apply();
         let _ = save_json_atomic(&self.settings_path, &self.settings);
         cx.notify();
+    }
+
+    fn change_code(kind: Option<ChangeKind>) -> char {
+        match kind {
+            Some(ChangeKind::Added) => 'A',
+            Some(ChangeKind::Modified) => 'M',
+            Some(ChangeKind::Deleted) => 'D',
+            Some(ChangeKind::Renamed) => 'R',
+            Some(ChangeKind::Copied) => 'C',
+            Some(ChangeKind::Untracked) => '?',
+            Some(ChangeKind::Conflicted) => 'U',
+            None => ' ',
+        }
+    }
+
+    fn agent_state_label(state: AgentState) -> String {
+        match state {
+            AgentState::Blocked => translate("agent.state.blocked"),
+            AgentState::Done => translate("agent.state.done"),
+            AgentState::Working => translate("agent.state.working"),
+            AgentState::Idle => translate("agent.state.idle"),
+            AgentState::Unknown => translate("agent.state.unknown"),
+        }
     }
 
     fn render_toolbar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -227,7 +465,7 @@ impl GraftWindow {
                         div()
                             .text_color(rgb(p.text_primary))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(Label::new("Graft")),
+                            .child(Label::new(translate("app.title"))),
                     )
                     .child(
                         div()
@@ -256,7 +494,7 @@ impl GraftWindow {
                             .text_xs()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx)))
-                            .child("Refresh"),
+                            .child(translate("toolbar.update_project")),
                     )
                     .child(
                         div()
@@ -308,7 +546,9 @@ impl GraftWindow {
             (ToolPanel::Worktrees, "WT"),
             (ToolPanel::Branches, "BR"),
             (ToolPanel::Commit, "CM"),
+            (ToolPanel::Agents, "AG"),
         ];
+        let has_blocked = self.shell.status.blocked_agents > 0;
         div()
             .w(px(STRIPE_WIDTH_PX as f32))
             .h_full()
@@ -322,8 +562,10 @@ impl GraftWindow {
             .border_color(rgb(p.border))
             .children(items.into_iter().map(|(panel, short)| {
                 let active = self.shell.active_left_panel == Some(panel);
+                let show_alert = panel == ToolPanel::Agents && has_blocked;
                 div()
                     .id(SharedString::from(format!("stripe-{short}")))
+                    .relative()
                     .w(px(28.0))
                     .h(px(28.0))
                     .flex()
@@ -343,6 +585,18 @@ impl GraftWindow {
                         cx.notify();
                     }))
                     .child(short)
+                    .when(show_alert, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(2.0))
+                                .right(px(2.0))
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(rgb(p.agent_blocked)),
+                        )
+                    })
             }))
     }
 
@@ -351,93 +605,17 @@ impl GraftWindow {
             return div().into_any_element();
         };
         let title = match panel {
-            ToolPanel::Worktrees => "Worktrees",
-            ToolPanel::Branches => "Branches",
-            ToolPanel::Commit => "Changes",
-            _ => "Panel",
+            ToolPanel::Worktrees => translate("panel.worktrees"),
+            ToolPanel::Branches => translate("panel.branches"),
+            ToolPanel::Commit => translate("panel.commit"),
+            ToolPanel::Agents => translate("panel.agents"),
+            _ => "Panel".to_string(),
         };
         let body = match panel {
-            ToolPanel::Worktrees => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(
-                    self.workbench
-                        .worktrees
-                        .iter()
-                        .enumerate()
-                        .map(|(idx, wt)| {
-                            let active = idx == self.workbench.active_worktree_idx;
-                            let label = wt
-                                .branch
-                                .clone()
-                                .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
-                            div()
-                                .id(SharedString::from(format!("wt-{idx}")))
-                                .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(4.0))
-                                .text_xs()
-                                .cursor_pointer()
-                                .bg(rgb(if active { p.bg_hover } else { p.bg_panel }))
-                                .text_color(rgb(p.text_primary))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.workbench.switch_worktree(idx) {
-                                        this.sync_status_bar();
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(label)
-                                .child(div().text_color(rgb(p.text_secondary)).child(
-                                    if wt.dirty_count > 0 {
-                                        format!("{}*", wt.dirty_count)
-                                    } else {
-                                        String::new()
-                                    },
-                                ))
-                        }),
-                )
-                .into_any_element(),
-            ToolPanel::Branches => div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(self.workbench.branches.iter().take(40).map(|b| {
-                    div()
-                        .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .text_xs()
-                        .text_color(rgb(p.text_primary))
-                        .child(b.name.clone())
-                }))
-                .into_any_element(),
-            _ => {
-                let entries = self
-                    .workbench
-                    .active_context()
-                    .map(|c| c.status_entries.as_slice())
-                    .unwrap_or(&[]);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(entries.iter().take(40).map(|e| {
-                        div()
-                            .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .text_xs()
-                            .text_color(rgb(p.text_primary))
-                            .child(e.path.clone())
-                    }))
-                    .into_any_element()
-            }
+            ToolPanel::Worktrees => self.render_worktrees_list(p, cx).into_any_element(),
+            ToolPanel::Branches => self.render_branches_list(p).into_any_element(),
+            ToolPanel::Agents => self.render_agents_panel(p, cx).into_any_element(),
+            _ => self.render_changes_list(p, cx).into_any_element(),
         };
 
         div()
@@ -450,6 +628,7 @@ impl GraftWindow {
             .bg(rgb(p.bg_panel))
             .border_r_1()
             .border_color(rgb(p.border))
+            .overflow_hidden()
             .child(
                 div()
                     .text_xs()
@@ -461,18 +640,324 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    fn render_commit_log(&self, p: Palette) -> impl IntoElement {
+    fn render_worktrees_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(
+                self.workbench
+                    .worktrees
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, wt)| {
+                        let active = idx == self.workbench.active_worktree_idx;
+                        let label = wt
+                            .branch
+                            .clone()
+                            .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
+                        div()
+                            .id(SharedString::from(format!("wt-{idx}")))
+                            .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(4.0))
+                            .text_xs()
+                            .cursor_pointer()
+                            .bg(rgb(if active { p.bg_selected } else { p.bg_panel }))
+                            .text_color(rgb(p.text_primary))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.workbench.switch_worktree(idx) {
+                                    this.sync_status_bar();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(label)
+                            .child(div().text_color(rgb(p.text_secondary)).child(
+                                if wt.dirty_count > 0 {
+                                    format!("{}*", wt.dirty_count)
+                                } else {
+                                    String::new()
+                                },
+                            ))
+                    }),
+            )
+    }
+
+    fn render_branches_list(&self, p: Palette) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(self.workbench.branches.iter().take(40).map(|b| {
+                div()
+                    .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(rgb(p.text_primary))
+                    .child(b.name.clone())
+                    .child(
+                        div()
+                            .text_color(rgb(p.text_secondary))
+                            .child(b.short_oid.clone()),
+                    )
+            }))
+    }
+
+    fn render_changes_list(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let entries = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.as_slice())
+            .unwrap_or(&[]);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(entries.iter().take(40).enumerate().map(|(idx, e)| {
+                let path = e.path.clone();
+                let selected = self.selected_file_path.as_deref() == Some(e.path.as_str());
+                let badge = format!(
+                    "{}{}",
+                    Self::change_code(e.staged),
+                    Self::change_code(e.unstaged)
+                );
+                div()
+                    .id(SharedString::from(format!("change-{idx}")))
+                    .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .rounded(px(4.0))
+                    .text_xs()
+                    .cursor_pointer()
+                    .bg(rgb(if selected { p.bg_selected } else { p.bg_panel }))
+                    .text_color(rgb(p.text_primary))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_working_file(path.clone(), cx);
+                    }))
+                    .child(div().flex_1().overflow_hidden().child(e.path.clone()))
+                    .child(div().text_color(rgb(p.text_secondary)).child(badge))
+            }))
+    }
+
+    fn render_agents_panel(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let presets = [
+            AgentPreset::ClaudeCode,
+            AgentPreset::Codex,
+            AgentPreset::GeminiCli,
+            AgentPreset::OpenCode,
+        ];
+        let mut sorted_agents: Vec<&ManagedAgent> = self.workbench.agents.iter().collect();
+        sorted_agents.sort_by_key(|a| a.state);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when(sorted_agents.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(p.text_secondary))
+                                .child(translate("agents.no_sessions")),
+                        )
+                    })
+                    .children(sorted_agents.into_iter().enumerate().map(|(idx, agent)| {
+                        let id = agent.id.clone();
+                        let selected = self.selected_agent_id.as_deref() == Some(agent.id.as_str());
+                        let state_color = p.agent_color(agent.state);
+                        div()
+                            .id(SharedString::from(format!("agent-row-{idx}")))
+                            .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .rounded(px(4.0))
+                            .text_xs()
+                            .cursor_pointer()
+                            .bg(rgb(if selected { p.bg_selected } else { p.bg_hover }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selected_agent_id = Some(id.clone());
+                                this.right_pane_mode = RightPaneMode::AgentLogs;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(rgb(state_color)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(rgb(p.text_primary))
+                                            .child(agent.spec.name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(state_color))
+                                    .child(Self::agent_state_label(agent.state)),
+                            )
+                    })),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text_secondary))
+                            .child(translate("agents.presets")),
+                    )
+                    .children(presets.into_iter().enumerate().map(|(idx, preset)| {
+                        div()
+                            .id(SharedString::from(format!("preset-{idx}")))
+                            .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.register_agent_preset(preset, cx);
+                            }))
+                            .child(
+                                div()
+                                    .text_color(rgb(p.text_primary))
+                                    .child(preset.display_name()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(p.accent))
+                                    .child(translate("agents.register_preset")),
+                            )
+                    })),
+            )
+    }
+
+    fn render_dag_graph_cell(
+        layout: DagRowLayout,
+        row_index: usize,
+        p: Palette,
+    ) -> impl IntoElement {
+        let max_lane = layout
+            .edges
+            .iter()
+            .map(|e| e.from_lane.max(e.to_lane))
+            .fold(layout.lane, usize::max)
+            .min(MAX_RENDER_LANES - 1);
+        let width_px = ((max_lane + 1) as f32 * LANE_SPACING_PX) + 12.0;
+
+        div().w(px(width_px)).h_full().flex_shrink_0().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let lane_x = |lane: usize| -> Pixels {
+                        bounds.origin.x
+                            + px(8.0 + (lane.min(MAX_RENDER_LANES - 1) as f32) * LANE_SPACING_PX)
+                    };
+                    let top_y = bounds.origin.y;
+                    let mid_y = bounds.origin.y + bounds.size.height * 0.5;
+                    let bot_y = bounds.origin.y + bounds.size.height;
+                    let node_x = lane_x(layout.lane);
+                    let node_color = rgb(p.graph_lanes[layout.color_index % p.graph_lanes.len()]);
+
+                    // Incoming rail from the row above for non-root commits
+                    if row_index > 0 {
+                        let mut incoming = PathBuilder::stroke(px(1.75));
+                        incoming.move_to(point(node_x, top_y));
+                        incoming.line_to(point(node_x, mid_y));
+                        if let Ok(path) = incoming.build() {
+                            window.paint_path(path, node_color);
+                        }
+                    }
+
+                    // Outgoing edges (straight or cubic Bezier merge/branch connectors)
+                    for edge in &layout.edges {
+                        let from_x = lane_x(edge.from_lane);
+                        let to_x = lane_x(edge.to_lane);
+                        let edge_color = rgb(p.graph_lanes[edge.color_index % p.graph_lanes.len()]);
+                        let mut builder = PathBuilder::stroke(px(1.75));
+                        builder.move_to(point(from_x, mid_y));
+                        match edge.kind {
+                            EdgeKind::Straight => {
+                                builder.line_to(point(to_x, bot_y));
+                            }
+                            EdgeKind::MergeIn | EdgeKind::BranchOut => {
+                                let ctrl_a = point(from_x, mid_y + (bot_y - mid_y) * 0.55);
+                                let ctrl_b = point(to_x, mid_y + (bot_y - mid_y) * 0.45);
+                                builder.cubic_bezier_to(point(to_x, bot_y), ctrl_a, ctrl_b);
+                            }
+                        }
+                        if let Ok(path) = builder.build() {
+                            window.paint_path(path, edge_color);
+                        }
+                    }
+
+                    // Commit node dot (slightly larger for merge commits)
+                    let radius = if layout.is_merge { px(4.5) } else { px(3.5) };
+                    let diameter = radius * 2.0;
+                    window.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(node_x - radius, mid_y - radius),
+                                size(diameter, diameter),
+                            ),
+                            node_color,
+                        )
+                        .corner_radii(Corners::all(radius)),
+                    );
+                },
+            )
+            .size_full(),
+        )
+    }
+
+    fn render_commit_log(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self
             .workbench
             .commits
             .iter()
             .zip(self.workbench.dag_layout.iter())
             .take(80)
-            .map(|(commit, layout)| {
-                let lane_color = p.graph_lanes[layout.color_index % p.graph_lanes.len()];
-                let indent = (layout.lane.min(6) * 12) as f32;
+            .enumerate()
+            .map(|(idx, (commit, layout))| {
                 let short_oid: String = commit.oid.chars().take(7).collect();
+                let oid = commit.oid.clone();
+                let summary = commit.summary.clone();
+                let selected = self.selected_commit_oid.as_deref() == Some(commit.oid.as_str());
                 div()
+                    .id(SharedString::from(format!("commit-row-{idx}")))
                     .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
                     .w_full()
                     .px_3()
@@ -480,32 +965,31 @@ impl GraftWindow {
                     .items_center()
                     .gap_2()
                     .text_xs()
+                    .cursor_pointer()
+                    .bg(rgb(if selected { p.bg_selected } else { p.bg_window }))
                     .border_b_1()
                     .border_color(rgb(p.border))
-                    .child(
-                        div().w(px(indent + 10.0)).flex().items_center().child(
-                            div()
-                                .ml(px(indent))
-                                .w(px(8.0))
-                                .h(px(8.0))
-                                .rounded_full()
-                                .bg(rgb(lane_color)),
-                        ),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_commit(oid.clone(), summary.clone(), cx);
+                    }))
+                    .child(Self::render_dag_graph_cell(layout.clone(), idx, p))
                     .child(
                         div()
-                            .w(px(64.0))
+                            .w(px(62.0))
+                            .flex_shrink_0()
                             .text_color(rgb(p.text_secondary))
                             .child(short_oid),
                     )
                     .child(
                         div()
                             .flex_1()
+                            .overflow_hidden()
                             .text_color(rgb(p.text_primary))
                             .child(commit.summary.clone()),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_color(rgb(p.text_secondary))
                             .child(commit.author.clone()),
                     )
@@ -517,8 +1001,355 @@ impl GraftWindow {
             .flex()
             .flex_col()
             .bg(rgb(p.bg_window))
+            .border_r_1()
+            .border_color(rgb(p.border))
             .overflow_hidden()
             .children(rows)
+    }
+
+    fn render_right_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        match self.right_pane_mode {
+            RightPaneMode::Diff => self.render_diff_pane(p, cx).into_any_element(),
+            RightPaneMode::AgentLogs => self.render_agent_log_pane(p, cx).into_any_element(),
+        }
+    }
+
+    fn render_diff_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let subtitle = match &self.diff_source {
+            DiffSource::None => String::new(),
+            DiffSource::WorkingFile { path, .. } => path.clone(),
+            DiffSource::Commit { oid, summary } => {
+                let short: String = oid.chars().take(7).collect();
+                format!("{short} · {summary}")
+            }
+        };
+        let unified_active = self.diff_view_mode == DiffViewMode::Unified;
+        let ws_active = self.diff_options.ignore_whitespace;
+
+        let body = match &self.diff_content {
+            DiffContent::Empty => div()
+                .p_3()
+                .text_xs()
+                .text_color(rgb(p.text_secondary))
+                .child(translate("diff.empty"))
+                .into_any_element(),
+            DiffContent::Binary => div()
+                .p_3()
+                .text_xs()
+                .text_color(rgb(p.text_secondary))
+                .child(translate("diff.binary_file"))
+                .into_any_element(),
+            DiffContent::LfsPointer => div()
+                .p_3()
+                .text_xs()
+                .text_color(rgb(p.text_secondary))
+                .child(translate("diff.lfs_pointer"))
+                .into_any_element(),
+            DiffContent::Hunks(hunks) => match self.diff_view_mode {
+                DiffViewMode::Unified => self.render_unified_hunks(hunks, p).into_any_element(),
+                DiffViewMode::SideBySide => {
+                    self.render_side_by_side_hunks(hunks, p).into_any_element()
+                }
+            },
+        };
+
+        div()
+            .w(px(460.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.bg_window))
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(34.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .bg(rgb(p.bg_panel))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text_primary))
+                                    .child(translate("diff.title")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(p.text_secondary))
+                                    .overflow_hidden()
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("btn-diff-unified")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(rgb(if unified_active { p.accent } else { p.bg_hover }))
+                                    .text_color(rgb(if unified_active {
+                                        p.accent_text
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diff_view_mode = DiffViewMode::Unified;
+                                        cx.notify();
+                                    }))
+                                    .child(translate("diff.unified")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-diff-sbs")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(rgb(if !unified_active {
+                                        p.accent
+                                    } else {
+                                        p.bg_hover
+                                    }))
+                                    .text_color(rgb(if !unified_active {
+                                        p.accent_text
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diff_view_mode = DiffViewMode::SideBySide;
+                                        cx.notify();
+                                    }))
+                                    .child(translate("diff.side_by_side")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-diff-ws")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .bg(rgb(if ws_active { p.accent } else { p.bg_hover }))
+                                    .text_color(rgb(if ws_active {
+                                        p.accent_text
+                                    } else {
+                                        p.text_primary
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.diff_options.ignore_whitespace =
+                                            !this.diff_options.ignore_whitespace;
+                                        this.recompute_working_diff();
+                                        cx.notify();
+                                    }))
+                                    .child(translate("diff.ignore_ws")),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().overflow_hidden().child(body))
+    }
+
+    fn render_unified_hunks(&self, hunks: &[DiffHunk], p: Palette) -> impl IntoElement {
+        let mut rendered = Vec::new();
+        for hunk in hunks {
+            if rendered.len() >= MAX_DIFF_LINES {
+                break;
+            }
+            rendered.push(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .bg(rgb(p.bg_panel))
+                    .text_xs()
+                    .text_color(rgb(p.text_secondary))
+                    .child(format!(
+                        "@@ -{},{} +{},{} @@",
+                        hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+                    )),
+            );
+            for (kind, text) in &hunk.lines {
+                if rendered.len() >= MAX_DIFF_LINES {
+                    break;
+                }
+                let (prefix, bg, fg) = match kind {
+                    DiffLineKind::Added => ('+', p.diff_add_bg, p.diff_add_fg),
+                    DiffLineKind::Removed => ('-', p.diff_del_bg, p.diff_del_fg),
+                    DiffLineKind::Context | DiffLineKind::Padding => {
+                        (' ', p.bg_window, p.text_primary)
+                    }
+                };
+                rendered.push(
+                    div()
+                        .px_2()
+                        .bg(rgb(bg))
+                        .text_xs()
+                        .text_color(rgb(fg))
+                        .child(format!("{prefix}{text}")),
+                );
+            }
+        }
+        div().flex().flex_col().children(rendered)
+    }
+
+    fn render_side_by_side_hunks(&self, hunks: &[DiffHunk], p: Palette) -> impl IntoElement {
+        let mut rendered = Vec::new();
+        for hunk in hunks {
+            if rendered.len() >= MAX_DIFF_LINES {
+                break;
+            }
+            rendered.push(
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .bg(rgb(p.bg_panel))
+                    .text_xs()
+                    .text_color(rgb(p.text_secondary))
+                    .child(format!(
+                        "@@ -{},{} +{},{} @@",
+                        hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+                    )),
+            );
+            for row in build_side_by_side_rows(hunk) {
+                if rendered.len() >= MAX_DIFF_LINES {
+                    break;
+                }
+                let (l_bg, l_fg) = match row.left_kind {
+                    DiffLineKind::Removed => (p.diff_del_bg, p.diff_del_fg),
+                    DiffLineKind::Padding => (p.bg_panel, p.text_secondary),
+                    _ => (p.bg_window, p.text_primary),
+                };
+                let (r_bg, r_fg) = match row.right_kind {
+                    DiffLineKind::Added => (p.diff_add_bg, p.diff_add_fg),
+                    DiffLineKind::Padding => (p.bg_panel, p.text_secondary),
+                    _ => (p.bg_window, p.text_primary),
+                };
+                let l_num = row
+                    .left_line_no
+                    .map(|n| format!("{n:>3} "))
+                    .unwrap_or_else(|| "    ".to_string());
+                let r_num = row
+                    .right_line_no
+                    .map(|n| format!("{n:>3} "))
+                    .unwrap_or_else(|| "    ".to_string());
+                rendered.push(
+                    div()
+                        .w_full()
+                        .flex()
+                        .text_xs()
+                        .child(
+                            div()
+                                .flex_1()
+                                .px_1()
+                                .bg(rgb(l_bg))
+                                .text_color(rgb(l_fg))
+                                .overflow_hidden()
+                                .border_r_1()
+                                .border_color(rgb(p.border))
+                                .child(format!("{l_num}{}", row.left_text)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .px_1()
+                                .bg(rgb(r_bg))
+                                .text_color(rgb(r_fg))
+                                .overflow_hidden()
+                                .child(format!("{r_num}{}", row.right_text)),
+                        ),
+                );
+            }
+        }
+        div().flex().flex_col().children(rendered)
+    }
+
+    fn render_agent_log_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected_agent = self
+            .selected_agent_id
+            .as_deref()
+            .and_then(|id| self.workbench.agents.iter().find(|a| a.id == id));
+
+        let header_title = selected_agent
+            .map(|a| format!("{} ({})", a.spec.name, a.spec.program))
+            .unwrap_or_else(|| translate("panel.agents"));
+
+        let log_lines: Vec<String> = selected_agent
+            .map(|a| a.logs.snapshot())
+            .unwrap_or_default();
+
+        div()
+            .w(px(460.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.bg_window))
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(34.0))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .bg(rgb(p.bg_panel))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text_primary))
+                            .child(header_title),
+                    )
+                    .child(
+                        div()
+                            .id("btn-back-diff")
+                            .px_2()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_hover))
+                            .text_color(rgb(p.text_primary))
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.right_pane_mode = RightPaneMode::Diff;
+                                cx.notify();
+                            }))
+                            .child(translate("agent.action.open_diff")),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(
+                        log_lines.into_iter().map(|line| {
+                            div().text_xs().text_color(rgb(p.text_primary)).child(line)
+                        }),
+                    ),
+            )
     }
 
     fn render_status_bar(&self, p: Palette) -> impl IntoElement {
@@ -567,7 +1398,8 @@ impl Render for GraftWindow {
                     .overflow_hidden()
                     .child(self.render_stripe(p, cx))
                     .child(self.render_left_dock(p, cx))
-                    .child(self.render_commit_log(p)),
+                    .child(self.render_commit_log(p, cx))
+                    .child(self.render_right_pane(p, cx)),
             )
             .child(self.render_status_bar(p))
     }

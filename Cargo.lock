@@ -2887,6 +2887,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "graft-agent-manager",
+ "graft-diff-engine",
  "graft-git-core",
  "graft-i18n",
  "graft-theme-intui",
