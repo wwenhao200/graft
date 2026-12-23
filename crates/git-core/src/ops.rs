@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::cli::run_git;
+use crate::cli::{run_git, run_git_with_stdin};
 use crate::worktree::{WorktreeInfo, find_branch_occupant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -105,6 +105,16 @@ pub async fn unstage_files(repo: &Path, paths: &[&str]) -> Result<()> {
     let out = run_git(repo, &args).await?;
     if !out.success() {
         bail!("git restore --staged failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Stage a single unified hunk patch directly into the Git index (`git apply --cached --unidiff-zero -`).
+pub async fn stage_hunk_patch(repo: &Path, patch: &str) -> Result<()> {
+    let out =
+        run_git_with_stdin(repo, &["apply", "--cached", "--unidiff-zero", "-"], patch).await?;
+    if !out.success() {
+        bail!("git apply --cached failed: {}", out.stderr.trim());
     }
     Ok(())
 }
@@ -301,5 +311,30 @@ mod tests {
             fs::read_to_string(dir.path().join("a.txt")).unwrap().trim(),
             "three"
         );
+    }
+
+    #[tokio::test]
+    async fn stages_single_hunk_patch_into_index() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("f.txt"), "line1\nline2\nline3\n").unwrap();
+        stage_files(dir.path(), &["f.txt"]).await.unwrap();
+        commit(dir.path(), "init").await.unwrap();
+
+        fs::write(dir.path().join("f.txt"), "line1\nline2_mod\nline3\n").unwrap();
+        let patch = "--- a/f.txt\n+++ b/f.txt\n@@ -2,1 +2,1 @@\n-line2\n+line2_mod\n";
+        stage_hunk_patch(dir.path(), patch).await.unwrap();
+
+        let cached = run_git(dir.path(), &["diff", "--cached", "--name-only"])
+            .await
+            .unwrap();
+        assert!(cached.stdout.contains("f.txt"));
     }
 }

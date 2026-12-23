@@ -3,6 +3,8 @@
 
 use anyhow::{Context, Result};
 use std::path::Path;
+use std::process::Stdio;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 #[derive(Debug, Clone)]
@@ -36,6 +38,39 @@ pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
         .await
         .with_context(|| format!("Failed to spawn git with args {:?}", args))?;
 
+    Ok(GitOutput {
+        status_code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
+/// Execute system `git` CLI while piping `stdin_data` into its standard input (e.g., `git apply --cached -`).
+pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> Result<GitOutput> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.arg("-c").arg("core.longpaths=true");
+    }
+
+    cmd.args(args);
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("Failed to spawn git with stdin args {:?}", args))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(stdin_data.as_bytes()).await?;
+        stdin.shutdown().await?;
+    }
+
+    let output = child.wait_with_output().await?;
     Ok(GitOutput {
         status_code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

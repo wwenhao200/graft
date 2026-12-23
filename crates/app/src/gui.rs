@@ -9,14 +9,15 @@ use gpui_kit::*;
 use graft_agent_manager::presets::AgentPreset;
 use graft_agent_manager::state::AgentState;
 use graft_agent_manager::{ManagedAgent, summarize_agents};
+use graft_diff_engine::merge::{ConflictType, MergeSession, Resolution};
 use graft_diff_engine::{
     DiffHunk, DiffLineKind, DiffOptions, build_side_by_side_rows, build_unified_hunks,
-    is_binary_or_non_utf8, is_git_lfs_pointer, parse_unified_patch_hunks,
+    format_hunk_patch, is_binary_or_non_utf8, is_git_lfs_pointer, parse_unified_patch_hunks,
 };
 use graft_git_core::dag::{DagRowLayout, EdgeKind};
-use graft_git_core::ops::{self, BranchClickAction};
+use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken};
 use graft_git_core::pool::{ChangeKind, GitReadPool};
-use graft_git_core::worktree;
+use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRemovalGuard};
 use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::{GitThemeExt, IntUiMode};
 use graft_ui_shell::keymap::{CommandId, Platform, filter_commands, shortcut_for};
@@ -138,6 +139,7 @@ enum DiffViewMode {
 enum RightPaneMode {
     Diff,
     AgentLogs,
+    Merge,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +189,9 @@ pub struct GraftWindow {
     focus_handle: FocusHandle,
     commit_input: Entity<InputState>,
     palette_input: Entity<InputState>,
+    worktree_branch_input: Entity<InputState>,
+    pending_remove_wt: Option<(PathBuf, WorktreeRemovalGuard)>,
+    active_merge: Option<(String, MergeSession)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,9 +207,12 @@ impl GraftWindow {
         let focus_handle = cx.focus_handle();
         let commit_placeholder = translate("changes.commit_placeholder");
         let palette_placeholder = translate("palette.search_placeholder");
+        let wt_placeholder = translate("worktree.branch_placeholder");
         let commit_input = cx.new(|cx| InputState::new(window, cx).placeholder(commit_placeholder));
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(palette_placeholder));
+        let worktree_branch_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(wt_placeholder));
         let palette_sub = cx.subscribe(
             &palette_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
@@ -239,6 +247,9 @@ impl GraftWindow {
             focus_handle,
             commit_input,
             palette_input,
+            worktree_branch_input,
+            pending_remove_wt: None,
+            active_merge: None,
             _subscriptions: vec![palette_sub],
         };
         window.reload_repo(cx);
@@ -359,22 +370,35 @@ impl GraftWindow {
 
     fn recompute_working_diff(&mut self) {
         let DiffSource::WorkingFile {
+            path,
             old_bytes,
             new_bytes,
-            ..
         } = &self.diff_source
         else {
             return;
         };
         if is_binary_or_non_utf8(old_bytes) || is_binary_or_non_utf8(new_bytes) {
+            self.active_merge = None;
             self.diff_content = DiffContent::Binary;
             return;
         }
         let old_text = String::from_utf8_lossy(old_bytes);
         let new_text = String::from_utf8_lossy(new_bytes);
         if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
+            self.active_merge = None;
             self.diff_content = DiffContent::LfsPointer;
             return;
+        }
+        if new_text.contains("<<<<<<<") && new_text.contains(">>>>>>>") {
+            let session = MergeSession::from_conflict_markers(&new_text);
+            if session.remaining_conflicts() > 0 {
+                self.active_merge = Some((path.clone(), session));
+                self.right_pane_mode = RightPaneMode::Merge;
+            } else {
+                self.active_merge = None;
+            }
+        } else {
+            self.active_merge = None;
         }
         let hunks = build_unified_hunks(&old_text, &new_text, self.diff_options);
         self.diff_content = if hunks.is_empty() {
@@ -568,6 +592,168 @@ impl GraftWindow {
                     worktree::lock_worktree(&repo, &path, Some("Locked in Graft")).await?;
                     Ok(format!("Locked worktree {}", path.display()))
                 }
+            },
+            cx,
+        );
+    }
+
+    fn action_create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let branch = self
+            .worktree_branch_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if branch.is_empty() {
+            self.status_message = "Enter a branch name to create a worktree".to_string();
+            cx.notify();
+            return;
+        }
+        let repo = self.repo_root.clone();
+        let template = self.settings.worktree_path_template.clone();
+        let target_path = worktree::resolve_worktree_path(&repo, &template, &branch);
+        self.worktree_branch_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+        let branch_exists = self.workbench.branches.iter().any(|b| b.name == branch);
+        self.run_git_write_action(
+            format!("Creating worktree '{branch}'..."),
+            async move {
+                if let Some(parent) = target_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if branch_exists {
+                    worktree::add_worktree(&repo, &target_path, &branch, None).await?;
+                } else {
+                    worktree::add_worktree(&repo, &target_path, "HEAD", Some(&branch)).await?;
+                }
+                Ok(format!("Created worktree at {}", target_path.display()))
+            },
+            cx,
+        );
+    }
+
+    fn action_request_remove_worktree(&mut self, wt: WorktreeInfo, cx: &mut Context<Self>) {
+        if wt.is_main {
+            self.status_message = "Main worktree cannot be removed".to_string();
+            cx.notify();
+            return;
+        }
+        let repo = self.repo_root.clone();
+        self.status_message = format!("Checking worktree {}...", wt.path.display());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let outcome: anyhow::Result<Option<WorktreeRemovalGuard>> = match rt {
+                Ok(rt) => rt.block_on(async {
+                    let guard = worktree::check_worktree_dirty_guard(&wt).await?;
+                    if guard.requires_confirmation {
+                        Ok(Some(guard))
+                    } else {
+                        worktree::remove_worktree(&repo, &wt.path, None).await?;
+                        Ok(None)
+                    }
+                }),
+                Err(e) => Err(e.into()),
+            };
+            let _ = this.update(cx, |this, cx| {
+                match outcome {
+                    Ok(Some(guard)) => {
+                        this.status_message = format!(
+                            "Dirty guard: {} uncommitted files (locked: {})",
+                            guard.dirty_files, guard.is_locked
+                        );
+                        this.pending_remove_wt = Some((wt.path.clone(), guard));
+                    }
+                    Ok(None) => {
+                        this.pending_remove_wt = None;
+                        this.status_message = format!("Removed worktree {}", wt.path.display());
+                        this.reload_repo(cx);
+                    }
+                    Err(e) => {
+                        this.status_message = format!("Remove worktree failed: {e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn action_confirm_force_remove_worktree(&mut self, cx: &mut Context<Self>) {
+        let Some((path, _guard)) = self.pending_remove_wt.take() else {
+            return;
+        };
+        let repo = self.repo_root.clone();
+        self.run_git_write_action(
+            format!("Force-removing worktree {}...", path.display()),
+            async move {
+                worktree::remove_worktree(
+                    &repo,
+                    &path,
+                    Some(ConfirmationToken::confirmed_by_user()),
+                )
+                .await?;
+                Ok(format!("Force-removed worktree {}", path.display()))
+            },
+            cx,
+        );
+    }
+
+    fn action_open_worktree_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let cmd = worktree::build_launcher_command(ExternalLauncher::SystemTerminal, &path);
+        match std::process::Command::new(cmd.program)
+            .args(&cmd.args)
+            .spawn()
+        {
+            Ok(_) => {
+                self.status_message = format!("Opened terminal in {}", path.display());
+            }
+            Err(e) => {
+                self.status_message = format!("Failed to launch terminal ({}): {e}", cmd.program);
+            }
+        }
+        cx.notify();
+    }
+
+    fn action_stage_hunk(&mut self, file_path: String, hunk: DiffHunk, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let patch = format_hunk_patch(&file_path, &hunk);
+        self.run_git_write_action(
+            format!("Staging hunk in {file_path}..."),
+            async move {
+                ops::stage_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Staged hunk in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    fn action_save_merge_result(&mut self, cx: &mut Context<Self>) {
+        let Some((rel_path, session)) = self.active_merge.as_ref() else {
+            return;
+        };
+        let Some(merged) = session.render_merged_output() else {
+            self.status_message = format!(
+                "Cannot save: {} conflicts remaining",
+                session.remaining_conflicts()
+            );
+            cx.notify();
+            return;
+        };
+        let repo = self.active_repo_path();
+        let rel_path = rel_path.clone();
+        let full_path = repo.join(&rel_path);
+        self.active_merge = None;
+        self.right_pane_mode = RightPaneMode::Diff;
+        self.run_git_write_action(
+            format!("Saving resolved merge for {rel_path}..."),
+            async move {
+                std::fs::write(&full_path, merged.as_bytes())?;
+                ops::stage_files(&repo, &[rel_path.as_str()]).await?;
+                Ok(format!("Saved & staged resolved file {rel_path}"))
             },
             cx,
         );
@@ -1101,22 +1287,119 @@ impl GraftWindow {
             .flex_col()
             .gap_1()
             .child(
-                div().pb_1().flex().items_center().gap_1().child(
-                    div()
-                        .id("btn-wt-prune")
-                        .px_2()
-                        .py_0p5()
-                        .rounded(px(4.0))
-                        .bg(rgb(p.bg_hover))
-                        .text_color(rgb(p.text_primary))
-                        .text_xs()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.action_prune_worktrees(cx);
-                        }))
-                        .child(translate("worktree.action.prune")),
-                ),
+                div()
+                    .pb_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .child(Input::new(&self.worktree_branch_input).cleanable(true)),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-wt-create")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.accent))
+                                    .text_color(rgb(p.accent_text))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.action_create_worktree(window, cx);
+                                    }))
+                                    .child(translate("worktree.create_btn")),
+                            ),
+                    )
+                    .child(
+                        div().flex().items_center().gap_1().child(
+                            div()
+                                .id("btn-wt-prune")
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(4.0))
+                                .bg(rgb(p.bg_hover))
+                                .text_color(rgb(p.text_primary))
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.action_prune_worktrees(cx);
+                                }))
+                                .child(translate("worktree.action.prune")),
+                        ),
+                    ),
             )
+            .when_some(self.pending_remove_wt.as_ref(), |el, (path, guard)| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                el.child(
+                    div()
+                        .p_2()
+                        .mb_1()
+                        .rounded(px(4.0))
+                        .bg(rgb(p.diff_del_bg))
+                        .border_1()
+                        .border_color(rgb(p.diff_del_fg))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(p.text_primary))
+                                .child(format!(
+                                    "{name}: {} dirty, locked: {}",
+                                    guard.dirty_files, guard.is_locked
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .id("btn-wt-force-confirm")
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(p.diff_del_fg))
+                                        .text_color(rgb(p.accent_text))
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.action_confirm_force_remove_worktree(cx);
+                                        }))
+                                        .child(translate("worktree.confirm_force")),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-wt-force-cancel")
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(p.bg_hover))
+                                        .text_color(rgb(p.text_primary))
+                                        .text_xs()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pending_remove_wt = None;
+                                            cx.notify();
+                                        }))
+                                        .child(translate("worktree.cancel")),
+                                ),
+                        ),
+                )
+            })
             .children(
                 self.workbench
                     .worktrees
@@ -1129,6 +1412,7 @@ impl GraftWindow {
                             .clone()
                             .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
                         let wt_path = wt.path.clone();
+                        let wt_clone = wt.clone();
                         let locked = wt.is_locked;
                         let is_main = wt.is_main;
                         div()
@@ -1156,8 +1440,26 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .gap_1()
+                                    .child({
+                                        let term_path = wt_path.clone();
+                                        div()
+                                            .id(SharedString::from(format!("wt-term-{idx}")))
+                                            .px_1()
+                                            .rounded(px(3.0))
+                                            .bg(rgb(p.bg_hover))
+                                            .text_color(rgb(p.text_secondary))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.action_open_worktree_terminal(
+                                                    term_path.clone(),
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(translate("worktree.open_terminal"))
+                                    })
                                     .when(!is_main, |el| {
                                         let lock_path = wt_path.clone();
+                                        let rm_wt = wt_clone.clone();
                                         el.child(
                                             div()
                                                 .id(SharedString::from(format!("wt-lock-{idx}")))
@@ -1174,6 +1476,22 @@ impl GraftWindow {
                                                     );
                                                 }))
                                                 .child(if locked { "U" } else { "L" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("wt-rm-{idx}")))
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .bg(rgb(p.bg_hover))
+                                                .text_color(rgb(p.diff_del_fg))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_request_remove_worktree(
+                                                        rm_wt.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("×"),
                                         )
                                     })
                                     .child(div().text_color(rgb(p.text_secondary)).child(
@@ -1621,6 +1939,7 @@ impl GraftWindow {
         match self.right_pane_mode {
             RightPaneMode::Diff => self.render_diff_pane(p, cx).into_any_element(),
             RightPaneMode::AgentLogs => self.render_agent_log_pane(p, cx).into_any_element(),
+            RightPaneMode::Merge => self.render_merge_pane(p, cx).into_any_element(),
         }
     }
 
@@ -1656,10 +1975,10 @@ impl GraftWindow {
                 .child(translate("diff.lfs_pointer"))
                 .into_any_element(),
             DiffContent::Hunks(hunks) => match self.diff_view_mode {
-                DiffViewMode::Unified => self.render_unified_hunks(hunks, p).into_any_element(),
-                DiffViewMode::SideBySide => {
-                    self.render_side_by_side_hunks(hunks, p).into_any_element()
-                }
+                DiffViewMode::Unified => self.render_unified_hunks(hunks, p, cx).into_any_element(),
+                DiffViewMode::SideBySide => self
+                    .render_side_by_side_hunks(hunks, p, cx)
+                    .into_any_element(),
             },
         };
 
@@ -1784,24 +2103,52 @@ impl GraftWindow {
             )
     }
 
-    fn render_unified_hunks(&self, hunks: &[DiffHunk], p: Palette) -> impl IntoElement {
+    fn render_unified_hunks(
+        &self,
+        hunks: &[DiffHunk],
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let working_file_path = match &self.diff_source {
+            DiffSource::WorkingFile { path, .. } => Some(path.clone()),
+            _ => None,
+        };
         let mut rendered = Vec::new();
-        for hunk in hunks {
+        for (hunk_idx, hunk) in hunks.iter().enumerate() {
             if rendered.len() >= MAX_DIFF_LINES {
                 break;
             }
-            rendered.push(
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .bg(rgb(p.bg_panel))
-                    .text_xs()
-                    .text_color(rgb(p.text_secondary))
-                    .child(format!(
-                        "@@ -{},{} +{},{} @@",
-                        hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
-                    )),
-            );
+            let hunk_clone = hunk.clone();
+            let header = div()
+                .px_2()
+                .py_0p5()
+                .bg(rgb(p.bg_panel))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .text_color(rgb(p.text_secondary))
+                .child(format!(
+                    "@@ -{},{} +{},{} @@",
+                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+                ))
+                .when_some(working_file_path.clone(), |el, file_path| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("btn-stage-hunk-u-{hunk_idx}")))
+                            .px_1()
+                            .rounded(px(3.0))
+                            .bg(rgb(p.accent))
+                            .text_color(rgb(p.accent_text))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action_stage_hunk(file_path.clone(), hunk_clone.clone(), cx);
+                            }))
+                            .child(translate("diff.stage_hunk")),
+                    )
+                });
+            rendered.push(header);
             for (kind, text) in &hunk.lines {
                 if rendered.len() >= MAX_DIFF_LINES {
                     break;
@@ -1826,24 +2173,52 @@ impl GraftWindow {
         div().flex().flex_col().children(rendered)
     }
 
-    fn render_side_by_side_hunks(&self, hunks: &[DiffHunk], p: Palette) -> impl IntoElement {
+    fn render_side_by_side_hunks(
+        &self,
+        hunks: &[DiffHunk],
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let working_file_path = match &self.diff_source {
+            DiffSource::WorkingFile { path, .. } => Some(path.clone()),
+            _ => None,
+        };
         let mut rendered = Vec::new();
-        for hunk in hunks {
+        for (hunk_idx, hunk) in hunks.iter().enumerate() {
             if rendered.len() >= MAX_DIFF_LINES {
                 break;
             }
-            rendered.push(
-                div()
-                    .px_2()
-                    .py_0p5()
-                    .bg(rgb(p.bg_panel))
-                    .text_xs()
-                    .text_color(rgb(p.text_secondary))
-                    .child(format!(
-                        "@@ -{},{} +{},{} @@",
-                        hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
-                    )),
-            );
+            let hunk_clone = hunk.clone();
+            let header = div()
+                .px_2()
+                .py_0p5()
+                .bg(rgb(p.bg_panel))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_xs()
+                .text_color(rgb(p.text_secondary))
+                .child(format!(
+                    "@@ -{},{} +{},{} @@",
+                    hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+                ))
+                .when_some(working_file_path.clone(), |el, file_path| {
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("btn-stage-hunk-s-{hunk_idx}")))
+                            .px_1()
+                            .rounded(px(3.0))
+                            .bg(rgb(p.accent))
+                            .text_color(rgb(p.accent_text))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.action_stage_hunk(file_path.clone(), hunk_clone.clone(), cx);
+                            }))
+                            .child(translate("diff.stage_hunk")),
+                    )
+                });
+            rendered.push(header);
             for row in build_side_by_side_rows(hunk) {
                 if rendered.len() >= MAX_DIFF_LINES {
                     break;
@@ -1895,6 +2270,342 @@ impl GraftWindow {
             }
         }
         div().flex().flex_col().children(rendered)
+    }
+
+    fn render_merge_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some((file_path, session)) = self.active_merge.as_ref() else {
+            return div()
+                .w(px(460.0))
+                .h_full()
+                .p_3()
+                .bg(rgb(p.bg_window))
+                .text_xs()
+                .text_color(rgb(p.text_secondary))
+                .child(translate("diff.empty"))
+                .into_any_element();
+        };
+        let remaining = session.remaining_conflicts();
+        let file_label = file_path.clone();
+
+        div()
+            .w(px(460.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.bg_window))
+            .overflow_hidden()
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .bg(rgb(p.bg_panel))
+                    .border_b_1()
+                    .border_color(rgb(p.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.text_primary))
+                                            .child(translate("merge.title")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(p.text_secondary))
+                                            .overflow_hidden()
+                                            .child(file_label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(if remaining > 0 {
+                                        p.diff_del_fg
+                                    } else {
+                                        p.diff_add_fg
+                                    }))
+                                    .child(format!("{}: {remaining}", translate("merge.remaining"))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("btn-merge-auto")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_hover))
+                                    .text_color(rgb(p.text_primary))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            let n = sess.apply_all_non_conflicting();
+                                            this.status_message =
+                                                format!("Auto-resolved {n} non-conflicting chunks");
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(translate("merge.apply_non_conflicting")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-merge-undo")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_hover))
+                                    .text_color(rgb(p.text_primary))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.undo();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(translate("merge.undo")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-merge-redo")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_hover))
+                                    .text_color(rgb(p.text_primary))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.redo();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(translate("merge.redo")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-merge-save")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(if remaining == 0 {
+                                        p.accent
+                                    } else {
+                                        p.bg_hover
+                                    }))
+                                    .text_color(rgb(if remaining == 0 {
+                                        p.accent_text
+                                    } else {
+                                        p.text_secondary
+                                    }))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.action_save_merge_result(cx);
+                                    }))
+                                    .child(translate("merge.save_resolved")),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-merge-to-diff")
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_hover))
+                                    .text_color(rgb(p.text_secondary))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.right_pane_mode = RightPaneMode::Diff;
+                                        cx.notify();
+                                    }))
+                                    .child(translate("diff.title")),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("merge-chunks-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(session.chunks.iter().map(|chunk| {
+                        let cid = chunk.id;
+                        let is_conflict = chunk.conflict_type == ConflictType::TrueConflict
+                            || chunk.left != chunk.right;
+                        let res_label = match chunk.resolution {
+                            Resolution::Unresolved => "Unresolved",
+                            Resolution::AcceptLeft => "Left",
+                            Resolution::AcceptRight => "Right",
+                            Resolution::AcceptBothLeftFirst => "Both",
+                            Resolution::AcceptBothRightFirst => "Both (R+L)",
+                            Resolution::Ignored => "Ignored",
+                            Resolution::ManualEdit => "Manual",
+                        };
+                        let border_col = if chunk.resolution == Resolution::Unresolved && is_conflict
+                        {
+                            p.diff_del_fg
+                        } else {
+                            p.border
+                        };
+                        div()
+                            .p_2()
+                            .rounded(px(4.0))
+                            .bg(rgb(p.bg_panel))
+                            .border_1()
+                            .border_color(rgb(border_col))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .text_color(rgb(p.text_secondary))
+                                            .child(format!("#{cid} · {res_label}")),
+                                    )
+                                    .when(is_conflict, |el| {
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "btn-m-left-{cid}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded(px(3.0))
+                                                        .bg(rgb(p.bg_hover))
+                                                        .text_color(rgb(p.text_primary))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some((_, sess)) =
+                                                                    this.active_merge.as_mut()
+                                                                {
+                                                                    sess.resolve_chunk(
+                                                                        cid,
+                                                                        Resolution::AcceptLeft,
+                                                                    );
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(translate("merge.accept_left")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "btn-m-right-{cid}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded(px(3.0))
+                                                        .bg(rgb(p.bg_hover))
+                                                        .text_color(rgb(p.text_primary))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some((_, sess)) =
+                                                                    this.active_merge.as_mut()
+                                                                {
+                                                                    sess.resolve_chunk(
+                                                                        cid,
+                                                                        Resolution::AcceptRight,
+                                                                    );
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(translate("merge.accept_right")),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "btn-m-both-{cid}"
+                                                        )))
+                                                        .px_1()
+                                                        .rounded(px(3.0))
+                                                        .bg(rgb(p.bg_hover))
+                                                        .text_color(rgb(p.text_primary))
+                                                        .cursor_pointer()
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some((_, sess)) =
+                                                                    this.active_merge.as_mut()
+                                                                {
+                                                                    sess.resolve_chunk(
+                                                                        cid,
+                                                                        Resolution::AcceptBothLeftFirst,
+                                                                    );
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(translate("merge.accept_both")),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .gap_1()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .p_1()
+                                            .rounded(px(3.0))
+                                            .bg(rgb(p.diff_del_bg))
+                                            .text_color(rgb(p.text_primary))
+                                            .overflow_hidden()
+                                            .child(chunk.left.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .p_1()
+                                            .rounded(px(3.0))
+                                            .bg(rgb(p.diff_add_bg))
+                                            .text_color(rgb(p.text_primary))
+                                            .overflow_hidden()
+                                            .child(chunk.right.clone()),
+                                    ),
+                            )
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_agent_log_pane(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {

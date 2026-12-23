@@ -208,6 +208,99 @@ impl MergeSession {
         }
         Some(out)
     }
+
+    /// Parse standard Git conflict markers (`<<<<<<<`, optional `|||||||`, `=======`, `>>>>>>>`)
+    /// into a 3-way `MergeSession` where clean regions are pre-resolved and conflicts are unresolved.
+    pub fn from_conflict_markers(content: &str) -> Self {
+        enum State {
+            Clean,
+            Left,
+            Base,
+            Right,
+        }
+
+        let mut chunks = Vec::new();
+        let mut next_id = 0usize;
+        let mut state = State::Clean;
+        let mut clean_buf = String::new();
+        let mut left_buf = String::new();
+        let mut base_buf = String::new();
+        let mut right_buf = String::new();
+
+        for line in content.split_inclusive('\n') {
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            match state {
+                State::Clean => {
+                    if trimmed.starts_with("<<<<<<<") {
+                        if !clean_buf.is_empty() {
+                            let text = std::mem::take(&mut clean_buf);
+                            chunks.push(MergeChunk {
+                                id: next_id,
+                                conflict_type: ConflictType::BothIdentical,
+                                base: text.clone(),
+                                left: text.clone(),
+                                right: text,
+                                resolution: Resolution::AcceptLeft,
+                            });
+                            next_id += 1;
+                        }
+                        state = State::Left;
+                    } else {
+                        clean_buf.push_str(line);
+                    }
+                }
+                State::Left => {
+                    if trimmed.starts_with("|||||||") {
+                        state = State::Base;
+                    } else if trimmed.starts_with("=======") {
+                        state = State::Right;
+                    } else {
+                        left_buf.push_str(line);
+                    }
+                }
+                State::Base => {
+                    if trimmed.starts_with("=======") {
+                        state = State::Right;
+                    } else {
+                        base_buf.push_str(line);
+                    }
+                }
+                State::Right => {
+                    if trimmed.starts_with(">>>>>>>") {
+                        let left = std::mem::take(&mut left_buf);
+                        let base = std::mem::take(&mut base_buf);
+                        let right = std::mem::take(&mut right_buf);
+                        let conflict_type = MergeChunk::classify(&base, &left, &right);
+                        chunks.push(MergeChunk {
+                            id: next_id,
+                            conflict_type,
+                            base,
+                            left,
+                            right,
+                            resolution: Resolution::Unresolved,
+                        });
+                        next_id += 1;
+                        state = State::Clean;
+                    } else {
+                        right_buf.push_str(line);
+                    }
+                }
+            }
+        }
+
+        if !clean_buf.is_empty() {
+            chunks.push(MergeChunk {
+                id: next_id,
+                conflict_type: ConflictType::BothIdentical,
+                base: clean_buf.clone(),
+                left: clean_buf.clone(),
+                right: clean_buf,
+                resolution: Resolution::AcceptLeft,
+            });
+        }
+
+        Self::new(chunks)
+    }
 }
 
 #[cfg(test)]
@@ -276,5 +369,18 @@ mod tests {
         assert!(session.redo());
         assert_eq!(session.remaining_conflicts(), 0);
         assert_eq!(session.build_anchors().len(), 2);
+    }
+
+    #[test]
+    fn parses_git_conflict_markers_into_merge_session() {
+        let raw = "head\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\ntail\n";
+        let mut session = MergeSession::from_conflict_markers(raw);
+        assert_eq!(session.chunks.len(), 3);
+        assert_eq!(session.remaining_conflicts(), 1);
+        assert!(session.resolve_chunk(1, Resolution::AcceptRight));
+        assert_eq!(
+            session.render_merged_output().as_deref(),
+            Some("head\ntheirs\ntail\n")
+        );
     }
 }
