@@ -1,24 +1,293 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::workbench::GraftWindow;
+use crate::views::commit_log::format_relative_time;
+use crate::workbench::{GraftWindow, PendingConfirm};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_ui_shell::components::IntUiPalette;
+use graft_i18n::translate;
+use graft_ui_shell::components::{
+    IntBadge, IntButton, IntButtonVariant, IntIconButton, IntListRow, IntPanelHeader,
+    IntSpeedSearchBar, IntUiPalette,
+};
+use graft_ui_shell::{ActivePane, BottomPanel};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 impl GraftWindow {
+    /// Bottom-dock `Git Console` displaying `LC_ALL=C` command transcript & exit status.
     pub(crate) fn render_git_console(
         &self,
-        _p: &IntUiPalette,
-        _cx: &mut Context<Self>,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        div().size_full().into_any_element()
+        let t = p.tokens;
+        let count = self.console_logs.len();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        div()
+            .id("git-console-pane")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.editor_bg))
+            .overflow_hidden()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shell
+                    .set_active_pane(ActivePane::BottomDock(BottomPanel::Console));
+                cx.notify();
+            }))
+            .child(
+                IntPanelHeader::new(translate("panel.console"), p)
+                    .count(count)
+                    .action(
+                        IntButton::new("btn-console-clear", translate("console.clear"), p)
+                            .variant(IntButtonVariant::Ghost)
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.console_logs.clear();
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("git-console-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .overflow_y_scroll()
+                    .font_family(p.mono_font.clone())
+                    .text_size(px(12.0))
+                    .when(self.console_logs.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .font_family(p.ui_font.clone())
+                                .text_color(rgb(t.text_muted))
+                                .child(translate("console.empty")),
+                        )
+                    })
+                    .children(self.console_logs.iter().rev().map(|entry| {
+                        let age = format_relative_time(entry.timestamp_secs as i64, now);
+                        div()
+                            .p(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(t.panel_surface))
+                            .border_1()
+                            .border_color(rgb(if entry.ok {
+                                t.hairline_border
+                            } else {
+                                t.danger
+                            }))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(t.accent))
+                                            .child(format!("$ {}", entry.command)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(IntBadge::colored(
+                                                if entry.ok { "OK" } else { "ERR" },
+                                                if entry.ok {
+                                                    t.diff_add_bg
+                                                } else {
+                                                    t.diff_del_bg
+                                                },
+                                                if entry.ok { t.git_added } else { t.danger },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .child(age),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(if entry.ok {
+                                        t.text_secondary
+                                    } else {
+                                        t.danger
+                                    }))
+                                    .child(entry.output.clone()),
+                            )
+                    })),
+            )
+            .into_any_element()
     }
 
+    /// Bottom-dock read-only `Reflog` safety net panel with Checkout and confirmed Hard Reset.
     pub(crate) fn render_reflog_panel(
         &self,
-        _p: &IntUiPalette,
-        _cx: &mut Context<Self>,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        div().size_full().into_any_element()
+        let t = p.tokens;
+        let pane_id = ActivePane::BottomDock(BottomPanel::Reflog);
+        let speed_active = self.shell.speed_search.is_active_for(pane_id);
+        let total = self.reflog_entries.len();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let filtered: Vec<_> = self
+            .reflog_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                !speed_active
+                    || self.shell.speed_search.matches(&e.action)
+                    || self.shell.speed_search.matches(&e.selector)
+            })
+            .collect();
+        let matched = filtered.len();
+
+        div()
+            .id("reflog-pane")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.editor_bg))
+            .overflow_hidden()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.shell.set_active_pane(pane_id);
+                cx.notify();
+            }))
+            .child(
+                IntPanelHeader::new(translate("panel.reflog"), p)
+                    .count(total)
+                    .action(
+                        IntIconButton::new("btn-reflog-refresh", "icons/ui/refresh.svg", p)
+                            .compact()
+                            .tooltip(translate("toolbar.refresh"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reload_reflog(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("reflog-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .overflow_y_scroll()
+                    .when(filtered.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .p(px(10.0))
+                                .text_size(px(12.5))
+                                .text_color(rgb(t.text_muted))
+                                .child(translate("reflog.empty")),
+                        )
+                    })
+                    .children(filtered.into_iter().map(|(idx, entry)| {
+                        let short: String = entry.oid.chars().take(7).collect();
+                        let checkout_oid = entry.oid.clone();
+                        let reset_ref = entry.selector.clone();
+                        let rel = format_relative_time(entry.timestamp, now);
+                        let hl = if speed_active {
+                            self.shell.speed_search.match_ranges(&entry.action)
+                        } else {
+                            Vec::new()
+                        };
+
+                        IntListRow::new(format!("reflog-row-{idx}"), p)
+                            .height(self.shell.row_height_px)
+                            .leading(IntBadge::neutral(entry.selector.clone(), p))
+                            .label(entry.action.clone())
+                            .highlight_ranges(hl)
+                            .hover_action(
+                                IntButton::new(
+                                    format!("reflog-co-{idx}"),
+                                    translate("reflog.checkout"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Ghost)
+                                .compact()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.action_click_branch(checkout_oid.clone(), cx);
+                                    },
+                                )),
+                            )
+                            .hover_action(
+                                IntButton::new(
+                                    format!("reflog-reset-{idx}"),
+                                    translate("reflog.reset_hard"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Ghost)
+                                .compact()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.pending_confirm = Some(PendingConfirm::ResetHard {
+                                            target_ref: reset_ref.clone(),
+                                        });
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .trailing(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(rel),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(p.mono_font.clone())
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(short),
+                                    ),
+                            )
+                    })),
+            )
+            .when(speed_active, |el| {
+                el.child(
+                    IntSpeedSearchBar::new(
+                        self.shell.speed_search.query.clone(),
+                        matched,
+                        total,
+                        p,
+                    )
+                    .on_clear(cx.listener(|this, _, _, cx| {
+                        this.shell.speed_search.clear();
+                        cx.notify();
+                    })),
+                )
+            })
+            .into_any_element()
     }
 }

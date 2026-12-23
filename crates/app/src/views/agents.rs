@@ -2,23 +2,346 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::workbench::GraftWindow;
+use gpui_kit::component::input::Input;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_ui_shell::components::IntUiPalette;
+use graft_agent_manager::ManagedAgent;
+use graft_agent_manager::presets::AgentPreset;
+use graft_i18n::translate;
+use graft_ui_shell::components::{
+    IntBadge, IntButton, IntButtonVariant, IntListRow, IntPanelHeader, IntSpeedSearchBar,
+    IntUiPalette,
+};
+use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
 
 impl GraftWindow {
+    /// Left-dock `Agents` panel: urgency-sorted 5-state managed agents + CLI launch presets.
     pub(crate) fn render_agents_panel(
         &self,
-        _p: &IntUiPalette,
-        _cx: &mut Context<Self>,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        div().size_full().into_any_element()
+        let t = p.tokens;
+        let pane_id = ActivePane::LeftDock(ToolPanel::Agents);
+        let pane_active = self.shell.active_pane == pane_id;
+        let speed_active = self.shell.speed_search.is_active_for(pane_id);
+        let presets = [
+            AgentPreset::ClaudeCode,
+            AgentPreset::Codex,
+            AgentPreset::GeminiCli,
+            AgentPreset::OpenCode,
+        ];
+
+        let mut sorted: Vec<&ManagedAgent> = self.workbench.agents.iter().collect();
+        sorted.sort_by_key(|a| a.state);
+        let total = sorted.len();
+        let filtered: Vec<&ManagedAgent> = sorted
+            .into_iter()
+            .filter(|a| !speed_active || self.shell.speed_search.matches(&a.spec.name))
+            .collect();
+        let matched = filtered.len();
+
+        div()
+            .id("agents-tool-window")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.panel_surface))
+            .overflow_hidden()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.shell.set_active_pane(pane_id);
+                cx.notify();
+            }))
+            .child(IntPanelHeader::new(translate("panel.agents"), p).count(total))
+            .child(
+                div()
+                    .id("agents-list-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .overflow_y_scroll()
+                    .when(filtered.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .p(px(10.0))
+                                .text_size(px(12.5))
+                                .text_color(rgb(t.text_muted))
+                                .child(translate("agents.no_sessions")),
+                        )
+                    })
+                    .children(filtered.into_iter().enumerate().map(|(idx, agent)| {
+                        let id = agent.id.clone();
+                        let selected = self.selected_agent_id.as_deref() == Some(agent.id.as_str());
+                        let state_col = Self::agent_state_color(agent.state, p);
+                        let wt_folder = agent
+                            .spec
+                            .worktree_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let hl = if speed_active {
+                            self.shell.speed_search.match_ranges(&agent.spec.name)
+                        } else {
+                            Vec::new()
+                        };
+
+                        IntListRow::new(format!("agent-row-{idx}"), p)
+                            .height(self.shell.row_height_px)
+                            .selected(selected, pane_active)
+                            .leading(
+                                div()
+                                    .w(px(7.0))
+                                    .h(px(7.0))
+                                    .rounded_full()
+                                    .bg(rgb(state_col))
+                                    .flex_shrink_0(),
+                            )
+                            .label(agent.spec.name.clone())
+                            .highlight_ranges(hl)
+                            .secondary(wt_folder)
+                            .trailing(IntBadge::colored(
+                                Self::agent_state_label(agent.state),
+                                t.hover_surface,
+                                state_col,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.selected_agent_id = Some(id.clone());
+                                this.shell.active_right_panel = Some(RightPanel::AgentLogs);
+                                this.shell.set_active_pane(pane_id);
+                                cx.notify();
+                            }))
+                    })),
+            )
+            // CLI Presets section
+            .child(
+                div()
+                    .p(px(8.0))
+                    .border_t_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_muted))
+                            .child(translate("agents.presets")),
+                    )
+                    .children(presets.into_iter().enumerate().map(|(idx, preset)| {
+                        IntListRow::new(format!("agent-preset-{idx}"), p)
+                            .height(24)
+                            .label(preset.display_name())
+                            .trailing(IntBadge::accent(translate("agents.register_preset"), p))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.register_agent_preset(preset, cx);
+                            }))
+                    })),
+            )
+            .when(speed_active, |el| {
+                el.child(
+                    IntSpeedSearchBar::new(
+                        self.shell.speed_search.query.clone(),
+                        matched,
+                        total,
+                        p,
+                    )
+                    .on_clear(cx.listener(|this, _, _, cx| {
+                        this.shell.speed_search.clear();
+                        cx.notify();
+                    })),
+                )
+            })
+            .into_any_element()
     }
 
+    /// Right-dock read-only `Agent Logs` drawer with Start/Stop, Approve/Reject, and Prompt input.
     pub(crate) fn render_agent_log_pane(
         &self,
-        _p: &IntUiPalette,
-        _cx: &mut Context<Self>,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        div().size_full().into_any_element()
+        let t = p.tokens;
+        let selected_agent = self
+            .selected_agent_id
+            .as_deref()
+            .and_then(|id| self.workbench.agents.iter().find(|a| a.id == id));
+
+        let selected_id = selected_agent.map(|a| a.id.clone());
+        let is_running = selected_id
+            .as_deref()
+            .is_some_and(|id| self.agent_handles.contains_key(id));
+        let header_title = selected_agent
+            .map(|a| format!("{} ({})", a.spec.name, a.spec.program))
+            .unwrap_or_else(|| translate("panel.agent_logs"));
+        let log_lines: Vec<String> = selected_agent
+            .map(|a| a.logs.snapshot())
+            .unwrap_or_default();
+
+        let mut header = IntPanelHeader::new(header_title, p);
+        if let Some(aid) = selected_id.clone() {
+            if is_running {
+                header = header.action(
+                    IntButton::new("btn-agent-stop", translate("agent.action.stop"), p)
+                        .variant(IntButtonVariant::Danger)
+                        .compact()
+                        .icon("icons/ui/stop.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.action_stop_agent(aid.clone(), cx);
+                        })),
+                );
+            } else {
+                header = header.action(
+                    IntButton::new("btn-agent-start", translate("agent.action.start"), p)
+                        .variant(IntButtonVariant::Primary)
+                        .compact()
+                        .icon("icons/ui/play.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.action_start_agent(aid.clone(), cx);
+                        })),
+                );
+            }
+        }
+        header = header.action(
+            IntButton::new("btn-agent-diff", translate("agent.action.open_diff"), p)
+                .variant(IntButtonVariant::Secondary)
+                .compact()
+                .icon("icons/ui/diff.svg")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.shell.active_right_panel = Some(RightPanel::Diff);
+                    cx.notify();
+                })),
+        );
+
+        div()
+            .id("agent-log-pane-root")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.editor_bg))
+            .overflow_hidden()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shell
+                    .set_active_pane(ActivePane::RightDock(RightPanel::AgentLogs));
+                cx.notify();
+            }))
+            .child(header)
+            .child(
+                div()
+                    .id("agent-log-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .overflow_y_scroll()
+                    .font_family(p.mono_font.clone())
+                    .text_size(px(12.0))
+                    .children(
+                        log_lines
+                            .into_iter()
+                            .map(|line| div().text_color(rgb(t.text_primary)).child(line)),
+                    ),
+            )
+            .when_some(selected_id, |el, aid| {
+                let aid_approve = aid.clone();
+                let aid_reject = aid.clone();
+                let aid_send = aid;
+                el.child(
+                    div()
+                        .p(px(8.0))
+                        .bg(rgb(t.panel_surface))
+                        .border_t_1()
+                        .border_color(rgb(t.hairline_border))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .flex_shrink_0()
+                        .when(is_running, |bar| {
+                            bar.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        IntButton::new(
+                                            "btn-agent-approve",
+                                            translate("agent.action.approve"),
+                                            p,
+                                        )
+                                        .variant(IntButtonVariant::Secondary)
+                                        .compact()
+                                        .icon_colored("icons/ui/check.svg", t.agent_done)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.action_send_agent_text(
+                                                    aid_approve.clone(),
+                                                    "y".to_string(),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        IntButton::new(
+                                            "btn-agent-reject",
+                                            translate("agent.action.reject"),
+                                            p,
+                                        )
+                                        .variant(IntButtonVariant::Secondary)
+                                        .compact()
+                                        .icon_colored("icons/ui/close.svg", t.danger)
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.action_send_agent_text(
+                                                    aid_reject.clone(),
+                                                    "n".to_string(),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.agent_input).cleanable(true)),
+                                )
+                                .child(
+                                    IntButton::new(
+                                        "btn-agent-send",
+                                        translate("agent.action.send"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Primary)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.action_send_agent_input(
+                                                aid_send.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+            })
+            .into_any_element()
     }
 }

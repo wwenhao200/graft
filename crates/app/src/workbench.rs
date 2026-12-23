@@ -447,6 +447,18 @@ impl GraftWindow {
         });
     }
 
+    pub(crate) fn persist_state(&mut self) {
+        self.state.last_repo_path = Some(self.repo_root.display().to_string());
+        self.state.active_worktree_path = self
+            .workbench
+            .active_worktree()
+            .map(|w| w.path.display().to_string());
+        self.state.left_dock_width_px = self.shell.docks.left_width_px;
+        self.state.right_dock_width_px = self.shell.docks.right_width_px;
+        self.state.bottom_dock_height_px = self.shell.docks.bottom_height_px;
+        let _ = save_json_atomic(&self.state_path, &self.state);
+    }
+
     pub(crate) fn sync_status_bar(&mut self) {
         let counts = summarize_agents(&self.workbench.agents);
         self.shell.status.active_branch = self
@@ -1021,6 +1033,7 @@ impl GraftWindow {
         self.settings.git_log_placement_bottom =
             self.shell.git_log_placement == GitLogPlacement::BottomDock;
         self.persist_settings();
+        self.persist_state();
         cx.notify();
     }
 
@@ -1492,6 +1505,7 @@ impl GraftWindow {
                     && self.workbench.switch_worktree(idx)
                 {
                     self.sync_status_bar();
+                    self.persist_state();
                     self.reload_active_worktree_status(cx);
                     self.status_message = format!("Switched to worktree holding '{branch}'");
                     cx.notify();
