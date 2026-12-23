@@ -128,7 +128,7 @@ impl GraftWindow {
                         };
 
                         let mut row = IntListRow::new(format!("wt-row-{idx}"), p)
-                            .height(self.shell.row_height_px)
+                            .height(self.shell.row_height_px.max(26))
                             .selected(active, pane_active)
                             .leading(icon_svg(
                                 "icons/ui/worktree.svg",
@@ -141,7 +141,6 @@ impl GraftWindow {
                             ))
                             .label(label)
                             .highlight_ranges(hl)
-                            .secondary(folder)
                             .hover_action({
                                 let term_path = wt_path.clone();
                                 IntIconButton::new(
@@ -162,10 +161,12 @@ impl GraftWindow {
                                 this.shell.set_active_pane(pane_id);
                                 if this.workbench.switch_worktree(idx) {
                                     this.sync_status_bar();
+                                    this.persist_state();
                                     this.reload_active_worktree_status(cx);
                                 }
                                 cx.notify();
                             }));
+                        let _ = &folder;
 
                         if !is_main {
                             let lock_path = wt_path.clone();

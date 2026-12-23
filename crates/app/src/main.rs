@@ -8,6 +8,8 @@ mod assets;
 mod config;
 mod logging;
 #[cfg(feature = "gui")]
+mod ui_verify;
+#[cfg(feature = "gui")]
 mod views;
 #[cfg(feature = "gui")]
 mod workbench;
@@ -15,13 +17,74 @@ mod workbench;
 use graft_theme_intui::GitThemeExt;
 use graft_ui_shell::ShellState;
 use graft_views::WorkbenchState;
+use std::path::PathBuf;
 use std::time::Instant;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliMode {
+    Normal,
+    SmokeTest,
+    VerifyUi,
+    UiCapture(PathBuf),
+}
+
+fn parse_cli_mode<I, S>(args: I) -> CliMode
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_ref() {
+            "--smoke-test" => return CliMode::SmokeTest,
+            "--verify-ui" => return CliMode::VerifyUi,
+            "--ui-capture" => {
+                let dir = iter
+                    .next()
+                    .map(|s| PathBuf::from(s.as_ref()))
+                    .unwrap_or_else(|| PathBuf::from("ui-capture"));
+                return CliMode::UiCapture(dir);
+            }
+            _ => {}
+        }
+    }
+    CliMode::Normal
+}
 
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     tracing_subscriber::fmt::init();
 
-    let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
+    let mode = parse_cli_mode(std::env::args());
+
+    #[cfg(feature = "gui")]
+    match &mode {
+        CliMode::VerifyUi => {
+            ui_verify::run_ui_verification(None)?;
+            tracing::info!(
+                elapsed_ms = started.elapsed().as_millis(),
+                "L3 live GPUI verification passed"
+            );
+            return Ok(());
+        }
+        CliMode::UiCapture(dir) => {
+            ui_verify::run_ui_verification(Some(dir.clone()))?;
+            tracing::info!(
+                output_dir = %dir.display(),
+                elapsed_ms = started.elapsed().as_millis(),
+                "L3 verification + L4 UI capture passed"
+            );
+            return Ok(());
+        }
+        CliMode::Normal | CliMode::SmokeTest => {}
+    }
+
+    #[cfg(not(feature = "gui"))]
+    if matches!(mode, CliMode::VerifyUi | CliMode::UiCapture(_)) {
+        anyhow::bail!("--verify-ui and --ui-capture require `--features gui`");
+    }
+
+    let smoke_test = mode == CliMode::SmokeTest;
 
     let data_dir = config::app_data_dir();
     if !smoke_test {
@@ -68,11 +131,30 @@ fn main() -> anyhow::Result<()> {
         let repo_root = state
             .last_repo_path
             .as_deref()
-            .map(std::path::PathBuf::from)
+            .map(PathBuf::from)
             .filter(|p| p.exists())
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
         workbench::run_gui(&repo_root, settings_path, state_path, settings, state);
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn parses_smoke_verify_and_ui_capture_cli_modes() {
+        assert_eq!(parse_cli_mode(["graft"]), CliMode::Normal);
+        assert_eq!(
+            parse_cli_mode(["graft", "--smoke-test"]),
+            CliMode::SmokeTest
+        );
+        assert_eq!(parse_cli_mode(["graft", "--verify-ui"]), CliMode::VerifyUi);
+        assert_eq!(
+            parse_cli_mode(["graft", "--ui-capture", "C:/tmp/shots"]),
+            CliMode::UiCapture(PathBuf::from("C:/tmp/shots"))
+        );
+    }
 }

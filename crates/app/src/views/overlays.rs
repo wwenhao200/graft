@@ -312,16 +312,16 @@ impl GraftWindow {
                             "set-lang-en",
                             "English",
                             is_en,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_locale(AppLocale::En, cx);
+                            cx.listener(|this, _, window, cx| {
+                                this.set_locale(AppLocale::En, window, cx);
                             }),
                         ),
                         IntSegmentItem::new(
                             "set-lang-zh",
                             "简体中文",
                             !is_en,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_locale(AppLocale::ZhCn, cx);
+                            cx.listener(|this, _, window, cx| {
+                                this.set_locale(AppLocale::ZhCn, window, cx);
                             }),
                         ),
                     ],

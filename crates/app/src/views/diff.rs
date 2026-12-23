@@ -328,17 +328,13 @@ impl GraftWindow {
                 (path.clone(), Some(lang), mm)
             }
             DiffSource::CommitFile {
-                oid,
-                path,
-                new_bytes,
-                ..
+                path, new_bytes, ..
             } => {
-                let short: String = oid.chars().take(7).collect();
                 let first_line = std::str::from_utf8(new_bytes)
                     .ok()
                     .and_then(|s| s.lines().next());
                 let lang = detect_language(Path::new(path), first_line).display_name();
-                (format!("{short} · {path}"), Some(lang), None)
+                (path.clone(), Some(lang), None)
             }
         };
 
@@ -391,6 +387,7 @@ impl GraftWindow {
             .flex_shrink_0()
             .child(
                 div()
+                    .flex_1()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -401,6 +398,7 @@ impl GraftWindow {
                         div()
                             .min_w_0()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .whitespace_nowrap()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -411,7 +409,9 @@ impl GraftWindow {
                                 subtitle
                             }),
                     )
-                    .when_some(lang_badge, |el, lang| el.child(IntBadge::neutral(lang, p))),
+                    .when_some(lang_badge, |el, lang| {
+                        el.child(div().flex_shrink_0().child(IntBadge::neutral(lang, p)))
+                    }),
             )
             .child(
                 div()

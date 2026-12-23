@@ -46,7 +46,7 @@ graft-ui-shell = { path = "crates/ui-shell" }
 graft-git-core = { path = "crates/git-core" }
 graft-diff-engine = { path = "crates/diff-engine" }
 graft-views = { path = "crates/views" }
-gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "syntect"] }
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
 
 [profile.release]
 lto = "thin"

@@ -193,17 +193,21 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
 
 impl AssetSource for GraftAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICON_ENTRIES
-            .iter()
-            .find(|(key, _)| *key == path)
-            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+        if let Some((_, bytes)) = ICON_ENTRIES.iter().find(|(key, _)| *key == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(ICON_ENTRIES
+        let mut items: Vec<SharedString> = ICON_ENTRIES
             .iter()
             .filter(|(key, _)| key.starts_with(path))
             .map(|(key, _)| SharedString::from(*key))
-            .collect())
+            .collect();
+        if let Ok(kit_items) = gpui_kit::assets::Assets.list(path) {
+            items.extend(kit_items);
+        }
+        Ok(items)
     }
 }

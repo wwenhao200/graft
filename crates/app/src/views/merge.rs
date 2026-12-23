@@ -125,12 +125,23 @@ impl GraftWindow {
         let mut left_controls = Vec::new();
         let mut right_controls = Vec::new();
 
+        let mut left_line_no: usize = 1;
+        let mut right_line_no: usize = 1;
+
         for (idx, chunk) in session.chunks.iter().enumerate() {
             let cid = chunk.id;
-            let l_lines = chunk.left.lines().count().max(1) as f32;
-            let r_lines = chunk.right.lines().count().max(1) as f32;
-            let l_h = (l_lines * line_h).max(24.0);
-            let r_h = (r_lines * line_h).max(24.0);
+            let l_split: Vec<&str> = if chunk.left.is_empty() {
+                vec![""]
+            } else {
+                chunk.left.trim_end_matches('\n').split('\n').collect()
+            };
+            let r_split: Vec<&str> = if chunk.right.is_empty() {
+                vec![""]
+            } else {
+                chunk.right.trim_end_matches('\n').split('\n').collect()
+            };
+            let l_h = (l_split.len() as f32) * line_h;
+            let r_h = (r_split.len() as f32) * line_h;
 
             let c_range = center_ranges
                 .get(idx)
@@ -180,44 +191,89 @@ impl GraftWindow {
                 t.editor_bg
             };
 
+            let render_side_lines = |lines: Vec<&str>, start_ln: &mut usize, is_empty: bool| {
+                let mut rows = Vec::with_capacity(lines.len());
+                for line in lines {
+                    let ln_label = if is_empty {
+                        String::new()
+                    } else {
+                        let cur = *start_ln;
+                        *start_ln += 1;
+                        format!("{cur:>3}")
+                    };
+                    rows.push(
+                        div()
+                            .w_full()
+                            .h(px(line_h))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .w(px(30.0))
+                                    .pr(px(6.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(ln_label),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(if line.is_empty() {
+                                        " ".to_string()
+                                    } else {
+                                        line.to_string()
+                                    }),
+                            ),
+                    );
+                }
+                rows
+            };
+
             left_chunk_cards.push(
                 div()
                     .w_full()
-                    .min_h(px(l_h))
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .h(px(l_h))
+                    .pr(px(8.0))
+                    .flex()
+                    .flex_col()
                     .bg(rgb(l_bg))
                     .when(is_unresolved, |el| {
                         el.border_l_2().border_color(rgb(t.git_modified))
                     })
                     .font_family(p.mono_font.clone())
-                    .text_size(px(12.5))
-                    .text_color(rgb(t.text_primary))
-                    .child(if chunk.left.is_empty() {
-                        " ".to_string()
-                    } else {
-                        chunk.left.trim_end_matches('\n').to_string()
-                    }),
+                    .children(render_side_lines(
+                        l_split,
+                        &mut left_line_no,
+                        chunk.left.is_empty(),
+                    )),
             );
 
             right_chunk_cards.push(
                 div()
                     .w_full()
-                    .min_h(px(r_h))
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .h(px(r_h))
+                    .pr(px(8.0))
+                    .flex()
+                    .flex_col()
                     .bg(rgb(r_bg))
                     .when(is_unresolved, |el| {
                         el.border_l_2().border_color(rgb(t.git_added))
                     })
                     .font_family(p.mono_font.clone())
-                    .text_size(px(12.5))
-                    .text_color(rgb(t.text_primary))
-                    .child(if chunk.right.is_empty() {
-                        " ".to_string()
-                    } else {
-                        chunk.right.trim_end_matches('\n').to_string()
-                    }),
+                    .children(render_side_lines(
+                        r_split,
+                        &mut right_line_no,
+                        chunk.right.is_empty(),
+                    )),
             );
 
             if is_actionable {

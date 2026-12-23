@@ -1,0 +1,1238 @@
+// Copyright 2026 Graft Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::app_theme::{apply_intui_locale, init_intui_theme_and_fonts};
+use crate::assets::GraftAssets;
+use crate::config::{AppSettings, AppState, load_or_default_settings};
+use crate::workbench::{DiffStagedScope, DiffViewMode, GraftWindow};
+use anyhow::{Context as _, Result, anyhow};
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::*;
+use graft_agent_manager::state::AgentState;
+use graft_agent_manager::{AgentLaunchSpec, ManagedAgent};
+use graft_i18n::AppLocale;
+use graft_theme_intui::IntUiMode;
+use graft_ui_shell::{
+    ActivePane, BottomPanel, GitLogPlacement, RightPanel, ToolPanel, WorkspaceMode,
+};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tempfile::TempDir;
+
+/// Rich deterministic Git repository fixture for L3 live GPUI tests & L4 PNG captures.
+pub struct CaptureFixture {
+    pub _root: TempDir,
+    pub main_repo: PathBuf,
+    pub _linked_worktree: PathBuf,
+    pub settings_path: PathBuf,
+    pub state_path: PathBuf,
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut cmd = Command::new("git");
+    cmd.env("LC_ALL", "C");
+    #[cfg(target_os = "windows")]
+    cmd.args(["-c", "core.longpaths=true"]);
+    let out = cmd
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .with_context(|| format!("failed to spawn git {args:?}"))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "git {:?} failed in {}: {}",
+            args,
+            dir.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn git_hash_object(repo: &Path, content: &str) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = Command::new("git");
+    cmd.env("LC_ALL", "C");
+    let mut child = cmd
+        .args(["hash-object", "-w", "--stdin"])
+        .current_dir(repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(content.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "git hash-object failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn git_update_index_info(repo: &Path, lines: &str) -> Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut cmd = Command::new("git");
+    cmd.env("LC_ALL", "C");
+    let mut child = cmd
+        .args(["update-index", "--index-info"])
+        .current_dir(repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(lines.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "git update-index --index-info failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(())
+}
+
+pub fn build_capture_fixture_repo() -> Result<CaptureFixture> {
+    let root = tempfile::tempdir()?;
+    let main_repo = root.path().join("graft-demo");
+    let linked_worktree = root.path().join("graft-demo-wt-review");
+    let settings_path = root.path().join("settings.json");
+    let state_path = root.path().join("state.json");
+    fs::create_dir_all(main_repo.join("src"))?;
+    fs::create_dir_all(main_repo.join("web"))?;
+
+    run_git(&main_repo, &["init", "-b", "main"])?;
+    run_git(&main_repo, &["config", "user.name", "Ada Lovelace"])?;
+    run_git(&main_repo, &["config", "user.email", "ada@graft.dev"])?;
+
+    // Commit 1: Initial repository scaffold
+    fs::write(
+        main_repo.join("Cargo.toml"),
+        "[package]\nname = \"graft-demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    fs::write(
+        main_repo.join("src/engine.rs"),
+        r#"// Core diff and cache engine
+pub struct DiffEngine {
+    max_lines: usize,
+    ignore_whitespace: bool,
+}
+
+impl DiffEngine {
+    pub fn new(max_lines: usize) -> Self {
+        Self {
+            max_lines,
+            ignore_whitespace: false,
+        }
+    }
+
+    pub fn format_header(&self, file_path: &str, hunks: usize) -> String {
+        format!("Diff({file_path}): {hunks} hunk(s), cap={}", self.max_lines)
+    }
+}
+"#,
+    )?;
+    fs::write(
+        main_repo.join("web/app.ts"),
+        r#"export interface PanelState {
+  active: string;
+  density: "default" | "compact";
+  worktreeCount: number;
+}
+
+export function formatTitle(state: PanelState): string {
+  return `Graft (${state.worktreeCount} worktrees) — ${state.active}`;
+}
+"#,
+    )?;
+    fs::write(
+        main_repo.join("src/conflict_demo.rs"),
+        r#"// Conflict resolution demo module
+pub const DEFAULT_PORT: u16 = 8080;
+
+pub fn resolve_endpoint(host: &str) -> String {
+    format!("http://{host}:{DEFAULT_PORT}/v1")
+}
+
+pub fn max_workers() -> usize {
+    4
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "."])?;
+    run_git(
+        &main_repo,
+        &["commit", "-m", "chore: scaffold demo workspace"],
+    )?;
+
+    // Commit 2 on main: add changes module
+    fs::write(
+        main_repo.join("src/changes.rs"),
+        r#"#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Unchecked,
+    Indeterminate,
+    Checked,
+}
+
+pub fn summarize_staged(staged: usize, total: usize) -> CheckState {
+    match (staged, total) {
+        (0, _) => CheckState::Unchecked,
+        (s, t) if s == t => CheckState::Checked,
+        _ => CheckState::Indeterminate,
+    }
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "src/changes.rs"])?;
+    run_git(
+        &main_repo,
+        &["commit", "-m", "feat(changes): add tri-state staging model"],
+    )?;
+
+    // Side branch `fix/diff-gutter` for realistic 2-lane DAG + merge ring
+    run_git(&main_repo, &["checkout", "-b", "fix/diff-gutter"])?;
+    fs::write(
+        main_repo.join("src/gutter.rs"),
+        r#"/// Smooth cubic Bezier band connecting side-pane line spans.
+pub struct RibbonBand {
+    pub src_y0: f32,
+    pub src_y1: f32,
+    pub dst_y0: f32,
+    pub dst_y1: f32,
+}
+
+impl RibbonBand {
+    pub fn midpoint(x0: f32, x1: f32) -> f32 {
+        x0 + (x1 - x0) * 0.5
+    }
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "src/gutter.rs"])?;
+    run_git(
+        &main_repo,
+        &["commit", "-m", "fix(merge): refine Bezier gutter geometry"],
+    )?;
+
+    // Feature branch `feat/intui-redesign` from main
+    run_git(&main_repo, &["checkout", "main"])?;
+    run_git(&main_repo, &["checkout", "-b", "feat/intui-redesign"])?;
+    fs::write(
+        main_repo.join("src/workbench.rs"),
+        r#"pub const TOOLBAR_HEIGHT_PX: f32 = 38.0;
+pub const STRIPE_WIDTH_PX: f32 = 40.0;
+pub const STATUS_BAR_HEIGHT_PX: f32 = 25.0;
+
+pub fn accent_hex() -> u32 {
+    0x3574F0
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "src/workbench.rs"])?;
+    run_git(
+        &main_repo,
+        &[
+            "commit",
+            "-m",
+            "feat(shell): adopt JetBrains Int UI chrome tokens",
+        ],
+    )?;
+
+    // Merge `fix/diff-gutter` into `feat/intui-redesign` (creates hollow merge commit ring)
+    run_git(
+        &main_repo,
+        &[
+            "merge",
+            "--no-ff",
+            "fix/diff-gutter",
+            "-m",
+            "Merge branch 'fix/diff-gutter' into feat/intui-redesign",
+        ],
+    )?;
+
+    // Commit 6: Syntax highlighting cache
+    fs::write(
+        main_repo.join("src/engine.rs"),
+        r#"// Core diff and cache engine
+pub struct DiffEngine {
+    max_lines: usize,
+    ignore_whitespace: bool,
+    word_diff: bool,
+}
+
+impl DiffEngine {
+    pub fn new(max_lines: usize) -> Self {
+        Self {
+            max_lines,
+            ignore_whitespace: false,
+            word_diff: true,
+        }
+    }
+
+    pub fn format_header(&self, file_path: &str, hunks: usize) -> String {
+        format!(
+            "Diff({file_path}): {hunks} hunk(s), cap={}, word={}",
+            self.max_lines, self.word_diff
+        )
+    }
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "src/engine.rs"])?;
+    run_git(
+        &main_repo,
+        &[
+            "commit",
+            "-m",
+            "feat(diff): enable word-level inline diff and syntax cache",
+        ],
+    )?;
+
+    // Linked worktree on `review/v2-polish`
+    run_git(
+        &main_repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "review/v2-polish",
+            linked_worktree.to_string_lossy().as_ref(),
+            "main",
+        ],
+    )?;
+
+    // 1. Partially staged MM file (`src/engine.rs`): stage first edit, then modify again in working tree
+    fs::write(
+        main_repo.join("src/engine.rs"),
+        r#"// Core diff and cache engine (Int UI Islands)
+pub struct DiffEngine {
+    max_lines: usize,
+    ignore_whitespace: bool,
+    word_diff: bool,
+    syntax_cache_enabled: bool,
+}
+
+impl DiffEngine {
+    pub fn new(max_lines: usize) -> Self {
+        Self {
+            max_lines,
+            ignore_whitespace: false,
+            word_diff: true,
+            syntax_cache_enabled: true,
+        }
+    }
+
+    pub fn format_header(&self, file_path: &str, hunks: usize) -> String {
+        format!(
+            "Diff({file_path}): {hunks} hunk(s), cap={}, word={}",
+            self.max_lines, self.word_diff
+        )
+    }
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "src/engine.rs"])?;
+    fs::write(
+        main_repo.join("src/engine.rs"),
+        r#"// Core diff and cache engine (Int UI Islands + Word Diff)
+pub struct DiffEngine {
+    max_lines: usize,
+    ignore_whitespace: bool,
+    word_diff: bool,
+    syntax_cache_enabled: bool,
+}
+
+impl DiffEngine {
+    pub fn new(max_lines: usize) -> Self {
+        Self {
+            max_lines,
+            ignore_whitespace: true,
+            word_diff: true,
+            syntax_cache_enabled: true,
+        }
+    }
+
+    pub fn format_header(&self, file_path: &str, hunks: usize) -> String {
+        let mode = if self.ignore_whitespace { "ws-off" } else { "exact" };
+        format!(
+            "IntUI Diff({file_path}): {hunks} hunk(s) [{mode}], cap={}",
+            self.max_lines
+        )
+    }
+}
+"#,
+    )?;
+
+    // 2. Staged-only file (`src/changes.rs`)
+    fs::write(
+        main_repo.join("src/changes.rs"),
+        r#"#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckState {
+    Unchecked,
+    Indeterminate,
+    Checked,
+}
+
+pub fn summarize_staged(staged: usize, total: usize) -> CheckState {
+    if total == 0 || staged == 0 {
+        return CheckState::Unchecked;
+    }
+    if staged >= total {
+        CheckState::Checked
+    } else {
+        CheckState::Indeterminate
+    }
+}
+"#,
+    )?;
+    run_git(&main_repo, &["add", "src/changes.rs"])?;
+
+    // 3. Unstaged TypeScript file (`web/app.ts`)
+    fs::write(
+        main_repo.join("web/app.ts"),
+        r#"export interface PanelState {
+  active: string;
+  density: "default" | "compact";
+  worktreeCount: number;
+  accentHex: string;
+}
+
+export function formatTitle(state: PanelState): string {
+  return `Graft IntUI (${state.worktreeCount} worktrees) — ${state.active}`;
+}
+"#,
+    )?;
+
+    // 4. Untracked file (`src/new_panel.rs`)
+    fs::write(
+        main_repo.join("src/new_panel.rs"),
+        "// New Int UI panel helper\npub const PANEL_RADIUS_PX: f32 = 4.0;\n",
+    )?;
+
+    // 5. Real Git 3-way index conflict (`UU src/conflict_demo.rs`) with :1: / :2: / :3: stages
+    let base_conflict = r#"// Conflict resolution demo module
+pub const DEFAULT_PORT: u16 = 8080;
+
+pub fn resolve_endpoint(host: &str) -> String {
+    format!("http://{host}:{DEFAULT_PORT}/v1")
+}
+
+pub fn max_workers() -> usize {
+    4
+}
+"#;
+    let local_conflict = r#"// Conflict resolution demo module
+pub const DEFAULT_PORT: u16 = 8443;
+
+pub fn resolve_endpoint(host: &str) -> String {
+    format!("https://{host}:{DEFAULT_PORT}/v2/local")
+}
+
+pub fn max_workers() -> usize {
+    4
+}
+"#;
+    let remote_conflict = r#"// Conflict resolution demo module
+pub const DEFAULT_PORT: u16 = 8080;
+
+pub fn resolve_endpoint(host: &str) -> String {
+    format!("https://{host}:{DEFAULT_PORT}/v2/remote")
+}
+
+pub fn max_workers() -> usize {
+    4
+}
+"#;
+    let h_base = git_hash_object(&main_repo, base_conflict)?;
+    let h_local = git_hash_object(&main_repo, local_conflict)?;
+    let h_remote = git_hash_object(&main_repo, remote_conflict)?;
+    let index_spec = format!(
+        "0 0000000000000000000000000000000000000000\tsrc/conflict_demo.rs\n\
+         100644 {h_base} 1\tsrc/conflict_demo.rs\n\
+         100644 {h_local} 2\tsrc/conflict_demo.rs\n\
+         100644 {h_remote} 3\tsrc/conflict_demo.rs\n"
+    );
+    git_update_index_info(&main_repo, &index_spec)?;
+    fs::write(
+        main_repo.join("src/conflict_demo.rs"),
+        r#"// Conflict resolution demo module
+pub const DEFAULT_PORT: u16 = 8443;
+
+pub fn resolve_endpoint(host: &str) -> String {
+<<<<<<< HEAD
+    format!("https://{host}:{DEFAULT_PORT}/v2/local")
+=======
+    format!("https://{host}:{DEFAULT_PORT}/v2/remote")
+>>>>>>> origin/release-v2
+}
+
+pub fn max_workers() -> usize {
+    4
+}
+"#,
+    )?;
+
+    Ok(CaptureFixture {
+        _root: root,
+        main_repo,
+        _linked_worktree: linked_worktree,
+        settings_path,
+        state_path,
+    })
+}
+
+fn seed_demo_agents_and_console(view: &mut GraftWindow) {
+    let main_wt = view.repo_root.clone();
+    let second_wt = view
+        .workbench
+        .worktrees
+        .get(1)
+        .map(|w| w.path.clone())
+        .unwrap_or_else(|| main_wt.clone());
+
+    let mut blocked_agent = ManagedAgent::new(
+        "agent-1",
+        AgentLaunchSpec {
+            name: "Claude Code".to_string(),
+            program: "claude".to_string(),
+            args: vec!["--worktree".to_string()],
+            worktree_path: main_wt,
+        },
+    );
+    blocked_agent.state = AgentState::Blocked;
+    blocked_agent.logs.push_chunk(
+        "[agent] Scanning crates/app/src/views/diff.rs\n\
+         [agent] Found 2 inline diff hunks ready to stage\n\
+         [agent] Waiting for confirmation: Apply patch to src/engine.rs? (y/n)\n",
+    );
+
+    let mut done_agent = ManagedAgent::new(
+        "agent-2",
+        AgentLaunchSpec {
+            name: "Codex CLI".to_string(),
+            program: "codex".to_string(),
+            args: vec!["--check".to_string()],
+            worktree_path: second_wt,
+        },
+    );
+    done_agent.state = AgentState::Done;
+    done_agent.logs.push_chunk(
+        "[agent] Checked 134 keys across en.yml and zh-CN.yml\n\
+         [agent] All locale keys matched cleanly.\n",
+    );
+
+    view.workbench.agents = vec![blocked_agent, done_agent];
+    view.selected_agent_id = Some("agent-1".to_string());
+    view.record_console_log(
+        "git fetch origin --prune".to_string(),
+        "From github.com:wwenhao200/graft\n * [up to date] feat/intui-redesign -> origin/feat/intui-redesign".to_string(),
+        true,
+    );
+    view.record_console_log(
+        "git status --porcelain=v1 -z".to_string(),
+        "5 changed paths (1 conflicted, 1 MM, 1 staged, 1 unstaged, 1 untracked)".to_string(),
+        true,
+    );
+    view.sync_status_bar();
+}
+
+#[cfg(target_os = "windows")]
+fn extract_native_hwnd(window: &Window) -> Result<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let raw = HasWindowHandle::window_handle(window)
+        .map_err(|e| anyhow!("window_handle error: {e}"))?
+        .as_raw();
+    let RawWindowHandle::Win32(win32) = raw else {
+        return Err(anyhow!("expected Win32 window handle"));
+    };
+    Ok(win32.hwnd.get())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_native_hwnd(_window: &Window) -> Result<isize> {
+    Ok(0)
+}
+
+#[cfg(target_os = "windows")]
+fn capture_hwnd_png(raw_hwnd: isize, path: &Path) -> Result<()> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    };
+    use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
+
+    let mut rect = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut rect).context("GetClientRect failed")?;
+    }
+    let width = (rect.right - rect.left).max(1) as u32;
+    let height = (rect.bottom - rect.top).max(1) as u32;
+
+    let mut bgra = vec![0u8; (width as usize) * (height as usize) * 4];
+    unsafe {
+        let hdc_window = GetDC(Some(hwnd));
+        if hdc_window.is_invalid() {
+            return Err(anyhow!("GetDC failed"));
+        }
+        let hdc_mem = CreateCompatibleDC(Some(hdc_window));
+        let hbm = CreateCompatibleBitmap(hdc_window, width as i32, height as i32);
+        let old = SelectObject(hdc_mem, hbm.into());
+
+        // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3 captures DXGI/D3D11 client area cleanly
+        let ok = PrintWindow(hwnd, hdc_mem, PRINT_WINDOW_FLAGS(3));
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let scanlines = GetDIBits(
+            hdc_mem,
+            hbm,
+            0,
+            height,
+            Some(bgra.as_mut_ptr() as *mut core::ffi::c_void),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+
+        SelectObject(hdc_mem, old);
+        let _ = DeleteObject(hbm.into());
+        let _ = DeleteDC(hdc_mem);
+        ReleaseDC(Some(hwnd), hdc_window);
+
+        if !ok.as_bool() || scanlines == 0 {
+            return Err(anyhow!(
+                "PrintWindow/GetDIBits failed (ok={}, scanlines={})",
+                ok.as_bool(),
+                scanlines
+            ));
+        }
+    }
+
+    // Convert BGRA -> opaque RGBA and verify non-blank pixel content
+    let mut rgba = vec![0u8; bgra.len()];
+    let mut first_rgb: Option<[u8; 3]> = None;
+    let mut varied = false;
+    for (src, dst) in bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+    {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = 255;
+        let cur = [dst[0], dst[1], dst[2]];
+        match first_rgb {
+            None => first_rgb = Some(cur),
+            Some(f) if f != cur => varied = true,
+            _ => {}
+        }
+    }
+    if !varied {
+        return Err(anyhow!(
+            "captured frame {} is uniform single color ({:?})",
+            path.display(),
+            first_rgb
+        ));
+    }
+
+    let img = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| anyhow!("failed to construct RgbaImage"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    img.save(path)
+        .with_context(|| format!("failed to save PNG to {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn capture_hwnd_png(_raw_hwnd: isize, path: &Path) -> Result<()> {
+    Err(anyhow!(
+        "PNG screenshot capture ({}) is implemented on Windows PrintWindow",
+        path.display()
+    ))
+}
+
+fn synth_key(key: &str, key_char: Option<&str>, shift: bool, ctrl: bool) -> KeyDownEvent {
+    KeyDownEvent {
+        keystroke: Keystroke {
+            modifiers: Modifiers {
+                control: ctrl,
+                shift,
+                ..Modifiers::default()
+            },
+            key: key.to_string(),
+            key_char: key_char.map(str::to_string),
+        },
+        is_held: false,
+        prefer_character_input: false,
+    }
+}
+
+/// Runs all 6 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
+/// and optionally captures 8 pixel-accurate 1440x900 PNGs into `capture_dir`.
+pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
+    let fixture = build_capture_fixture_repo()?;
+    let main_repo = fixture.main_repo.clone();
+    let settings_path = fixture.settings_path.clone();
+    let state_path = fixture.state_path.clone();
+
+    let settings = AppSettings {
+        theme_mode: IntUiMode::Dark,
+        locale: AppLocale::En,
+        ..Default::default()
+    };
+    let state = AppState::default();
+
+    let outcome: Arc<Mutex<Option<Result<()>>>> = Arc::new(Mutex::new(None));
+    let outcome_inner = Arc::clone(&outcome);
+
+    gpui_kit::application()
+        .with_assets(GraftAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            init_intui_theme_and_fonts(IntUiMode::Dark, AppLocale::En, cx);
+
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1440.0), px(900.0)),
+                    cx,
+                ))),
+                ..TitleBar::window_options()
+            };
+
+            let outcome_win = Arc::clone(&outcome_inner);
+            let capture_dir = capture_dir.clone();
+
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                let view = cx.new(|cx| {
+                    GraftWindow::new(
+                        main_repo.clone(),
+                        settings_path.clone(),
+                        state_path.clone(),
+                        settings.clone(),
+                        state.clone(),
+                        window,
+                        cx,
+                    )
+                });
+                let root = cx.new(|cx| Root::new(view.clone(), window, cx));
+
+                let handle = window.window_handle();
+                let view_task = view.clone();
+                let settings_path_check = settings_path.clone();
+                let main_repo_check = main_repo.clone();
+
+                cx.spawn(async move |cx| {
+                    let result: Result<()> = async {
+                        // Helper: wait briefly for async git load & D3D11 frame presentation
+                        async fn settle(ms: u64, cx: &AsyncApp) {
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
+                        }
+
+                        settle(450, cx).await;
+
+                        // Wait until initial repo load finishes (up to 3s)
+                        for _ in 0..30 {
+                            let loaded = view_task.read_with(cx, |v, _| {
+                                !v.is_loading && !v.workbench.commits.is_empty()
+                            });
+                            if loaded {
+                                break;
+                            }
+                            settle(100, cx).await;
+                        }
+
+                        // Seed demo agents & console logs and open Commit left dock + select head commit
+                        let head_oid = handle
+                            .update(cx, |_, window, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    seed_demo_agents_and_console(v);
+                                    v.shell.active_left_panel = Some(ToolPanel::Commit);
+                                    v.shell.set_active_pane(ActivePane::CommitLog);
+                                    v.focus_handle.focus(window, cx);
+                                    let oid = v.workbench.commits.first().map(|c| c.oid.clone());
+                                    if let Some(ref o) = oid {
+                                        v.select_commit(o.clone(), cx);
+                                    }
+                                    oid
+                                })
+                            })?
+                            .ok_or_else(|| anyhow!("fixture commits empty"))?;
+
+                        settle(350, cx).await;
+
+                        let native_hwnd = handle.update(cx, |_, window, _| extract_native_hwnd(window))??;
+
+                        // Capture 01: Dark + English + MainCenter (DAG + Commit Inspector + Diff + Changes)
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(native_hwnd, &dir.join("01-dark-en-main.png"))?;
+                        }
+
+                        // === L3 Scenario 1: Hot-switch Theme (Dark <-> Light) and Locale (en <-> zh-CN) ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_theme_mode(IntUiMode::Light, cx);
+                                v.shell.active_left_panel = Some(ToolPanel::Worktrees);
+                                cx.notify();
+                            });
+                            if Theme::global(cx).mode != ThemeMode::Light {
+                                return Err(anyhow!("expected ThemeMode::Light after hot-switch"));
+                            }
+                            Ok::<(), anyhow::Error>(())
+                        })??;
+                        settle(280, cx).await;
+
+                        // Capture 02: Light + English + MainCenter + Worktrees dock
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(native_hwnd, &dir.join("02-light-en-main.png"))?;
+                        }
+
+                        // Switch back to Dark + Chinese zh-CN and verify gpui-component locale sync
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_theme_mode(IntUiMode::Dark, cx);
+                                v.set_locale(AppLocale::ZhCn, window, cx);
+                                v.shell.active_left_panel = Some(ToolPanel::Commit);
+                                cx.notify();
+                            });
+                            if Theme::global(cx).mode != ThemeMode::Dark {
+                                return Err(anyhow!("expected ThemeMode::Dark after restore"));
+                            }
+                            if graft_i18n::translate("toolbar.commit") != "提交" {
+                                return Err(anyhow!("expected graft_i18n ZhCn translation"));
+                            }
+                            let gpui_loc = gpui_kit::component::locale().to_string();
+                            if gpui_loc != "zh-CN" {
+                                return Err(anyhow!(
+                                    "expected gpui-component locale zh-CN, got {gpui_loc}"
+                                ));
+                            }
+                            Ok::<(), anyhow::Error>(())
+                        })??;
+                        settle(280, cx).await;
+
+                        // Capture 03: Dark + zh-CN + MainCenter (CJK typography audit)
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(native_hwnd, &dir.join("03-dark-zh-main.png"))?;
+                        }
+
+                        // Restore English
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| v.set_locale(AppLocale::En, window, cx));
+                            apply_intui_locale(AppLocale::En);
+                            if &*gpui_kit::component::locale() != "en" {
+                                return Err(anyhow!("expected gpui-component locale en"));
+                            }
+                            Ok::<(), anyhow::Error>(())
+                        })??;
+
+                        // === L3 Scenario 2: Tri-stripe docks + MainCenter <-> BottomDock placement ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_git_log_placement(GitLogPlacement::BottomDock, cx);
+                                if v.shell.active_bottom_panel != Some(BottomPanel::GitLog) {
+                                    return Err(anyhow!(
+                                        "expected BottomPanel::GitLog in BottomDock mode"
+                                    ));
+                                }
+                                if v.shell.active_right_panel == Some(RightPanel::Diff) {
+                                    return Err(anyhow!(
+                                        "RightPanel::Diff must collapse in BottomDock mode"
+                                    ));
+                                }
+                                v.diff_view_mode = DiffViewMode::SideBySide;
+                                v.select_working_file(
+                                    "src/engine.rs".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                                Ok(())
+                            })
+                        })??;
+                        settle(350, cx).await;
+
+                        // Capture 04: Dark + BottomDock Git Log + wide Side-by-Side MM Diff
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(native_hwnd, &dir.join("04-dark-en-bottom-diff.png"))?;
+                        }
+
+                        // Switch back to MainCenter and open Agents + Agent Logs + Git Console for Capture 08
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_git_log_placement(GitLogPlacement::MainCenter, cx);
+                                if v.shell.active_right_panel != Some(RightPanel::Diff) {
+                                    return Err(anyhow!(
+                                        "expected RightPanel::Diff restored in MainCenter"
+                                    ));
+                                }
+                                v.shell.active_left_panel = Some(ToolPanel::Agents);
+                                v.shell.active_right_panel = Some(RightPanel::AgentLogs);
+                                v.shell.active_bottom_panel = Some(BottomPanel::Console);
+                                cx.notify();
+                                Ok(())
+                            })
+                        })??;
+                        settle(250, cx).await;
+
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("08-dark-en-agents-console.png"),
+                            )?;
+                        }
+
+                        // Restore standard MainCenter workspace for Scenarios 3-5
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.shell.active_left_panel = Some(ToolPanel::Commit);
+                                v.shell.active_right_panel = Some(RightPanel::Diff);
+                                v.shell.active_bottom_panel = None;
+                                v.diff_view_mode = DiffViewMode::Unified;
+                                v.select_commit(head_oid.clone(), cx);
+                            });
+                        })?;
+                        settle(220, cx).await;
+
+                        // === L3 Scenario 3: ActivePane switching preserves selection (Selected-Active vs Selected-Inactive) ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                if v.shell.active_pane != ActivePane::CommitLog {
+                                    return Err(anyhow!("expected ActivePane::CommitLog"));
+                                }
+                                v.shell
+                                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                                if v.shell.active_pane == ActivePane::CommitLog {
+                                    return Err(anyhow!("active_pane should have switched"));
+                                }
+                                if v.selected_commit_oid.as_deref() != Some(head_oid.as_str()) {
+                                    return Err(anyhow!(
+                                        "selected_commit_oid must persist across pane switch"
+                                    ));
+                                }
+                                cx.notify();
+                                Ok(())
+                            })
+                        })??;
+
+                        // === L3 Scenario 4: Speed Search filters lists & never hijacks focused text input ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.shell.set_active_pane(ActivePane::CommitLog);
+                                v.focus_handle.focus(window, cx);
+                                for ch in ["f", "i", "x"] {
+                                    v.handle_key_down(&synth_key(ch, Some(ch), false, false), window, cx);
+                                }
+                                if !v.shell.speed_search.active || v.shell.speed_search.query != "fix" {
+                                    return Err(anyhow!(
+                                        "expected active Speed Search 'fix', got {:?}",
+                                        v.shell.speed_search
+                                    ));
+                                }
+                                // Escape clears Speed Search
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.shell.speed_search.active {
+                                    return Err(anyhow!("Escape must dismiss Speed Search"));
+                                }
+
+                                // Focus Commit Textarea -> printable chars must NOT trigger Speed Search
+                                v.commit_input.read(cx).focus_handle(cx).focus(window, cx);
+                                v.handle_key_down(&synth_key("a", Some("a"), false, false), window, cx);
+                                if v.shell.speed_search.active {
+                                    return Err(anyhow!(
+                                        "Speed Search must never hijack focused text input"
+                                    ));
+                                }
+                                v.focus_handle.focus(window, cx);
+                                Ok(())
+                            })
+                        })??;
+
+                        // === L3 Scenario 5: Branch/Worktree popover, Search Everywhere (double-Shift), Settings persistence & topmost Esc ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.toggle_branch_picker(window, cx);
+                                if !v.branch_picker_open {
+                                    return Err(anyhow!("branch picker did not open"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        // Capture 05: Worktrees & Branches searchable popover
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("05-dark-en-branch-popover.png"),
+                            )?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.branch_picker_open {
+                                    return Err(anyhow!("Escape failed to close branch picker"));
+                                }
+                                // Double-Shift opens Search Everywhere
+                                v.handle_key_down(&synth_key("shift", None, true, false), window, cx);
+                                v.handle_key_down(&synth_key("shift", None, true, false), window, cx);
+                                if !v.palette_open {
+                                    return Err(anyhow!("double-Shift failed to open Search Everywhere"));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.palette_open {
+                                    return Err(anyhow!("Escape failed to close Search Everywhere"));
+                                }
+                                // Settings modal + atomic persistence
+                                v.toggle_settings(cx);
+                                v.set_compact_density(true, cx);
+                                let saved = load_or_default_settings(&settings_path_check);
+                                if !saved.compact_density {
+                                    return Err(anyhow!("compact_density was not persisted atomically"));
+                                }
+                                v.set_compact_density(false, cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        // Capture 06: Settings Modal
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(native_hwnd, &dir.join("06-dark-en-settings.png"))?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.settings_open {
+                                    return Err(anyhow!("Escape failed to close Settings modal"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+
+                        // === L3 Scenario 6: Editable 3-Way Merge (:1:/:2:/:3:, Auto-resolve, Manual Edit, Undo/Redo, Save & Stage) ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.select_working_file(
+                                    "src/conflict_demo.rs".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })?;
+                        settle(380, cx).await;
+
+                        handle.update(cx, |_, _, cx| {
+                            view_task.read_with(cx, |v, cx| {
+                                if v.shell.workspace_mode != WorkspaceMode::ThreeWayMerge {
+                                    return Err(anyhow!("expected WorkspaceMode::ThreeWayMerge"));
+                                }
+                                let (_, session) = v
+                                    .active_merge
+                                    .as_ref()
+                                    .ok_or_else(|| anyhow!("active_merge missing"))?;
+                                if session.remaining_conflicts() == 0 {
+                                    return Err(anyhow!("expected unresolved conflict in demo file"));
+                                }
+                                let editor_text = v.merge_editor.read(cx).value().to_string();
+                                if !editor_text.contains("DEFAULT_PORT") {
+                                    return Err(anyhow!("merge_editor did not load 3-way preview"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+
+                        // Capture 07: Full-width 5-track editable 3-Way Merge with Canvas Bezier ribbons
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("07-dark-en-three-way-merge.png"),
+                            )?;
+                        }
+
+                        // Apply All Non-Conflicting + Manual Edit + Undo/Redo + Save & Stage
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                let preview_after_auto = {
+                                    let (_, session) = v
+                                        .active_merge
+                                        .as_mut()
+                                        .ok_or_else(|| anyhow!("active_merge missing"))?;
+                                    let applied = session.apply_all_non_conflicting();
+                                    if applied == 0 {
+                                        return Err(anyhow!(
+                                            "expected at least 1 non-conflicting chunk auto-resolved"
+                                        ));
+                                    }
+                                    if session.remaining_conflicts() != 1 {
+                                        return Err(anyhow!(
+                                            "expected 1 remaining true conflict after auto-resolve, got {}",
+                                            session.remaining_conflicts()
+                                        ));
+                                    }
+                                    session.render_preview_text()
+                                };
+
+                                // Sync auto-resolved text into editor, then perform a manual edit via EditorState
+                                let editor = v.merge_editor.clone();
+                                v.merge_editor_syncing = true;
+                                editor.update(cx, |ed, cx| {
+                                    ed.set_value(preview_after_auto, window, cx);
+                                });
+                                v.merge_editor_syncing = false;
+
+                                let manually_resolved = r#"// Conflict resolution demo module
+pub const DEFAULT_PORT: u16 = 8443;
+
+pub fn resolve_endpoint(host: &str) -> String {
+    format!("https://{host}:{DEFAULT_PORT}/v2/unified")
+}
+
+pub fn max_workers() -> usize {
+    4
+}
+"#;
+                                editor.update(cx, |ed, cx| {
+                                    ed.set_value(manually_resolved, window, cx);
+                                });
+                                // Also ensure sync ran synchronously
+                                if let Some((_, session)) = v.active_merge.as_mut() {
+                                    session.sync_manual_document(manually_resolved);
+                                    if session.remaining_conflicts() != 0 {
+                                        return Err(anyhow!(
+                                            "manual edit should resolve remaining conflict"
+                                        ));
+                                    }
+                                    if !session.undo() || session.remaining_conflicts() != 1 {
+                                        return Err(anyhow!(
+                                            "Undo should restore unresolved conflict state"
+                                        ));
+                                    }
+                                    if !session.redo() || session.remaining_conflicts() != 0 {
+                                        return Err(anyhow!(
+                                            "Redo should re-apply manual resolution"
+                                        ));
+                                    }
+                                }
+
+                                v.action_save_merge_result(cx);
+                                Ok(())
+                            })
+                        })??;
+
+                        settle(450, cx).await;
+
+                        let saved_disk =
+                            fs::read_to_string(main_repo_check.join("src/conflict_demo.rs"))?;
+                        if !saved_disk.contains("/v2/unified") || saved_disk.contains("<<<<<<<") {
+                            return Err(anyhow!(
+                                "saved merge file mismatch: {saved_disk}"
+                            ));
+                        }
+
+                        Ok(())
+                    }
+                    .await;
+
+                    if let Ok(mut guard) = outcome_win.lock() {
+                        *guard = Some(result);
+                    }
+                    cx.update(|cx| cx.quit());
+                })
+                .detach();
+
+                root
+            })
+            .detach_and_log_err(cx);
+        });
+
+    outcome
+        .lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .unwrap_or_else(|| Err(anyhow!("UI verification exited without recording a result")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_git_core::pool::GitReadPool;
+
+    #[core::prelude::v1::test]
+    fn fixture_repo_creates_commits_worktrees_mm_file_and_three_way_stages() {
+        let fixture = build_capture_fixture_repo().expect("fixture build");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        let pool = GitReadPool::new(2);
+
+        let (wts, commits, status, stages) = rt.block_on(async {
+            let wts = pool
+                .list_worktrees(&fixture.main_repo)
+                .await
+                .expect("worktrees");
+            let commits = pool
+                .load_commit_log(&fixture.main_repo, 0, 50)
+                .await
+                .expect("commits");
+            let status = pool.read_status(&fixture.main_repo).await.expect("status");
+            let stages = pool
+                .read_merge_stages(&fixture.main_repo, "src/conflict_demo.rs")
+                .await
+                .expect("merge stages");
+            (wts, commits, status, stages)
+        });
+
+        assert!(wts.len() >= 2, "expected main + linked worktree");
+        assert!(commits.len() >= 5, "expected multi-commit DAG");
+        assert!(
+            commits.iter().any(|c| c.parents.len() >= 2),
+            "expected merge commit for hollow ring & 2-lane DAG"
+        );
+        let engine_mm = status
+            .iter()
+            .find(|e| e.path == "src/engine.rs")
+            .expect("engine.rs status");
+        assert!(
+            engine_mm.staged.is_some() && engine_mm.unstaged.is_some(),
+            "expected partially staged MM file"
+        );
+        let (base, local, remote) = stages.expect("real :1:/:2:/:3: stages");
+        assert!(base.contains("8080"));
+        assert!(local.contains("8443") && local.contains("/v2/local"));
+        assert!(remote.contains("8080") && remote.contains("/v2/remote"));
+    }
+}

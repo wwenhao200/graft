@@ -178,6 +178,7 @@ impl GraftWindow {
                                 .flex()
                                 .items_center()
                                 .overflow_hidden()
+                                .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(13.0))
                                 .text_color(rgb(if selected {

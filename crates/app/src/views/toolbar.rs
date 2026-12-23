@@ -62,7 +62,8 @@ impl GraftWindow {
             .border_color(rgb(t.hairline_border))
             .child(
                 div()
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .h_full()
                     .px(px(6.0))
                     .flex()
@@ -242,7 +243,9 @@ impl GraftWindow {
                                     .compact()
                                     .icon("icons/ui/globe.svg")
                                     .tooltip(translate("toolbar.locale_toggle"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_locale(cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_locale(window, cx);
+                                    })),
                             )
                             .child(
                                 IntIconButton::new("btn-settings", "icons/ui/settings.svg", p)

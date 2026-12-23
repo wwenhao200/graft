@@ -325,8 +325,16 @@ impl GraftWindow {
                             .child(icon_svg("icons/ui/branch.svg", 12.0, t.text_muted))
                             .child(branch),
                     )
-                    .child(format!("WT {}", self.shell.status.worktree_count))
-                    .child(format!("Dirty {}", self.shell.status.dirty_files))
+                    .child(format!(
+                        "{} {}",
+                        translate("status.worktrees_short"),
+                        self.shell.status.worktree_count
+                    ))
+                    .child(format!(
+                        "{} {}",
+                        translate("status.dirty_short"),
+                        self.shell.status.dirty_files
+                    ))
                     .child(div().text_color(rgb(t.text_muted)).child("UTF-8 · LF")),
             )
             .into_any_element()

@@ -67,7 +67,6 @@ pub(crate) enum DiffSource {
         new_bytes: Vec<u8>,
     },
     CommitFile {
-        oid: String,
         path: String,
         old_bytes: Vec<u8>,
         new_bytes: Vec<u8>,
@@ -158,6 +157,7 @@ pub struct GraftWindow {
     // Focus, keyboard & text input entities
     pub(crate) focus_handle: FocusHandle,
     pub(crate) double_shift: DoubleShiftTracker,
+    pub(crate) last_shift_down: bool,
     pub(crate) commit_input: Entity<TextareaState>,
     pub(crate) palette_input: Entity<InputState>,
     pub(crate) branch_picker_input: Entity<InputState>,
@@ -344,6 +344,7 @@ impl GraftWindow {
             pending_confirm: None,
             focus_handle,
             double_shift: DoubleShiftTracker::default(),
+            last_shift_down: false,
             commit_input,
             palette_input,
             branch_picker_input,
@@ -517,9 +518,11 @@ impl GraftWindow {
                 view.sync_status_bar();
                 view.is_loading = false;
                 view.status_message = format!(
-                    "Loaded {} commits across {} worktree(s)",
+                    "{} {} · {} {}",
                     view.workbench.commits.len(),
-                    view.workbench.worktrees.len()
+                    translate("status.commits_loaded"),
+                    view.workbench.worktrees.len(),
+                    translate("status.worktrees_loaded"),
                 );
                 cx.notify();
             });
@@ -597,7 +600,6 @@ impl GraftWindow {
                     view.selected_commit_file = first_file.clone();
                     if let (Some(path), Some((old_bytes, new_bytes))) = (first_file, pair) {
                         view.diff_source = DiffSource::CommitFile {
-                            oid,
                             path,
                             old_bytes,
                             new_bytes,
@@ -631,7 +633,6 @@ impl GraftWindow {
                 .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
                 view.diff_source = DiffSource::CommitFile {
-                    oid,
                     path,
                     old_bytes: pair.0,
                     new_bytes: pair.1,
@@ -993,17 +994,44 @@ impl GraftWindow {
         cx.notify();
     }
 
-    pub(crate) fn toggle_locale(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_locale(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = match self.settings.locale {
             AppLocale::En => AppLocale::ZhCn,
             AppLocale::ZhCn => AppLocale::En,
         };
-        self.set_locale(next, cx);
+        self.set_locale(next, window, cx);
     }
 
-    pub(crate) fn set_locale(&mut self, locale: AppLocale, cx: &mut Context<Self>) {
+    pub(crate) fn set_locale(
+        &mut self,
+        locale: AppLocale,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings.locale = locale;
         apply_intui_locale(locale);
+        self.commit_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("changes.commit_placeholder"), window, cx);
+        });
+        self.palette_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("palette.search_placeholder"), window, cx);
+        });
+        self.branch_picker_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("toolbar.picker_search"), window, cx);
+        });
+        self.worktree_branch_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("worktree.branch_placeholder"), window, cx);
+        });
+        self.agent_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("agent.input_placeholder"), window, cx);
+        });
+        self.status_message = format!(
+            "{} {} · {} {}",
+            self.workbench.commits.len(),
+            translate("status.commits_loaded"),
+            self.workbench.worktrees.len(),
+            translate("status.worktrees_loaded"),
+        );
         self.persist_settings();
         cx.notify();
     }
@@ -1728,6 +1756,22 @@ impl GraftWindow {
         }
     }
 
+    pub(crate) fn handle_modifiers_changed(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bare_shift = ev.modifiers.shift
+            && !ev.modifiers.control
+            && !ev.modifiers.platform
+            && !ev.modifiers.alt;
+        if bare_shift && !self.last_shift_down && self.double_shift.record_shift(Instant::now()) {
+            self.toggle_palette(window, cx);
+        }
+        self.last_shift_down = bare_shift;
+    }
+
     pub(crate) fn handle_key_down(
         &mut self,
         ev: &KeyDownEvent,
@@ -1961,19 +2005,7 @@ impl Render for GraftWindow {
         let t = p.tokens;
 
         let main_area: AnyElement = match self.shell.workspace_mode {
-            WorkspaceMode::ThreeWayMerge => {
-                let mut row = h_resizable("merge-h-split");
-                if self.shell.active_left_panel.is_some() {
-                    row = row.child(
-                        resizable_panel()
-                            .size(px(self.shell.docks.left_width_px as f32))
-                            .size_range(px(180.0)..px(560.0))
-                            .child(self.render_left_dock_panel(&p, cx)),
-                    );
-                }
-                row.child(resizable_panel().child(self.render_merge_workspace(&p, cx)))
-                    .into_any_element()
-            }
+            WorkspaceMode::ThreeWayMerge => self.render_merge_workspace(&p, cx),
             WorkspaceMode::Workbench => {
                 let mut row = h_resizable("workbench-h-split");
                 if self.shell.active_left_panel.is_some() {
@@ -2002,6 +2034,9 @@ impl Render for GraftWindow {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_key_down(ev, window, cx);
+            }))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                this.handle_modifiers_changed(ev, window, cx);
             }))
             .relative()
             .size_full()
