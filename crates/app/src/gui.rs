@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::config::{AppSettings, AppState, save_json_atomic};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -183,7 +184,10 @@ pub struct GraftWindow {
     palette_open: bool,
     palette_query: String,
     amend_commit: bool,
-    commit_message: String,
+    focus_handle: FocusHandle,
+    commit_input: Entity<InputState>,
+    palette_input: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl GraftWindow {
@@ -192,8 +196,24 @@ impl GraftWindow {
         settings_path: PathBuf,
         settings: AppSettings,
         state: AppState,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
+        let commit_placeholder = translate("changes.commit_placeholder");
+        let palette_placeholder = translate("palette.search_placeholder");
+        let commit_input = cx.new(|cx| InputState::new(window, cx).placeholder(commit_placeholder));
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(palette_placeholder));
+        let palette_sub = cx.subscribe(
+            &palette_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.palette_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let mut window = Self {
             repo_root,
             settings_path,
@@ -216,7 +236,10 @@ impl GraftWindow {
             palette_open: false,
             palette_query: String::new(),
             amend_commit: false,
-            commit_message: "chore: update workspace changes".to_string(),
+            focus_handle,
+            commit_input,
+            palette_input,
+            _subscriptions: vec![palette_sub],
         };
         window.reload_repo(cx);
         window
@@ -647,19 +670,33 @@ impl GraftWindow {
         );
     }
 
-    fn action_commit(&mut self, cx: &mut Context<Self>) {
+    fn action_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let repo = self.active_repo_path();
         let amend = self.amend_commit;
-        let msg = self.commit_message.clone();
+        let msg = self.commit_input.read(cx).value().to_string();
+        if !amend && msg.trim().is_empty() {
+            self.status_message = "Enter a commit message before committing".to_string();
+            cx.notify();
+            return;
+        }
+        let commit_input = self.commit_input.clone();
+        self.status_message = if amend {
+            "Amending last commit...".to_string()
+        } else {
+            "Creating commit...".to_string()
+        };
+        cx.notify();
+
+        commit_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+        });
+
         self.run_git_write_action(
-            if amend {
-                "Amending last commit...".to_string()
-            } else {
-                "Creating commit...".to_string()
-            },
+            self.status_message.clone(),
             async move {
                 if amend {
-                    let out = ops::commit_amend(&repo, None).await?;
+                    let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
+                    let out = ops::commit_amend(&repo, msg_opt).await?;
                     Ok(format!("Amended commit: {}", out.trim()))
                 } else {
                     let out = ops::commit(&repo, &msg).await?;
@@ -668,6 +705,42 @@ impl GraftWindow {
             },
             cx,
         );
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let mods = &ev.keystroke.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            mods.platform
+        } else {
+            mods.control
+        };
+
+        if key == "escape" && self.palette_open {
+            self.palette_open = false;
+            cx.notify();
+            return;
+        }
+        if key == "f5" || (primary && key == "r") {
+            self.reload_repo(cx);
+            return;
+        }
+        if primary && !mods.shift && key == "k" {
+            self.palette_open = !self.palette_open;
+            cx.notify();
+            return;
+        }
+        if primary && mods.shift && key == "k" {
+            self.action_push(cx);
+            return;
+        }
+        if primary && !mods.shift && key == "t" {
+            self.action_pull(cx);
+            return;
+        }
+        if primary && mods.shift && key == "t" {
+            self.action_fetch(cx);
+        }
     }
 
     fn execute_palette_command(&mut self, cmd: CommandId, cx: &mut Context<Self>) {
@@ -1012,7 +1085,13 @@ impl GraftWindow {
                     .text_color(rgb(p.text_secondary))
                     .child(title),
             )
-            .child(body)
+            .child(
+                div()
+                    .id("left-dock-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
             .into_any_element()
     }
 
@@ -1219,9 +1298,16 @@ impl GraftWindow {
                             .text_color(rgb(p.accent_text))
                             .text_xs()
                             .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| this.action_commit(cx)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.action_commit(window, cx);
+                            }))
                             .child(translate("changes.commit_now")),
                     ),
+            )
+            .child(
+                div()
+                    .pb_1()
+                    .child(Input::new(&self.commit_input).cleanable(true)),
             )
             .children(entries.iter().take(40).enumerate().map(|(idx, e)| {
                 let path = e.path.clone();
@@ -1519,6 +1605,7 @@ impl GraftWindow {
             });
 
         div()
+            .id("commit-log-scroll")
             .flex_1()
             .h_full()
             .flex()
@@ -1526,7 +1613,7 @@ impl GraftWindow {
             .bg(rgb(p.bg_window))
             .border_r_1()
             .border_color(rgb(p.border))
-            .overflow_hidden()
+            .overflow_y_scroll()
             .children(rows)
     }
 
@@ -1688,7 +1775,13 @@ impl GraftWindow {
                             ),
                     ),
             )
-            .child(div().flex_1().overflow_hidden().child(body))
+            .child(
+                div()
+                    .id("diff-body-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(body),
+            )
     }
 
     fn render_unified_hunks(&self, hunks: &[DiffHunk], p: Palette) -> impl IntoElement {
@@ -1861,12 +1954,13 @@ impl GraftWindow {
             )
             .child(
                 div()
+                    .id("agent-log-scroll")
                     .flex_1()
                     .p_3()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .children(
                         log_lines.into_iter().map(|line| {
                             div().text_xs().text_color(rgb(p.text_primary)).child(line)
@@ -1925,28 +2019,36 @@ impl GraftWindow {
                                     .child(translate("palette.close")),
                             ),
                     )
-                    .child(div().flex().flex_col().gap_1().children(
-                        commands.into_iter().enumerate().map(|(idx, kb)| {
-                            let cmd = kb.command;
-                            let shortcut = shortcut_for(cmd, platform).unwrap_or("");
-                            div()
-                                .id(SharedString::from(format!("palette-cmd-{idx}")))
-                                .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
-                                .px_2()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .rounded(px(4.0))
-                                .bg(rgb(p.bg_window))
-                                .text_xs()
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.execute_palette_command(cmd, cx);
-                                }))
-                                .child(div().text_color(rgb(p.text_primary)).child(kb.label))
-                                .child(div().text_color(rgb(p.text_secondary)).child(shortcut))
-                        }),
-                    )),
+                    .child(Input::new(&self.palette_input).cleanable(true))
+                    .child(
+                        div()
+                            .id("palette-list-scroll")
+                            .max_h(px(320.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .overflow_y_scroll()
+                            .children(commands.into_iter().enumerate().map(|(idx, kb)| {
+                                let cmd = kb.command;
+                                let shortcut = shortcut_for(cmd, platform).unwrap_or("");
+                                div()
+                                    .id(SharedString::from(format!("palette-cmd-{idx}")))
+                                    .h(px(ROW_HEIGHT_DEFAULT_PX as f32))
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(p.bg_window))
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.execute_palette_command(cmd, cx);
+                                    }))
+                                    .child(div().text_color(rgb(p.text_primary)).child(kb.label))
+                                    .child(div().text_color(rgb(p.text_secondary)).child(shortcut))
+                            })),
+                    ),
             )
     }
 
@@ -1982,6 +2084,11 @@ impl Render for GraftWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_mode(self.settings.theme_mode);
         div()
+            .id("graft-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key_down(ev, window, cx);
+            }))
             .relative()
             .size_full()
             .flex()
@@ -2022,12 +2129,12 @@ pub fn run_gui(repo_root: &Path, settings_path: PathBuf, settings: AppSettings, 
             ))),
             ..WindowOptions::default()
         };
-        gpui_kit::open_window(options, cx, move |_window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             let repo = repo.clone();
             let settings_path = settings_path.clone();
             let settings = settings.clone();
             let state = state.clone();
-            cx.new(|cx| GraftWindow::new(repo, settings_path, settings, state, cx))
+            cx.new(|cx| GraftWindow::new(repo, settings_path, settings, state, window, cx))
         })
         .detach_and_log_err(cx);
     });
