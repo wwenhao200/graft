@@ -45,10 +45,62 @@ pub fn app_data_dir() -> PathBuf {
     std::env::temp_dir().join("graft")
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for WindowBounds {
+    fn default() -> Self {
+        Self {
+            x: 120,
+            y: 80,
+            width: 1440,
+            height: 900,
+        }
+    }
+}
+
+/// Ephemeral workspace UI state persisted separately from user preferences (`settings.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppState {
+    pub schema_version: u32,
+    pub window_bounds: WindowBounds,
+    pub last_repo_path: Option<String>,
+    pub active_worktree_path: Option<String>,
+    pub recent_repos: Vec<String>,
+    pub left_dock_width_px: u32,
+    pub right_dock_width_px: u32,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            window_bounds: WindowBounds::default(),
+            last_repo_path: None,
+            active_worktree_path: None,
+            recent_repos: Vec::new(),
+            left_dock_width_px: 260,
+            right_dock_width_px: 340,
+        }
+    }
+}
+
 pub fn load_or_default_settings(path: &Path) -> AppSettings {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
         Err(_) => AppSettings::default(),
+    }
+}
+
+pub fn load_or_default_state(path: &Path) -> AppState {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Err(_) => AppState::default(),
     }
 }
 
@@ -83,5 +135,19 @@ mod tests {
         save_json_atomic(&path, &settings).expect("save");
         let loaded = load_or_default_settings(&path);
         assert_eq!(loaded, settings);
+    }
+
+    #[test]
+    fn roundtrips_state_atomically() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("state.json");
+        let state = AppState {
+            last_repo_path: Some("E:/code/rustpro/graft".to_string()),
+            recent_repos: vec!["E:/code/rustpro/graft".to_string()],
+            ..AppState::default()
+        };
+        save_json_atomic(&path, &state).expect("save");
+        let loaded = load_or_default_state(&path);
+        assert_eq!(loaded, state);
     }
 }

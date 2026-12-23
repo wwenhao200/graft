@@ -1,12 +1,56 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IntUiMode {
     Dark,
     Light,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemeBundle {
+    pub name: String,
+    pub themes: Vec<ThemeEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemeEntry {
+    pub name: String,
+    pub mode: String,
+    pub font_family: String,
+    pub font_size: u32,
+    pub mono_font_family: String,
+    pub mono_font_size: u32,
+    pub radius: u32,
+    pub radius_lg: u32,
+    pub shadow: bool,
+    pub colors: ThemePalette,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ThemePalette {
+    pub background: String,
+    pub secondary: String,
+    pub foreground: String,
+    pub muted_foreground: String,
+    pub border: String,
+    pub primary: String,
+    pub primary_foreground: String,
+    pub list_active: String,
+    pub list_hover: String,
+    pub danger: String,
+    pub warning: String,
+    pub success: String,
+}
+
+pub fn load_theme_bundle(path: &Path) -> Result<ThemeBundle> {
+    let raw = fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&raw)?)
 }
 
 /// Git- and Agent-specific semantic colors extending `gpui-component`'s ThemeColor.
@@ -62,6 +106,7 @@ impl GitThemeExt {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn dark_and_light_tokens_differ() {
@@ -69,5 +114,20 @@ mod tests {
         let light = GitThemeExt::for_mode(IntUiMode::Light);
         assert_ne!(dark.git_added, light.git_added);
         assert_eq!(dark.agent_working, "#3574F0");
+    }
+
+    #[test]
+    fn parses_bundled_int_ui_theme_json_files() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dark = load_theme_bundle(&root.join("themes/int-ui-dark.json")).expect("dark theme");
+        let light = load_theme_bundle(&root.join("themes/int-ui-light.json")).expect("light theme");
+
+        assert_eq!(dark.themes[0].font_family, "Inter");
+        assert_eq!(dark.themes[0].mono_font_family, "JetBrains Mono");
+        assert_eq!(dark.themes[0].font_size, 13);
+        assert_eq!(dark.themes[0].radius, 4);
+        assert!(!dark.themes[0].shadow);
+        assert_eq!(dark.themes[0].colors.primary, "#3574F0");
+        assert_eq!(light.themes[0].colors.primary, "#3574F0");
     }
 }

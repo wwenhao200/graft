@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod config;
+mod logging;
 
 use graft_theme_intui::GitThemeExt;
 use graft_ui_shell::ShellState;
@@ -15,10 +16,21 @@ fn main() -> anyhow::Result<()> {
     let smoke_test = std::env::args().any(|arg| arg == "--smoke-test");
 
     let data_dir = config::app_data_dir();
+    if !smoke_test {
+        logging::install_panic_hook(data_dir.join("logs"));
+    }
+
     let settings_path = data_dir.join("settings.json");
+    let state_path = data_dir.join("state.json");
     let settings = config::load_or_default_settings(&settings_path);
-    if !smoke_test && !settings_path.exists() {
-        let _ = config::save_json_atomic(&settings_path, &settings);
+    let state = config::load_or_default_state(&state_path);
+    if !smoke_test {
+        if !settings_path.exists() {
+            let _ = config::save_json_atomic(&settings_path, &settings);
+        }
+        if !state_path.exists() {
+            let _ = config::save_json_atomic(&state_path, &state);
+        }
     }
 
     settings.locale.apply();
@@ -35,6 +47,7 @@ fn main() -> anyhow::Result<()> {
         locale = settings.locale.as_code(),
         theme = ?settings.theme_mode,
         git_log_placement = ?shell.git_log_placement,
+        window_size = %format!("{}x{}", state.window_bounds.width, state.window_bounds.height),
         worktrees = workbench.worktrees.len(),
         pkg_managed,
         startup_ms = started.elapsed().as_millis(),
