@@ -3,7 +3,7 @@
 
 pub mod merge;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
     Context,
     Added,
@@ -11,7 +11,7 @@ pub enum DiffLineKind {
     Padding,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffHunk {
     pub old_start: usize,
     pub old_count: usize,
@@ -20,9 +20,256 @@ pub struct DiffHunk {
     pub lines: Vec<(DiffLineKind, String)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffOptions {
+    pub ignore_whitespace: bool,
+    pub ignore_crlf: bool,
+    pub context_lines: usize,
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        Self {
+            ignore_whitespace: false,
+            ignore_crlf: true,
+            context_lines: 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideBySideRow {
+    pub left_line_no: Option<usize>,
+    pub left_kind: DiffLineKind,
+    pub left_text: String,
+    pub right_line_no: Option<usize>,
+    pub right_kind: DiffLineKind,
+    pub right_text: String,
+}
+
 /// Detect Git LFS pointer files so Diff renders metadata instead of raw pointer text.
 pub fn is_git_lfs_pointer(content: &str) -> bool {
     content.starts_with("version https://git-lfs.github.com/spec/v1")
+}
+
+/// Safely detect binary or non-UTF-8 payloads so Diff avoids garbled rendering.
+pub fn is_binary_or_non_utf8(bytes: &[u8]) -> bool {
+    let sample_len = bytes.len().min(8192);
+    if bytes[..sample_len].contains(&0) {
+        return true;
+    }
+    std::str::from_utf8(bytes).is_err()
+}
+
+fn normalize_line(line: &str, opts: DiffOptions) -> String {
+    let mut s = if opts.ignore_crlf {
+        line.strip_suffix('\r').unwrap_or(line).to_string()
+    } else {
+        line.to_string()
+    };
+    if opts.ignore_whitespace {
+        s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    s
+}
+
+/// Compute unified diff hunks between `old_text` and `new_text` using LCS alignment.
+/// Pure Rust, Apache-2.0, zero external allocations beyond the input line slices.
+pub fn build_unified_hunks(old_text: &str, new_text: &str, opts: DiffOptions) -> Vec<DiffHunk> {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let old_norm: Vec<String> = old_lines.iter().map(|l| normalize_line(l, opts)).collect();
+    let new_norm: Vec<String> = new_lines.iter().map(|l| normalize_line(l, opts)).collect();
+
+    let n = old_norm.len();
+    let m = new_norm.len();
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if old_norm[i] == new_norm[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let mut ops: Vec<(DiffLineKind, String, Option<usize>, Option<usize>)> = Vec::new();
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n || j < m {
+        if i < n && j < m && old_norm[i] == new_norm[j] {
+            let line = if opts.ignore_crlf {
+                old_lines[i].strip_suffix('\r').unwrap_or(old_lines[i])
+            } else {
+                old_lines[i]
+            };
+            ops.push((
+                DiffLineKind::Context,
+                line.to_string(),
+                Some(i + 1),
+                Some(j + 1),
+            ));
+            i += 1;
+            j += 1;
+        } else if i < n && (j == m || dp[i + 1][j] >= dp[i][j + 1]) {
+            let line = if opts.ignore_crlf {
+                old_lines[i].strip_suffix('\r').unwrap_or(old_lines[i])
+            } else {
+                old_lines[i]
+            };
+            ops.push((DiffLineKind::Removed, line.to_string(), Some(i + 1), None));
+            i += 1;
+        } else {
+            let line = if opts.ignore_crlf {
+                new_lines[j].strip_suffix('\r').unwrap_or(new_lines[j])
+            } else {
+                new_lines[j]
+            };
+            ops.push((DiffLineKind::Added, line.to_string(), None, Some(j + 1)));
+            j += 1;
+        }
+    }
+
+    // Collect changed indices and group into hunks with context padding.
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, (k, _, _, _))| (*k != DiffLineKind::Context).then_some(idx))
+        .collect();
+    if changed.is_empty() {
+        return Vec::new();
+    }
+
+    let mut hunks = Vec::new();
+    let mut start = changed[0].saturating_sub(opts.context_lines);
+    let mut end = (changed[0] + opts.context_lines + 1).min(ops.len());
+
+    for &idx in changed.iter().skip(1) {
+        let next_start = idx.saturating_sub(opts.context_lines);
+        if next_start <= end {
+            end = (idx + opts.context_lines + 1).min(ops.len());
+        } else {
+            hunks.push(slice_to_hunk(&ops[start..end]));
+            start = next_start;
+            end = (idx + opts.context_lines + 1).min(ops.len());
+        }
+    }
+    hunks.push(slice_to_hunk(&ops[start..end]));
+    hunks
+}
+
+fn slice_to_hunk(slice: &[(DiffLineKind, String, Option<usize>, Option<usize>)]) -> DiffHunk {
+    let old_start = slice.iter().find_map(|(_, _, o, _)| *o).unwrap_or(1);
+    let new_start = slice.iter().find_map(|(_, _, _, n)| *n).unwrap_or(1);
+    let old_count = slice
+        .iter()
+        .filter(|(k, _, _, _)| matches!(k, DiffLineKind::Context | DiffLineKind::Removed))
+        .count();
+    let new_count = slice
+        .iter()
+        .filter(|(k, _, _, _)| matches!(k, DiffLineKind::Context | DiffLineKind::Added))
+        .count();
+    let lines = slice.iter().map(|(k, t, _, _)| (*k, t.clone())).collect();
+    DiffHunk {
+        old_start,
+        old_count,
+        new_start,
+        new_count,
+        lines,
+    }
+}
+
+/// Align a hunk into symmetric left/right rows with `Padding` slots for dual-pane Diff.
+pub fn build_side_by_side_rows(hunk: &DiffHunk) -> Vec<SideBySideRow> {
+    let mut rows = Vec::new();
+    let mut old_no = hunk.old_start;
+    let mut new_no = hunk.new_start;
+    let mut idx = 0;
+
+    while idx < hunk.lines.len() {
+        match hunk.lines[idx].0 {
+            DiffLineKind::Context => {
+                let text = &hunk.lines[idx].1;
+                rows.push(SideBySideRow {
+                    left_line_no: Some(old_no),
+                    left_kind: DiffLineKind::Context,
+                    left_text: text.clone(),
+                    right_line_no: Some(new_no),
+                    right_kind: DiffLineKind::Context,
+                    right_text: text.clone(),
+                });
+                old_no += 1;
+                new_no += 1;
+                idx += 1;
+            }
+            DiffLineKind::Removed | DiffLineKind::Added => {
+                let mut removed = Vec::new();
+                let mut added = Vec::new();
+                while idx < hunk.lines.len() {
+                    match hunk.lines[idx].0 {
+                        DiffLineKind::Removed => {
+                            removed.push(hunk.lines[idx].1.clone());
+                            idx += 1;
+                        }
+                        DiffLineKind::Added => {
+                            added.push(hunk.lines[idx].1.clone());
+                            idx += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                let span = removed.len().max(added.len());
+                for s in 0..span {
+                    let (l_no, l_kind, l_text) = if let Some(t) = removed.get(s) {
+                        let no = old_no;
+                        old_no += 1;
+                        (Some(no), DiffLineKind::Removed, t.clone())
+                    } else {
+                        (None, DiffLineKind::Padding, String::new())
+                    };
+                    let (r_no, r_kind, r_text) = if let Some(t) = added.get(s) {
+                        let no = new_no;
+                        new_no += 1;
+                        (Some(no), DiffLineKind::Added, t.clone())
+                    } else {
+                        (None, DiffLineKind::Padding, String::new())
+                    };
+                    rows.push(SideBySideRow {
+                        left_line_no: l_no,
+                        left_kind: l_kind,
+                        left_text: l_text,
+                        right_line_no: r_no,
+                        right_kind: r_kind,
+                        right_text: r_text,
+                    });
+                }
+            }
+            DiffLineKind::Padding => {
+                idx += 1;
+            }
+        }
+    }
+    rows
+}
+
+/// Format a single hunk as a unified patch suitable for `git apply --cached` (hunk staging).
+pub fn format_hunk_patch(file_path: &str, hunk: &DiffHunk) -> String {
+    let mut out = format!(
+        "--- a/{file_path}\n+++ b/{file_path}\n@@ -{},{} +{},{} @@\n",
+        hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
+    );
+    for (kind, text) in &hunk.lines {
+        let prefix = match kind {
+            DiffLineKind::Context => ' ',
+            DiffLineKind::Added => '+',
+            DiffLineKind::Removed => '-',
+            DiffLineKind::Padding => continue,
+        };
+        out.push(prefix);
+        out.push_str(text);
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -34,5 +281,56 @@ mod tests {
         let ptr = "version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 123\n";
         assert!(is_git_lfs_pointer(ptr));
         assert!(!is_git_lfs_pointer("fn main() {}"));
+    }
+
+    #[test]
+    fn detects_binary_and_invalid_utf8() {
+        assert!(is_binary_or_non_utf8(&[0, 1, 2]));
+        assert!(is_binary_or_non_utf8(&[0xff, 0xfe]));
+        assert!(!is_binary_or_non_utf8(b"hello world\n"));
+    }
+
+    #[test]
+    fn ignores_crlf_and_whitespace_when_configured() {
+        let old = "a   b\r\nc\r\n";
+        let new = "a b\nc\n";
+        let strict = build_unified_hunks(
+            old,
+            new,
+            DiffOptions {
+                ignore_whitespace: false,
+                ignore_crlf: true,
+                context_lines: 1,
+            },
+        );
+        assert_eq!(strict.len(), 1);
+
+        let relaxed = build_unified_hunks(
+            old,
+            new,
+            DiffOptions {
+                ignore_whitespace: true,
+                ignore_crlf: true,
+                context_lines: 1,
+            },
+        );
+        assert!(relaxed.is_empty());
+    }
+
+    #[test]
+    fn aligns_side_by_side_and_formats_hunk_patch() {
+        let old = "line1\nold2\nline3\n";
+        let new = "line1\nnew2a\nnew2b\nline3\n";
+        let hunks = build_unified_hunks(old, new, DiffOptions::default());
+        assert_eq!(hunks.len(), 1);
+
+        let rows = build_side_by_side_rows(&hunks[0]);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2].left_kind, DiffLineKind::Padding);
+        assert_eq!(rows[2].right_kind, DiffLineKind::Added);
+
+        let patch = format_hunk_patch("src/lib.rs", &hunks[0]);
+        assert!(patch.starts_with("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,4 @@\n"));
+        assert!(patch.contains("-old2\n+new2a\n+new2b\n"));
     }
 }

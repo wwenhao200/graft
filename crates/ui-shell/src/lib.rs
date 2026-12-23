@@ -1,6 +1,8 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+pub mod keymap;
+
 /// Int UI compact geometry tokens (in logical pixels).
 pub const TOOLBAR_HEIGHT_PX: u32 = 40;
 pub const STRIPE_WIDTH_PX: u32 = 40;
