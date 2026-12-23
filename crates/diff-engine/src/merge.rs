@@ -23,7 +23,7 @@ pub enum Resolution {
     ManualEdit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeChunk {
     pub id: usize,
     pub conflict_type: ConflictType,
@@ -34,6 +34,19 @@ pub struct MergeChunk {
 }
 
 impl MergeChunk {
+    /// Classify a 3-way chunk from base, left (ours), and right (theirs) text.
+    pub fn classify(base: &str, left: &str, right: &str) -> ConflictType {
+        let left_changed = left != base;
+        let right_changed = right != base;
+        match (left_changed, right_changed) {
+            (true, false) => ConflictType::LeftOnly,
+            (false, true) => ConflictType::RightOnly,
+            (true, true) if left == right => ConflictType::BothIdentical,
+            (true, true) => ConflictType::TrueConflict,
+            (false, false) => ConflictType::BothIdentical,
+        }
+    }
+
     /// Apply IntelliJ-style "Apply All Non-Conflicting Changes" rule.
     pub fn try_auto_resolve(&mut self) -> bool {
         if self.resolution != Resolution::Unresolved {
@@ -64,6 +77,139 @@ impl MergeChunk {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeAnchor {
+    pub chunk_id: usize,
+    pub left_line: usize,
+    pub center_line: usize,
+    pub right_line: usize,
+}
+
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    chunk_id: usize,
+    prev: Resolution,
+    next: Resolution,
+}
+
+/// Interactive 3-way merge session with undo/redo and anchor positions for gutter ribbons.
+#[derive(Debug, Clone, Default)]
+pub struct MergeSession {
+    pub chunks: Vec<MergeChunk>,
+    undo_stack: Vec<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
+}
+
+impl MergeSession {
+    pub fn new(chunks: Vec<MergeChunk>) -> Self {
+        Self {
+            chunks,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+        }
+    }
+
+    pub fn apply_all_non_conflicting(&mut self) -> usize {
+        let mut applied = 0;
+        for idx in 0..self.chunks.len() {
+            let prev = self.chunks[idx].resolution;
+            if self.chunks[idx].try_auto_resolve() {
+                let next = self.chunks[idx].resolution;
+                self.undo_stack.push(UndoEntry {
+                    chunk_id: self.chunks[idx].id,
+                    prev,
+                    next,
+                });
+                applied += 1;
+            }
+        }
+        if applied > 0 {
+            self.redo_stack.clear();
+        }
+        applied
+    }
+
+    pub fn resolve_chunk(&mut self, chunk_id: usize, resolution: Resolution) -> bool {
+        let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == chunk_id) else {
+            return false;
+        };
+        let prev = chunk.resolution;
+        if prev == resolution {
+            return false;
+        }
+        chunk.resolution = resolution;
+        self.undo_stack.push(UndoEntry {
+            chunk_id,
+            prev,
+            next: resolution,
+        });
+        self.redo_stack.clear();
+        true
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(entry) = self.undo_stack.pop() else {
+            return false;
+        };
+        if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == entry.chunk_id) {
+            chunk.resolution = entry.prev;
+            self.redo_stack.push(entry);
+            return true;
+        }
+        false
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(entry) = self.redo_stack.pop() else {
+            return false;
+        };
+        if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == entry.chunk_id) {
+            chunk.resolution = entry.next;
+            self.undo_stack.push(entry);
+            return true;
+        }
+        false
+    }
+
+    pub fn remaining_conflicts(&self) -> usize {
+        self.chunks
+            .iter()
+            .filter(|c| c.resolution == Resolution::Unresolved)
+            .count()
+    }
+
+    pub fn build_anchors(&self) -> Vec<MergeAnchor> {
+        let (mut l, mut c, mut r) = (0usize, 0usize, 0usize);
+        let mut anchors = Vec::with_capacity(self.chunks.len());
+        for chunk in &self.chunks {
+            anchors.push(MergeAnchor {
+                chunk_id: chunk.id,
+                left_line: l,
+                center_line: c,
+                right_line: r,
+            });
+            l += chunk.left.lines().count().max(1);
+            c += chunk
+                .resolved_text()
+                .as_deref()
+                .unwrap_or(&chunk.base)
+                .lines()
+                .count()
+                .max(1);
+            r += chunk.right.lines().count().max(1);
+        }
+        anchors
+    }
+
+    pub fn render_merged_output(&self) -> Option<String> {
+        let mut out = String::new();
+        for chunk in &self.chunks {
+            out.push_str(&chunk.resolved_text()?);
+        }
+        Some(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +237,44 @@ mod tests {
         };
         assert!(!conflict.try_auto_resolve());
         assert_eq!(conflict.resolution, Resolution::Unresolved);
+    }
+
+    #[test]
+    fn supports_undo_redo_and_anchor_mapping() {
+        let mut session = MergeSession::new(vec![
+            MergeChunk {
+                id: 0,
+                conflict_type: MergeChunk::classify("a\n", "a1\n", "a\n"),
+                base: "a\n".into(),
+                left: "a1\n".into(),
+                right: "a\n".into(),
+                resolution: Resolution::Unresolved,
+            },
+            MergeChunk {
+                id: 1,
+                conflict_type: MergeChunk::classify("b\n", "bl\n", "br\n"),
+                base: "b\n".into(),
+                left: "bl\n".into(),
+                right: "br\n".into(),
+                resolution: Resolution::Unresolved,
+            },
+        ]);
+
+        assert_eq!(session.apply_all_non_conflicting(), 1);
+        assert_eq!(session.remaining_conflicts(), 1);
+        assert!(session.render_merged_output().is_none());
+
+        assert!(session.resolve_chunk(1, Resolution::AcceptBothLeftFirst));
+        assert_eq!(session.remaining_conflicts(), 0);
+        assert_eq!(
+            session.render_merged_output().as_deref(),
+            Some("a1\nbl\nbr\n")
+        );
+
+        assert!(session.undo());
+        assert_eq!(session.remaining_conflicts(), 1);
+        assert!(session.redo());
+        assert_eq!(session.remaining_conflicts(), 0);
+        assert_eq!(session.build_anchors().len(), 2);
     }
 }
