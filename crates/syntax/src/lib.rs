@@ -53,6 +53,30 @@ impl LanguageId {
             LanguageId::PlainText => "Text",
         }
     }
+
+    /// Map to `gpui-component`'s built-in Tree-sitter language identifier.
+    pub fn gpui_language_name(self) -> Option<&'static str> {
+        match self {
+            LanguageId::Rust => Some("rust"),
+            LanguageId::TypeScript => Some("typescript"),
+            LanguageId::JavaScript => Some("javascript"),
+            LanguageId::Python => Some("python"),
+            LanguageId::Java => Some("java"),
+            LanguageId::Go => Some("go"),
+            LanguageId::C => Some("c"),
+            LanguageId::Cpp => Some("cpp"),
+            LanguageId::Html => Some("html"),
+            LanguageId::Css => Some("css"),
+            LanguageId::Json => Some("json"),
+            LanguageId::Yaml => Some("yaml"),
+            LanguageId::Toml => Some("toml"),
+            LanguageId::Markdown => Some("markdown"),
+            LanguageId::Bash => Some("bash"),
+            LanguageId::Vue => Some("html"),
+            LanguageId::Kotlin => Some("kotlin"),
+            LanguageId::PlainText => None,
+        }
+    }
 }
 
 /// Resolve language by exact filename -> extension -> optional shebang line.
@@ -138,5 +162,16 @@ mod tests {
         assert!(should_highlight("fn main() {}\n"));
         let minified = "a".repeat(MAX_HIGHLIGHT_LINE_BYTES + 1);
         assert!(!should_highlight(&minified));
+    }
+
+    #[test]
+    fn maps_languages_to_gpui_tree_sitter_names() {
+        assert_eq!(LanguageId::Rust.gpui_language_name(), Some("rust"));
+        assert_eq!(
+            LanguageId::TypeScript.gpui_language_name(),
+            Some("typescript")
+        );
+        assert_eq!(LanguageId::Kotlin.gpui_language_name(), Some("kotlin"));
+        assert_eq!(LanguageId::PlainText.gpui_language_name(), None);
     }
 }

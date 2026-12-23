@@ -272,6 +272,189 @@ pub fn format_hunk_patch(file_path: &str, hunk: &DiffHunk) -> String {
     out
 }
 
+/// Format a reversed hunk patch suitable for reverting a hunk in the working tree.
+pub fn format_reverse_hunk_patch(file_path: &str, hunk: &DiffHunk) -> String {
+    let mut out = format!(
+        "--- a/{file_path}\n+++ b/{file_path}\n@@ -{},{} +{},{} @@\n",
+        hunk.new_start, hunk.new_count, hunk.old_start, hunk.old_count
+    );
+    let mut idx = 0;
+    while idx < hunk.lines.len() {
+        match hunk.lines[idx].0 {
+            DiffLineKind::Context => {
+                out.push(' ');
+                out.push_str(&hunk.lines[idx].1);
+                out.push('\n');
+                idx += 1;
+            }
+            DiffLineKind::Removed | DiffLineKind::Added => {
+                let mut removed = Vec::new();
+                let mut added = Vec::new();
+                while idx < hunk.lines.len() {
+                    match hunk.lines[idx].0 {
+                        DiffLineKind::Removed => {
+                            removed.push(&hunk.lines[idx].1);
+                            idx += 1;
+                        }
+                        DiffLineKind::Added => {
+                            added.push(&hunk.lines[idx].1);
+                            idx += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                for line in added {
+                    out.push('-');
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                for line in removed {
+                    out.push('+');
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+            DiffLineKind::Padding => {
+                idx += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Byte span within a diff line indicating whether that token changed inline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineSpan {
+    pub range: std::ops::Range<usize>,
+    pub changed: bool,
+}
+
+fn tokenize_words(line: &str) -> Vec<(std::ops::Range<usize>, &str)> {
+    let mut tokens = Vec::new();
+    let mut iter = line.char_indices().peekable();
+    while let Some((start, ch)) = iter.next() {
+        let is_word = ch.is_alphanumeric() || ch == '_';
+        let is_ws = ch.is_whitespace();
+        let mut end = start + ch.len_utf8();
+        if is_word {
+            while let Some(&(idx, next_ch)) = iter.peek() {
+                if next_ch.is_alphanumeric() || next_ch == '_' {
+                    end = idx + next_ch.len_utf8();
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+        } else if is_ws {
+            while let Some(&(idx, next_ch)) = iter.peek() {
+                if next_ch.is_whitespace() {
+                    end = idx + next_ch.len_utf8();
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+        }
+        tokens.push((start..end, &line[start..end]));
+    }
+    tokens
+}
+
+fn coalesce_spans(raw: Vec<InlineSpan>) -> Vec<InlineSpan> {
+    let mut out: Vec<InlineSpan> = Vec::with_capacity(raw.len());
+    for span in raw {
+        if span.range.is_empty() {
+            continue;
+        }
+        if let Some(last) = out.last_mut()
+            && last.changed == span.changed
+            && last.range.end == span.range.start
+        {
+            last.range.end = span.range.end;
+            continue;
+        }
+        out.push(span);
+    }
+    out
+}
+
+/// Compute word-level inline diff spans for a removed/added pair of lines.
+pub fn compute_inline_diff_spans(
+    old_line: &str,
+    new_line: &str,
+) -> (Vec<InlineSpan>, Vec<InlineSpan>) {
+    if old_line.len() > 2048 || new_line.len() > 2048 {
+        return (
+            vec![InlineSpan {
+                range: 0..old_line.len(),
+                changed: false,
+            }],
+            vec![InlineSpan {
+                range: 0..new_line.len(),
+                changed: false,
+            }],
+        );
+    }
+    let old_toks = tokenize_words(old_line);
+    let new_toks = tokenize_words(new_line);
+    let n = old_toks.len();
+    let m = new_toks.len();
+    if n == 0 || m == 0 || n * m > 65_536 {
+        return (
+            vec![InlineSpan {
+                range: 0..old_line.len(),
+                changed: !old_line.is_empty(),
+            }],
+            vec![InlineSpan {
+                range: 0..new_line.len(),
+                changed: !new_line.is_empty(),
+            }],
+        );
+    }
+
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if old_toks[i].1 == new_toks[j].1 {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let mut old_spans = Vec::with_capacity(n);
+    let mut new_spans = Vec::with_capacity(m);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n || j < m {
+        if i < n && j < m && old_toks[i].1 == new_toks[j].1 {
+            old_spans.push(InlineSpan {
+                range: old_toks[i].0.clone(),
+                changed: false,
+            });
+            new_spans.push(InlineSpan {
+                range: new_toks[j].0.clone(),
+                changed: false,
+            });
+            i += 1;
+            j += 1;
+        } else if i < n && (j == m || dp[i + 1][j] >= dp[i][j + 1]) {
+            old_spans.push(InlineSpan {
+                range: old_toks[i].0.clone(),
+                changed: true,
+            });
+            i += 1;
+        } else {
+            new_spans.push(InlineSpan {
+                range: new_toks[j].0.clone(),
+                changed: true,
+            });
+            j += 1;
+        }
+    }
+    (coalesce_spans(old_spans), coalesce_spans(new_spans))
+}
+
 /// Parse a standard unified diff patch (`git show --patch` / `git diff`) into structured hunks.
 pub fn parse_unified_patch_hunks(patch: &str) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
@@ -410,5 +593,40 @@ mod tests {
         assert_eq!(hunks[0].lines.len(), 5);
         assert_eq!(hunks[0].lines[1], (DiffLineKind::Removed, "old".into()));
         assert_eq!(hunks[0].lines[2], (DiffLineKind::Added, "new1".into()));
+    }
+
+    #[test]
+    fn computes_word_level_inline_diff_spans() {
+        let (old_spans, new_spans) = compute_inline_diff_spans("let foo = 1;", "let bar = 1;");
+        let old_changed: Vec<&str> = old_spans
+            .iter()
+            .filter(|s| s.changed)
+            .map(|s| &"let foo = 1;"[s.range.clone()])
+            .collect();
+        let new_changed: Vec<&str> = new_spans
+            .iter()
+            .filter(|s| s.changed)
+            .map(|s| &"let bar = 1;"[s.range.clone()])
+            .collect();
+        assert_eq!(old_changed, vec!["foo"]);
+        assert_eq!(new_changed, vec!["bar"]);
+    }
+
+    #[test]
+    fn formats_reverse_hunk_patch() {
+        let hunk = DiffHunk {
+            old_start: 2,
+            old_count: 1,
+            new_start: 2,
+            new_count: 2,
+            lines: vec![
+                (DiffLineKind::Removed, "old".into()),
+                (DiffLineKind::Added, "new_a".into()),
+                (DiffLineKind::Added, "new_b".into()),
+            ],
+        };
+        let rev = format_reverse_hunk_patch("src/lib.rs", &hunk);
+        assert!(rev.contains("@@ -2,2 +2,1 @@\n"));
+        assert!(rev.contains("-new_a\n-new_b\n+old\n"));
     }
 }

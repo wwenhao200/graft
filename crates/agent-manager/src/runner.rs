@@ -4,6 +4,7 @@
 use crate::{AgentLaunchSpec, ManagedAgent};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -23,6 +24,22 @@ pub struct AgentProcessHandle {
 
 impl AgentProcessHandle {
     pub fn spawn(spec: &AgentLaunchSpec) -> std::io::Result<Self> {
+        Self::spawn_internal(spec, None)
+    }
+
+    /// Spawn an agent subprocess and invoke `on_event` whenever stdout/stderr emits a line or closes,
+    /// enabling strictly event-driven UI updates with zero idle polling.
+    pub fn spawn_with_wakeup(
+        spec: &AgentLaunchSpec,
+        on_event: Arc<dyn Fn() + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_internal(spec, Some(on_event))
+    }
+
+    fn spawn_internal(
+        spec: &AgentLaunchSpec,
+        wakeup: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> std::io::Result<Self> {
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .current_dir(&spec.worktree_path)
@@ -45,24 +62,38 @@ impl AgentProcessHandle {
 
         if let Some(out) = stdout {
             let tx_out = tx.clone();
+            let wake_out = wakeup.clone();
             thread::spawn(move || {
                 let reader = BufReader::new(out);
                 for line in reader.lines().map_while(Result::ok) {
                     if tx_out.send(AgentProcessEvent::Output(line)).is_err() {
                         break;
                     }
+                    if let Some(cb) = &wake_out {
+                        cb();
+                    }
+                }
+                if let Some(cb) = &wake_out {
+                    cb();
                 }
             });
         }
 
         if let Some(err) = stderr {
             let tx_err = tx;
+            let wake_err = wakeup;
             thread::spawn(move || {
                 let reader = BufReader::new(err);
                 for line in reader.lines().map_while(Result::ok) {
                     if tx_err.send(AgentProcessEvent::Output(line)).is_err() {
                         break;
                     }
+                    if let Some(cb) = &wake_err {
+                        cb();
+                    }
+                }
+                if let Some(cb) = &wake_err {
+                    cb();
                 }
             });
         }
@@ -82,6 +113,15 @@ impl AgentProcessHandle {
             stdin.flush()?;
         }
         Ok(())
+    }
+
+    /// Send Ctrl+C byte if possible, otherwise cleanly stop the piped agent process.
+    pub fn send_interrupt_or_stop(&mut self) -> std::io::Result<()> {
+        if let Some(stdin) = self.stdin.as_mut() {
+            let _ = stdin.write_all(&[0x03]);
+            let _ = stdin.flush();
+        }
+        self.stop()
     }
 
     pub fn poll_events(&mut self) -> Vec<AgentProcessEvent> {
@@ -178,5 +218,44 @@ mod tests {
             collected.iter().any(|l| l.contains("hello-graft-agent")),
             "expected echoed line, got {collected:?}"
         );
+    }
+
+    #[test]
+    fn invokes_wakeup_callback_on_output_without_polling() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let worktree = std::env::temp_dir();
+        #[cfg(target_os = "windows")]
+        let spec = AgentLaunchSpec {
+            name: "WakeupTest".into(),
+            program: "cmd".into(),
+            args: vec!["/C".into(), "echo wake-up-now".into()],
+            worktree_path: worktree,
+        };
+        #[cfg(not(target_os = "windows"))]
+        let spec = AgentLaunchSpec {
+            name: "WakeupTest".into(),
+            program: "sh".into(),
+            args: vec!["-c".into(), "echo wake-up-now".into()],
+            worktree_path: worktree,
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let mut handle = AgentProcessHandle::spawn_with_wakeup(
+            &spec,
+            Arc::new(move || {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .expect("spawn with wakeup");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && hits.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(hits.load(Ordering::SeqCst) >= 1);
+        let _ = handle.send_interrupt_or_stop();
     }
 }

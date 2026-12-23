@@ -3,12 +3,22 @@
 
 pub mod keymap;
 
-/// Int UI compact geometry tokens (in logical pixels).
-pub const TOOLBAR_HEIGHT_PX: u32 = 40;
-pub const STRIPE_WIDTH_PX: u32 = 40;
-pub const STATUS_BAR_HEIGHT_PX: u32 = 28;
+use std::ops::Range;
+
+/// Int UI compact geometry tokens (in logical pixels), aligned with `INT_UI_DESIGN.md`.
+pub const TOOLBAR_HEIGHT_PX: u32 = 38;
+pub const STRIPE_WIDTH_PX: u32 = 38;
+pub const BOTTOM_STRIPE_HEIGHT_PX: u32 = 28;
+pub const STATUS_BAR_HEIGHT_PX: u32 = 25;
 pub const ROW_HEIGHT_COMPACT_PX: u32 = 22;
 pub const ROW_HEIGHT_DEFAULT_PX: u32 = 24;
+pub const BUTTON_HEIGHT_PX: u32 = 28;
+pub const BUTTON_HEIGHT_COMPACT_PX: u32 = 24;
+pub const CHECKBOX_SIZE_PX: u32 = 16;
+pub const CHECKBOX_RADIUS_PX: u32 = 2;
+pub const CONTROL_RADIUS_PX: u32 = 4;
+pub const OVERLAY_RADIUS_PX: u32 = 6;
+pub const ICON_SIZE_PX: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPanel {
@@ -18,6 +28,39 @@ pub enum ToolPanel {
     Branches,
     GitLog,
     Console,
+    Reflog,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightPanel {
+    Diff,
+    AgentLogs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BottomPanel {
+    GitLog,
+    Console,
+    Reflog,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceMode {
+    Workbench,
+    ThreeWayMerge,
+}
+
+/// Tracks which pane currently owns logical focus so lists render `Selected-Active`
+/// (`#2E436E`/`#D4E2FF`) vs `Selected-Inactive` (`#43454A`/`#DFE1E5`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActivePane {
+    Toolbar,
+    LeftDock(ToolPanel),
+    CommitLog,
+    DiffOrMerge,
+    RightDock(RightPanel),
+    BottomDock(BottomPanel),
+    Overlay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +93,9 @@ pub struct DockBounds {
 impl Default for DockBounds {
     fn default() -> Self {
         Self {
-            left_width_px: 260,
-            right_width_px: 340,
-            bottom_height_px: 280,
+            left_width_px: 268,
+            right_width_px: 480,
+            bottom_height_px: 260,
         }
     }
 }
@@ -60,8 +103,8 @@ impl Default for DockBounds {
 impl DockBounds {
     pub fn clamp(&mut self) {
         self.left_width_px = self.left_width_px.clamp(180, 560);
-        self.right_width_px = self.right_width_px.clamp(220, 720);
-        self.bottom_height_px = self.bottom_height_px.clamp(160, 640);
+        self.right_width_px = self.right_width_px.clamp(220, 820);
+        self.bottom_height_px = self.bottom_height_px.clamp(150, 640);
     }
 }
 
@@ -77,35 +120,181 @@ pub struct StatusBarSnapshot {
     pub is_syncing: bool,
 }
 
+/// IntelliJ-style Speed Search filter state for focused list/tree panes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpeedSearchState {
+    pub active: bool,
+    pub pane: Option<ActivePane>,
+    pub query: String,
+}
+
+impl SpeedSearchState {
+    /// Handle a printable character typed while `pane` is active.
+    /// Returns `false` if a text input currently has focus so typing is never hijacked.
+    pub fn handle_printable_char(
+        &mut self,
+        ch: char,
+        pane: ActivePane,
+        text_input_focused: bool,
+    ) -> bool {
+        if text_input_focused || ch.is_control() {
+            return false;
+        }
+        if !matches!(
+            pane,
+            ActivePane::CommitLog
+                | ActivePane::LeftDock(
+                    ToolPanel::Worktrees
+                        | ToolPanel::Branches
+                        | ToolPanel::Commit
+                        | ToolPanel::Agents
+                )
+                | ActivePane::BottomDock(BottomPanel::GitLog | BottomPanel::Reflog)
+        ) {
+            return false;
+        }
+        if !self.active || self.pane != Some(pane) {
+            self.active = true;
+            self.pane = Some(pane);
+            self.query.clear();
+        }
+        self.query.push(ch);
+        true
+    }
+
+    pub fn pop_char(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.query.pop();
+        if self.query.is_empty() {
+            self.clear();
+        }
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.active = false;
+        self.pane = None;
+        self.query.clear();
+    }
+
+    pub fn is_active_for(&self, pane: ActivePane) -> bool {
+        self.active && self.pane == Some(pane) && !self.query.is_empty()
+    }
+
+    pub fn matches(&self, candidate: &str) -> bool {
+        if !self.active || self.query.is_empty() {
+            return true;
+        }
+        keymap::speed_search_matches(&self.query, candidate)
+    }
+
+    /// Return byte ranges in `candidate` matched by `self.query` (preferring contiguous case-insensitive
+    /// substring match, falling back to ordered subsequence char ranges).
+    pub fn match_ranges(&self, candidate: &str) -> Vec<Range<usize>> {
+        let q = self.query.trim();
+        if !self.active || q.is_empty() {
+            return Vec::new();
+        }
+        let lower_cand = candidate.to_lowercase();
+        let lower_q = q.to_lowercase();
+        if lower_cand.len() == candidate.len()
+            && let Some(pos) = lower_cand.find(&lower_q)
+        {
+            return std::iter::once(pos..(pos + lower_q.len())).collect();
+        }
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        let mut q_chars = lower_q.chars().peekable();
+        for (byte_idx, ch) in candidate.char_indices() {
+            let Some(&target) = q_chars.peek() else {
+                break;
+            };
+            if ch.to_lowercase().next() == Some(target) {
+                let end = byte_idx + ch.len_utf8();
+                if let Some(last) = ranges.last_mut()
+                    && last.end == byte_idx
+                {
+                    last.end = end;
+                } else {
+                    ranges.push(byte_idx..end);
+                }
+                q_chars.next();
+            }
+        }
+        if q_chars.peek().is_none() {
+            ranges
+        } else {
+            Vec::new()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ShellState {
     pub active_left_panel: Option<ToolPanel>,
-    pub active_right_panel: Option<ToolPanel>,
+    pub active_right_panel: Option<RightPanel>,
+    pub active_bottom_panel: Option<BottomPanel>,
     pub git_log_placement: GitLogPlacement,
+    pub workspace_mode: WorkspaceMode,
+    pub active_pane: ActivePane,
     pub docks: DockBounds,
     pub row_height_px: u32,
     pub status: StatusBarSnapshot,
+    pub speed_search: SpeedSearchState,
 }
 
 impl Default for ShellState {
     fn default() -> Self {
         Self {
             active_left_panel: Some(ToolPanel::Worktrees),
-            active_right_panel: Some(ToolPanel::Agents),
+            active_right_panel: Some(RightPanel::Diff),
+            active_bottom_panel: None,
             git_log_placement: GitLogPlacement::MainCenter,
+            workspace_mode: WorkspaceMode::Workbench,
+            active_pane: ActivePane::CommitLog,
             docks: DockBounds::default(),
             row_height_px: ROW_HEIGHT_DEFAULT_PX,
             status: StatusBarSnapshot::default(),
+            speed_search: SpeedSearchState::default(),
         }
     }
 }
 
 impl ShellState {
+    pub fn set_active_pane(&mut self, pane: ActivePane) {
+        if self.active_pane != pane && self.speed_search.pane != Some(pane) {
+            self.speed_search.clear();
+        }
+        self.active_pane = pane;
+    }
+
+    pub fn set_git_log_placement(&mut self, placement: GitLogPlacement) {
+        self.git_log_placement = placement;
+        match placement {
+            GitLogPlacement::BottomDock => {
+                self.active_bottom_panel = Some(BottomPanel::GitLog);
+                if self.active_right_panel == Some(RightPanel::Diff) {
+                    self.active_right_panel = None;
+                }
+            }
+            GitLogPlacement::MainCenter => {
+                if self.active_bottom_panel == Some(BottomPanel::GitLog) {
+                    self.active_bottom_panel = None;
+                }
+                if self.active_right_panel.is_none() {
+                    self.active_right_panel = Some(RightPanel::Diff);
+                }
+            }
+        }
+    }
+
     pub fn toggle_git_log_placement(&mut self) {
-        self.git_log_placement = match self.git_log_placement {
+        let next = match self.git_log_placement {
             GitLogPlacement::MainCenter => GitLogPlacement::BottomDock,
             GitLogPlacement::BottomDock => GitLogPlacement::MainCenter,
         };
+        self.set_git_log_placement(next);
     }
 
     pub fn toggle_left_panel(&mut self, panel: ToolPanel) {
@@ -113,11 +302,51 @@ impl ShellState {
             self.active_left_panel = None;
         } else {
             self.active_left_panel = Some(panel);
+            self.set_active_pane(ActivePane::LeftDock(panel));
+        }
+    }
+
+    pub fn toggle_right_panel(&mut self, panel: RightPanel) {
+        if panel == RightPanel::Diff && self.git_log_placement == GitLogPlacement::BottomDock {
+            self.set_active_pane(ActivePane::DiffOrMerge);
+            return;
+        }
+        if self.active_right_panel == Some(panel) {
+            self.active_right_panel = None;
+        } else {
+            self.active_right_panel = Some(panel);
+            self.set_active_pane(ActivePane::RightDock(panel));
+        }
+    }
+
+    pub fn toggle_bottom_panel(&mut self, panel: BottomPanel) {
+        if self.active_bottom_panel == Some(panel) {
+            self.active_bottom_panel = None;
+            if panel == BottomPanel::GitLog && self.git_log_placement == GitLogPlacement::BottomDock
+            {
+                self.set_git_log_placement(GitLogPlacement::MainCenter);
+            }
+        } else {
+            self.active_bottom_panel = Some(panel);
+            if panel == BottomPanel::GitLog {
+                self.set_git_log_placement(GitLogPlacement::BottomDock);
+            }
+            self.set_active_pane(ActivePane::BottomDock(panel));
         }
     }
 
     pub fn set_left_dock_width(&mut self, width_px: u32) {
         self.docks.left_width_px = width_px;
+        self.docks.clamp();
+    }
+
+    pub fn set_right_dock_width(&mut self, width_px: u32) {
+        self.docks.right_width_px = width_px;
+        self.docks.clamp();
+    }
+
+    pub fn set_bottom_dock_height(&mut self, height_px: u32) {
+        self.docks.bottom_height_px = height_px;
         self.docks.clamp();
     }
 
@@ -130,15 +359,27 @@ impl ShellState {
     }
 
     pub fn left_stripe_panels() -> &'static [ToolPanel] {
-        &[ToolPanel::Commit, ToolPanel::Worktrees, ToolPanel::Branches]
+        &[
+            ToolPanel::Commit,
+            ToolPanel::Worktrees,
+            ToolPanel::Agents,
+            ToolPanel::Branches,
+        ]
     }
 
-    pub fn right_stripe_panels() -> &'static [ToolPanel] {
-        &[ToolPanel::Agents]
+    pub fn right_stripe_panels(&self) -> Vec<RightPanel> {
+        match self.git_log_placement {
+            GitLogPlacement::MainCenter => vec![RightPanel::Diff, RightPanel::AgentLogs],
+            GitLogPlacement::BottomDock => vec![RightPanel::AgentLogs],
+        }
     }
 
-    pub fn bottom_stripe_panels() -> &'static [ToolPanel] {
-        &[ToolPanel::GitLog, ToolPanel::Console]
+    pub fn bottom_stripe_panels() -> &'static [BottomPanel] {
+        &[
+            BottomPanel::GitLog,
+            BottomPanel::Console,
+            BottomPanel::Reflog,
+        ]
     }
 
     pub fn main_toolbar_actions() -> &'static [MainToolbarAction] {
@@ -184,5 +425,44 @@ mod tests {
         assert_eq!(shell.row_height_px, ROW_HEIGHT_COMPACT_PX);
         shell.set_compact_density(false);
         assert_eq!(shell.row_height_px, ROW_HEIGHT_DEFAULT_PX);
+    }
+
+    #[test]
+    fn tracks_active_pane_tri_stripe_and_bottom_dock_deduplication() {
+        assert_eq!(TOOLBAR_HEIGHT_PX, 38);
+        assert_eq!(STRIPE_WIDTH_PX, 38);
+        assert_eq!(STATUS_BAR_HEIGHT_PX, 25);
+        assert_eq!(BUTTON_HEIGHT_PX, 28);
+        assert_eq!(CHECKBOX_SIZE_PX, 16);
+
+        let mut shell = ShellState::default();
+        assert_eq!(shell.active_right_panel, Some(RightPanel::Diff));
+        assert_eq!(shell.active_bottom_panel, None);
+        assert_eq!(shell.workspace_mode, WorkspaceMode::Workbench);
+
+        // Switching to BottomDock promotes Diff to MainCenter and auto-hides RightPanel::Diff.
+        shell.toggle_git_log_placement();
+        assert_eq!(shell.git_log_placement, GitLogPlacement::BottomDock);
+        assert_eq!(shell.active_bottom_panel, Some(BottomPanel::GitLog));
+        assert_eq!(shell.active_right_panel, None);
+
+        shell.set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+        assert_eq!(shell.active_pane, ActivePane::LeftDock(ToolPanel::Commit));
+    }
+
+    #[test]
+    fn speed_search_highlights_ranges_and_respects_focus() {
+        let mut ss = SpeedSearchState::default();
+        assert!(!ss.handle_printable_char('f', ActivePane::CommitLog, true));
+        assert!(!ss.active);
+
+        assert!(ss.handle_printable_char('f', ActivePane::CommitLog, false));
+        assert!(ss.handle_printable_char('t', ActivePane::CommitLog, false));
+        assert!(ss.active);
+        assert!(ss.matches("feat/ui"));
+        let ranges = ss.match_ranges("feat/ui");
+        assert!(!ranges.is_empty());
+        ss.clear();
+        assert!(!ss.active);
     }
 }

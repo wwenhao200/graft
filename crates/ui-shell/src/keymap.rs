@@ -1,6 +1,8 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use std::time::{Duration, Instant};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     MacOS,
@@ -19,6 +21,9 @@ pub enum CommandId {
     WorktreeSwitcher,
     ToggleAgentsPanel,
     ToggleGitLogPlacement,
+    ToggleDiff,
+    ToggleConsole,
+    ToggleReflog,
     NextDiffChange,
     PrevDiffChange,
     OpenSettings,
@@ -32,12 +37,12 @@ pub struct Keybinding {
     pub label: &'static str,
 }
 
-/// Core IntelliJ-aligned keymap table for macOS and Windows.
+/// Core IntelliJ-aligned keymap table for macOS and Windows (Spec Section 4.4).
 pub const KEYMAP: &[Keybinding] = &[
     Keybinding {
         command: CommandId::SearchEverywhere,
-        mac: "Shift+Shift",
-        windows: "Shift+Shift",
+        mac: "Cmd+Shift+A",
+        windows: "Ctrl+Shift+A",
         label: "Search Everywhere",
     },
     Keybinding {
@@ -48,9 +53,9 @@ pub const KEYMAP: &[Keybinding] = &[
     },
     Keybinding {
         command: CommandId::AmendCommit,
-        mac: "Cmd+Shift+K",
-        windows: "Ctrl+Shift+K",
-        label: "Amend / Push",
+        mac: "Cmd+Alt+K",
+        windows: "Ctrl+Alt+K",
+        label: "Toggle Amend Commit",
     },
     Keybinding {
         command: CommandId::Push,
@@ -62,7 +67,7 @@ pub const KEYMAP: &[Keybinding] = &[
         command: CommandId::Pull,
         mac: "Cmd+T",
         windows: "Ctrl+T",
-        label: "Update / Pull",
+        label: "Update Project / Pull",
     },
     Keybinding {
         command: CommandId::Fetch,
@@ -72,9 +77,9 @@ pub const KEYMAP: &[Keybinding] = &[
     },
     Keybinding {
         command: CommandId::BranchesPopup,
-        mac: "Cmd+Shift+`",
-        windows: "Ctrl+Shift+`",
-        label: "Branches Popup",
+        mac: "Cmd+Shift+B",
+        windows: "Ctrl+Shift+B",
+        label: "Worktrees & Branches Popup",
     },
     Keybinding {
         command: CommandId::WorktreeSwitcher,
@@ -93,6 +98,24 @@ pub const KEYMAP: &[Keybinding] = &[
         mac: "Cmd+9",
         windows: "Alt+9",
         label: "Toggle Git Log Dock",
+    },
+    Keybinding {
+        command: CommandId::ToggleDiff,
+        mac: "Cmd+D",
+        windows: "Ctrl+D",
+        label: "Show / Focus Diff",
+    },
+    Keybinding {
+        command: CommandId::ToggleConsole,
+        mac: "Cmd+Alt+C",
+        windows: "Ctrl+Alt+C",
+        label: "Toggle Git Console",
+    },
+    Keybinding {
+        command: CommandId::ToggleReflog,
+        mac: "Cmd+Alt+R",
+        windows: "Ctrl+Alt+R",
+        label: "Toggle Reflog",
     },
     Keybinding {
         command: CommandId::NextDiffChange,
@@ -122,6 +145,31 @@ pub fn shortcut_for(command: CommandId, platform: Platform) -> Option<&'static s
             Platform::MacOS => kb.mac,
             Platform::Windows => kb.windows,
         })
+}
+
+/// Detects IntelliJ's signature double-Shift (`Shift+Shift`) within 350ms without intervening keys.
+#[derive(Debug, Clone, Default)]
+pub struct DoubleShiftTracker {
+    last_shift: Option<Instant>,
+}
+
+impl DoubleShiftTracker {
+    pub const THRESHOLD: Duration = Duration::from_millis(350);
+
+    pub fn record_shift(&mut self, now: Instant) -> bool {
+        if let Some(prev) = self.last_shift
+            && now.saturating_duration_since(prev) <= Self::THRESHOLD
+        {
+            self.last_shift = None;
+            return true;
+        }
+        self.last_shift = Some(now);
+        false
+    }
+
+    pub fn reset(&mut self) {
+        self.last_shift = None;
+    }
 }
 
 /// Fast case-insensitive ordered subsequence match for Int UI Speed Search & Command Palette.
@@ -173,5 +221,27 @@ mod tests {
         let hits = filter_commands("git log");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].command, CommandId::ToggleGitLogPlacement);
+    }
+
+    #[test]
+    fn aligns_section_4_4_shortcuts_and_double_shift() {
+        assert_eq!(
+            shortcut_for(CommandId::SearchEverywhere, Platform::Windows),
+            Some("Ctrl+Shift+A")
+        );
+        assert_eq!(
+            shortcut_for(CommandId::BranchesPopup, Platform::Windows),
+            Some("Ctrl+Shift+B")
+        );
+        assert_eq!(
+            shortcut_for(CommandId::ToggleDiff, Platform::MacOS),
+            Some("Cmd+D")
+        );
+
+        let mut tracker = DoubleShiftTracker::default();
+        let t0 = Instant::now();
+        assert!(!tracker.record_shift(t0));
+        assert!(tracker.record_shift(t0 + Duration::from_millis(200)));
+        assert!(!tracker.record_shift(t0 + Duration::from_millis(700)));
     }
 }

@@ -119,6 +119,55 @@ pub async fn stage_hunk_patch(repo: &Path, patch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Unstage a single unified hunk patch from the Git index (`git apply --cached --reverse --unidiff-zero -`).
+pub async fn unstage_hunk_patch(repo: &Path, patch: &str) -> Result<()> {
+    let out = run_git_with_stdin(
+        repo,
+        &["apply", "--cached", "--reverse", "--unidiff-zero", "-"],
+        patch,
+    )
+    .await?;
+    if !out.success() {
+        bail!("git apply --cached --reverse failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Revert a single unified hunk patch in the working tree (`git apply --reverse --unidiff-zero -`).
+pub async fn revert_hunk_patch(repo: &Path, patch: &str) -> Result<()> {
+    let out =
+        run_git_with_stdin(repo, &["apply", "--reverse", "--unidiff-zero", "-"], patch).await?;
+    if !out.success() {
+        bail!("git apply --reverse failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Discard working-tree modifications or delete an untracked file after explicit user confirmation.
+pub async fn discard_file(
+    repo: &Path,
+    file_path: &str,
+    is_untracked: bool,
+    _confirmation: ConfirmationToken,
+) -> Result<()> {
+    if is_untracked {
+        let full = repo.join(file_path);
+        if full.exists() {
+            if full.is_dir() {
+                std::fs::remove_dir_all(&full)?;
+            } else {
+                std::fs::remove_file(&full)?;
+            }
+        }
+        return Ok(());
+    }
+    let out = run_git(repo, &["checkout", "--", file_path]).await?;
+    if !out.success() {
+        bail!("git checkout -- {file_path} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
 pub async fn commit(repo: &Path, message: &str) -> Result<String> {
     let trimmed = message.trim();
     if trimmed.is_empty() {
@@ -336,5 +385,30 @@ mod tests {
             .await
             .unwrap();
         assert!(cached.stdout.contains("f.txt"));
+
+        unstage_hunk_patch(dir.path(), patch).await.unwrap();
+        let cached_after = run_git(dir.path(), &["diff", "--cached", "--name-only"])
+            .await
+            .unwrap();
+        assert!(!cached_after.stdout.contains("f.txt"));
+
+        revert_hunk_patch(dir.path(), patch).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("f.txt"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "line1\nline2\nline3\n"
+        );
+
+        fs::write(dir.path().join("untracked.txt"), "temp").unwrap();
+        discard_file(
+            dir.path(),
+            "untracked.txt",
+            true,
+            ConfirmationToken::confirmed_by_user(),
+        )
+        .await
+        .unwrap();
+        assert!(!dir.path().join("untracked.txt").exists());
     }
 }

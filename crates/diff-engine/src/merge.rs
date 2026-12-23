@@ -4,6 +4,8 @@
 // 3-way conflict state machine inspired by JetBrains/intellij-community
 // `platform/diff-impl` (TextMergeViewer), licensed under Apache-2.0.
 
+use std::ops::Range;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictType {
     LeftOnly,
@@ -31,6 +33,7 @@ pub struct MergeChunk {
     pub left: String,
     pub right: String,
     pub resolution: Resolution,
+    pub manual_text: Option<String>,
 }
 
 impl MergeChunk {
@@ -55,10 +58,12 @@ impl MergeChunk {
         match self.conflict_type {
             ConflictType::LeftOnly | ConflictType::BothIdentical => {
                 self.resolution = Resolution::AcceptLeft;
+                self.manual_text = None;
                 true
             }
             ConflictType::RightOnly => {
                 self.resolution = Resolution::AcceptRight;
+                self.manual_text = None;
                 true
             }
             ConflictType::TrueConflict => false,
@@ -72,7 +77,19 @@ impl MergeChunk {
             Resolution::AcceptBothLeftFirst => Some(format!("{}{}", self.left, self.right)),
             Resolution::AcceptBothRightFirst => Some(format!("{}{}", self.right, self.left)),
             Resolution::Ignored => Some(self.base.clone()),
-            Resolution::Unresolved | Resolution::ManualEdit => None,
+            Resolution::ManualEdit => self.manual_text.clone(),
+            Resolution::Unresolved => None,
+        }
+    }
+
+    /// Render the current chunk text for the editable center `Result` column.
+    pub fn preview_text(&self) -> String {
+        if let Some(resolved) = self.resolved_text() {
+            resolved
+        } else if !self.base.is_empty() {
+            self.base.clone()
+        } else {
+            self.left.clone()
         }
     }
 }
@@ -88,16 +105,77 @@ pub struct MergeAnchor {
 #[derive(Debug, Clone)]
 struct UndoEntry {
     chunk_id: usize,
-    prev: Resolution,
-    next: Resolution,
+    prev_res: Resolution,
+    prev_manual: Option<String>,
+    next_res: Resolution,
+    next_manual: Option<String>,
 }
 
-/// Interactive 3-way merge session with undo/redo and anchor positions for gutter ribbons.
+/// Interactive 3-way merge session with undo/redo, manual edits, and anchor positions.
 #[derive(Debug, Clone, Default)]
 pub struct MergeSession {
     pub chunks: Vec<MergeChunk>,
     undo_stack: Vec<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
+}
+
+fn lcs_base_matches(base: &[&str], side: &[&str]) -> Vec<Option<usize>> {
+    let n = base.len();
+    let m = side.len();
+    let mut mapping = vec![None; n];
+    if n == 0 || m == 0 {
+        return mapping;
+    }
+    if n * m > 250_000 {
+        // Fallback for very large files: match identical prefix and suffix.
+        let mut prefix = 0;
+        while prefix < n && prefix < m && base[prefix] == side[prefix] {
+            mapping[prefix] = Some(prefix);
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix + prefix < n
+            && suffix + prefix < m
+            && base[n - 1 - suffix] == side[m - 1 - suffix]
+        {
+            mapping[n - 1 - suffix] = Some(m - 1 - suffix);
+            suffix += 1;
+        }
+        return mapping;
+    }
+
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if base[i] == side[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if base[i] == side[j] {
+            mapping[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    mapping
+}
+
+fn join_lines(lines: &[&str]) -> String {
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(line);
+    }
+    out
 }
 
 impl MergeSession {
@@ -109,16 +187,99 @@ impl MergeSession {
         }
     }
 
+    /// Build a real 3-way merge session from `(base, local, remote)` texts (e.g. Git index `:1:/:2:/:3:`),
+    /// splitting unchanged regions as resolved clean chunks and changed regions as unresolved chunks.
+    pub fn from_three_way(base: &str, local: &str, remote: &str) -> Self {
+        let base_lines: Vec<&str> = base.split_inclusive('\n').collect();
+        let local_lines: Vec<&str> = local.split_inclusive('\n').collect();
+        let remote_lines: Vec<&str> = remote.split_inclusive('\n').collect();
+
+        let base_to_local = lcs_base_matches(&base_lines, &local_lines);
+        let base_to_remote = lcs_base_matches(&base_lines, &remote_lines);
+
+        // Collect 3-way synchronization anchors where base line matches in both local and remote.
+        let mut anchors: Vec<(usize, usize, usize)> = Vec::new();
+        for bi in 0..base_lines.len() {
+            if let (Some(li), Some(ri)) = (base_to_local[bi], base_to_remote[bi]) {
+                let monotonic = anchors
+                    .last()
+                    .is_none_or(|&(pb, pl, pr)| bi > pb && li > pl && ri > pr);
+                if monotonic {
+                    anchors.push((bi, li, ri));
+                }
+            }
+        }
+        anchors.push((base_lines.len(), local_lines.len(), remote_lines.len()));
+
+        let mut chunks = Vec::new();
+        let mut next_id = 0usize;
+        let (mut b_cur, mut l_cur, mut r_cur) = (0usize, 0usize, 0usize);
+        let mut clean_buf = String::new();
+
+        let flush_clean = |buf: &mut String, chunks: &mut Vec<MergeChunk>, next_id: &mut usize| {
+            if !buf.is_empty() {
+                let text = std::mem::take(buf);
+                chunks.push(MergeChunk {
+                    id: *next_id,
+                    conflict_type: ConflictType::BothIdentical,
+                    base: text.clone(),
+                    left: text.clone(),
+                    right: text,
+                    resolution: Resolution::AcceptLeft,
+                    manual_text: None,
+                });
+                *next_id += 1;
+            }
+        };
+
+        for (b_end, l_end, r_end) in anchors {
+            if b_cur < b_end || l_cur < l_end || r_cur < r_end {
+                let b_str = join_lines(&base_lines[b_cur..b_end]);
+                let l_str = join_lines(&local_lines[l_cur..l_end]);
+                let r_str = join_lines(&remote_lines[r_cur..r_end]);
+                if b_str == l_str && l_str == r_str {
+                    clean_buf.push_str(&b_str);
+                } else {
+                    flush_clean(&mut clean_buf, &mut chunks, &mut next_id);
+                    let conflict_type = MergeChunk::classify(&b_str, &l_str, &r_str);
+                    chunks.push(MergeChunk {
+                        id: next_id,
+                        conflict_type,
+                        base: b_str,
+                        left: l_str,
+                        right: r_str,
+                        resolution: Resolution::Unresolved,
+                        manual_text: None,
+                    });
+                    next_id += 1;
+                }
+            }
+            if b_end < base_lines.len() {
+                clean_buf.push_str(base_lines[b_end]);
+                b_cur = b_end + 1;
+                l_cur = l_end + 1;
+                r_cur = r_end + 1;
+            }
+        }
+        flush_clean(&mut clean_buf, &mut chunks, &mut next_id);
+
+        Self::new(chunks)
+    }
+
     pub fn apply_all_non_conflicting(&mut self) -> usize {
         let mut applied = 0;
         for idx in 0..self.chunks.len() {
-            let prev = self.chunks[idx].resolution;
+            let prev_res = self.chunks[idx].resolution;
+            let prev_manual = self.chunks[idx].manual_text.clone();
             if self.chunks[idx].try_auto_resolve() {
-                let next = self.chunks[idx].resolution;
+                let next_res = self.chunks[idx].resolution;
+                let next_manual = self.chunks[idx].manual_text.clone();
                 self.undo_stack.push(UndoEntry {
                     chunk_id: self.chunks[idx].id,
-                    prev,
-                    next,
+                    prev_res,
+                    prev_manual,
+                    next_res,
+                    next_manual,
                 });
                 applied += 1;
             }
@@ -133,18 +294,105 @@ impl MergeSession {
         let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == chunk_id) else {
             return false;
         };
-        let prev = chunk.resolution;
-        if prev == resolution {
+        let prev_res = chunk.resolution;
+        let prev_manual = chunk.manual_text.clone();
+        if prev_res == resolution && prev_manual.is_none() {
             return false;
         }
         chunk.resolution = resolution;
+        if resolution != Resolution::ManualEdit {
+            chunk.manual_text = None;
+        }
         self.undo_stack.push(UndoEntry {
             chunk_id,
-            prev,
-            next: resolution,
+            prev_res,
+            prev_manual,
+            next_res: chunk.resolution,
+            next_manual: chunk.manual_text.clone(),
         });
         self.redo_stack.clear();
         true
+    }
+
+    /// Record a direct manual edit for a specific chunk and push it onto the unified undo stack.
+    pub fn apply_manual_edit(&mut self, chunk_id: usize, text: String) -> bool {
+        let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == chunk_id) else {
+            return false;
+        };
+        let prev_res = chunk.resolution;
+        let prev_manual = chunk.manual_text.clone();
+        if prev_res == Resolution::ManualEdit && prev_manual.as_deref() == Some(text.as_str()) {
+            return false;
+        }
+        chunk.resolution = Resolution::ManualEdit;
+        chunk.manual_text = Some(text.clone());
+        self.undo_stack.push(UndoEntry {
+            chunk_id,
+            prev_res,
+            prev_manual,
+            next_res: Resolution::ManualEdit,
+            next_manual: Some(text),
+        });
+        self.redo_stack.clear();
+        true
+    }
+
+    /// Synchronize free-form center editor text back into the affected chunk(s), marking edited
+    /// chunks as `Resolution::ManualEdit` while preserving surrounding untouched chunks.
+    pub fn sync_manual_document(&mut self, full_text: &str) -> bool {
+        if self.chunks.is_empty() {
+            return false;
+        }
+        let previews: Vec<String> = self.chunks.iter().map(MergeChunk::preview_text).collect();
+        let current_doc: String = previews.concat();
+        if current_doc == full_text {
+            return false;
+        }
+
+        // Strip matching leading chunks from the start.
+        let mut prefix_chunks = 0usize;
+        let mut byte_start = 0usize;
+        while prefix_chunks < previews.len() {
+            let p = &previews[prefix_chunks];
+            if full_text[byte_start..].starts_with(p.as_str()) {
+                byte_start += p.len();
+                prefix_chunks += 1;
+            } else {
+                break;
+            }
+        }
+
+        // Strip matching trailing chunks from the end.
+        let mut suffix_chunks = 0usize;
+        let mut byte_end = full_text.len();
+        while suffix_chunks + prefix_chunks < previews.len() {
+            let p = &previews[previews.len() - 1 - suffix_chunks];
+            if byte_end >= byte_start + p.len()
+                && full_text[byte_start..byte_end].ends_with(p.as_str())
+            {
+                byte_end -= p.len();
+                suffix_chunks += 1;
+            } else {
+                break;
+            }
+        }
+
+        let target_idx = if prefix_chunks < self.chunks.len() {
+            prefix_chunks
+        } else {
+            self.chunks.len() - 1
+        };
+        let end_idx = self.chunks.len().saturating_sub(suffix_chunks);
+        let edited_slice = full_text[byte_start..byte_end].to_string();
+
+        // Apply edited slice to the primary changed chunk; if edit spanned multiple chunks,
+        // fold the extra overlapped chunks to empty manual text so document output stays exact.
+        let mut changed = self.apply_manual_edit(self.chunks[target_idx].id, edited_slice);
+        for extra_idx in (target_idx + 1)..end_idx {
+            let cid = self.chunks[extra_idx].id;
+            changed |= self.apply_manual_edit(cid, String::new());
+        }
+        changed
     }
 
     pub fn undo(&mut self) -> bool {
@@ -152,7 +400,8 @@ impl MergeSession {
             return false;
         };
         if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == entry.chunk_id) {
-            chunk.resolution = entry.prev;
+            chunk.resolution = entry.prev_res;
+            chunk.manual_text = entry.prev_manual.clone();
             self.redo_stack.push(entry);
             return true;
         }
@@ -164,11 +413,20 @@ impl MergeSession {
             return false;
         };
         if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == entry.chunk_id) {
-            chunk.resolution = entry.next;
+            chunk.resolution = entry.next_res;
+            chunk.manual_text = entry.next_manual.clone();
             self.undo_stack.push(entry);
             return true;
         }
         false
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
     }
 
     pub fn remaining_conflicts(&self) -> usize {
@@ -176,6 +434,19 @@ impl MergeSession {
             .iter()
             .filter(|c| c.resolution == Resolution::Unresolved)
             .count()
+    }
+
+    /// Return the 0-based line range each chunk currently occupies in the center `Result` column.
+    pub fn chunk_result_line_ranges(&self) -> Vec<(usize, Range<usize>)> {
+        let mut line = 0usize;
+        let mut ranges = Vec::with_capacity(self.chunks.len());
+        for chunk in &self.chunks {
+            let text = chunk.preview_text();
+            let count = text.lines().count().max(1);
+            ranges.push((chunk.id, line..(line + count)));
+            line += count;
+        }
+        ranges
     }
 
     pub fn build_anchors(&self) -> Vec<MergeAnchor> {
@@ -189,16 +460,19 @@ impl MergeSession {
                 right_line: r,
             });
             l += chunk.left.lines().count().max(1);
-            c += chunk
-                .resolved_text()
-                .as_deref()
-                .unwrap_or(&chunk.base)
-                .lines()
-                .count()
-                .max(1);
+            c += chunk.preview_text().lines().count().max(1);
             r += chunk.right.lines().count().max(1);
         }
         anchors
+    }
+
+    /// Render the current editable document preview (including unresolved placeholders).
+    pub fn render_preview_text(&self) -> String {
+        let mut out = String::new();
+        for chunk in &self.chunks {
+            out.push_str(&chunk.preview_text());
+        }
+        out
     }
 
     pub fn render_merged_output(&self) -> Option<String> {
@@ -241,6 +515,7 @@ impl MergeSession {
                                 left: text.clone(),
                                 right: text,
                                 resolution: Resolution::AcceptLeft,
+                                manual_text: None,
                             });
                             next_id += 1;
                         }
@@ -278,6 +553,7 @@ impl MergeSession {
                             left,
                             right,
                             resolution: Resolution::Unresolved,
+                            manual_text: None,
                         });
                         next_id += 1;
                         state = State::Clean;
@@ -296,6 +572,7 @@ impl MergeSession {
                 left: clean_buf.clone(),
                 right: clean_buf,
                 resolution: Resolution::AcceptLeft,
+                manual_text: None,
             });
         }
 
@@ -316,6 +593,7 @@ mod tests {
             left: "b\n".into(),
             right: "a\n".into(),
             resolution: Resolution::Unresolved,
+            manual_text: None,
         };
         assert!(left_only.try_auto_resolve());
         assert_eq!(left_only.resolved_text().as_deref(), Some("b\n"));
@@ -327,6 +605,7 @@ mod tests {
             left: "b\n".into(),
             right: "c\n".into(),
             resolution: Resolution::Unresolved,
+            manual_text: None,
         };
         assert!(!conflict.try_auto_resolve());
         assert_eq!(conflict.resolution, Resolution::Unresolved);
@@ -342,6 +621,7 @@ mod tests {
                 left: "a1\n".into(),
                 right: "a\n".into(),
                 resolution: Resolution::Unresolved,
+                manual_text: None,
             },
             MergeChunk {
                 id: 1,
@@ -350,6 +630,7 @@ mod tests {
                 left: "bl\n".into(),
                 right: "br\n".into(),
                 resolution: Resolution::Unresolved,
+                manual_text: None,
             },
         ]);
 
@@ -381,6 +662,46 @@ mod tests {
         assert_eq!(
             session.render_merged_output().as_deref(),
             Some("head\ntheirs\ntail\n")
+        );
+    }
+
+    #[test]
+    fn three_way_auto_resolves_non_conflicting_and_tracks_manual_edit_undo() {
+        let base = "line1\nline2\nline3\nline4\nline5\n";
+        let local = "line1_left\nline2\nline3_ours\nline4\nline5\n";
+        let remote = "line1\nline2\nline3_theirs\nline4\nline5_right\n";
+
+        let mut session = MergeSession::from_three_way(base, local, remote);
+        let auto_count = session.apply_all_non_conflicting();
+        assert_eq!(
+            auto_count, 2,
+            "left-only and right-only chunks auto-resolve"
+        );
+        assert_eq!(session.remaining_conflicts(), 1);
+
+        let conflict_id = session
+            .chunks
+            .iter()
+            .find(|c| c.resolution == Resolution::Unresolved)
+            .expect("one remaining true conflict")
+            .id;
+
+        assert!(session.apply_manual_edit(conflict_id, "line3_custom\n".into()));
+        assert_eq!(session.remaining_conflicts(), 0);
+        assert_eq!(
+            session.render_merged_output().as_deref(),
+            Some("line1_left\nline2\nline3_custom\nline4\nline5_right\n")
+        );
+
+        let ranges = session.chunk_result_line_ranges();
+        assert_eq!(ranges.len(), session.chunks.len());
+
+        assert!(session.undo());
+        assert_eq!(session.remaining_conflicts(), 1);
+        assert!(session.redo());
+        assert_eq!(
+            session.render_merged_output().as_deref(),
+            Some("line1_left\nline2\nline3_custom\nline4\nline5_right\n")
         );
     }
 }

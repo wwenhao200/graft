@@ -42,6 +42,24 @@ pub struct FileStatusEntry {
     pub unstaged: Option<ChangeKind>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommitFileChange {
+    pub status: ChangeKind,
+    pub path: String,
+    pub original_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommitDetails {
+    pub oid: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub timestamp: i64,
+    pub summary: String,
+    pub body: String,
+    pub files: Vec<CommitFileChange>,
+}
+
 /// Bounded async read-only Git pool (`<= 4` concurrent subprocesses).
 #[derive(Debug, Clone)]
 pub struct GitReadPool {
@@ -161,6 +179,163 @@ impl GitReadPool {
         Ok((old_bytes, new_bytes))
     }
 
+    /// Read `(Index :0:<path>, working_tree_bytes)` for staging/reverting unstaged hunks
+    /// cleanly even on partially staged (`MM`) files.
+    pub async fn read_index_working_pair(
+        &self,
+        repo: &Path,
+        file_path: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let _permit = self.semaphore.acquire().await?;
+        let idx_spec = format!(":0:{file_path}");
+        let old_bytes = match run_git(repo, &["show", &idx_spec]).await {
+            Ok(out) if out.success() => out.stdout.into_bytes(),
+            _ => {
+                let head_spec = format!("HEAD:{file_path}");
+                match run_git(repo, &["show", &head_spec]).await {
+                    Ok(out) if out.success() => out.stdout.into_bytes(),
+                    _ => Vec::new(),
+                }
+            }
+        };
+        let full_path = repo.join(file_path);
+        let new_bytes = tokio::task::spawn_blocking(move || std::fs::read(full_path))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default();
+        Ok((old_bytes, new_bytes))
+    }
+
+    /// Read `(HEAD:<path>, Index :0:<path>)` for inspecting and unstaging staged hunks.
+    pub async fn read_head_index_pair(
+        &self,
+        repo: &Path,
+        file_path: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let _permit = self.semaphore.acquire().await?;
+        let head_spec = format!("HEAD:{file_path}");
+        let old_bytes = match run_git(repo, &["show", &head_spec]).await {
+            Ok(out) if out.success() => out.stdout.into_bytes(),
+            _ => Vec::new(),
+        };
+        let idx_spec = format!(":0:{file_path}");
+        let new_bytes = match run_git(repo, &["show", &idx_spec]).await {
+            Ok(out) if out.success() => out.stdout.into_bytes(),
+            _ => Vec::new(),
+        };
+        Ok((old_bytes, new_bytes))
+    }
+
+    /// Read full commit metadata and changed files list (`git show --no-patch` + `git diff-tree`).
+    pub async fn read_commit_details(&self, repo: &Path, oid: &str) -> Result<CommitDetails> {
+        let _permit = self.semaphore.acquire().await?;
+        let meta_out = run_git(
+            repo,
+            &[
+                "show",
+                "--no-patch",
+                "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1f%b",
+                oid,
+            ],
+        )
+        .await?;
+        if !meta_out.success() {
+            bail!("git show metadata failed: {}", meta_out.stderr.trim());
+        }
+        let mut fields = meta_out.stdout.split('\x1f');
+        let full_oid = fields.next().unwrap_or(oid).trim().to_string();
+        let parents = fields
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .map(ToOwned::to_owned)
+            .collect();
+        let author = fields.next().unwrap_or("").trim().to_string();
+        let timestamp = fields
+            .next()
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let summary = fields.next().unwrap_or("").trim().to_string();
+        let body = fields.next().unwrap_or("").trim().to_string();
+
+        let files_out = run_git(
+            repo,
+            &[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--name-status",
+                "-r",
+                "-z",
+                oid,
+            ],
+        )
+        .await?;
+        let files = if files_out.success() {
+            parse_diff_tree_name_status_z(&files_out.stdout)
+        } else {
+            Vec::new()
+        };
+
+        Ok(CommitDetails {
+            oid: full_oid,
+            parents,
+            author,
+            timestamp,
+            summary,
+            body,
+            files,
+        })
+    }
+
+    /// Read `(<oid>^:<path>, <oid>:<path>)` full file blobs so commit Diff gets complete Tree-sitter context.
+    pub async fn read_commit_file_pair(
+        &self,
+        repo: &Path,
+        oid: &str,
+        file_path: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
+        let _permit = self.semaphore.acquire().await?;
+        let parent_spec = format!("{oid}^:{file_path}");
+        let old_bytes = match run_git(repo, &["show", &parent_spec]).await {
+            Ok(out) if out.success() => out.stdout.into_bytes(),
+            _ => Vec::new(),
+        };
+        let cur_spec = format!("{oid}:{file_path}");
+        let new_bytes = match run_git(repo, &["show", &cur_spec]).await {
+            Ok(out) if out.success() => out.stdout.into_bytes(),
+            _ => Vec::new(),
+        };
+        Ok((old_bytes, new_bytes))
+    }
+
+    /// Read Git index merge stages `(:1:<path> Base, :2:<path> Local/Ours, :3:<path> Remote/Theirs)`.
+    pub async fn read_merge_stages(
+        &self,
+        repo: &Path,
+        file_path: &str,
+    ) -> Result<Option<(String, String, String)>> {
+        let _permit = self.semaphore.acquire().await?;
+        let s1 = run_git(repo, &["show", &format!(":1:{file_path}")]).await;
+        let s2 = run_git(repo, &["show", &format!(":2:{file_path}")]).await;
+        let s3 = run_git(repo, &["show", &format!(":3:{file_path}")]).await;
+
+        let local = match s2 {
+            Ok(out) if out.success() => out.stdout,
+            _ => return Ok(None),
+        };
+        let remote = match s3 {
+            Ok(out) if out.success() => out.stdout,
+            _ => return Ok(None),
+        };
+        let base = match s1 {
+            Ok(out) if out.success() => out.stdout,
+            _ => String::new(),
+        };
+        Ok(Some((base, local, remote)))
+    }
+
     /// Read unified patch output for a single commit (`git show --format= --patch`).
     pub async fn read_commit_patch(&self, repo: &Path, oid: &str) -> Result<String> {
         let _permit = self.semaphore.acquire().await?;
@@ -262,6 +437,32 @@ fn map_status_code(ch: char) -> Option<ChangeKind> {
         '?' => Some(ChangeKind::Untracked),
         _ => None,
     }
+}
+
+pub fn parse_diff_tree_name_status_z(raw: &str) -> Vec<CommitFileChange> {
+    let mut files = Vec::new();
+    let mut parts = raw.split('\0').filter(|s| !s.is_empty());
+    while let Some(status_raw) = parts.next() {
+        let code = status_raw.chars().next().unwrap_or('M');
+        let status = map_status_code(code).unwrap_or(ChangeKind::Modified);
+        if code == 'R' || code == 'C' {
+            let Some(orig) = parts.next() else { break };
+            let Some(new_path) = parts.next() else { break };
+            files.push(CommitFileChange {
+                status,
+                path: new_path.to_string(),
+                original_path: Some(orig.to_string()),
+            });
+        } else {
+            let Some(path) = parts.next() else { break };
+            files.push(CommitFileChange {
+                status,
+                path: path.to_string(),
+                original_path: None,
+            });
+        }
+    }
+    files
 }
 
 pub fn parse_status_porcelain_z(raw: &str) -> Vec<FileStatusEntry> {
@@ -387,5 +588,138 @@ mod tests {
         let wts = pool.list_worktrees(dir.path()).await.unwrap();
         assert_eq!(wts.len(), 1);
         assert!(wts[0].is_main);
+    }
+
+    #[tokio::test]
+    async fn reads_index_vs_working_and_head_vs_index_for_partially_staged_mm_file() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("app.rs"), "fn a() {}\n\n\n\nfn b() {}\n").unwrap();
+        run_git(dir.path(), &["add", "app.rs"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "init"])
+            .await
+            .unwrap();
+
+        // Stage change to fn a(), then make an unstaged change to fn b() -> status MM.
+        fs::write(
+            dir.path().join("app.rs"),
+            "fn a_staged() {}\n\n\n\nfn b() {}\n",
+        )
+        .unwrap();
+        run_git(dir.path(), &["add", "app.rs"]).await.unwrap();
+        fs::write(
+            dir.path().join("app.rs"),
+            "fn a_staged() {}\n\n\n\nfn b_unstaged() {}\n",
+        )
+        .unwrap();
+
+        let pool = GitReadPool::default();
+        let (idx_bytes, wt_bytes) = pool
+            .read_index_working_pair(dir.path(), "app.rs")
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&idx_bytes).contains("fn a_staged()"));
+        assert!(String::from_utf8_lossy(&idx_bytes).contains("fn b()"));
+        assert!(String::from_utf8_lossy(&wt_bytes).contains("fn b_unstaged()"));
+
+        let (head_bytes, staged_bytes) = pool
+            .read_head_index_pair(dir.path(), "app.rs")
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&head_bytes).contains("fn a()"));
+        assert!(String::from_utf8_lossy(&staged_bytes).contains("fn a_staged()"));
+    }
+
+    #[tokio::test]
+    async fn reads_commit_details_and_file_blobs() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Alice"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "alice@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+        run_git(dir.path(), &["add", "lib.rs"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "first"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("lib.rs"), "pub fn v() -> u32 { 2 }\n").unwrap();
+        run_git(dir.path(), &["add", "lib.rs"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "bump version"])
+            .await
+            .unwrap();
+
+        let pool = GitReadPool::default();
+        let log = pool.load_commit_log(dir.path(), 0, 5).await.unwrap();
+        let details = pool
+            .read_commit_details(dir.path(), &log[0].oid)
+            .await
+            .unwrap();
+        assert_eq!(details.summary, "bump version");
+        assert_eq!(details.files.len(), 1);
+        assert_eq!(details.files[0].path, "lib.rs");
+
+        let (old_b, new_b) = pool
+            .read_commit_file_pair(dir.path(), &log[0].oid, "lib.rs")
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&old_b).contains("{ 1 }"));
+        assert!(String::from_utf8_lossy(&new_b).contains("{ 2 }"));
+    }
+
+    #[tokio::test]
+    async fn reads_merge_stages_on_real_conflict() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("c.txt"), "base\n").unwrap();
+        run_git(dir.path(), &["add", "c.txt"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "base"])
+            .await
+            .unwrap();
+
+        run_git(dir.path(), &["checkout", "-b", "feat"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("c.txt"), "theirs\n").unwrap();
+        run_git(dir.path(), &["add", "c.txt"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "theirs"])
+            .await
+            .unwrap();
+
+        run_git(dir.path(), &["checkout", "main"]).await.unwrap();
+        fs::write(dir.path().join("c.txt"), "ours\n").unwrap();
+        run_git(dir.path(), &["add", "c.txt"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "ours"])
+            .await
+            .unwrap();
+
+        let _ = run_git(dir.path(), &["merge", "feat"]).await.unwrap();
+        let pool = GitReadPool::default();
+        let stages = pool
+            .read_merge_stages(dir.path(), "c.txt")
+            .await
+            .unwrap()
+            .expect("merge stages");
+        assert_eq!(stages.0, "base\n");
+        assert_eq!(stages.1, "ours\n");
+        assert_eq!(stages.2, "theirs\n");
     }
 }
