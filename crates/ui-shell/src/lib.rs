@@ -3,6 +3,9 @@
 
 pub mod keymap;
 
+#[cfg(feature = "gui")]
+pub mod components;
+
 use std::ops::Range;
 
 /// Int UI compact geometry tokens (in logical pixels), aligned with `INT_UI_DESIGN.md`.
@@ -464,5 +467,46 @@ mod tests {
         assert!(!ranges.is_empty());
         ss.clear();
         assert!(!ss.active);
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn int_ui_component_helpers_cover_check_state_selection_and_cjk_highlights() {
+        use crate::components::checkbox::CheckState;
+        use crate::components::list_row::{selection_background, split_highlight_segments};
+        use crate::components::palette::IntUiPalette;
+        use graft_theme_intui::IntUiMode;
+
+        assert_eq!(CheckState::from_staged_counts(0, 3), CheckState::Unchecked);
+        assert_eq!(CheckState::from_staged_counts(3, 3), CheckState::Checked);
+        assert_eq!(
+            CheckState::from_staged_counts(1, 3),
+            CheckState::Indeterminate
+        );
+        assert_eq!(CheckState::from_staged_counts(0, 0), CheckState::Unchecked);
+
+        let dark = IntUiPalette::from_mode(IntUiMode::Dark);
+        assert_eq!(selection_background(true, true, &dark), Some(0x2E436E));
+        assert_eq!(selection_background(true, false, &dark), Some(0x43454A));
+        assert_eq!(selection_background(false, true, &dark), None);
+
+        let light = IntUiPalette::from_mode(IntUiMode::Light);
+        assert_eq!(selection_background(true, true, &light), Some(0xD4E2FF));
+        assert_eq!(selection_background(true, false, &light), Some(0xDFE1E5));
+
+        let segs = split_highlight_segments("crates/ui-shell", std::slice::from_ref(&(7..9)));
+        assert_eq!(
+            segs,
+            vec![
+                ("crates/".to_string(), false),
+                ("ui".to_string(), true),
+                ("-shell".to_string(), false),
+            ]
+        );
+        let cjk = split_highlight_segments("提交并推送", std::slice::from_ref(&(9..15)));
+        assert_eq!(
+            cjk,
+            vec![("提交并".to_string(), false), ("推送".to_string(), true)]
+        );
     }
 }

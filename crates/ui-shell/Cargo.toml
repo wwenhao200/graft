@@ -4,4 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+gui = ["dep:gpui-kit", "dep:graft-theme-intui"]
+
 [dependencies]
+gpui-kit = { workspace = true, optional = true }
+graft-theme-intui = { workspace = true, optional = true }
