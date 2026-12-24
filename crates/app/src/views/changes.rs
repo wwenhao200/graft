@@ -8,10 +8,12 @@ use gpui_kit::*;
 use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    CheckState, IntButton, IntButtonVariant, IntCheckbox, IntIconButton, IntListRow,
-    IntSpeedSearchBar, IntUiPalette, icon_svg,
+    CheckState, IconSize, IntButton, IntButtonVariant, IntCheckbox, IntIconButton, IntListRow,
+    IntPanelHeader, IntPanelTab, IntSpeedSearchBar, IntSplitButton, IntTextArea, IntUiPalette,
+    icon_svg_sized,
 };
-use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
+use graft_ui_shell::{ActivePane, OVERLAY_RADIUS_PX, RightPanel, ToolPanel};
+use std::collections::{BTreeMap, HashSet};
 
 /// Split `"crates/ui-shell/src/lib.rs"` into `("lib.rs", Some("crates/ui-shell/src"))`.
 pub(crate) fn split_file_dir_name(path: &str) -> (&str, Option<&str>) {
@@ -28,6 +30,184 @@ pub(crate) fn file_check_state(entry: &FileStatusEntry) -> CheckState {
         (true, true) => CheckState::Indeterminate,
         (false, _) => CheckState::Unchecked,
     }
+}
+
+/// Node in IntelliJ's compacted Directory Tree for the Commit Tool Window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChangeTreeNode {
+    Dir {
+        /// Unique full directory path key (e.g. `"crates/app/src/views"`).
+        key: String,
+        /// Display label (may be compacted across single-child folders, e.g. `"crates/app/src"`).
+        label: String,
+        children: Vec<ChangeTreeNode>,
+        check_state: CheckState,
+        file_count: usize,
+    },
+    File {
+        idx: usize,
+        name: String,
+        path: String,
+    },
+}
+
+#[derive(Default)]
+struct RawDirNode {
+    subdirs: BTreeMap<String, RawDirNode>,
+    files: Vec<(usize, String, String, CheckState)>,
+}
+
+fn aggregate_check_states(states: impl Iterator<Item = CheckState>) -> CheckState {
+    let mut saw_checked = false;
+    let mut saw_unchecked = false;
+    let mut saw_indeterminate = false;
+    for s in states {
+        match s {
+            CheckState::Checked => saw_checked = true,
+            CheckState::Unchecked => saw_unchecked = true,
+            CheckState::Indeterminate => saw_indeterminate = true,
+        }
+        if saw_indeterminate || (saw_checked && saw_unchecked) {
+            return CheckState::Indeterminate;
+        }
+    }
+    if saw_checked {
+        CheckState::Checked
+    } else {
+        CheckState::Unchecked
+    }
+}
+
+fn finalize_dir_node(prefix: &str, name: String, mut raw: RawDirNode) -> ChangeTreeNode {
+    let mut compacted_label = name;
+    let mut full_key = if prefix.is_empty() {
+        compacted_label.clone()
+    } else {
+        format!("{prefix}/{compacted_label}")
+    };
+
+    // IntelliJ "Compact Middle Packages": collapse single-child intermediate folders.
+    while raw.files.is_empty() && raw.subdirs.len() == 1 {
+        let (child_name, child_node) = raw.subdirs.into_iter().next().unwrap();
+        compacted_label.push('/');
+        compacted_label.push_str(&child_name);
+        full_key.push('/');
+        full_key.push_str(&child_name);
+        raw = child_node;
+    }
+
+    let mut children = Vec::with_capacity(raw.subdirs.len() + raw.files.len());
+    let mut child_states = Vec::new();
+    let mut file_count = 0usize;
+
+    for (sub_name, sub_raw) in raw.subdirs {
+        let sub = finalize_dir_node(&full_key, sub_name, sub_raw);
+        if let ChangeTreeNode::Dir {
+            check_state,
+            file_count: cnt,
+            ..
+        } = &sub
+        {
+            child_states.push(*check_state);
+            file_count += *cnt;
+        }
+        children.push(sub);
+    }
+
+    raw.files.sort_by(|a, b| a.1.cmp(&b.1));
+    for (idx, file_name, path, state) in raw.files {
+        child_states.push(state);
+        file_count += 1;
+        children.push(ChangeTreeNode::File {
+            idx,
+            name: file_name,
+            path,
+        });
+    }
+
+    ChangeTreeNode::Dir {
+        key: full_key,
+        label: compacted_label,
+        children,
+        check_state: aggregate_check_states(child_states.into_iter()),
+        file_count,
+    }
+}
+
+/// Build an IntelliJ-style compacted directory tree from working-tree status entries.
+pub(crate) fn build_change_tree(entries: &[(usize, &FileStatusEntry)]) -> Vec<ChangeTreeNode> {
+    let mut root = RawDirNode::default();
+    for &(idx, entry) in entries {
+        let normalized = entry.path.replace('\\', "/");
+        let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() {
+            continue;
+        }
+        let mut cursor = &mut root;
+        for &dir in &segments[..segments.len() - 1] {
+            cursor = cursor.subdirs.entry(dir.to_string()).or_default();
+        }
+        let file_name = segments[segments.len() - 1].to_string();
+        cursor
+            .files
+            .push((idx, file_name, entry.path.clone(), file_check_state(entry)));
+    }
+
+    let mut nodes = Vec::with_capacity(root.subdirs.len() + root.files.len());
+    for (dir_name, dir_raw) in root.subdirs {
+        nodes.push(finalize_dir_node("", dir_name, dir_raw));
+    }
+    root.files.sort_by(|a, b| a.1.cmp(&b.1));
+    for (idx, name, path, _) in root.files {
+        nodes.push(ChangeTreeNode::File { idx, name, path });
+    }
+    nodes
+}
+
+fn collect_dir_keys(nodes: &[ChangeTreeNode], out: &mut Vec<String>) {
+    for node in nodes {
+        if let ChangeTreeNode::Dir { key, children, .. } = node {
+            out.push(key.clone());
+            collect_dir_keys(children, out);
+        }
+    }
+}
+
+/// Collect `(stageable_paths, staged_paths)` beneath a tree node, strictly excluding `Conflicted` files.
+pub(crate) fn collect_subtree_paths(
+    node: &ChangeTreeNode,
+    all_entries: &[FileStatusEntry],
+) -> (Vec<String>, Vec<String>) {
+    let mut stageable = Vec::new();
+    let mut staged = Vec::new();
+    fn visit(
+        node: &ChangeTreeNode,
+        all_entries: &[FileStatusEntry],
+        stageable: &mut Vec<String>,
+        staged: &mut Vec<String>,
+    ) {
+        match node {
+            ChangeTreeNode::Dir { children, .. } => {
+                for ch in children {
+                    visit(ch, all_entries, stageable, staged);
+                }
+            }
+            ChangeTreeNode::File { idx, path, .. } => {
+                if let Some(entry) = all_entries.get(*idx) {
+                    let conflicted = entry.staged == Some(ChangeKind::Conflicted)
+                        || entry.unstaged == Some(ChangeKind::Conflicted);
+                    if !conflicted {
+                        stageable.push(path.clone());
+                        if entry.staged.is_some() {
+                            staged.push(path.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    visit(node, all_entries, &mut stageable, &mut staged);
+    (stageable, staged)
 }
 
 fn change_code(kind: Option<ChangeKind>) -> char {
@@ -57,6 +237,21 @@ fn git_status_color(entry: &FileStatusEntry, p: &IntUiPalette) -> u32 {
 }
 
 impl GraftWindow {
+    fn recent_commit_messages(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for c in &self.workbench.commits {
+            let trimmed = c.summary.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                out.push(trimmed.to_string());
+                if out.len() >= 10 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn render_changes_panel(
         &self,
         p: &IntUiPalette,
@@ -66,6 +261,7 @@ impl GraftWindow {
         let pane_id = ActivePane::LeftDock(ToolPanel::Commit);
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
+        let tree_mode = self.state.changes_tree_view;
         let entries = self
             .workbench
             .active_context()
@@ -133,7 +329,10 @@ impl GraftWindow {
             .map(|l| l.chars().count())
             .unwrap_or(0);
 
-        let build_file_row = |(idx, e): (usize, &FileStatusEntry), cx: &mut Context<Self>| {
+        let build_file_row = |(idx, e): (usize, &FileStatusEntry),
+                              show_parent_dir: bool,
+                              depth: usize,
+                              cx: &mut Context<Self>| {
             let path = e.path.clone();
             let diff_path = e.path.clone();
             let stage_path = e.path.clone();
@@ -156,6 +355,7 @@ impl GraftWindow {
 
             let mut row = IntListRow::new(format!("change-row-{idx}"), p)
                 .height(self.shell.row_height_px)
+                .indent(depth)
                 .selected(selected, pane_active)
                 .leading(
                     div()
@@ -181,7 +381,11 @@ impl GraftWindow {
                                 }),
                             ),
                         )
-                        .child(icon_svg("icons/ui/file.svg", 13.0, status_col)),
+                        .child(icon_svg_sized(
+                            "icons/ui/file.svg",
+                            IconSize::Sm,
+                            status_col,
+                        )),
                 )
                 .label(file_name.to_string())
                 .label_color(status_col)
@@ -226,21 +430,46 @@ impl GraftWindow {
                     this.select_working_file(path.clone(), DiffStagedScope::Unstaged, window, cx);
                 }));
 
-            if let Some(dir) = parent_dir {
+            if show_parent_dir && let Some(dir) = parent_dir {
                 row = row.secondary(dir.to_string());
             }
-            row
+            row.into_any_element()
         };
 
-        let tracked_rows: Vec<_> = tracked_entries
-            .into_iter()
-            .map(|item| build_file_row(item, cx))
-            .collect();
+        let mut all_tree_dir_keys: Vec<String> = Vec::new();
+        let tracked_rows: Vec<AnyElement> = if tree_mode {
+            let tree = build_change_tree(&tracked_entries);
+            collect_dir_keys(&tree, &mut all_tree_dir_keys);
+            let mut out = Vec::new();
+            self.flatten_change_tree(&tree, entries, 0, "tr", p, &build_file_row, &mut out, cx);
+            out
+        } else {
+            tracked_entries
+                .into_iter()
+                .map(|item| build_file_row(item, true, 0, cx))
+                .collect()
+        };
+
         let untracked_count = untracked_entries.len();
-        let untracked_rows: Vec<_> = untracked_entries
-            .into_iter()
-            .map(|item| build_file_row(item, cx))
-            .collect();
+        let untracked_rows: Vec<AnyElement> = if tree_mode {
+            let tree = build_change_tree(&untracked_entries);
+            collect_dir_keys(&tree, &mut all_tree_dir_keys);
+            let mut out = Vec::new();
+            self.flatten_change_tree(&tree, entries, 0, "un", p, &build_file_row, &mut out, cx);
+            out
+        } else {
+            untracked_entries
+                .into_iter()
+                .map(|item| build_file_row(item, true, 0, cx))
+                .collect()
+        };
+
+        let collapse_all_keys = all_tree_dir_keys;
+        let commit_history_items = if self.commit_history_open {
+            self.recent_commit_messages()
+        } else {
+            Vec::new()
+        };
 
         div()
             .id("changes-tool-window")
@@ -252,104 +481,49 @@ impl GraftWindow {
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
+                if this.commit_history_open || this.commit_split_menu_open {
+                    this.commit_history_open = false;
+                    this.commit_split_menu_open = false;
+                }
                 cx.notify();
             }))
-            // Official JetBrains Islands Commit Header (`[Commit]  Worktrees  Branches`)
+            // Unified IntelliJ Islands Commit Header (`[Commit]  Worktrees  Branches`)
             .child(
-                div()
-                    .h(px(36.0))
-                    .w_full()
-                    .px(px(10.0))
-                    .bg(rgb(t.island_bg))
-                    .border_b_1()
-                    .border_color(rgb(t.island_border))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .rounded(px(6.0))
-                                    .bg(rgb(if pane_active {
-                                        t.island_tab_active_bg
-                                    } else {
-                                        t.island_tab_bg
-                                    }))
-                                    .border_1()
-                                    .border_color(rgb(if pane_active {
-                                        t.island_tab_active_border
-                                    } else {
-                                        t.island_tab_border
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(translate("panel.commit")),
-                            )
-                            .child(
-                                div()
-                                    .id("commit-tab-worktrees")
-                                    .h(px(24.0))
-                                    .px(px(7.0))
-                                    .rounded(px(6.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(t.text_secondary))
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shell.active_left_panel = Some(ToolPanel::Worktrees);
-                                        this.shell.set_active_pane(ActivePane::LeftDock(
-                                            ToolPanel::Worktrees,
-                                        ));
-                                        cx.notify();
-                                    }))
-                                    .child(translate("panel.worktrees")),
-                            )
-                            .child(
-                                div()
-                                    .id("commit-tab-branches")
-                                    .h(px(24.0))
-                                    .px(px(7.0))
-                                    .rounded(px(6.0))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(t.text_secondary))
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shell.active_left_panel = Some(ToolPanel::Branches);
-                                        this.shell.set_active_pane(ActivePane::LeftDock(
-                                            ToolPanel::Branches,
-                                        ));
-                                        cx.notify();
-                                    }))
-                                    .child(translate("panel.branches")),
-                            ),
+                IntPanelHeader::new(translate("panel.commit"), p)
+                    .active(pane_active)
+                    .tab(IntPanelTab::new(
+                        "commit-tab-commit",
+                        translate("panel.commit"),
+                        true,
+                    ))
+                    .tab(
+                        IntPanelTab::new(
+                            "commit-tab-worktrees",
+                            translate("panel.worktrees"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.shell.active_left_panel = Some(ToolPanel::Worktrees);
+                            this.shell
+                                .set_active_pane(ActivePane::LeftDock(ToolPanel::Worktrees));
+                            cx.notify();
+                        })),
                     )
-                    .child(
-                        IntIconButton::new("btn-commit-collapse", "icons/ui/minus.svg", p)
-                            .compact()
+                    .tab(
+                        IntPanelTab::new("commit-tab-branches", translate("panel.branches"), false)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.shell.active_left_panel = None;
+                                this.shell.active_left_panel = Some(ToolPanel::Branches);
+                                this.shell
+                                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Branches));
                                 cx.notify();
                             })),
+                    )
+                    .on_collapse(
+                        "Hide",
+                        cx.listener(|this, _, _, cx| {
+                            this.shell.active_left_panel = None;
+                            cx.notify();
+                        }),
                     ),
             )
             // Official Figma Int UI Commit Toolbar (`34px` height, `26x26px` `Toolbar / Icon` buttons)
@@ -360,6 +534,8 @@ impl GraftWindow {
                     .px(px(7.0))
                     .py(px(4.0))
                     .bg(rgb(t.island_bg))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
                     .flex()
                     .items_center()
                     .gap(px(1.0))
@@ -404,7 +580,57 @@ impl GraftWindow {
                                 this.shell.active_right_panel = Some(RightPanel::Diff);
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.0))
+                            .h(px(14.0))
+                            .mx(px(4.0))
+                            .bg(rgb(t.hairline_border)),
+                    )
+                    .child(
+                        IntIconButton::new("btn-changes-tree-toggle", "icons/ui/folder.svg", p)
+                            .toolbar()
+                            .active(tree_mode)
+                            .tooltip(translate("changes.group_by_dir"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_changes_tree_view(cx);
+                            })),
+                    )
+                    .when(tree_mode, |el| {
+                        el.child(
+                            IntIconButton::new(
+                                "btn-changes-expand-all",
+                                "icons/ui/expand-all.svg",
+                                p,
+                            )
+                            .toolbar()
+                            .tooltip(translate("changes.expand_all"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.changes_group_expanded = true;
+                                this.unversioned_group_expanded = true;
+                                this.collapsed_change_dirs.clear();
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            IntIconButton::new(
+                                "btn-changes-collapse-all",
+                                "icons/ui/collapse-all.svg",
+                                p,
+                            )
+                            .toolbar()
+                            .tooltip(translate("changes.collapse_all"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    for k in &collapse_all_keys {
+                                        this.collapsed_change_dirs.insert(k.clone());
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    }),
             )
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node)
             .child(
@@ -430,13 +656,29 @@ impl GraftWindow {
                     .when(total > 0, |el| {
                         el.child(
                             div()
+                                .id("hdr-changes-group")
                                 .h(px(24.0))
                                 .px(px(4.0))
+                                .rounded(px(4.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
                                 .flex_shrink_0()
-                                .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.changes_group_expanded = !this.changes_group_expanded;
+                                    cx.notify();
+                                }))
+                                .child(icon_svg_sized(
+                                    if self.changes_group_expanded {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
                                 .child(
                                     IntCheckbox::new("chk-changes-all", header_check, p)
                                         .label(format!(
@@ -445,6 +687,7 @@ impl GraftWindow {
                                         ))
                                         .disabled(tracked_total == 0)
                                         .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
                                             if header_check == CheckState::Checked {
                                                 this.action_unstage_all(cx);
                                             } else {
@@ -453,26 +696,45 @@ impl GraftWindow {
                                         })),
                                 ),
                         )
-                        .child(
-                            div()
-                                .pl(px(10.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .children(tracked_rows),
-                        )
+                        .when(self.changes_group_expanded, |d| {
+                            d.child(
+                                div()
+                                    .pl(px(10.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .children(tracked_rows),
+                            )
+                        })
                     })
                     .when(untracked_count > 0, |el| {
                         el.child(
                             div()
+                                .id("hdr-unversioned-group")
                                 .h(px(24.0))
                                 .mt(px(4.0))
                                 .px(px(4.0))
+                                .rounded(px(4.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
                                 .flex_shrink_0()
-                                .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.unversioned_group_expanded =
+                                        !this.unversioned_group_expanded;
+                                    cx.notify();
+                                }))
+                                .child(icon_svg_sized(
+                                    if self.unversioned_group_expanded {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(12.5))
@@ -484,19 +746,22 @@ impl GraftWindow {
                                         )),
                                 ),
                         )
-                        .child(
-                            div()
-                                .pl(px(10.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .children(untracked_rows),
-                        )
+                        .when(self.unversioned_group_expanded, |d| {
+                            d.child(
+                                div()
+                                    .pl(px(10.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .children(untracked_rows),
+                            )
+                        })
                     }),
             )
-            // Bottom IntelliJ Islands Commit Message Composer (inset rounded bordered editor + clean action row)
+            // Bottom IntelliJ Islands Commit Message Composer (`IntTextArea` 72-col guide + History + `IntSplitButton`)
             .child(
                 div()
+                    .relative()
                     .border_t_1()
                     .border_color(rgb(t.island_border))
                     .bg(rgb(t.island_bg))
@@ -509,18 +774,43 @@ impl GraftWindow {
                     .flex_shrink_0()
                     .child(
                         div()
-                            .h(px(20.0))
+                            .h(px(22.0))
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
                             .child(
-                                IntCheckbox::new("chk-commit-amend", amend_state, p)
-                                    .label(translate("changes.commit_amend"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.amend_commit = !this.amend_commit;
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        IntCheckbox::new("chk-commit-amend", amend_state, p)
+                                            .label(translate("changes.commit_amend"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.amend_commit = !this.amend_commit;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        IntIconButton::new(
+                                            "btn-commit-history",
+                                            "icons/ui/history.svg",
+                                            p,
+                                        )
+                                        .compact()
+                                        .active(self.commit_history_open)
+                                        .tooltip(translate("changes.commit_history"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.commit_history_open =
+                                                    !this.commit_history_open;
+                                                this.commit_split_menu_open = false;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
                             )
                             .child(
                                 div()
@@ -560,18 +850,105 @@ impl GraftWindow {
                                     ),
                             ),
                     )
+                    .when(self.commit_history_open, |el| {
+                        el.child(
+                            div()
+                                .id("commit-history-popover")
+                                .w_full()
+                                .max_h(px(150.0))
+                                .p(px(4.0))
+                                .rounded(px(OVERLAY_RADIUS_PX as f32))
+                                .bg(rgb(t.popover_surface))
+                                .border_1()
+                                .border_color(rgb(t.popup_border))
+                                .shadow(p.overlay_shadow())
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .overflow_y_scroll()
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .when(commit_history_items.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(6.0))
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(translate("changes.commit_history_empty")),
+                                    )
+                                })
+                                .children(commit_history_items.into_iter().enumerate().map(
+                                    |(i, msg)| {
+                                        let fill_msg = msg.clone();
+                                        IntListRow::new(format!("commit-hist-{i}"), p)
+                                            .height(24)
+                                            .label(msg)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                let val = fill_msg.clone();
+                                                this.commit_input.update(cx, |input, cx| {
+                                                    input.set_value(val, window, cx);
+                                                });
+                                                this.commit_history_open = false;
+                                                cx.notify();
+                                            }))
+                                    },
+                                )),
+                        )
+                    })
                     .child(
-                        div()
-                            .h(px(84.0))
-                            .w_full()
-                            .rounded(px(6.0))
-                            .bg(rgb(t.island_bg))
-                            .border_1()
-                            .border_color(rgb(t.island_border))
-                            .font_family(p.mono_font.clone())
-                            .overflow_hidden()
-                            .child(Textarea::new(&self.commit_input).appearance(false).h_full()),
+                        IntTextArea::new("commit-message-area", p)
+                            .height(84.0)
+                            .column_guide(72)
+                            .child(div().size_full().font_family(p.mono_font.clone()).child(
+                                Textarea::new(&self.commit_input).appearance(false).h_full(),
+                            )),
                     )
+                    .when(self.commit_split_menu_open, |el| {
+                        el.child(
+                            div()
+                                .id("commit-split-menu")
+                                .w_full()
+                                .p(px(4.0))
+                                .rounded(px(OVERLAY_RADIUS_PX as f32))
+                                .bg(rgb(t.popover_surface))
+                                .border_1()
+                                .border_color(rgb(t.popup_border))
+                                .shadow(p.overlay_shadow())
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    IntListRow::new("commit-menu-push", p)
+                                        .height(24)
+                                        .leading(icon_svg_sized(
+                                            "icons/ui/push.svg",
+                                            IconSize::Sm,
+                                            t.icon_default,
+                                        ))
+                                        .label(translate("changes.commit_and_push"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.commit_split_menu_open = false;
+                                            this.action_commit(true, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    IntListRow::new("commit-menu-amend-push", p)
+                                        .height(24)
+                                        .leading(icon_svg_sized(
+                                            "icons/ui/commit.svg",
+                                            IconSize::Sm,
+                                            t.icon_default,
+                                        ))
+                                        .label(translate("changes.amend_and_push"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.commit_split_menu_open = false;
+                                            this.amend_commit = true;
+                                            this.action_commit(true, window, cx);
+                                        })),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -592,20 +969,29 @@ impl GraftWindow {
                                         .variant(IntButtonVariant::Primary)
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
+                                                this.commit_split_menu_open = false;
                                                 this.action_commit(false, window, cx);
                                             }),
                                         ),
                                     )
                                     .child(
-                                        IntButton::new(
+                                        IntSplitButton::new(
                                             "btn-commit-push",
                                             translate("changes.commit_and_push"),
                                             p,
                                         )
                                         .variant(IntButtonVariant::Secondary)
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.action_commit(true, window, cx);
+                                        .on_primary_click(cx.listener(|this, _, window, cx| {
+                                            this.commit_split_menu_open = false;
+                                            this.action_commit(true, window, cx);
+                                        }))
+                                        .on_menu_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.commit_split_menu_open =
+                                                    !this.commit_split_menu_open;
+                                                this.commit_history_open = false;
+                                                cx.notify();
                                             }),
                                         ),
                                     ),
@@ -620,8 +1006,7 @@ impl GraftWindow {
                                 .tooltip(translate("settings.title"))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.settings_open = true;
-                                        cx.notify();
+                                        this.toggle_settings(cx);
                                     },
                                 )),
                             ),
@@ -643,13 +1028,130 @@ impl GraftWindow {
             })
             .into_any_element()
     }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_change_tree<F>(
+        &self,
+        nodes: &[ChangeTreeNode],
+        all_entries: &[FileStatusEntry],
+        depth: usize,
+        id_prefix: &str,
+        p: &IntUiPalette,
+        build_file_row: &F,
+        out: &mut Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) where
+        F: Fn((usize, &FileStatusEntry), bool, usize, &mut Context<Self>) -> AnyElement,
+    {
+        let t = p.tokens;
+        for (i, node) in nodes.iter().enumerate() {
+            match node {
+                ChangeTreeNode::Dir {
+                    key,
+                    label,
+                    children,
+                    check_state,
+                    file_count,
+                } => {
+                    let expanded = !self.collapsed_change_dirs.contains(key);
+                    let toggle_key = key.clone();
+                    let (stageable, staged) = collect_subtree_paths(node, all_entries);
+                    let dir_check = *check_state;
+                    let dir_disabled = stageable.is_empty();
+                    let dir_id = format!("dir-{id_prefix}-{depth}-{i}");
+                    let chk_id = format!("chk-dir-{id_prefix}-{depth}-{i}");
+                    let row = IntListRow::new(dir_id, p)
+                        .height(self.shell.row_height_px)
+                        .indent(depth)
+                        .leading(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(icon_svg_sized(
+                                    if expanded {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
+                                .child(
+                                    IntCheckbox::new(chk_id, dir_check, p)
+                                        .disabled(dir_disabled)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if dir_check == CheckState::Checked {
+                                                this.action_unstage_paths(staged.clone(), cx);
+                                            } else {
+                                                this.action_stage_paths(stageable.clone(), cx);
+                                            }
+                                        })),
+                                )
+                                .child(icon_svg_sized(
+                                    "icons/ui/folder.svg",
+                                    IconSize::Sm,
+                                    t.icon_default,
+                                )),
+                        )
+                        .label(label.clone())
+                        .secondary(format!("{file_count}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.collapsed_change_dirs.contains(&toggle_key) {
+                                this.collapsed_change_dirs.remove(&toggle_key);
+                            } else {
+                                this.collapsed_change_dirs.insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element();
+                    out.push(row);
+
+                    if expanded {
+                        self.flatten_change_tree(
+                            children,
+                            all_entries,
+                            depth + 1,
+                            id_prefix,
+                            p,
+                            build_file_row,
+                            out,
+                            cx,
+                        );
+                    }
+                }
+                ChangeTreeNode::File { idx, .. } => {
+                    if let Some(entry) = all_entries.get(*idx) {
+                        out.push(build_file_row((*idx, entry), false, depth, cx));
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{file_check_state, split_file_dir_name};
+    use super::{
+        ChangeTreeNode, build_change_tree, collect_subtree_paths, file_check_state,
+        split_file_dir_name,
+    };
     use graft_git_core::pool::{ChangeKind, FileStatusEntry};
     use graft_ui_shell::components::CheckState;
+
+    fn make_entry(
+        path: &str,
+        staged: Option<ChangeKind>,
+        unstaged: Option<ChangeKind>,
+    ) -> FileStatusEntry {
+        FileStatusEntry {
+            path: path.into(),
+            original_path: None,
+            staged,
+            unstaged,
+        }
+    }
 
     #[core::prelude::v1::test]
     fn splits_file_name_and_muted_parent_directory() {
@@ -662,26 +1164,64 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn computes_tri_state_checkbox_for_staged_unstaged_and_mm_files() {
-        let staged_only = FileStatusEntry {
-            path: "a.rs".into(),
-            original_path: None,
-            staged: Some(ChangeKind::Modified),
-            unstaged: None,
-        };
-        let unstaged_only = FileStatusEntry {
-            path: "b.rs".into(),
-            original_path: None,
-            staged: None,
-            unstaged: Some(ChangeKind::Modified),
-        };
-        let partial_mm = FileStatusEntry {
-            path: "c.rs".into(),
-            original_path: None,
-            staged: Some(ChangeKind::Modified),
-            unstaged: Some(ChangeKind::Modified),
-        };
+        let staged_only = make_entry("a.rs", Some(ChangeKind::Modified), None);
+        let unstaged_only = make_entry("b.rs", None, Some(ChangeKind::Modified));
+        let partial_mm = make_entry(
+            "c.rs",
+            Some(ChangeKind::Modified),
+            Some(ChangeKind::Modified),
+        );
         assert_eq!(file_check_state(&staged_only), CheckState::Checked);
         assert_eq!(file_check_state(&unstaged_only), CheckState::Unchecked);
         assert_eq!(file_check_state(&partial_mm), CheckState::Indeterminate);
+    }
+
+    #[core::prelude::v1::test]
+    fn compacts_single_child_directories_and_aggregates_tristate() {
+        let entries = [
+            make_entry("crates/app/src/a.rs", Some(ChangeKind::Modified), None),
+            make_entry("crates/app/src/b.rs", None, Some(ChangeKind::Modified)),
+            make_entry("README.md", Some(ChangeKind::Modified), None),
+        ];
+        let indexed: Vec<(usize, &FileStatusEntry)> = entries.iter().enumerate().collect();
+        let tree = build_change_tree(&indexed);
+        assert_eq!(tree.len(), 2);
+        match &tree[0] {
+            ChangeTreeNode::Dir {
+                key,
+                label,
+                check_state,
+                file_count,
+                children,
+            } => {
+                assert_eq!(key, "crates/app/src");
+                assert_eq!(label, "crates/app/src");
+                assert_eq!(*check_state, CheckState::Indeterminate);
+                assert_eq!(*file_count, 2);
+                assert_eq!(children.len(), 2);
+            }
+            _ => panic!("expected compacted Dir node first"),
+        }
+        match &tree[1] {
+            ChangeTreeNode::File { name, .. } => assert_eq!(name, "README.md"),
+            _ => panic!("expected root File node second"),
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn subtree_stage_collection_excludes_conflicted_files() {
+        let entries = vec![
+            make_entry("src/ok.rs", None, Some(ChangeKind::Modified)),
+            make_entry(
+                "src/conflict.rs",
+                Some(ChangeKind::Conflicted),
+                Some(ChangeKind::Conflicted),
+            ),
+        ];
+        let indexed: Vec<(usize, &FileStatusEntry)> = entries.iter().enumerate().collect();
+        let tree = build_change_tree(&indexed);
+        let (stageable, staged) = collect_subtree_paths(&tree[0], &entries);
+        assert_eq!(stageable, vec!["src/ok.rs".to_string()]);
+        assert!(staged.is_empty());
     }
 }

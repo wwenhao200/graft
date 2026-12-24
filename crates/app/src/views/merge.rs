@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::views::diff::{highlight_text_lines, resolve_captures_style, styled_code_line};
-use crate::workbench::GraftWindow;
+use crate::workbench::{GraftWindow, MergeSyntaxCache};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_diff_engine::merge::{ConflictType, MergeChunk, Resolution};
+use graft_diff_engine::merge::{ConflictType, MergeChunk, MergeSession, Resolution};
 use graft_i18n::translate;
 use graft_syntax::detect_language;
 use graft_ui_shell::WorkspaceMode;
-use graft_ui_shell::components::{IntBadge, IntButton, IntButtonVariant, IntUiPalette, icon_svg};
+use graft_ui_shell::components::{
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntUiPalette, icon_svg_sized,
+};
 use std::path::Path;
 
 #[derive(Clone)]
@@ -93,6 +95,39 @@ fn render_bezier_gutter(bands: Vec<RibbonBand>, is_left_gutter: bool) -> AnyElem
     .into_any_element()
 }
 
+/// Pre-compute syntax captures for the Left and Right 3-Way Merge panes once per conflict open
+/// (prevents re-running `syntect` on every hover/keystroke frame).
+pub(crate) fn build_merge_syntax_cache(
+    file_path: &str,
+    session: &MergeSession,
+) -> MergeSyntaxCache {
+    let mut full_left = String::new();
+    let mut full_right = String::new();
+    for ch in &session.chunks {
+        if !ch.left.is_empty() {
+            full_left.push_str(&ch.left);
+            if !full_left.ends_with('\n') {
+                full_left.push('\n');
+            }
+        }
+        if !ch.right.is_empty() {
+            full_right.push_str(&ch.right);
+            if !full_right.ends_with('\n') {
+                full_right.push('\n');
+            }
+        }
+    }
+    let first_line = full_left
+        .lines()
+        .next()
+        .or_else(|| full_right.lines().next());
+    let lang = detect_language(Path::new(file_path), first_line);
+    MergeSyntaxCache {
+        left_lines: highlight_text_lines(&full_left, lang),
+        right_lines: highlight_text_lines(&full_right, lang),
+    }
+}
+
 impl GraftWindow {
     /// Full-width 5-track IntelliJ Editable 3-Way Merge Workspace:
     /// `Local | Left Gutter Canvas (>> / ×) | Editable Result Editor | Right Gutter Canvas (<< / +) | Remote`.
@@ -119,30 +154,17 @@ impl GraftWindow {
         let file_label = file_path.clone();
         let line_h = 20.0f32;
 
-        // Build full Left & Right texts for authentic JetBrains syntax highlighting on all 3 panes.
-        let mut full_left = String::new();
-        let mut full_right = String::new();
-        for ch in &session.chunks {
-            if !ch.left.is_empty() {
-                full_left.push_str(&ch.left);
-                if !full_left.ends_with('\n') {
-                    full_left.push('\n');
-                }
-            }
-            if !ch.right.is_empty() {
-                full_right.push_str(&ch.right);
-                if !full_right.ends_with('\n') {
-                    full_right.push('\n');
-                }
-            }
-        }
-        let first_line = full_left
-            .lines()
-            .next()
-            .or_else(|| full_right.lines().next());
-        let lang = detect_language(Path::new(file_path), first_line);
-        let left_syntax = highlight_text_lines(&full_left, lang);
-        let right_syntax = highlight_text_lines(&full_right, lang);
+        let empty_syn: &[crate::views::diff::LineCaptures] = &[];
+        let left_syntax = self
+            .merge_syntax_cache
+            .as_ref()
+            .map(|c| c.left_lines.as_slice())
+            .unwrap_or(empty_syn);
+        let right_syntax = self
+            .merge_syntax_cache
+            .as_ref()
+            .map(|c| c.right_lines.as_slice())
+            .unwrap_or(empty_syn);
         let theme = Theme::global(cx);
         let transparent_bg: Hsla = Hsla::transparent_black();
 
@@ -313,7 +335,7 @@ impl GraftWindow {
                         l_split,
                         &mut left_line_no,
                         chunk.left.is_empty(),
-                        &left_syntax,
+                        left_syntax,
                         l_gutter_bar,
                     )),
             );
@@ -330,7 +352,7 @@ impl GraftWindow {
                         r_split,
                         &mut right_line_no,
                         chunk.right.is_empty(),
-                        &right_syntax,
+                        right_syntax,
                         r_gutter_bar,
                     )),
             );
@@ -531,7 +553,7 @@ impl GraftWindow {
                                     },
                                 )),
                             )
-                            .child(icon_svg("icons/ui/merge.svg", 15.0, t.accent))
+                            .child(icon_svg_sized("icons/ui/merge.svg", IconSize::Md, t.accent))
                             .child(
                                 div()
                                     .text_size(px(13.0))

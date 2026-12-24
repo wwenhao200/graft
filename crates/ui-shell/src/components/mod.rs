@@ -2,21 +2,31 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod badge;
+pub mod banner;
 pub mod button;
 pub mod checkbox;
+pub mod context_menu;
+pub mod dropdown;
+pub mod input;
 pub mod list_row;
 pub mod overlay;
 pub mod palette;
 pub mod panel_header;
 pub mod segmented;
 pub mod speed_search;
+pub mod toast;
 
 pub use badge::{BranchPillKind, IntBadge, IntBranchPill, IntWorktreeBadge};
-pub use button::{IntButton, IntButtonVariant, IntIconButton};
+pub use banner::{IntBanner, IntBannerKind};
+pub use button::{IntButton, IntButtonVariant, IntIconButton, IntLink, IntSplitButton};
 pub use checkbox::{CheckState, IntCheckbox};
+pub use context_menu::{IntContextMenu, IntMenuItem};
+pub use dropdown::{IntDropdown, IntDropdownOption};
+pub use input::{IntTextArea, IntTextField};
 pub use list_row::{IntListRow, selection_background, split_highlight_segments};
 pub use overlay::{IntModalDialog, IntPopoverCard};
-pub use palette::{IntUiPalette, icon_svg};
-pub use panel_header::IntPanelHeader;
+pub use palette::{IconSize, IntUiPalette, icon_svg_sized};
+pub use panel_header::{IntPanelHeader, IntPanelTab};
 pub use segmented::{IntSegmentItem, IntSegmentedControl};
 pub use speed_search::IntSpeedSearchBar;
+pub use toast::IntToast;

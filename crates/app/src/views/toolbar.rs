@@ -9,8 +9,8 @@ use gpui_kit::*;
 use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
-    BranchPillKind, IntBadge, IntBranchPill, IntButton, IntButtonVariant, IntIconButton,
-    IntListRow, IntPopoverCard, IntUiPalette, IntWorktreeBadge, icon_svg,
+    BranchPillKind, IconSize, IntBadge, IntBranchPill, IntIconButton, IntListRow, IntPopoverCard,
+    IntUiPalette, IntWorktreeBadge, icon_svg_sized,
 };
 use graft_ui_shell::keymap::speed_search_matches;
 use graft_ui_shell::{ActivePane, GitLogPlacement, STRIPE_WIDTH_PX, TOOLBAR_HEIGHT_PX, ToolPanel};
@@ -51,8 +51,17 @@ pub(crate) fn project_monogram(repo_name: &str) -> String {
     }
 }
 
+/// Deterministic accent hue for a project monogram badge (shared by Toolbar & Welcome).
+pub(crate) fn project_monogram_bg(name: &str, p: &IntUiPalette) -> u32 {
+    let lanes = &p.tokens.dag_lanes;
+    let hash = name.bytes().fold(0usize, |acc, b| {
+        acc.wrapping_mul(31).wrapping_add(b as usize)
+    });
+    lanes[hash % lanes.len()]
+}
+
 impl GraftWindow {
-    /// Merged IntelliJ New UI client-side TitleBar + 38px Main Toolbar.
+    /// Merged IntelliJ Islands client-side TitleBar + 40px Main Toolbar.
     pub(crate) fn render_toolbar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let t = p.tokens;
         let has_repo = self.has_valid_repo;
@@ -141,16 +150,17 @@ impl GraftWindow {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .child(icon_svg(
+                                                .child(icon_svg_sized(
                                                     "icons/ui/graft-mark.svg",
-                                                    14.0,
+                                                    IconSize::Sm,
                                                     t.accent_fg,
                                                 )),
                                         ),
                                 )
                             })
-                            // JetBrains Project Switcher Widget with 2-letter project monogram badge
-                            .child(
+                            // JetBrains Project Switcher Widget (or clean title on Welcome Screen)
+                            .child(if has_repo {
+                                let badge_bg = project_monogram_bg(&repo_name, p);
                                 div()
                                     .id("toolbar-project-widget")
                                     .h(px(28.0))
@@ -160,11 +170,7 @@ impl GraftWindow {
                                     .items_center()
                                     .gap(px(6.0))
                                     .cursor_pointer()
-                                    .when(project_picker_active, |el| {
-                                        el.bg(rgb(t.selected_active))
-                                            .border_1()
-                                            .border_color(rgb(t.focus_ring))
-                                    })
+                                    .when(project_picker_active, |el| el.bg(rgb(t.selected_active)))
                                     .when(!project_picker_active, |el| {
                                         el.hover(move |s| s.bg(rgb(t.hover_surface)))
                                             .active(move |s| s.bg(rgb(t.pressed_surface)))
@@ -172,34 +178,20 @@ impl GraftWindow {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_project_picker(cx);
                                     }))
-                                    .child(if has_repo {
+                                    .child(
                                         div()
                                             .w(px(20.0))
                                             .h(px(20.0))
                                             .rounded(px(5.0))
-                                            .bg(rgb(t.project_badge_bg))
+                                            .bg(rgb(badge_bg))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_size(px(10.0))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(t.project_badge_fg))
-                                            .child(monogram)
-                                            .into_any_element()
-                                    } else {
-                                        div()
-                                            .w(px(20.0))
-                                            .h(px(20.0))
-                                            .rounded(px(5.0))
-                                            .bg(rgb(t.island_tab_bg))
-                                            .border_1()
-                                            .border_color(rgb(t.island_tab_border))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(icon_svg("icons/ui/plus.svg", 12.0, t.accent))
-                                            .into_any_element()
-                                    })
+                                            .child(monogram),
+                                    )
                                     .child(
                                         div()
                                             .text_size(px(13.0))
@@ -207,12 +199,24 @@ impl GraftWindow {
                                             .text_color(rgb(t.text_bright))
                                             .child(repo_name),
                                     )
-                                    .child(icon_svg(
+                                    .child(icon_svg_sized(
                                         "icons/ui/chevron-down.svg",
-                                        11.0,
+                                        IconSize::Xs,
                                         t.text_muted,
-                                    )),
-                            )
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .h(px(28.0))
+                                    .px(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_bright))
+                                    .child("Graft")
+                                    .into_any_element()
+                            })
                             // VCS Branch & Worktree Widget + VCS actions (visible when a repository is open)
                             .when(has_repo, |el| {
                                 el.child(
@@ -225,11 +229,7 @@ impl GraftWindow {
                                         .items_center()
                                         .gap(px(5.0))
                                         .cursor_pointer()
-                                        .when(picker_active, |el| {
-                                            el.bg(rgb(t.selected_active))
-                                                .border_1()
-                                                .border_color(rgb(t.focus_ring))
-                                        })
+                                        .when(picker_active, |el| el.bg(rgb(t.selected_active)))
                                         .when(!picker_active, |el| {
                                             el.hover(move |s| s.bg(rgb(t.hover_surface)))
                                                 .active(move |s| s.bg(rgb(t.pressed_surface)))
@@ -237,9 +237,9 @@ impl GraftWindow {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_branch_picker(window, cx);
                                         }))
-                                        .child(icon_svg(
+                                        .child(icon_svg_sized(
                                             "icons/ui/branch.svg",
-                                            14.0,
+                                            IconSize::Sm,
                                             t.ref_local_icon,
                                         ))
                                         .child(
@@ -256,16 +256,17 @@ impl GraftWindow {
                                                 t.badge_worktree_fg,
                                             ))
                                         })
-                                        .child(icon_svg(
+                                        .child(icon_svg_sized(
                                             "icons/ui/chevron-down.svg",
-                                            12.0,
+                                            IconSize::Xs,
                                             t.text_muted,
                                         )),
                                 )
                                 .child(sep())
-                                // Official IntelliJ New UI compact VCS icon actions (Update / Commit / Push / Fetch / Stash / Refresh)
+                                // Official IntelliJ Islands Main Toolbar VCS actions (28×28px, 6px radius, 16×16 icon)
                                 .child(
                                     IntIconButton::new("btn-pull", "icons/ui/pull.svg", p)
+                                        .main_toolbar()
                                         .icon_color(t.accent)
                                         .tooltip(translate("toolbar.update_project"))
                                         .on_click(
@@ -278,6 +279,7 @@ impl GraftWindow {
                                         "icons/ui/commit.svg",
                                         p,
                                     )
+                                    .main_toolbar()
                                     .icon_color(t.git_added)
                                     .tooltip(translate("toolbar.commit"))
                                     .on_click(cx.listener(
@@ -292,6 +294,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     IntIconButton::new("btn-push", "icons/ui/push.svg", p)
+                                        .main_toolbar()
                                         .icon_color(t.git_added)
                                         .tooltip(translate("toolbar.push"))
                                         .on_click(
@@ -300,6 +303,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     IntIconButton::new("btn-fetch", "icons/ui/fetch.svg", p)
+                                        .main_toolbar()
                                         .tooltip(translate("toolbar.fetch"))
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.action_fetch(cx)),
@@ -307,6 +311,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     IntIconButton::new("btn-stash", "icons/ui/stash.svg", p)
+                                        .main_toolbar()
                                         .tooltip(translate("toolbar.stash"))
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.action_stash(cx)),
@@ -314,6 +319,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     IntIconButton::new("btn-refresh", "icons/ui/refresh.svg", p)
+                                        .main_toolbar()
                                         .tooltip(translate("toolbar.refresh"))
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.reload_repo(cx)),
@@ -322,7 +328,7 @@ impl GraftWindow {
                             }),
                     )
                     .child(
-                        // Right: Calm IntelliJ New UI utility cluster (Layout, Search Everywhere, Theme, Locale, Settings)
+                        // Right: Uniform 28×28px IntelliJ Islands utility cluster
                         div()
                             .flex()
                             .items_center()
@@ -330,6 +336,7 @@ impl GraftWindow {
                             .when(has_repo, |el| {
                                 el.child(
                                     IntIconButton::new("btn-dock", "icons/ui/dock.svg", p)
+                                        .main_toolbar()
                                         .active(bottom_dock_active)
                                         .tooltip(translate("toolbar.toggle_dock"))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -339,6 +346,7 @@ impl GraftWindow {
                             })
                             .child(
                                 IntIconButton::new("btn-palette", "icons/ui/search.svg", p)
+                                    .main_toolbar()
                                     .active(self.palette_open)
                                     .tooltip(search_tip)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -348,21 +356,24 @@ impl GraftWindow {
                             .child(sep())
                             .child(
                                 IntIconButton::new("btn-theme", theme_icon, p)
+                                    .main_toolbar()
                                     .tooltip(translate("toolbar.theme_toggle"))
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
                             )
                             .child(
-                                IntButton::new("btn-locale", locale_label, p)
-                                    .variant(IntButtonVariant::Ghost)
-                                    .compact()
-                                    .icon("icons/ui/globe.svg")
-                                    .tooltip(translate("toolbar.locale_toggle"))
+                                IntIconButton::new("btn-locale", "icons/ui/globe.svg", p)
+                                    .main_toolbar()
+                                    .tooltip(format!(
+                                        "{} ({locale_label})",
+                                        translate("toolbar.locale_toggle")
+                                    ))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_locale(window, cx);
                                     })),
                             )
                             .child(
                                 IntIconButton::new("btn-settings", "icons/ui/settings.svg", p)
+                                    .main_toolbar()
                                     .active(self.settings_open)
                                     .tooltip(translate("toolbar.settings"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -408,7 +419,7 @@ impl GraftWindow {
                     .child(
                         IntListRow::new("project-picker-open", p)
                             .height(28)
-                            .leading(icon_svg("icons/ui/plus.svg", 14.0, t.accent))
+                            .leading(icon_svg_sized("icons/ui/plus.svg", IconSize::Sm, t.accent))
                             .label(translate("project.open_repo"))
                             .trailing(
                                 div()
@@ -425,7 +436,11 @@ impl GraftWindow {
                         el.child(
                             IntListRow::new("project-picker-close", p)
                                 .height(26)
-                                .leading(icon_svg("icons/ui/close.svg", 13.0, t.text_muted))
+                                .leading(icon_svg_sized(
+                                    "icons/ui/close.svg",
+                                    IconSize::Sm,
+                                    t.text_muted,
+                                ))
                                 .label(translate("project.close_repo"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_repository(cx);
@@ -584,9 +599,9 @@ impl GraftWindow {
                                                         ),
                                                 )
                                                 .when(is_current, |el| {
-                                                    el.child(icon_svg(
+                                                    el.child(icon_svg_sized(
                                                         "icons/ui/check.svg",
-                                                        13.0,
+                                                        IconSize::Sm,
                                                         t.accent,
                                                     ))
                                                 }),
@@ -647,7 +662,11 @@ impl GraftWindow {
                 .flex()
                 .items_center()
                 .gap(px(4.0))
-                .child(icon_svg("icons/ui/chevron-down.svg", 13.0, t.text_muted))
+                .child(icon_svg_sized(
+                    "icons/ui/chevron-down.svg",
+                    IconSize::Xs,
+                    t.text_muted,
+                ))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -675,7 +694,11 @@ impl GraftWindow {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(icon_svg("icons/ui/search.svg", 15.0, t.text_muted))
+                    .child(icon_svg_sized(
+                        "icons/ui/search.svg",
+                        IconSize::Md,
+                        t.text_muted,
+                    ))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.branch_picker_input)
@@ -698,8 +721,9 @@ impl GraftWindow {
                             .tooltip(translate("settings.title"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker_open = false;
-                                this.settings_open = true;
-                                cx.notify();
+                                if !this.settings_open {
+                                    this.toggle_settings(cx);
+                                }
                             })),
                     ),
             )
@@ -726,7 +750,11 @@ impl GraftWindow {
                         let mut row = IntListRow::new(format!("picker-wt-{idx}"), p)
                             .height(self.shell.row_height_px)
                             .selected(active, true)
-                            .leading(icon_svg("icons/ui/worktree.svg", 15.0, t.badge_worktree_fg))
+                            .leading(icon_svg_sized(
+                                "icons/ui/worktree.svg",
+                                IconSize::Md,
+                                t.badge_worktree_fg,
+                            ))
                             .label(label)
                             .secondary(folder)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -774,13 +802,13 @@ impl GraftWindow {
                         let mut row = IntListRow::new(format!("picker-local-{idx}"), p)
                             .height(self.shell.row_height_px)
                             .selected(is_head, true)
-                            .leading(icon_svg(
+                            .leading(icon_svg_sized(
                                 if is_head {
                                     "icons/ui/tag.svg"
                                 } else {
                                     "icons/ui/branch.svg"
                                 },
-                                15.0,
+                                IconSize::Md,
                                 if is_head {
                                     t.ref_head_icon
                                 } else {
@@ -797,7 +825,11 @@ impl GraftWindow {
                         } else if is_head {
                             row = row.trailing(IntBranchPill::new("HEAD", BranchPillKind::Head, p));
                         }
-                        row.trailing(icon_svg("icons/ui/chevron-right.svg", 13.0, t.text_muted))
+                        row.trailing(icon_svg_sized(
+                            "icons/ui/chevron-right.svg",
+                            IconSize::Xs,
+                            t.text_muted,
+                        ))
                     }))
                     .when(!filtered_remote.is_empty(), |el| {
                         el.child(section_header(translate("branches.remote")))
@@ -805,12 +837,16 @@ impl GraftWindow {
                                 let branch_name = b.name.clone();
                                 IntListRow::new(format!("picker-remote-{idx}"), p)
                                     .height(self.shell.row_height_px)
-                                    .leading(icon_svg("icons/ui/branch.svg", 15.0, t.text_muted))
+                                    .leading(icon_svg_sized(
+                                        "icons/ui/branch.svg",
+                                        IconSize::Md,
+                                        t.text_muted,
+                                    ))
                                     .label(b.name.clone())
                                     .secondary(b.short_oid.clone())
-                                    .trailing(icon_svg(
+                                    .trailing(icon_svg_sized(
                                         "icons/ui/chevron-right.svg",
-                                        13.0,
+                                        IconSize::Xs,
                                         t.text_muted,
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {

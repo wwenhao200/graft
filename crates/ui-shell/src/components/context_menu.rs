@@ -1,0 +1,272 @@
+// Copyright 2026 Graft Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+use crate::OVERLAY_RADIUS_PX;
+use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use std::rc::Rc;
+
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Item entry inside an `IntContextMenu`.
+pub enum IntMenuItem {
+    Action {
+        id: ElementId,
+        label: SharedString,
+        icon: Option<&'static str>,
+        shortcut: Option<SharedString>,
+        danger: bool,
+        disabled: bool,
+        on_click: Option<ClickHandler>,
+    },
+    Separator,
+}
+
+impl IntMenuItem {
+    pub fn action(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self::Action {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            shortcut: None,
+            danger: false,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn with_icon(mut self, path: &'static str) -> Self {
+        if let Self::Action { icon, .. } = &mut self {
+            *icon = Some(path);
+        }
+        self
+    }
+
+    pub fn with_shortcut(mut self, text: impl Into<SharedString>) -> Self {
+        if let Self::Action { shortcut, .. } = &mut self {
+            *shortcut = Some(text.into());
+        }
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        if let Self::Action { danger, .. } = &mut self {
+            *danger = true;
+        }
+        self
+    }
+
+    pub fn disabled(mut self, value: bool) -> Self {
+        if let Self::Action { disabled, .. } = &mut self {
+            *disabled = value;
+        }
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        if let Self::Action { on_click, .. } = &mut self {
+            *on_click = Some(Rc::new(handler));
+        }
+        self
+    }
+}
+
+/// Int UI floating context menu (`8px` radius, `t.popover_surface`, `1px` `t.popup_border`,
+/// `overlay_shadow()`, `24px` rows with `16px` icon gutter and right-aligned mono shortcuts).
+#[derive(IntoElement)]
+pub struct IntContextMenu {
+    id: ElementId,
+    left_px: f32,
+    top_px: f32,
+    min_width_px: f32,
+    palette: IntUiPalette,
+    on_dismiss: Option<ClickHandler>,
+    items: Vec<IntMenuItem>,
+}
+
+impl IntContextMenu {
+    pub fn new(id: impl Into<ElementId>, palette: &IntUiPalette) -> Self {
+        Self {
+            id: id.into(),
+            left_px: 12.0,
+            top_px: 44.0,
+            min_width_px: 200.0,
+            palette: palette.clone(),
+            on_dismiss: None,
+            items: Vec::new(),
+        }
+    }
+
+    pub fn position(mut self, left_px: f32, top_px: f32) -> Self {
+        self.left_px = left_px;
+        self.top_px = top_px;
+        self
+    }
+
+    pub fn min_width(mut self, width_px: f32) -> Self {
+        self.min_width_px = width_px;
+        self
+    }
+
+    pub fn on_dismiss(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn item(mut self, item: IntMenuItem) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    pub fn items(mut self, items: impl IntoIterator<Item = IntMenuItem>) -> Self {
+        self.items.extend(items);
+        self
+    }
+}
+
+impl RenderOnce for IntContextMenu {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let t = self.palette.tokens;
+        let mut backdrop = div()
+            .id(SharedString::from(format!("{}-backdrop", self.id)))
+            .absolute()
+            .inset_0();
+        if let Some(cb) = self.on_dismiss {
+            backdrop = backdrop.on_click(move |ev, window, cx| cb(ev, window, cx));
+        }
+
+        let mono_font = self.palette.mono_font.clone();
+        let rows: Vec<AnyElement> = self
+            .items
+            .into_iter()
+            .map(|item| match item {
+                IntMenuItem::Separator => div()
+                    .mx(px(6.0))
+                    .my(px(4.0))
+                    .h(px(1.0))
+                    .bg(rgb(t.hairline_border))
+                    .into_any_element(),
+                IntMenuItem::Action {
+                    id,
+                    label,
+                    icon,
+                    shortcut,
+                    danger,
+                    disabled,
+                    on_click,
+                } => {
+                    let fg = if disabled {
+                        t.disabled_fg
+                    } else if danger {
+                        t.danger
+                    } else {
+                        t.text_primary
+                    };
+                    let icon_col = if disabled {
+                        t.disabled_fg
+                    } else if danger {
+                        t.danger
+                    } else {
+                        t.icon_default
+                    };
+                    let mut row = div()
+                        .id(id)
+                        .h(px(24.0))
+                        .w_full()
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .when(!disabled, |el| {
+                            el.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.selected_active)))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .when_some(icon, |el, path| {
+                                            el.child(icon_svg_sized(path, IconSize::Sm, icon_col))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .text_color(rgb(fg))
+                                        .whitespace_nowrap()
+                                        .child(label),
+                                ),
+                        )
+                        .when_some(shortcut, |el, sc| {
+                            el.child(
+                                div()
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .whitespace_nowrap()
+                                    .child(sc),
+                            )
+                        });
+                    if !disabled && let Some(cb) = on_click {
+                        row = row.on_click(move |ev, window, cx| cb(ev, window, cx));
+                    }
+                    row.into_any_element()
+                }
+            })
+            .collect();
+
+        div().absolute().inset_0().child(backdrop).child(
+            div()
+                .id(self.id)
+                .absolute()
+                .top(px(self.top_px))
+                .left(px(self.left_px))
+                .min_w(px(self.min_width_px))
+                .p(px(4.0))
+                .rounded(px(OVERLAY_RADIUS_PX as f32))
+                .bg(rgb(t.popover_surface))
+                .border_1()
+                .border_color(rgb(t.popup_border))
+                .shadow(self.palette.overlay_shadow())
+                .flex()
+                .flex_col()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .children(rows),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn context_menu_builders_preserve_items_and_separators() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let menu = IntContextMenu::new("ctx-branch", &p)
+            .item(IntMenuItem::action("ctx-checkout", "Checkout").with_shortcut("Enter"))
+            .item(IntMenuItem::Separator)
+            .item(IntMenuItem::action("ctx-delete", "Delete").danger());
+        assert_eq!(menu.items.len(), 3);
+    }
+}

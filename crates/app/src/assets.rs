@@ -193,6 +193,54 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         "icons/ui/tag.svg",
         include_bytes!("../../../assets/icons/ui/tag.svg"),
     ),
+    (
+        "icons/ui/folder.svg",
+        include_bytes!("../../../assets/icons/ui/folder.svg"),
+    ),
+    (
+        "icons/ui/expand-all.svg",
+        include_bytes!("../../../assets/icons/ui/expand-all.svg"),
+    ),
+    (
+        "icons/ui/collapse-all.svg",
+        include_bytes!("../../../assets/icons/ui/collapse-all.svg"),
+    ),
+    (
+        "icons/ui/stripe/commit_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/commit_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/worktree_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/worktree_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/branch_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/branch_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/agent_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/agent_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/git_log_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/git_log_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/console_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/console_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/reflog_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/reflog_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/diff_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/diff_20x20.svg"),
+    ),
+    (
+        "icons/ui/stripe/terminal_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/terminal_20x20.svg"),
+    ),
 ];
 
 impl AssetSource for GraftAssets {
@@ -213,5 +261,38 @@ impl AssetSource for GraftAssets {
             items.extend(kit_items);
         }
         Ok(items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_registered_svg_icons_conform_to_int_ui_grid() {
+        for (key, bytes) in ICON_ENTRIES {
+            assert!(!bytes.is_empty(), "empty SVG asset: {key}");
+            let text = std::str::from_utf8(bytes)
+                .unwrap_or_else(|e| panic!("non-UTF8 SVG asset {key}: {e}"));
+            if *key == "icons/app-icon.svg" || *key == "icons/ui/graft-mark.svg" {
+                assert!(text.contains("<svg"), "{key} must be a valid SVG");
+                continue;
+            }
+            if key.starts_with("icons/ui/stripe/") {
+                assert!(
+                    text.contains(r#"viewBox="0 0 20 20""#),
+                    "stripe icon {key} must use 20x20 viewBox"
+                );
+            } else {
+                assert!(
+                    text.contains(r#"viewBox="0 0 16 16""#),
+                    "UI icon {key} must use 16x16 viewBox"
+                );
+            }
+            assert!(
+                text.contains("currentColor"),
+                "monochrome Int UI icon {key} must use currentColor"
+            );
+        }
     }
 }

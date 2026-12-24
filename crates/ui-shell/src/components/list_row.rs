@@ -63,6 +63,7 @@ pub fn split_highlight_segments(text: &str, ranges: &[Range<usize>]) -> Vec<(Str
 pub struct IntListRow {
     id: ElementId,
     height_px: f32,
+    indent_depth: usize,
     rounded: bool,
     selected: bool,
     pane_active: bool,
@@ -84,6 +85,7 @@ impl IntListRow {
         Self {
             id: id.into(),
             height_px: ROW_HEIGHT_DEFAULT_PX as f32,
+            indent_depth: 0,
             rounded: true,
             selected: false,
             pane_active: true,
@@ -103,6 +105,12 @@ impl IntListRow {
 
     pub fn height(mut self, height_px: u32) -> Self {
         self.height_px = height_px as f32;
+        self
+    }
+
+    /// Tree indentation depth (`14px` per level).
+    pub fn indent(mut self, depth: usize) -> Self {
+        self.indent_depth = depth;
         self
     }
 
@@ -210,12 +218,14 @@ impl RenderOnce for IntListRow {
             container
         });
 
+        let left_pad = 6.0 + (self.indent_depth as f32) * 14.0;
         let mut row = div()
             .id(self.id)
             .group(group_name.clone())
             .h(px(self.height_px))
             .w_full()
-            .px(px(6.0))
+            .pl(px(left_pad))
+            .pr(px(6.0))
             .flex()
             .items_center()
             .justify_between()

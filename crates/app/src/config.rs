@@ -7,6 +7,7 @@ use graft_theme_intui::IntUiMode;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn default_true() -> bool {
     true
@@ -14,6 +15,30 @@ fn default_true() -> bool {
 
 fn default_bottom_height() -> u32 {
     260
+}
+
+pub const LOG_COL_AUTHOR_DEFAULT_PX: u32 = 120;
+pub const LOG_COL_AUTHOR_MIN_PX: u32 = 72;
+pub const LOG_COL_AUTHOR_MAX_PX: u32 = 240;
+
+pub const LOG_COL_DATE_DEFAULT_PX: u32 = 72;
+pub const LOG_COL_DATE_MIN_PX: u32 = 52;
+pub const LOG_COL_DATE_MAX_PX: u32 = 140;
+
+pub const LOG_COL_HASH_DEFAULT_PX: u32 = 68;
+pub const LOG_COL_HASH_MIN_PX: u32 = 56;
+pub const LOG_COL_HASH_MAX_PX: u32 = 110;
+
+fn default_log_col_author() -> u32 {
+    LOG_COL_AUTHOR_DEFAULT_PX
+}
+
+fn default_log_col_date() -> u32 {
+    LOG_COL_DATE_DEFAULT_PX
+}
+
+fn default_log_col_hash() -> u32 {
+    LOG_COL_HASH_DEFAULT_PX
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +134,14 @@ pub struct AppState {
     pub right_dock_width_px: u32,
     #[serde(default = "default_bottom_height")]
     pub bottom_dock_height_px: u32,
+    #[serde(default = "default_true")]
+    pub changes_tree_view: bool,
+    #[serde(default = "default_log_col_author")]
+    pub log_col_author_px: u32,
+    #[serde(default = "default_log_col_date")]
+    pub log_col_date_px: u32,
+    #[serde(default = "default_log_col_hash")]
+    pub log_col_hash_px: u32,
 }
 
 #[cfg(any(feature = "gui", test))]
@@ -141,6 +174,24 @@ impl AppState {
             self.last_repo_path = None;
         }
     }
+
+    pub fn set_log_col_author_px(&mut self, width_px: u32) {
+        self.log_col_author_px = width_px.clamp(LOG_COL_AUTHOR_MIN_PX, LOG_COL_AUTHOR_MAX_PX);
+    }
+
+    pub fn set_log_col_date_px(&mut self, width_px: u32) {
+        self.log_col_date_px = width_px.clamp(LOG_COL_DATE_MIN_PX, LOG_COL_DATE_MAX_PX);
+    }
+
+    pub fn set_log_col_hash_px(&mut self, width_px: u32) {
+        self.log_col_hash_px = width_px.clamp(LOG_COL_HASH_MIN_PX, LOG_COL_HASH_MAX_PX);
+    }
+
+    pub fn clamp_log_columns(&mut self) {
+        self.set_log_col_author_px(self.log_col_author_px);
+        self.set_log_col_date_px(self.log_col_date_px);
+        self.set_log_col_hash_px(self.log_col_hash_px);
+    }
 }
 
 impl Default for AppState {
@@ -154,6 +205,10 @@ impl Default for AppState {
             left_dock_width_px: 268,
             right_dock_width_px: 480,
             bottom_dock_height_px: default_bottom_height(),
+            changes_tree_view: true,
+            log_col_author_px: LOG_COL_AUTHOR_DEFAULT_PX,
+            log_col_date_px: LOG_COL_DATE_DEFAULT_PX,
+            log_col_hash_px: LOG_COL_HASH_DEFAULT_PX,
         }
     }
 }
@@ -167,23 +222,38 @@ pub fn load_or_default_settings(path: &Path) -> AppSettings {
 
 pub fn load_or_default_state(path: &Path) -> AppState {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(bytes) => {
+            let mut state: AppState = serde_json::from_slice(&bytes).unwrap_or_default();
+            #[cfg(any(feature = "gui", test))]
+            state.clamp_log_columns();
+            state
+        }
         Err(_) => AppState::default(),
     }
 }
 
-/// Atomically persist JSON config (`write tmp -> rename`) so crashes never corrupt settings.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Atomically persist JSON config (`write unique tmp -> rename`) so crashes or concurrent
+/// saves never corrupt settings.
 pub fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let tmp = path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"));
     let data = serde_json::to_vec_pretty(value)?;
     fs::write(&tmp, data)?;
-    if path.exists() {
+    if fs::rename(&tmp, path).is_err() {
+        // Windows `MoveFile` cannot overwrite an existing destination directly.
         let _ = fs::remove_file(path);
+        fs::rename(&tmp, path)?;
     }
-    fs::rename(&tmp, path)?;
     Ok(())
 }
 
@@ -206,14 +276,22 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_state_atomically() {
+    fn roundtrips_state_atomically_and_clamps_log_columns() {
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("state.json");
-        let state = AppState {
+        let mut state = AppState {
             last_repo_path: Some("E:/code/rustpro/graft".to_string()),
             recent_repos: vec!["E:/code/rustpro/graft".to_string()],
+            changes_tree_view: false,
             ..AppState::default()
         };
+        state.set_log_col_author_px(999);
+        state.set_log_col_date_px(10);
+        state.set_log_col_hash_px(84);
+        assert_eq!(state.log_col_author_px, LOG_COL_AUTHOR_MAX_PX);
+        assert_eq!(state.log_col_date_px, LOG_COL_DATE_MIN_PX);
+        assert_eq!(state.log_col_hash_px, 84);
+
         save_json_atomic(&path, &state).expect("save");
         let loaded = load_or_default_state(&path);
         assert_eq!(loaded, state);

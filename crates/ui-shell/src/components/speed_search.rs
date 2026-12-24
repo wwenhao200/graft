@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::CONTROL_RADIUS_PX;
-use crate::components::palette::{IntUiPalette, icon_svg};
+use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
 use gpui_kit::*;
 use std::rc::Rc;
 
@@ -59,7 +59,11 @@ impl RenderOnce for IntSpeedSearchBar {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(t.hover_surface)))
-            .child(icon_svg("icons/ui/close.svg", 12.0, t.text_secondary));
+            .child(icon_svg_sized(
+                "icons/ui/close.svg",
+                IconSize::Xs,
+                t.text_secondary,
+            ));
         if let Some(cb) = self.on_clear {
             close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
@@ -78,7 +82,11 @@ impl RenderOnce for IntSpeedSearchBar {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(icon_svg("icons/ui/search.svg", 13.0, t.icon_default))
+            .child(icon_svg_sized(
+                "icons/ui/search.svg",
+                IconSize::Sm,
+                t.icon_default,
+            ))
             .child(
                 div()
                     .text_size(px(12.5))

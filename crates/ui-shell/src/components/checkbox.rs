@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IntUiPalette, icon_svg};
+use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
 use crate::{CHECKBOX_RADIUS_PX, CHECKBOX_SIZE_PX};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -33,7 +33,8 @@ impl CheckState {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Int UI 16×16 (`2px` radius) desktop checkbox with all 7 interactive states.
+/// Int UI 16×16 (`3px` radius) desktop checkbox with all 7 interactive states
+/// and zero-shift outer `2px` focus ring.
 #[derive(IntoElement)]
 pub struct IntCheckbox {
     id: ElementId,
@@ -80,43 +81,70 @@ impl IntCheckbox {
         self.on_click = Some(Rc::new(handler));
         self
     }
-}
 
-impl RenderOnce for IntCheckbox {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    /// Computes `(box_bg, box_border, icon_color)` for the current state matrix.
+    pub fn resolved_colors(&self) -> (u32, u32, u32) {
         let t = self.palette.tokens;
         let filled = self.state.is_checked_or_indeterminate();
         let box_bg = if self.disabled {
-            t.disabled_bg
+            if filled {
+                t.disabled_accent_bg
+            } else {
+                t.disabled_bg
+            }
         } else if filled {
             t.accent
         } else {
             t.island_bg
         };
         let box_border = if self.disabled {
-            t.hairline_border
-        } else if self.focused || filled {
+            if filled {
+                t.disabled_accent_bg
+            } else {
+                t.hairline_border
+            }
+        } else if filled {
+            t.accent
+        } else if self.focused {
             t.focus_ring
         } else {
             t.control_border
         };
-        // Official Jewel `CheckboxMetrics`: calm neutral hover border lift (not electric focus ring on hover)
-        let hover_border = t.segmented_selected_border;
         let icon_color = if self.disabled {
             t.disabled_fg
         } else {
             t.accent_fg
         };
+        (box_bg, box_border, icon_color)
+    }
+}
+
+impl RenderOnce for IntCheckbox {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let t = self.palette.tokens;
+        let filled = self.state.is_checked_or_indeterminate();
+        let (box_bg, box_border, icon_color) = self.resolved_colors();
+        let hover_border = t.segmented_selected_border;
         let label_color = if self.disabled {
             t.disabled_fg
         } else {
             t.text_primary
         };
 
+        let focus_halo = vec![BoxShadow {
+            color: rgb(t.focus_ring).into(),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(2.0),
+            inset: false,
+        }];
+
+        let box_id = SharedString::from(format!("{}-box", self.id));
         let indicator = div()
+            .id(box_id)
             .w(px(CHECKBOX_SIZE_PX as f32))
             .h(px(CHECKBOX_SIZE_PX as f32))
-            .rounded(px(CHECKBOX_RADIUS_PX.max(3) as f32))
+            .rounded(px(CHECKBOX_RADIUS_PX as f32))
             .bg(rgb(box_bg))
             .border_1()
             .border_color(rgb(box_border))
@@ -126,15 +154,31 @@ impl RenderOnce for IntCheckbox {
             .flex_shrink_0()
             .when(!self.disabled && !filled, |el| {
                 el.hover(move |s| s.border_color(rgb(hover_border)))
+                    .active(move |s| s.bg(rgb(t.pressed_surface)).border_color(rgb(hover_border)))
             })
-            .when(self.focused && !self.disabled, |el| {
-                el.border_2().border_color(rgb(t.focus_ring))
+            .when(!self.disabled && filled, |el| {
+                el.hover(move |s| s.bg(rgb(t.accent_hover)).border_color(rgb(t.accent_hover)))
+                    .active(move |s| {
+                        s.bg(rgb(t.accent_pressed))
+                            .border_color(rgb(t.accent_pressed))
+                    })
             })
+            .when(self.focused && !self.disabled, |el| el.shadow(focus_halo))
             .when(self.state == CheckState::Checked, |el| {
-                el.child(icon_svg("icons/ui/check.svg", 12.0, icon_color))
+                el.child(icon_svg_sized(
+                    "icons/ui/check.svg",
+                    IconSize::Xs,
+                    icon_color,
+                ))
             })
             .when(self.state == CheckState::Indeterminate, |el| {
-                el.child(icon_svg("icons/ui/minus.svg", 12.0, icon_color))
+                el.child(
+                    div()
+                        .w(px(8.0))
+                        .h(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(rgb(icon_color)),
+                )
             });
 
         let mut row = div()
@@ -160,5 +204,37 @@ impl RenderOnce for IntCheckbox {
             row = row.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn checkbox_disabled_checked_preserves_muted_accent_fill() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let disabled_checked = IntCheckbox::new("cb-1", CheckState::Checked, &p).disabled(true);
+        let (bg, border, icon) = disabled_checked.resolved_colors();
+        assert_eq!(bg, p.tokens.disabled_accent_bg);
+        assert_eq!(border, p.tokens.disabled_accent_bg);
+        assert_eq!(icon, p.tokens.disabled_fg);
+
+        let disabled_unchecked = IntCheckbox::new("cb-2", CheckState::Unchecked, &p).disabled(true);
+        let (bg_u, border_u, _) = disabled_unchecked.resolved_colors();
+        assert_eq!(bg_u, p.tokens.disabled_bg);
+        assert_eq!(border_u, p.tokens.hairline_border);
+    }
+
+    #[::core::prelude::v1::test]
+    fn check_state_from_staged_counts() {
+        assert_eq!(CheckState::from_staged_counts(0, 0), CheckState::Unchecked);
+        assert_eq!(CheckState::from_staged_counts(0, 3), CheckState::Unchecked);
+        assert_eq!(
+            CheckState::from_staged_counts(1, 3),
+            CheckState::Indeterminate
+        );
+        assert_eq!(CheckState::from_staged_counts(3, 3), CheckState::Checked);
     }
 }

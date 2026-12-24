@@ -7,8 +7,8 @@ use gpui_kit::*;
 use graft_git_core::worktree::find_branch_occupant;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    BranchPillKind, IntBranchPill, IntListRow, IntPanelHeader, IntSpeedSearchBar, IntUiPalette,
-    IntWorktreeBadge, icon_svg,
+    BranchPillKind, IconSize, IntBranchPill, IntListRow, IntPanelHeader, IntSpeedSearchBar,
+    IntUiPalette, IntWorktreeBadge, icon_svg_sized,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
 
@@ -82,13 +82,13 @@ impl GraftWindow {
                                 this.local_branches_expanded = !this.local_branches_expanded;
                                 cx.notify();
                             }))
-                            .child(icon_svg(
+                            .child(icon_svg_sized(
                                 if self.local_branches_expanded {
                                     "icons/ui/chevron-down.svg"
                                 } else {
                                     "icons/ui/chevron-right.svg"
                                 },
-                                12.0,
+                                IconSize::Xs,
                                 t.text_muted,
                             ))
                             .child(
@@ -122,9 +122,9 @@ impl GraftWindow {
                             let mut row = IntListRow::new(format!("branch-local-{idx}"), p)
                                 .height(self.shell.row_height_px)
                                 .selected(is_head, pane_active)
-                                .leading(icon_svg(
+                                .leading(icon_svg_sized(
                                     "icons/ui/branch.svg",
-                                    14.0,
+                                    IconSize::Sm,
                                     if is_head {
                                         t.badge_head_fg
                                     } else {
@@ -175,13 +175,13 @@ impl GraftWindow {
                                 this.remote_branches_expanded = !this.remote_branches_expanded;
                                 cx.notify();
                             }))
-                            .child(icon_svg(
+                            .child(icon_svg_sized(
                                 if self.remote_branches_expanded {
                                     "icons/ui/chevron-down.svg"
                                 } else {
                                     "icons/ui/chevron-right.svg"
                                 },
-                                12.0,
+                                IconSize::Xs,
                                 t.text_muted,
                             ))
                             .child(
@@ -206,7 +206,11 @@ impl GraftWindow {
                             };
                             IntListRow::new(format!("branch-remote-{idx}"), p)
                                 .height(self.shell.row_height_px)
-                                .leading(icon_svg("icons/ui/branch.svg", 14.0, t.text_muted))
+                                .leading(icon_svg_sized(
+                                    "icons/ui/branch.svg",
+                                    IconSize::Sm,
+                                    t.text_muted,
+                                ))
                                 .label(b.name.clone())
                                 .highlight_ranges(hl)
                                 .trailing(

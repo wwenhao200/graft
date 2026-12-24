@@ -16,8 +16,8 @@ use graft_git_core::pool::ChangeKind;
 use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language, should_highlight};
 use graft_ui_shell::components::{
-    IntBadge, IntButton, IntButtonVariant, IntListRow, IntSegmentItem, IntSegmentedControl,
-    IntUiPalette, icon_svg,
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntListRow, IntSegmentItem,
+    IntSegmentedControl, IntUiPalette, icon_svg_sized,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -643,7 +643,11 @@ impl GraftWindow {
                 .justify_center()
                 .gap(px(8.0))
                 .px(px(24.0))
-                .child(icon_svg("icons/ui/diff.svg", 22.0, t.text_muted))
+                .child(icon_svg_sized(
+                    "icons/ui/diff.svg",
+                    IconSize::Lg,
+                    t.text_muted,
+                ))
                 .child(
                     div()
                         .text_size(px(13.0))
@@ -726,7 +730,11 @@ impl GraftWindow {
                                 .gap(px(6.0))
                                 .min_w_0()
                                 .overflow_hidden()
-                                .child(icon_svg("icons/ui/file.svg", 13.0, t.git_modified))
+                                .child(icon_svg_sized(
+                                    "icons/ui/file.svg",
+                                    IconSize::Sm,
+                                    t.git_modified,
+                                ))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -1147,7 +1155,7 @@ impl GraftWindow {
                         let mut row = IntListRow::new(format!("commit-file-{idx}"), p)
                             .height(22)
                             .selected(selected, pane_active)
-                            .leading(icon_svg("icons/ui/file.svg", 13.0, col))
+                            .leading(icon_svg_sized("icons/ui/file.svg", IconSize::Sm, col))
                             .label(fname.to_string())
                             .label_color(col)
                             .trailing(

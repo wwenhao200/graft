@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::OVERLAY_RADIUS_PX;
-use crate::components::palette::{IntUiPalette, icon_svg};
+use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Elevated Int UI floating popover card (`6px` radius, subtle shadow, backdrop click-away).
+/// Elevated Int UI floating popover card (`8px` radius, subtle shadow, backdrop click-away).
 #[derive(IntoElement)]
 pub struct IntPopoverCard {
     id: ElementId,
@@ -84,7 +84,7 @@ impl RenderOnce for IntPopoverCard {
                 .top(px(self.top_px))
                 .left(px(self.left_px))
                 .w(px(self.width_px))
-                .rounded(px((OVERLAY_RADIUS_PX + 2) as f32))
+                .rounded(px(OVERLAY_RADIUS_PX as f32))
                 .bg(rgb(t.popover_surface))
                 .border_1()
                 .border_color(rgb(t.popup_border))
@@ -114,7 +114,7 @@ impl RenderOnce for IntPopoverCard {
     }
 }
 
-/// Centered Int UI desktop modal dialog (`6px` radius, dimmed scrim, subtle shadow, header/body/footer).
+/// Centered Int UI desktop modal dialog (`8px` radius, dimmed scrim, subtle shadow, header/body/footer).
 #[derive(IntoElement)]
 pub struct IntModalDialog {
     id: ElementId,
@@ -194,7 +194,11 @@ impl RenderOnce for IntModalDialog {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(t.hover_surface)))
-            .child(icon_svg("icons/ui/close.svg", 14.0, t.text_secondary));
+            .child(icon_svg_sized(
+                "icons/ui/close.svg",
+                IconSize::Sm,
+                t.text_secondary,
+            ));
         if let Some(cb) = close_cb {
             close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
@@ -202,7 +206,7 @@ impl RenderOnce for IntModalDialog {
         let card = div()
             .id(self.id.clone())
             .w(px(self.width_px))
-            .rounded(px((OVERLAY_RADIUS_PX + 2) as f32))
+            .rounded(px(OVERLAY_RADIUS_PX as f32))
             .bg(rgb(t.popover_surface))
             .border_1()
             .border_color(rgb(t.popup_border))

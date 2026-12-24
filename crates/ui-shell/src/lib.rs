@@ -8,19 +8,23 @@ pub mod components;
 
 use std::ops::Range;
 
-/// Int UI compact geometry tokens (in logical pixels), aligned with `INT_UI_DESIGN.md`.
-pub const TOOLBAR_HEIGHT_PX: u32 = 38;
-pub const STRIPE_WIDTH_PX: u32 = 38;
+/// IntelliJ Islands geometry tokens (in logical pixels), aligned with `INT_UI_DESIGN.md` §4.
+pub const TOOLBAR_HEIGHT_PX: u32 = 40;
+pub const STRIPE_WIDTH_PX: u32 = 40;
+pub const PANEL_HEADER_HEIGHT_PX: u32 = 36;
+pub const PANEL_TOOLBAR_HEIGHT_PX: u32 = 34;
 pub const BOTTOM_STRIPE_HEIGHT_PX: u32 = 28;
-pub const STATUS_BAR_HEIGHT_PX: u32 = 25;
+pub const STATUS_BAR_HEIGHT_PX: u32 = 26;
 pub const ROW_HEIGHT_COMPACT_PX: u32 = 22;
 pub const ROW_HEIGHT_DEFAULT_PX: u32 = 24;
 pub const BUTTON_HEIGHT_PX: u32 = 28;
 pub const BUTTON_HEIGHT_COMPACT_PX: u32 = 24;
+pub const INPUT_HEIGHT_PX: u32 = 28;
 pub const CHECKBOX_SIZE_PX: u32 = 16;
-pub const CHECKBOX_RADIUS_PX: u32 = 2;
+pub const CHECKBOX_RADIUS_PX: u32 = 3;
 pub const CONTROL_RADIUS_PX: u32 = 4;
-pub const OVERLAY_RADIUS_PX: u32 = 6;
+pub const OVERLAY_RADIUS_PX: u32 = 8;
+pub const ISLAND_RADIUS_PX: u32 = 10;
 pub const ICON_SIZE_PX: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -432,9 +436,9 @@ mod tests {
 
     #[test]
     fn tracks_active_pane_tri_stripe_and_bottom_dock_deduplication() {
-        assert_eq!(TOOLBAR_HEIGHT_PX, 38);
-        assert_eq!(STRIPE_WIDTH_PX, 38);
-        assert_eq!(STATUS_BAR_HEIGHT_PX, 25);
+        assert_eq!(TOOLBAR_HEIGHT_PX, 40);
+        assert_eq!(STRIPE_WIDTH_PX, 40);
+        assert_eq!(STATUS_BAR_HEIGHT_PX, 26);
         assert_eq!(BUTTON_HEIGHT_PX, 28);
         assert_eq!(CHECKBOX_SIZE_PX, 16);
 

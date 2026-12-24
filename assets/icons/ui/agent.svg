@@ -1,1 +1,7 @@
-<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2.5" y="4.5" width="11" height="8" rx="2" stroke="currentColor"/><circle cx="6" cy="8.5" r="0.9" fill="currentColor"/><circle cx="10" cy="8.5" r="0.9" fill="currentColor"/><path d="M8 2.5V4.5" stroke="currentColor" stroke-linecap="round"/></svg>
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect x="2.5" y="4.5" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1"/>
+<path d="M8 2.5V4.5" stroke="currentColor" stroke-width="1" stroke-linecap="round"/>
+<circle cx="6" cy="8.5" r="0.85" fill="currentColor"/>
+<circle cx="10" cy="8.5" r="0.85" fill="currentColor"/>
+<path d="M6.5 10.5H9.5" stroke="currentColor" stroke-width="1" stroke-linecap="round"/>
+</svg>

@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IntUiPalette, icon_svg};
+use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -125,8 +125,9 @@ impl RenderOnce for IntBranchPill {
         };
         div()
             .h(px(18.0))
+            .max_w(px(136.0))
             .px(px(5.0))
-            .rounded(px(3.0))
+            .rounded(px(4.0))
             .bg(rgb(bg))
             .border_1()
             .border_color(rgb(border))
@@ -134,9 +135,14 @@ impl RenderOnce for IntBranchPill {
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(icon_svg(icon_path, 12.5, icon_color))
+            .overflow_hidden()
+            .child(icon_svg_sized(icon_path, IconSize::Xs, icon_color))
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
                     .text_size(px(11.5))
                     .font_weight(if self.kind == BranchPillKind::Head {
                         FontWeight::SEMIBOLD
@@ -170,8 +176,9 @@ impl RenderOnce for IntWorktreeBadge {
         let t = self.palette.tokens;
         div()
             .h(px(18.0))
+            .max_w(px(92.0))
             .px(px(5.0))
-            .rounded(px(3.0))
+            .rounded(px(4.0))
             .bg(rgb(t.badge_worktree_bg))
             .border_1()
             .border_color(rgb(t.hairline_border))
@@ -179,9 +186,18 @@ impl RenderOnce for IntWorktreeBadge {
             .items_center()
             .gap(px(3.0))
             .flex_shrink_0()
-            .child(icon_svg("icons/ui/worktree.svg", 11.0, t.badge_worktree_fg))
+            .overflow_hidden()
+            .child(icon_svg_sized(
+                "icons/ui/worktree.svg",
+                IconSize::Xs,
+                t.badge_worktree_fg,
+            ))
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(t.badge_worktree_fg))

@@ -1102,6 +1102,21 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 if !v.palette_open {
                                     return Err(anyhow!("double-Shift failed to open Search Everywhere"));
                                 }
+                                Ok(())
+                            })
+                        })??;
+                        settle(200, cx).await;
+
+                        // Capture 11: Frameless Search Everywhere Overlay
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("11-dark-en-search-everywhere.png"),
+                            )?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
                                 if v.palette_open {
                                     return Err(anyhow!("Escape failed to close Search Everywhere"));

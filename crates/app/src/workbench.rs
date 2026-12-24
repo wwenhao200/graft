@@ -28,14 +28,14 @@ use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRem
 use graft_i18n::{AppLocale, translate};
 use graft_syntax::detect_language;
 use graft_theme_intui::IntUiMode;
-use graft_ui_shell::components::{IntIconButton, IntUiPalette};
+use graft_ui_shell::components::{IntPanelHeader, IntPanelTab, IntUiPalette};
 use graft_ui_shell::keymap::{CommandId, DoubleShiftTracker, Platform};
 use graft_ui_shell::{
     ActivePane, BottomPanel, GitLogPlacement, RightPanel, ShellState, ToolPanel, WorkspaceMode,
 };
 use graft_views::WorkbenchState;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -179,6 +179,88 @@ pub(crate) enum PendingConfirm {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SearchEverywhereScope {
+    #[default]
+    All,
+    Actions,
+    Branches,
+    Worktrees,
+    Agents,
+}
+
+impl SearchEverywhereScope {
+    pub const ALL_TABS: [Self; 5] = [
+        Self::All,
+        Self::Actions,
+        Self::Branches,
+        Self::Worktrees,
+        Self::Agents,
+    ];
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Actions,
+            Self::Actions => Self::Branches,
+            Self::Branches => Self::Worktrees,
+            Self::Worktrees => Self::Agents,
+            Self::Agents => Self::All,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::All => Self::Agents,
+            Self::Actions => Self::All,
+            Self::Branches => Self::Actions,
+            Self::Worktrees => Self::Branches,
+            Self::Agents => Self::Worktrees,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SettingsCategory {
+    #[default]
+    Appearance,
+    Git,
+    Worktrees,
+    Agents,
+    Keymap,
+}
+
+impl SettingsCategory {
+    pub const ALL: [Self; 5] = [
+        Self::Appearance,
+        Self::Git,
+        Self::Worktrees,
+        Self::Agents,
+        Self::Keymap,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WelcomeNav {
+    #[default]
+    Projects,
+    Customize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogColumn {
+    Author,
+    Date,
+    Hash,
+}
+
+/// Cached per-line syntax captures for the 3-Way Merge Left/Right panes
+/// (computed once when opening a conflict and dropped immediately when closed).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MergeSyntaxCache {
+    pub left_lines: Vec<crate::views::diff::LineCaptures>,
+    pub right_lines: Vec<crate::views::diff::LineCaptures>,
+}
+
 pub struct GraftWindow {
     pub(crate) repo_root: PathBuf,
     pub(crate) has_valid_repo: bool,
@@ -199,6 +281,11 @@ pub struct GraftWindow {
     pub(crate) is_loading_more_commits: bool,
     pub(crate) commit_log_current_branch_only: bool,
     pub(crate) commit_log_filter_query: String,
+    pub(crate) commit_log_author_filter: Option<String>,
+    pub(crate) log_branch_menu_open: bool,
+    pub(crate) log_author_menu_open: bool,
+    pub(crate) log_ref_overflow_oid: Option<String>,
+    pub(crate) log_col_drag: Option<(LogColumn, f32, u32)>,
     pub(crate) status_message: String,
 
     // Selection & Diff / Commit Inspection state
@@ -213,9 +300,14 @@ pub struct GraftWindow {
     pub(crate) diff_content: DiffContent,
     pub(crate) diff_syntax_cache: Option<crate::views::diff::DiffSyntaxCache>,
 
-    // Tree collapse toggles
+    // Tree collapse toggles (Branches & Commit Tree)
     pub(crate) local_branches_expanded: bool,
     pub(crate) remote_branches_expanded: bool,
+    pub(crate) changes_group_expanded: bool,
+    pub(crate) unversioned_group_expanded: bool,
+    pub(crate) collapsed_change_dirs: HashSet<String>,
+    pub(crate) commit_history_open: bool,
+    pub(crate) commit_split_menu_open: bool,
 
     // Commit / Agents / Console / Reflog state
     pub(crate) amend_commit: bool,
@@ -227,17 +319,25 @@ pub struct GraftWindow {
 
     // 3-Way Merge state
     pub(crate) active_merge: Option<(String, MergeSession)>,
+    pub(crate) merge_syntax_cache: Option<MergeSyntaxCache>,
     pub(crate) merge_editor: Entity<EditorState>,
     pub(crate) merge_editor_syncing: bool,
 
-    // Overlays & modals
+    // Overlays, modals & welcome navigation
     pub(crate) project_picker_open: bool,
     pub(crate) branch_picker_open: bool,
     pub(crate) branch_picker_query: String,
     pub(crate) palette_open: bool,
     pub(crate) palette_query: String,
     pub(crate) palette_selected_idx: usize,
+    pub(crate) palette_scope: SearchEverywhereScope,
+    pub(crate) palette_include_remotes: bool,
     pub(crate) settings_open: bool,
+    pub(crate) settings_category: SettingsCategory,
+    pub(crate) settings_draft: Option<AppSettings>,
+    pub(crate) settings_search_query: String,
+    pub(crate) welcome_nav: WelcomeNav,
+    pub(crate) welcome_search_query: String,
     pub(crate) pending_confirm: Option<PendingConfirm>,
 
     // Focus, keyboard & text input entities
@@ -251,6 +351,8 @@ pub struct GraftWindow {
     pub(crate) worktree_template_input: Entity<InputState>,
     pub(crate) agent_input: Entity<InputState>,
     pub(crate) commit_log_filter_input: Entity<InputState>,
+    pub(crate) settings_search_input: Entity<InputState>,
+    pub(crate) welcome_search_input: Entity<InputState>,
 
     // Event-driven filesystem watcher (zero idle polling)
     pub(crate) auto_refresh_flag: Arc<AtomicBool>,
@@ -282,6 +384,8 @@ impl GraftWindow {
         let wt_placeholder = translate("worktree.branch_placeholder");
         let agent_placeholder = translate("agent.input_placeholder");
         let log_filter_placeholder = translate("commit_log.filter_placeholder");
+        let settings_search_placeholder = translate("settings.search_placeholder");
+        let welcome_search_placeholder = translate("welcome.search_recent");
         let template_val = settings.worktree_path_template.clone();
 
         let commit_input = cx.new(|cx| {
@@ -303,6 +407,10 @@ impl GraftWindow {
         let agent_input = cx.new(|cx| InputState::new(window, cx).placeholder(agent_placeholder));
         let commit_log_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(log_filter_placeholder));
+        let settings_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(settings_search_placeholder));
+        let welcome_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(welcome_search_placeholder));
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
 
         let palette_sub = cx.subscribe(
@@ -328,8 +436,15 @@ impl GraftWindow {
             &worktree_template_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.settings.worktree_path_template = input.read(cx).value().to_string();
-                    let _ = save_json_atomic(&this.settings_path, &this.settings);
+                    let val = input.read(cx).value().to_string();
+                    if this.settings_open {
+                        if let Some(draft) = this.settings_draft.as_mut() {
+                            draft.worktree_path_template = val;
+                        }
+                    } else {
+                        this.settings.worktree_path_template = val;
+                        let _ = save_json_atomic(&this.settings_path, &this.settings);
+                    }
                     cx.notify();
                 }
             },
@@ -339,6 +454,24 @@ impl GraftWindow {
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.commit_log_filter_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let settings_search_sub = cx.subscribe(
+            &settings_search_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.settings_search_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
+        let welcome_search_sub = cx.subscribe(
+            &welcome_search_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.welcome_search_query = input.read(cx).value().to_string();
                     cx.notify();
                 }
             },
@@ -439,6 +572,11 @@ impl GraftWindow {
             is_loading_more_commits: false,
             commit_log_current_branch_only: false,
             commit_log_filter_query: String::new(),
+            commit_log_author_filter: None,
+            log_branch_menu_open: false,
+            log_author_menu_open: false,
+            log_ref_overflow_oid: None,
+            log_col_drag: None,
             status_message: if has_valid_repo {
                 "Ready".to_string()
             } else {
@@ -456,6 +594,11 @@ impl GraftWindow {
             diff_syntax_cache: None,
             local_branches_expanded: true,
             remote_branches_expanded: false,
+            changes_group_expanded: true,
+            unversioned_group_expanded: true,
+            collapsed_change_dirs: HashSet::new(),
+            commit_history_open: false,
+            commit_split_menu_open: false,
             amend_commit: false,
             next_agent_seq: 1,
             agent_handles: HashMap::new(),
@@ -463,6 +606,7 @@ impl GraftWindow {
             console_logs: VecDeque::new(),
             reflog_entries: Vec::new(),
             active_merge: None,
+            merge_syntax_cache: None,
             merge_editor,
             merge_editor_syncing: false,
             project_picker_open: false,
@@ -471,7 +615,14 @@ impl GraftWindow {
             palette_open: false,
             palette_query: String::new(),
             palette_selected_idx: 0,
+            palette_scope: SearchEverywhereScope::All,
+            palette_include_remotes: false,
             settings_open: false,
+            settings_category: SettingsCategory::Appearance,
+            settings_draft: None,
+            settings_search_query: String::new(),
+            welcome_nav: WelcomeNav::Projects,
+            welcome_search_query: String::new(),
             pending_confirm: None,
             focus_handle,
             double_shift: DoubleShiftTracker::default(),
@@ -483,6 +634,8 @@ impl GraftWindow {
             worktree_template_input,
             agent_input,
             commit_log_filter_input,
+            settings_search_input,
+            welcome_search_input,
             auto_refresh_flag,
             fs_tx,
             _fs_watcher: fs_watcher,
@@ -491,6 +644,8 @@ impl GraftWindow {
                 picker_sub,
                 template_sub,
                 log_filter_sub,
+                settings_search_sub,
+                welcome_search_sub,
                 merge_sub,
             ],
         };
@@ -596,6 +751,16 @@ impl GraftWindow {
                 .is_focused(window)
             || self
                 .commit_log_filter_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .settings_search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .welcome_search_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1033,6 +1198,9 @@ impl GraftWindow {
                     let lang = detect_language(Path::new(&path), local.lines().next())
                         .gpui_language_name()
                         .unwrap_or("text");
+                    view.merge_syntax_cache = Some(crate::views::merge::build_merge_syntax_cache(
+                        &path, &session,
+                    ));
                     view.active_merge = Some((path.clone(), session));
                     view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -1054,6 +1222,9 @@ impl GraftWindow {
                             let lang = detect_language(Path::new(&path), new_text.lines().next())
                                 .gpui_language_name()
                                 .unwrap_or("text");
+                            view.merge_syntax_cache = Some(
+                                crate::views::merge::build_merge_syntax_cache(&path, &session),
+                            );
                             view.active_merge = Some((path.clone(), session));
                             view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                             view.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -1349,6 +1520,12 @@ impl GraftWindow {
         self.commit_log_filter_input.update(cx, |input, cx| {
             input.set_placeholder(translate("commit_log.filter_placeholder"), window, cx);
         });
+        self.settings_search_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("settings.search_placeholder"), window, cx);
+        });
+        self.welcome_search_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("welcome.search_recent"), window, cx);
+        });
         self.status_message = if self.has_valid_repo {
             format!(
                 "{} {} · {} {}",
@@ -1368,19 +1545,6 @@ impl GraftWindow {
         self.settings.compact_density = compact;
         self.shell.set_compact_density(compact);
         self.persist_settings();
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_auto_refresh(&mut self, cx: &mut Context<Self>) {
-        self.settings.auto_refresh = !self.settings.auto_refresh;
-        self.auto_refresh_flag
-            .store(self.settings.auto_refresh, Ordering::Relaxed);
-        self.persist_settings();
-        self.status_message = if self.settings.auto_refresh {
-            "Auto-refresh watcher enabled".to_string()
-        } else {
-            "Auto-refresh watcher paused".to_string()
-        };
         cx.notify();
     }
 
@@ -1409,7 +1573,9 @@ impl GraftWindow {
         if self.project_picker_open {
             self.branch_picker_open = false;
             self.palette_open = false;
-            self.settings_open = false;
+            if self.settings_open {
+                self.cancel_settings_draft(None, cx);
+            }
         }
         cx.notify();
     }
@@ -1515,10 +1681,14 @@ impl GraftWindow {
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
         self.active_merge = None;
+        self.merge_syntax_cache = None;
         self.console_logs.clear();
         self.reflog_entries.clear();
         self.pending_confirm = None;
         self.amend_commit = false;
+        self.commit_log_author_filter = None;
+        self.collapsed_change_dirs.clear();
+        self.close_transient_popovers();
         self.project_picker_open = false;
         self.branch_picker_open = false;
         self.palette_open = false;
@@ -1555,10 +1725,14 @@ impl GraftWindow {
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
         self.active_merge = None;
+        self.merge_syntax_cache = None;
         self.console_logs.clear();
         self.reflog_entries.clear();
         self.pending_confirm = None;
         self.amend_commit = false;
+        self.commit_log_author_filter = None;
+        self.collapsed_change_dirs.clear();
+        self.close_transient_popovers();
         self.project_picker_open = false;
         self.branch_picker_open = false;
         self.palette_open = false;
@@ -1579,7 +1753,9 @@ impl GraftWindow {
         if self.branch_picker_open {
             self.project_picker_open = false;
             self.palette_open = false;
-            self.settings_open = false;
+            if self.settings_open {
+                self.cancel_settings_draft(Some(window), cx);
+            }
             self.branch_picker_query.clear();
             self.branch_picker_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
@@ -1594,7 +1770,9 @@ impl GraftWindow {
         if self.palette_open {
             self.project_picker_open = false;
             self.branch_picker_open = false;
-            self.settings_open = false;
+            if self.settings_open {
+                self.cancel_settings_draft(Some(window), cx);
+            }
             self.palette_query.clear();
             self.palette_selected_idx = 0;
             self.palette_input.update(cx, |input, cx| {
@@ -1605,14 +1783,231 @@ impl GraftWindow {
         cx.notify();
     }
 
+    pub(crate) fn close_transient_popovers(&mut self) -> bool {
+        let had_any = self.commit_history_open
+            || self.commit_split_menu_open
+            || self.log_branch_menu_open
+            || self.log_author_menu_open
+            || self.log_ref_overflow_oid.is_some();
+        self.commit_history_open = false;
+        self.commit_split_menu_open = false;
+        self.log_branch_menu_open = false;
+        self.log_author_menu_open = false;
+        self.log_ref_overflow_oid = None;
+        had_any
+    }
+
+    pub(crate) fn toggle_changes_tree_view(&mut self, cx: &mut Context<Self>) {
+        self.state.changes_tree_view = !self.state.changes_tree_view;
+        self.persist_state();
+        cx.notify();
+    }
+
+    pub(crate) fn start_log_column_drag(
+        &mut self,
+        col: LogColumn,
+        start_x: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let start_w = match col {
+            LogColumn::Author => self.state.log_col_author_px,
+            LogColumn::Date => self.state.log_col_date_px,
+            LogColumn::Hash => self.state.log_col_hash_px,
+        };
+        self.log_col_drag = Some((col, start_x, start_w));
+        cx.notify();
+    }
+
+    pub(crate) fn update_log_column_drag(&mut self, current_x: f32, cx: &mut Context<Self>) {
+        let Some((col, start_x, start_w)) = self.log_col_drag else {
+            return;
+        };
+        // Dragging the left separator of a right-aligned column leftward increases its width.
+        let delta = (start_x - current_x).round() as i32;
+        let next = (start_w as i32 + delta).max(0) as u32;
+        let changed = match col {
+            LogColumn::Author => {
+                let prev = self.state.log_col_author_px;
+                self.state.set_log_col_author_px(next);
+                self.state.log_col_author_px != prev
+            }
+            LogColumn::Date => {
+                let prev = self.state.log_col_date_px;
+                self.state.set_log_col_date_px(next);
+                self.state.log_col_date_px != prev
+            }
+            LogColumn::Hash => {
+                let prev = self.state.log_col_hash_px;
+                self.state.set_log_col_hash_px(next);
+                self.state.log_col_hash_px != prev
+            }
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_log_column_drag(&mut self, cx: &mut Context<Self>) {
+        if self.log_col_drag.take().is_some() {
+            self.persist_state();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_log_column_width(&mut self, col: LogColumn, cx: &mut Context<Self>) {
+        let defaults = AppState::default();
+        match col {
+            LogColumn::Author => self.state.log_col_author_px = defaults.log_col_author_px,
+            LogColumn::Date => self.state.log_col_date_px = defaults.log_col_date_px,
+            LogColumn::Hash => self.state.log_col_hash_px = defaults.log_col_hash_px,
+        }
+        self.persist_state();
+        cx.notify();
+    }
+
+    /// Apply visual preview of a candidate `AppSettings` without persisting to disk.
+    pub(crate) fn apply_settings_runtime(
+        &mut self,
+        target: &AppSettings,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        apply_intui_mode(target.theme_mode, cx);
+        apply_intui_locale(target.locale);
+        self.shell.set_compact_density(target.compact_density);
+        self.shell
+            .set_git_log_placement(if target.git_log_placement_bottom {
+                GitLogPlacement::BottomDock
+            } else {
+                GitLogPlacement::MainCenter
+            });
+        self.auto_refresh_flag
+            .store(target.auto_refresh, Ordering::Relaxed);
+        if let Some(window) = window {
+            self.commit_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("changes.commit_placeholder"), window, cx);
+            });
+            self.palette_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("palette.search_placeholder"), window, cx);
+            });
+            self.branch_picker_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("toolbar.picker_search"), window, cx);
+            });
+            self.worktree_branch_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("worktree.branch_placeholder"), window, cx);
+            });
+            self.agent_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("agent.input_placeholder"), window, cx);
+            });
+            self.commit_log_filter_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("commit_log.filter_placeholder"), window, cx);
+            });
+            self.settings_search_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("settings.search_placeholder"), window, cx);
+            });
+            self.welcome_search_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("welcome.search_recent"), window, cx);
+            });
+        }
+    }
+
+    pub(crate) fn settings_has_pending_changes(&self) -> bool {
+        self.settings_draft
+            .as_ref()
+            .is_some_and(|draft| *draft != self.settings)
+    }
+
+    pub(crate) fn update_settings_draft<F>(
+        &mut self,
+        mutate: F,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(&mut AppSettings),
+    {
+        let mut draft = self
+            .settings_draft
+            .clone()
+            .unwrap_or_else(|| self.settings.clone());
+        mutate(&mut draft);
+        self.apply_settings_runtime(&draft, window, cx);
+        self.settings_draft = Some(draft);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_settings_draft(
+        &mut self,
+        close_after: bool,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.settings_draft.clone() {
+            self.settings = draft;
+            self.apply_settings_runtime(&self.settings.clone(), window, cx);
+            self.persist_settings();
+        }
+        if close_after {
+            self.settings_open = false;
+            self.settings_draft = None;
+            self.settings_search_query.clear();
+        } else {
+            self.settings_draft = Some(self.settings.clone());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_settings_draft(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let committed = self.settings.clone();
+        self.settings_open = false;
+        self.settings_draft = None;
+        self.settings_search_query.clear();
+        if let Some(win) = window {
+            let tpl = committed.worktree_path_template.clone();
+            self.worktree_template_input.update(cx, |input, cx| {
+                input.set_value(tpl, win, cx);
+            });
+            self.settings_search_input.update(cx, |input, cx| {
+                input.set_value("", win, cx);
+            });
+            self.apply_settings_runtime(&committed, Some(win), cx);
+        } else {
+            self.apply_settings_runtime(&committed, None, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_settings_draft_to_defaults(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let defaults = AppSettings::default();
+        let tpl = defaults.worktree_path_template.clone();
+        self.worktree_template_input.update(cx, |input, cx| {
+            input.set_value(tpl, window, cx);
+        });
+        self.apply_settings_runtime(&defaults, Some(window), cx);
+        self.settings_draft = Some(defaults);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = !self.settings_open;
         if self.settings_open {
+            self.cancel_settings_draft(None, cx);
+        } else {
+            self.settings_open = true;
+            self.settings_draft = Some(self.settings.clone());
+            self.settings_search_query.clear();
+            self.close_transient_popovers();
             self.project_picker_open = false;
             self.branch_picker_open = false;
             self.palette_open = false;
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(crate) fn run_git_write_action<F>(
@@ -2021,6 +2416,7 @@ impl GraftWindow {
         let rel_path = rel_path.clone();
         let full_path = repo.join(&rel_path);
         self.active_merge = None;
+        self.merge_syntax_cache = None;
         self.shell.workspace_mode = WorkspaceMode::Workbench;
         self.run_git_write_action(
             format!("git add -- {rel_path}"),
@@ -2081,6 +2477,40 @@ impl GraftWindow {
             async move {
                 ops::unstage_files(&repo, &[path.as_str()]).await?;
                 Ok(format!("Unstaged {path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_stage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git add ({} files)", paths.len()),
+            format!("Staging {} file(s)...", paths.len()),
+            async move {
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                ops::stage_files(&repo, &refs).await?;
+                Ok(format!("Staged {} file(s)", refs.len()))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unstage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git restore --staged ({} files)", paths.len()),
+            format!("Unstaging {} file(s)...", paths.len()),
+            async move {
+                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+                ops::unstage_files(&repo, &refs).await?;
+                Ok(format!("Unstaged {} file(s)", refs.len()))
             },
             cx,
         );
@@ -2300,9 +2730,12 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
-            if self.settings_open {
-                self.settings_open = false;
+            if self.close_transient_popovers() {
                 cx.notify();
+                return;
+            }
+            if self.settings_open {
+                self.cancel_settings_draft(Some(window), cx);
                 return;
             }
             if self.project_picker_open {
@@ -2348,8 +2781,18 @@ impl GraftWindow {
             return;
         }
 
-        // Palette keyboard navigation
+        // Search Everywhere keyboard navigation (`Tab`/`Shift+Tab` scope cycle, `Up`/`Down`, `Enter`)
         if self.palette_open {
+            if key == "tab" {
+                self.palette_scope = if mods.shift {
+                    self.palette_scope.prev()
+                } else {
+                    self.palette_scope.next()
+                };
+                self.palette_selected_idx = 0;
+                cx.notify();
+                return;
+            }
             let count = self.build_palette_entries().len();
             match key {
                 "down" => {
@@ -2551,7 +2994,12 @@ impl GraftWindow {
 
     /// Official JetBrains Islands Bottom Git Tool Window:
     /// Header with `Git` title + Islands pill tabs (`Log: <branch>`, `Git Console`, `Reflog`) + body.
-    fn render_bottom_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bottom_dock_panel(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(panel) = self.shell.active_bottom_panel else {
             return div().into_any_element();
         };
@@ -2579,84 +3027,31 @@ impl GraftWindow {
             ),
         ];
 
-        let tab_header = div()
-            .h(px(36.0))
-            .w_full()
-            .px(px(12.0))
-            .bg(rgb(t.island_bg))
-            .border_b_1()
-            .border_color(rgb(t.island_border))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(10.0))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .pr(px(4.0))
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_bright))
-                            .child("Git"),
-                    )
-                    .children(tabs.into_iter().map(|(bp, id, label)| {
-                        let active = bp == panel;
-                        div()
-                            .id(id)
-                            .h(px(24.0))
-                            .px(px(9.0))
-                            .rounded(px(6.0))
-                            .flex()
-                            .items_center()
-                            .text_size(px(12.5))
-                            .cursor_pointer()
-                            .when(active, |el| {
-                                el.bg(rgb(if focused {
-                                    t.island_tab_active_bg
-                                } else {
-                                    t.island_tab_bg
-                                }))
-                                .border_1()
-                                .border_color(rgb(if focused {
-                                    t.island_tab_active_border
-                                } else {
-                                    t.island_tab_border
-                                }))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(t.text_bright))
-                            })
-                            .when(!active, |el| {
-                                el.text_color(rgb(t.text_secondary)).hover(move |s| {
-                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
-                                })
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shell.active_bottom_panel = Some(bp);
-                                this.shell.set_active_pane(ActivePane::BottomDock(bp));
-                                if bp == BottomPanel::Reflog && this.reflog_entries.is_empty() {
-                                    this.reload_reflog(cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child(label)
-                    })),
-            )
-            .child(
-                IntIconButton::new("btn-bottom-collapse", "icons/ui/minus.svg", p)
-                    .compact()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.shell.active_bottom_panel = None;
+        let tab_header = IntPanelHeader::new("Git", p)
+            .leading_label("Git")
+            .active(focused)
+            .tabs(tabs.into_iter().map(|(bp, id, label)| {
+                IntPanelTab::new(id, label, bp == panel).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.shell.active_bottom_panel = Some(bp);
+                        this.shell.set_active_pane(ActivePane::BottomDock(bp));
+                        if bp == BottomPanel::Reflog && this.reflog_entries.is_empty() {
+                            this.reload_reflog(cx);
+                        }
                         cx.notify();
-                    })),
+                    },
+                ))
+            }))
+            .on_collapse(
+                "Hide",
+                cx.listener(|this, _, _, cx| {
+                    this.shell.active_bottom_panel = None;
+                    cx.notify();
+                }),
             );
 
         let body = match panel {
-            BottomPanel::GitLog => self.render_commit_log(p, cx),
+            BottomPanel::GitLog => self.render_commit_log(p, window, cx),
             BottomPanel::Console => self.render_git_console(p, cx),
             BottomPanel::Reflog => self.render_reflog_panel(p, cx),
         };
@@ -2674,11 +3069,16 @@ impl GraftWindow {
         Self::wrap_island(container, focused, p)
     }
 
-    fn render_primary_center_island(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_primary_center_island(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let (focused, inner) = match self.shell.git_log_placement {
             GitLogPlacement::MainCenter => (
                 self.shell.active_pane == commit_log_pane_id_for(self.shell.git_log_placement),
-                self.render_commit_log(p, cx),
+                self.render_commit_log(p, window, cx),
             ),
             GitLogPlacement::BottomDock => (
                 self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement),
@@ -2690,13 +3090,13 @@ impl GraftWindow {
 }
 
 impl Render for GraftWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let t = p.tokens;
         let has_repo = self.has_valid_repo;
 
         let main_area: AnyElement = if !has_repo {
-            Self::wrap_island(self.render_welcome_screen(&p, cx), true, &p)
+            Self::wrap_island(self.render_welcome_screen(&p, window, cx), true, &p)
         } else {
             match self.shell.workspace_mode {
                 WorkspaceMode::ThreeWayMerge => {
@@ -2738,8 +3138,9 @@ impl Render for GraftWindow {
                                 .child(self.render_left_dock_panel(&p, cx)),
                         );
                     }
-                    row = row
-                        .child(resizable_panel().child(self.render_primary_center_island(&p, cx)));
+                    row = row.child(
+                        resizable_panel().child(self.render_primary_center_island(&p, window, cx)),
+                    );
                     if has_right {
                         row = row.child(
                             resizable_panel()
@@ -2752,7 +3153,7 @@ impl Render for GraftWindow {
 
                     // Full-width Bottom Git Island (exact IntelliJ Islands layout!)
                     if self.shell.active_bottom_panel.is_some() {
-                        let bottom_island = self.render_bottom_dock_panel(&p, cx);
+                        let bottom_island = self.render_bottom_dock_panel(&p, window, cx);
                         v_resizable("workbench-v-split")
                             .with_handle_appearance(Self::island_handle_renderer(t.accent))
                             .on_resize(cx.listener(
@@ -2791,6 +3192,17 @@ impl Render for GraftWindow {
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
                 this.handle_modifiers_changed(ev, window, cx);
             }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.log_col_drag.is_some() {
+                    this.update_log_column_drag(f32::from(ev.position.x), cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_log_column_drag(cx);
+                }),
+            )
             .relative()
             .size_full()
             .flex()
@@ -2828,7 +3240,7 @@ impl Render for GraftWindow {
                 el.child(self.render_command_palette(&p, cx))
             })
             .when(self.settings_open, |el| {
-                el.child(self.render_settings_modal(&p, cx))
+                el.child(self.render_settings_modal(&p, window, cx))
             })
             .when(self.pending_confirm.is_some(), |el| {
                 el.child(self.render_confirm_modal(&p, cx))

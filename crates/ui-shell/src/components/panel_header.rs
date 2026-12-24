@@ -1,17 +1,63 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::PANEL_HEADER_HEIGHT_PX;
 use crate::components::badge::IntBadge;
+use crate::components::button::IntIconButton;
 use crate::components::palette::IntUiPalette;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::rc::Rc;
 
-/// Compact 32px IntelliJ New UI tool-window header bar with active blue tab underline, count, and actions.
+type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// Single Islands pill tab inside an `IntPanelHeader`.
+pub struct IntPanelTab {
+    pub id: ElementId,
+    pub label: SharedString,
+    pub count: Option<usize>,
+    pub selected: bool,
+    pub on_click: Option<ClickHandler>,
+}
+
+impl IntPanelTab {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            count: None,
+            selected,
+            on_click: None,
+        }
+    }
+
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// Unified 36px IntelliJ Islands tool-window header bar supporting single-title mode
+/// or multi-tab Islands pill mode (`24px` tall, `6px` radius, focused blue pill vs
+/// unfocused neutral pill), optional leading tool-window label, trailing toolbar actions,
+/// and standard collapse (`minus.svg`) button.
 #[derive(IntoElement)]
 pub struct IntPanelHeader {
     title: SharedString,
+    leading_label: Option<SharedString>,
     count: Option<usize>,
     active: bool,
+    tabs: Vec<IntPanelTab>,
+    collapse_tooltip: Option<SharedString>,
+    on_collapse: Option<ClickHandler>,
     palette: IntUiPalette,
     actions: Vec<AnyElement>,
 }
@@ -20,11 +66,21 @@ impl IntPanelHeader {
     pub fn new(title: impl Into<SharedString>, palette: &IntUiPalette) -> Self {
         Self {
             title: title.into(),
+            leading_label: None,
             count: None,
             active: false,
+            tabs: Vec::new(),
+            collapse_tooltip: None,
+            on_collapse: None,
             palette: palette.clone(),
             actions: Vec::new(),
         }
+    }
+
+    /// Optional leading tool-window label (e.g., `"Git"` before `Log | Console | Reflog` pills).
+    pub fn leading_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.leading_label = Some(label.into());
+        self
     }
 
     pub fn count(mut self, count: usize) -> Self {
@@ -37,8 +93,28 @@ impl IntPanelHeader {
         self
     }
 
+    pub fn tab(mut self, tab: IntPanelTab) -> Self {
+        self.tabs.push(tab);
+        self
+    }
+
+    pub fn tabs(mut self, tabs: impl IntoIterator<Item = IntPanelTab>) -> Self {
+        self.tabs.extend(tabs);
+        self
+    }
+
     pub fn action(mut self, el: impl IntoElement) -> Self {
         self.actions.push(el.into_any_element());
+        self
+    }
+
+    pub fn on_collapse(
+        mut self,
+        tooltip: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.collapse_tooltip = Some(tooltip.into());
+        self.on_collapse = Some(Rc::new(handler));
         self
     }
 }
@@ -46,8 +122,128 @@ impl IntPanelHeader {
 impl RenderOnce for IntPanelHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
+        let palette = self.palette.clone();
+        let pane_focused = self.active;
+
+        let pill_bg = if pane_focused {
+            t.island_tab_active_bg
+        } else {
+            t.island_tab_bg
+        };
+        let pill_border = if pane_focused {
+            t.island_tab_active_border
+        } else {
+            t.island_tab_border
+        };
+
+        let left_cluster = if self.tabs.is_empty() {
+            div().flex().items_center().gap(px(6.0)).min_w_0().child(
+                div()
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(rgb(pill_bg))
+                    .border_1()
+                    .border_color(rgb(pill_border))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if pane_focused {
+                                t.text_bright
+                            } else {
+                                t.text_primary
+                            }))
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(self.title),
+                    )
+                    .when_some(self.count, |el, n| {
+                        el.child(IntBadge::neutral(n.to_string(), &palette))
+                    }),
+            )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .min_w_0()
+                .when_some(self.leading_label, |el, label| {
+                    el.child(
+                        div()
+                            .pr(px(4.0))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_primary))
+                            .whitespace_nowrap()
+                            .child(label),
+                    )
+                })
+                .children(self.tabs.into_iter().map(|tab| {
+                    let mut pill = div()
+                        .id(tab.id)
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .when(tab.selected, |el| {
+                            el.bg(rgb(pill_bg))
+                                .border_1()
+                                .border_color(rgb(pill_border))
+                        })
+                        .when(!tab.selected, |el| {
+                            el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                        })
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(if tab.selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(if tab.selected && pane_focused {
+                                    t.text_bright
+                                } else if tab.selected {
+                                    t.text_primary
+                                } else {
+                                    t.text_secondary
+                                }))
+                                .whitespace_nowrap()
+                                .child(tab.label),
+                        )
+                        .when_some(tab.count, |el, n| {
+                            el.child(IntBadge::neutral(n.to_string(), &palette))
+                        });
+                    if let Some(cb) = tab.on_click {
+                        pill = pill.on_click(move |ev, window, cx| cb(ev, window, cx));
+                    }
+                    pill
+                }))
+        };
+
+        let collapse_btn = self.on_collapse.map(|cb| {
+            let mut btn =
+                IntIconButton::new("panel-header-collapse", "icons/ui/minus.svg", &palette)
+                    .compact()
+                    .on_click(move |ev, window, cx| cb(ev, window, cx));
+            if let Some(tip) = self.collapse_tooltip {
+                btn = btn.tooltip(tip);
+            }
+            btn
+        });
+
         div()
-            .h(px(36.0))
+            .h(px(PANEL_HEADER_HEIGHT_PX as f32))
             .w_full()
             .px(px(10.0))
             .flex()
@@ -58,44 +254,15 @@ impl RenderOnce for IntPanelHeader {
             .border_b_1()
             .border_color(rgb(t.island_border))
             .flex_shrink_0()
-            .child(
-                div()
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .when(self.active, |el| {
-                        el.bg(rgb(t.island_tab_bg))
-                            .border_1()
-                            .border_color(rgb(t.island_tab_border))
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if self.active {
-                                t.text_bright
-                            } else {
-                                t.text_primary
-                            }))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .child(self.title),
-                    )
-                    .when_some(self.count, |el, n| {
-                        el.child(IntBadge::neutral(n.to_string(), &self.palette))
-                    }),
-            )
+            .child(left_cluster)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
                     .flex_shrink_0()
-                    .children(self.actions),
+                    .children(self.actions)
+                    .when_some(collapse_btn, |el, btn| el.child(btn)),
             )
     }
 }

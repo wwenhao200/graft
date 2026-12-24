@@ -86,7 +86,7 @@ mod tests {
             assert_eq!(cfg.font_size, Some(13.0));
             assert_eq!(cfg.mono_font_size, Some(13.0));
             assert_eq!(cfg.radius, Some(4));
-            assert_eq!(cfg.radius_lg, Some(6));
+            assert_eq!(cfg.radius_lg, Some(8));
             assert_eq!(cfg.shadow, Some(false));
             let highlight = cfg.highlight.as_ref().expect("highlight config");
             assert!(

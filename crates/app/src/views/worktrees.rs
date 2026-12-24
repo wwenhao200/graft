@@ -7,8 +7,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IntBadge, IntButton, IntButtonVariant, IntIconButton, IntListRow, IntPanelHeader,
-    IntSpeedSearchBar, IntUiPalette, icon_svg,
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntIconButton, IntListRow, IntPanelHeader,
+    IntSpeedSearchBar, IntUiPalette, icon_svg_sized,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
 
@@ -131,9 +131,9 @@ impl GraftWindow {
                         let mut row = IntListRow::new(format!("wt-row-{idx}"), p)
                             .height(self.shell.row_height_px.max(26))
                             .selected(active, pane_active)
-                            .leading(icon_svg(
+                            .leading(icon_svg_sized(
                                 "icons/ui/worktree.svg",
-                                14.0,
+                                IconSize::Sm,
                                 if active {
                                     t.accent
                                 } else {
@@ -219,7 +219,11 @@ impl GraftWindow {
                                 .trailing(IntBadge::neutral(translate("worktree.main_badge"), p));
                         }
                         if locked {
-                            row = row.trailing(icon_svg("icons/ui/lock.svg", 12.0, t.warning));
+                            row = row.trailing(icon_svg_sized(
+                                "icons/ui/lock.svg",
+                                IconSize::Xs,
+                                t.warning,
+                            ));
                         }
                         if wt.dirty_count > 0 {
                             row = row.trailing(IntBadge::colored(

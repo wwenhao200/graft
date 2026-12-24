@@ -6,15 +6,15 @@ use crate::workbench::{DiffSource, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
-use graft_ui_shell::components::{IntIconButton, IntUiPalette, icon_svg};
+use graft_ui_shell::components::{IconSize, IntIconButton, IntUiPalette, icon_svg_sized};
 use graft_ui_shell::{
     ActivePane, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ToolPanel,
 };
 
 impl GraftWindow {
-    /// Left 38px IntelliJ Islands Tool Window Stripe:
-    /// Top cluster (`Commit`, `Worktrees`, `Branches`, `Agents`) + bottom-anchored
-    /// Git dock triggers (`Git Log`, `Git Console`, `Reflog`) matching IntelliJ Islands.
+    /// Left 40px IntelliJ Islands Tool Window Stripe:
+    /// Top cluster (`Commit`, `Worktrees`, `Branches`, `Agents`) + centered `16×1px`
+    /// divider + bottom-anchored Git dock triggers (`Console`, `Reflog`, `Git Log`).
     pub(crate) fn render_left_stripe(
         &self,
         p: &IntUiPalette,
@@ -25,7 +25,7 @@ impl GraftWindow {
             (
                 ToolPanel::Commit,
                 "cm",
-                "icons/ui/commit.svg",
+                "icons/ui/stripe/commit_20x20.svg",
                 translate("panel.commit"),
                 self.shell.status.dirty_files > 0,
                 t.accent,
@@ -33,7 +33,7 @@ impl GraftWindow {
             (
                 ToolPanel::Worktrees,
                 "wt",
-                "icons/ui/worktree.svg",
+                "icons/ui/stripe/worktree_20x20.svg",
                 translate("panel.worktrees"),
                 false,
                 t.accent,
@@ -41,7 +41,7 @@ impl GraftWindow {
             (
                 ToolPanel::Branches,
                 "br",
-                "icons/ui/branch.svg",
+                "icons/ui/stripe/branch_20x20.svg",
                 translate("panel.branches"),
                 false,
                 t.accent,
@@ -49,7 +49,7 @@ impl GraftWindow {
             (
                 ToolPanel::Agents,
                 "ag",
-                "icons/ui/agent.svg",
+                "icons/ui/stripe/agent_20x20.svg",
                 translate("panel.agents"),
                 self.shell.status.blocked_agents > 0,
                 t.agent_blocked,
@@ -60,19 +60,19 @@ impl GraftWindow {
             (
                 BottomPanel::Console,
                 "console",
-                "icons/ui/console.svg",
+                "icons/ui/stripe/console_20x20.svg",
                 translate("panel.console"),
             ),
             (
                 BottomPanel::Reflog,
                 "reflog",
-                "icons/ui/history.svg",
+                "icons/ui/stripe/reflog_20x20.svg",
                 translate("panel.reflog"),
             ),
             (
                 BottomPanel::GitLog,
                 "git",
-                "icons/ui/branch.svg",
+                "icons/ui/stripe/git_log_20x20.svg",
                 translate("panel.git_log"),
             ),
         ];
@@ -114,6 +114,13 @@ impl GraftWindow {
             .flex_shrink_0()
             .children(top_items.into_iter().map(build_left_btn))
             .child(div().flex_1())
+            .child(
+                div()
+                    .w(px(16.0))
+                    .h(px(1.0))
+                    .my(px(2.0))
+                    .bg(rgb(t.stripe_separator)),
+            )
             .children(
                 bottom_dock_items
                     .into_iter()
@@ -137,7 +144,7 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Right 38px IntelliJ Islands Tool Window Stripe (`Diff`, `Agent Logs`).
+    /// Right 40px IntelliJ Islands Tool Window Stripe (`Diff`, `Agent Logs`).
     pub(crate) fn render_right_stripe(
         &self,
         p: &IntUiPalette,
@@ -160,14 +167,14 @@ impl GraftWindow {
                 let (short, icon_path, tip, has_dot, dot_col) = match panel {
                     RightPanel::Diff => (
                         "diff",
-                        "icons/ui/diff.svg",
+                        "icons/ui/stripe/diff_20x20.svg",
                         translate("panel.diff"),
                         false,
                         t.accent,
                     ),
                     RightPanel::AgentLogs => (
                         "logs",
-                        "icons/ui/terminal.svg",
+                        "icons/ui/stripe/terminal_20x20.svg",
                         translate("panel.agent_logs"),
                         self.shell.status.blocked_agents > 0,
                         t.agent_blocked,
@@ -192,10 +199,12 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Seamless 26px IntelliJ Islands Status Bar with breadcrumb path on left and calm widgets on right.
+    /// Seamless 26px IntelliJ Islands Status Bar with interactive breadcrumb,
+    /// inline sync progress track, and calm hover-pill widgets.
     pub(crate) fn render_status_bar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let t = p.tokens;
         let has_repo = self.has_valid_repo;
+        let is_busy = self.is_loading || self.shell.status.is_syncing;
         let branch = self
             .shell
             .status
@@ -244,10 +253,23 @@ impl GraftWindow {
                     .overflow_hidden()
                     .child(if has_repo {
                         div()
+                            .id("status-repo-crumb")
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .child(icon_svg("icons/ui/worktree.svg", 12.0, t.text_muted))
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_project_picker(cx);
+                            }))
+                            .child(icon_svg_sized(
+                                "icons/ui/worktree.svg",
+                                IconSize::Xs,
+                                t.text_muted,
+                            ))
                             .child(
                                 div()
                                     .text_color(rgb(t.text_primary))
@@ -269,7 +291,7 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prompt_open_repository(cx);
                             }))
-                            .child(icon_svg("icons/ui/plus.svg", 11.0, t.accent))
+                            .child(icon_svg_sized("icons/ui/plus.svg", IconSize::Xs, t.accent))
                             .child(
                                 div()
                                     .text_color(rgb(t.text_primary))
@@ -280,7 +302,11 @@ impl GraftWindow {
                     })
                     .when_some(active_file_crumb, |el, fname| {
                         el.child(div().text_color(rgb(t.text_muted)).child("›"))
-                            .child(icon_svg("icons/ui/file.svg", 12.0, t.git_modified))
+                            .child(icon_svg_sized(
+                                "icons/ui/file.svg",
+                                IconSize::Xs,
+                                t.git_modified,
+                            ))
                             .child(
                                 div()
                                     .text_color(rgb(t.text_primary))
@@ -302,13 +328,26 @@ impl GraftWindow {
                                         .child(self.status_message.clone()),
                                 )
                         },
-                    ),
+                    )
+                    .when(is_busy, |el| {
+                        el.child(
+                            div()
+                                .w(px(96.0))
+                                .h(px(3.0))
+                                .ml(px(4.0))
+                                .rounded_full()
+                                .bg(rgb(t.hover_surface))
+                                .overflow_hidden()
+                                .flex_shrink_0()
+                                .child(div().w(px(44.0)).h_full().rounded_full().bg(rgb(t.accent))),
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .flex_shrink_0()
                     .when(has_repo, |el| {
                         el.when(
@@ -335,7 +374,11 @@ impl GraftWindow {
                                             ));
                                             cx.notify();
                                         }))
-                                        .child(icon_svg("icons/ui/agent.svg", 12.0, t.icon_default))
+                                        .child(icon_svg_sized(
+                                            "icons/ui/agent.svg",
+                                            IconSize::Xs,
+                                            t.icon_default,
+                                        ))
                                         .child(
                                             div()
                                                 .w(px(6.0))
@@ -370,18 +413,49 @@ impl GraftWindow {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_branch_picker(window, cx);
                                 }))
-                                .child(icon_svg("icons/ui/branch.svg", 12.0, t.ref_local_icon))
+                                .child(icon_svg_sized(
+                                    "icons/ui/branch.svg",
+                                    IconSize::Xs,
+                                    t.ref_local_icon,
+                                ))
                                 .child(div().text_color(rgb(t.text_primary)).child(branch)),
                         )
                         .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
-                        .child(div().px(px(4.0)).child(format!(
-                            "{} {}",
-                            translate("status.worktrees_short"),
-                            self.shell.status.worktree_count
-                        )))
                         .child(
                             div()
-                                .px(px(4.0))
+                                .id("status-worktrees-pill")
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.shell.active_left_panel = Some(ToolPanel::Worktrees);
+                                    this.shell.set_active_pane(ActivePane::LeftDock(
+                                        ToolPanel::Worktrees,
+                                    ));
+                                    cx.notify();
+                                }))
+                                .child(format!(
+                                    "{} {}",
+                                    translate("status.worktrees_short"),
+                                    self.shell.status.worktree_count
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("status-dirty-pill")
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.shell.active_left_panel = Some(ToolPanel::Commit);
+                                    this.shell
+                                        .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                                    cx.notify();
+                                }))
                                 .text_color(rgb(if self.shell.status.dirty_files > 0 {
                                     t.git_modified
                                 } else {
@@ -394,14 +468,14 @@ impl GraftWindow {
                                 )),
                         )
                         .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
-                    })
-                    .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF"))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .text_color(rgb(t.text_muted))
-                            .child("UTF-8"),
-                    ),
+                        .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF"))
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .text_color(rgb(t.text_muted))
+                                .child("UTF-8"),
+                        )
+                    }),
             )
             .into_any_element()
     }
