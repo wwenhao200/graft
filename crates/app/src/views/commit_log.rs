@@ -443,10 +443,10 @@ impl GraftWindow {
             .flex_col()
             .bg(rgb(t.island_bg))
             .overflow_hidden()
-            // Official IntelliJ Islands Git Log Filter Toolbar (`34px`) with inset bordered search box
+            // Official IntelliJ Islands Git Log Filter Toolbar (`36px`, aligned with Commit & Diff headers)
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(px(36.0))
                     .w_full()
                     .px(px(8.0))
                     .flex()

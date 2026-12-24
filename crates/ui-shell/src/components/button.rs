@@ -176,7 +176,7 @@ impl RenderOnce for IntButton {
                     Some(t.selected_active),
                     t.selected_active,
                     t.pressed_surface,
-                    t.text_bright,
+                    t.text_primary,
                     Some(t.focus_ring),
                     Some(t.focus_ring),
                 ),
@@ -186,7 +186,7 @@ impl RenderOnce for IntButton {
                     t.pressed_surface,
                     t.text_secondary,
                     Some(t.control_border),
-                    Some(t.text_muted),
+                    Some(t.control_border),
                 ),
             }
         };

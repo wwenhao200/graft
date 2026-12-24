@@ -629,24 +629,44 @@ impl GraftWindow {
             .as_ref()
             .map(|details| self.render_commit_details_header(details, p, cx));
 
+        let has_file = !subtitle.is_empty();
+        let is_empty_diff = matches!(&self.diff_content, DiffContent::Empty);
         let show_revision_bar = matches!(&self.diff_content, DiffContent::Hunks(h) if !h.is_empty())
             && !left_rev.is_empty();
 
         let body = match &self.diff_content {
             DiffContent::Empty => div()
-                .p(px(16.0))
-                .text_size(px(13.0))
-                .text_color(rgb(t.text_muted))
-                .child(translate("diff.empty"))
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.0))
+                .px(px(24.0))
+                .child(icon_svg("icons/ui/diff.svg", 22.0, t.text_muted))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(rgb(t.text_muted))
+                        .child(translate("diff.empty")),
+                )
                 .into_any_element(),
             DiffContent::Binary => div()
-                .p(px(16.0))
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
                 .text_size(px(13.0))
                 .text_color(rgb(t.text_muted))
                 .child(translate("diff.binary_file"))
                 .into_any_element(),
             DiffContent::LfsPointer => div()
-                .p(px(16.0))
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(24.0))
                 .text_size(px(13.0))
                 .text_color(rgb(t.text_muted))
                 .child(translate("diff.lfs_pointer"))
@@ -659,7 +679,8 @@ impl GraftWindow {
             },
         };
 
-        // Top JetBrains Islands File Tab Bar (`36px`, rounded pill tab like IntelliJ Islands Editor)
+        // Top JetBrains Islands Header (`36px`):
+        // Plain tool-window title when empty; rounded editor tab pill + view switchers when inspecting a file.
         let header = div()
             .h(px(36.0))
             .w_full()
@@ -680,125 +701,140 @@ impl GraftWindow {
                     .items_center()
                     .gap(px(6.0))
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(rgb(t.island_tab_bg))
-                            .border_1()
-                            .border_color(rgb(t.island_tab_border))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(icon_svg("icons/ui/file.svg", 13.0, t.git_modified))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(file_title),
-                            )
-                            .when_some(file_dir, |el, dir| {
-                                el.child(
+                    .when(!has_file, |el| {
+                        el.child(
+                            div()
+                                .px(px(4.0))
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.text_primary))
+                                .whitespace_nowrap()
+                                .child(file_title.clone()),
+                        )
+                    })
+                    .when(has_file, |el| {
+                        el.child(
+                            div()
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .rounded(px(6.0))
+                                .bg(rgb(t.island_tab_bg))
+                                .border_1()
+                                .border_color(rgb(t.island_tab_border))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(icon_svg("icons/ui/file.svg", 13.0, t.git_modified))
+                                .child(
                                     div()
                                         .min_w_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(t.text_muted))
                                         .whitespace_nowrap()
-                                        .child(dir),
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_bright))
+                                        .child(file_title),
                                 )
-                            }),
-                    )
+                                .when_some(file_dir, |el, dir| {
+                                    el.child(
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .whitespace_nowrap()
+                                            .child(dir),
+                                    )
+                                }),
+                        )
+                    })
                     .when_some(lang_badge, |el, lang| {
                         el.child(div().flex_shrink_0().child(IntBadge::neutral(lang, p)))
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .flex_shrink_0()
-                    .when_some(mm_scope_toggle, |el, (path, scope)| {
-                        let p_un = path.clone();
-                        let p_st = path;
-                        el.child(IntSegmentedControl::new(
+            .when(has_file, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .flex_shrink_0()
+                        .when_some(mm_scope_toggle, |el, (path, scope)| {
+                            let p_un = path.clone();
+                            let p_st = path;
+                            el.child(IntSegmentedControl::new(
+                                vec![
+                                    IntSegmentItem::new(
+                                        "diff-scope-unstaged",
+                                        translate("diff.unstaged_tab"),
+                                        scope == DiffStagedScope::Unstaged,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.select_working_file(
+                                                p_un.clone(),
+                                                DiffStagedScope::Unstaged,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                    IntSegmentItem::new(
+                                        "diff-scope-staged",
+                                        translate("diff.staged_tab"),
+                                        scope == DiffStagedScope::Staged,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.select_working_file(
+                                                p_st.clone(),
+                                                DiffStagedScope::Staged,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                ],
+                                p,
+                            ))
+                        })
+                        .child(IntSegmentedControl::new(
                             vec![
                                 IntSegmentItem::new(
-                                    "diff-scope-unstaged",
-                                    translate("diff.unstaged_tab"),
-                                    scope == DiffStagedScope::Unstaged,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.select_working_file(
-                                            p_un.clone(),
-                                            DiffStagedScope::Unstaged,
-                                            window,
-                                            cx,
-                                        );
+                                    "btn-diff-unified",
+                                    translate("diff.unified"),
+                                    unified_active,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_view_mode = DiffViewMode::Unified;
+                                        cx.notify();
                                     }),
                                 ),
                                 IntSegmentItem::new(
-                                    "diff-scope-staged",
-                                    translate("diff.staged_tab"),
-                                    scope == DiffStagedScope::Staged,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.select_working_file(
-                                            p_st.clone(),
-                                            DiffStagedScope::Staged,
-                                            window,
-                                            cx,
-                                        );
+                                    "btn-diff-sbs",
+                                    translate("diff.side_by_side"),
+                                    !unified_active,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_view_mode = DiffViewMode::SideBySide;
+                                        cx.notify();
                                     }),
                                 ),
                             ],
                             p,
                         ))
-                    })
-                    .child(IntSegmentedControl::new(
-                        vec![
-                            IntSegmentItem::new(
-                                "btn-diff-unified",
-                                translate("diff.unified"),
-                                unified_active,
-                                cx.listener(|this, _, _, cx| {
-                                    this.diff_view_mode = DiffViewMode::Unified;
+                        .child(
+                            IntButton::new("btn-diff-ws", translate("diff.ignore_ws_short"), p)
+                                .variant(IntButtonVariant::Toggle(ws_active))
+                                .compact()
+                                .tooltip(translate("diff.ignore_ws"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.diff_options.ignore_whitespace =
+                                        !this.diff_options.ignore_whitespace;
+                                    this.recompute_diff();
                                     cx.notify();
-                                }),
-                            ),
-                            IntSegmentItem::new(
-                                "btn-diff-sbs",
-                                translate("diff.side_by_side"),
-                                !unified_active,
-                                cx.listener(|this, _, _, cx| {
-                                    this.diff_view_mode = DiffViewMode::SideBySide;
-                                    cx.notify();
-                                }),
-                            ),
-                        ],
-                        p,
-                    ))
-                    .child(
-                        IntButton::new("btn-diff-ws", "WS", p)
-                            .variant(IntButtonVariant::Toggle(ws_active))
-                            .compact()
-                            .tooltip(translate("diff.ignore_ws"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.diff_options.ignore_whitespace =
-                                    !this.diff_options.ignore_whitespace;
-                                this.recompute_diff();
-                                cx.notify();
-                            })),
-                    ),
-            );
+                                })),
+                        ),
+                )
+            });
 
         // JetBrains Revision Sub-Header Bar (`24px`, aligned to Side-by-Side or Unified columns)
         let stat_pills = stats.map(|s| {
@@ -960,15 +996,23 @@ impl GraftWindow {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(
+                    .child(if is_empty_diff {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(body)
+                            .into_any_element()
+                    } else {
                         div()
                             .id("diff-body-scroll")
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .overflow_y_scroll()
-                            .child(body),
-                    )
+                            .child(body)
+                            .into_any_element()
+                    })
                     .when(!overview_markers.is_empty(), |el| {
                         el.child(render_overview_stripe(overview_markers, p))
                     }),
