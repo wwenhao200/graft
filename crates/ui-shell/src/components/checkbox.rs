@@ -91,7 +91,7 @@ impl RenderOnce for IntCheckbox {
         } else if filled {
             t.accent
         } else {
-            t.editor_bg
+            t.island_bg
         };
         let box_border = if self.disabled {
             t.hairline_border
@@ -100,7 +100,8 @@ impl RenderOnce for IntCheckbox {
         } else {
             t.control_border
         };
-        let hover_border = t.focus_ring;
+        // Official Jewel `CheckboxMetrics`: calm neutral hover border lift (not electric focus ring on hover)
+        let hover_border = t.segmented_selected_border;
         let icon_color = if self.disabled {
             t.disabled_fg
         } else {
@@ -140,7 +141,7 @@ impl RenderOnce for IntCheckbox {
             .id(self.id)
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .flex_shrink_0()
             .when(!self.disabled, |el| el.cursor_pointer())
             .child(indicator)

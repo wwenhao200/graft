@@ -376,8 +376,9 @@ impl GraftWindow {
                 div()
                     .id("branch-picker-scroll")
                     .max_h(px(420.0))
-                    .overflow_y_scroll()
+                    .px(px(6.0))
                     .pb(px(6.0))
+                    .overflow_y_scroll()
                     .child(section_header(translate("panel.worktrees")))
                     .children(filtered_wts.into_iter().map(|(idx, wt)| {
                         let active = idx == self.workbench.active_worktree_idx;
@@ -393,7 +394,6 @@ impl GraftWindow {
                             .to_string();
                         let mut row = IntListRow::new(format!("picker-wt-{idx}"), p)
                             .height(self.shell.row_height_px)
-                            .square()
                             .selected(active, true)
                             .leading(icon_svg("icons/ui/worktree.svg", 14.0, t.badge_worktree_fg))
                             .label(label)
@@ -435,7 +435,6 @@ impl GraftWindow {
 
                         let mut row = IntListRow::new(format!("picker-local-{idx}"), p)
                             .height(self.shell.row_height_px)
-                            .square()
                             .selected(is_head, true)
                             .leading(icon_svg(
                                 "icons/ui/branch.svg",
@@ -464,7 +463,6 @@ impl GraftWindow {
                                 let branch_name = b.name.clone();
                                 IntListRow::new(format!("picker-remote-{idx}"), p)
                                     .height(self.shell.row_height_px)
-                                    .square()
                                     .leading(icon_svg("icons/ui/branch.svg", 14.0, t.text_muted))
                                     .label(b.name.clone())
                                     .secondary(b.short_oid.clone())

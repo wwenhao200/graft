@@ -68,9 +68,9 @@
         "tab.foreground": "#9DA0A8",
         "tab.active.background": "#1E1F22",
         "tab.active.foreground": "#DFE1E5",
-        "scrollbar.background": "#1E1F2200",
-        "scrollbar.thumb.background": "#5A5D6380",
-        "scrollbar.thumb.hover.background": "#6F737AC0",
+        "scrollbar.background": "#191A1C00",
+        "scrollbar.thumb.background": "#A6A6A647",
+        "scrollbar.thumb.hover.background": "#A6A6A659",
         "group_box.background": "#2B2D30",
         "group_box.foreground": "#DFE1E5",
         "switch.background": "#4E5157",
@@ -95,12 +95,12 @@
         "info.foreground": "#FFFFFF"
       },
       "highlight": {
-        "editor.background": "#1E1F22",
+        "editor.background": "#191A1C",
         "editor.foreground": "#BCBEC4",
-        "editor.active_line.background": "#26282E",
+        "editor.active_line.background": "#22242A",
         "editor.line_number": "#4E5157",
         "editor.active_line_number": "#A1A3AB",
-        "editor.gutter.background": "#2B2D30",
+        "editor.gutter.background": "#191A1C",
         "syntax": {
           "attribute": { "color": "#B3AE60" },
           "boolean": { "color": "#CF8E6D" },

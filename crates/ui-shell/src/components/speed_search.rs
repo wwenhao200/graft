@@ -71,18 +71,22 @@ impl RenderOnce for IntSpeedSearchBar {
             .h(px(26.0))
             .px(px(8.0))
             .rounded(px(CONTROL_RADIUS_PX as f32))
-            .bg(rgb(t.popover_surface))
+            .bg(rgb(t.island_bg))
             .border_1()
             .border_color(rgb(border_col))
             .shadow(self.palette.overlay_shadow())
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(icon_svg("icons/ui/search.svg", 13.0, t.accent))
+            .child(icon_svg("icons/ui/search.svg", 13.0, t.icon_default))
             .child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(rgb(if has_matches { t.text_bright } else { t.danger }))
+                    .text_color(rgb(if has_matches {
+                        t.text_primary
+                    } else {
+                        t.danger
+                    }))
                     .child(self.query),
             )
             .child(

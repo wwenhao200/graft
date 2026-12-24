@@ -58,12 +58,13 @@ impl IntUiPalette {
         self.mode == IntUiMode::Dark
     }
 
+    /// Official Jewel `PopupContainerColors.shadow` (`0x66000000` Dark / `0x78919191` Light, `12dp` blur).
     pub fn overlay_shadow(&self) -> Vec<BoxShadow> {
-        let alpha = if self.is_dark() { 0.45 } else { 0.16 };
+        let alpha = if self.is_dark() { 0.40 } else { 0.22 };
         vec![BoxShadow {
             color: hsla(0.0, 0.0, 0.0, alpha),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(18.0),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
             spread_radius: px(0.0),
             inset: false,
         }]

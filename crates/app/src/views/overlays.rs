@@ -279,9 +279,9 @@ impl GraftWindow {
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(t.text_muted))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_secondary))
                         .whitespace_nowrap()
                         .child(title),
                 )

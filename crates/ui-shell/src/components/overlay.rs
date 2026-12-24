@@ -97,8 +97,9 @@ impl RenderOnce for IntPopoverCard {
                 .when_some(self.advertiser, |el, hint| {
                     el.child(
                         div()
-                            .h(px(24.0))
-                            .px(px(10.0))
+                            .min_h(px(22.0))
+                            .px(px(12.0))
+                            .py(px(4.0))
                             .bg(rgb(t.popup_advertiser_bg))
                             .border_t_1()
                             .border_color(rgb(t.hairline_border))
@@ -212,8 +213,8 @@ impl RenderOnce for IntModalDialog {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .h(px(36.0))
-                    .px(px(14.0))
+                    .h(px(38.0))
+                    .px(px(16.0))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -230,7 +231,8 @@ impl RenderOnce for IntModalDialog {
             )
             .child(
                 div()
-                    .p(px(14.0))
+                    .px(px(16.0))
+                    .py(px(14.0))
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
@@ -239,7 +241,7 @@ impl RenderOnce for IntModalDialog {
             .when(!self.footer.is_empty(), |el| {
                 el.child(
                     div()
-                        .px(px(14.0))
+                        .px(px(16.0))
                         .py(px(10.0))
                         .border_t_1()
                         .border_color(rgb(t.hairline_border))

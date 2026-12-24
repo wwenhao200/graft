@@ -107,16 +107,23 @@ impl RenderOnce for IntButton {
         } else {
             BUTTON_HEIGHT_PX as f32
         };
-        let pad_x = if self.compact { px(8.0) } else { px(10.0) };
+        // Official Jewel `ButtonMetrics.default` (minSize 72x28, px 12) & `ButtonMetrics.Slim` (24px height)
+        let pad_x = if self.compact { px(9.0) } else { px(12.0) };
+        let min_w_px = if self.compact { 0.0 } else { 72.0 };
         let text_px = if self.compact { 12.0 } else { 13.0 };
 
-        let (bg, hover_bg, pressed_bg, fg, border_col) = if self.disabled {
+        // Official Jewel `ButtonColors.Default` & `ButtonColors.Outlined`:
+        // Outlined dark has Transparent resting/hover bg with Gray5 -> Gray7 border lift & Gray2 press;
+        // Outlined light has Gray14 (#FFFFFF) bg with Gray9 -> Gray8 border lift & Gray13 press.
+        let is_dark = self.palette.is_dark();
+        let (bg, hover_bg, pressed_bg, fg, border_col, hover_border) = if self.disabled {
             (
-                Some(t.disabled_bg),
+                None,
                 t.disabled_bg,
                 t.disabled_bg,
                 t.disabled_fg,
                 Some(t.hairline_border),
+                None,
             )
         } else {
             match self.variant {
@@ -125,20 +132,36 @@ impl RenderOnce for IntButton {
                     t.accent_hover,
                     t.accent_pressed,
                     t.accent_fg,
-                    None,
+                    Some(t.accent),
+                    Some(t.accent_hover),
                 ),
-                IntButtonVariant::Secondary => (
-                    Some(t.panel_surface),
-                    t.hover_surface,
-                    t.pressed_surface,
-                    t.text_bright,
-                    Some(t.control_border),
-                ),
+                IntButtonVariant::Secondary => {
+                    if is_dark {
+                        (
+                            None,
+                            t.island_tab_bg,
+                            t.panel_surface,
+                            t.text_primary,
+                            Some(t.control_border),
+                            Some(t.text_muted),
+                        )
+                    } else {
+                        (
+                            Some(t.island_bg),
+                            t.island_bg,
+                            t.panel_surface,
+                            t.text_primary,
+                            Some(t.control_border),
+                            Some(t.segmented_selected_border),
+                        )
+                    }
+                }
                 IntButtonVariant::Ghost => (
                     None,
                     t.hover_surface,
                     t.pressed_surface,
                     t.text_secondary,
+                    None,
                     None,
                 ),
                 IntButtonVariant::Danger => (
@@ -146,7 +169,8 @@ impl RenderOnce for IntButton {
                     t.danger_hover,
                     t.danger_pressed,
                     t.danger_fg,
-                    None,
+                    Some(t.danger),
+                    Some(t.danger_hover),
                 ),
                 IntButtonVariant::Toggle(true) => (
                     Some(t.selected_active),
@@ -154,13 +178,15 @@ impl RenderOnce for IntButton {
                     t.pressed_surface,
                     t.text_bright,
                     Some(t.focus_ring),
+                    Some(t.focus_ring),
                 ),
                 IntButtonVariant::Toggle(false) => (
                     None,
                     t.hover_surface,
                     t.pressed_surface,
                     t.text_secondary,
-                    Some(t.hairline_border),
+                    Some(t.control_border),
+                    Some(t.text_muted),
                 ),
             }
         };
@@ -168,6 +194,7 @@ impl RenderOnce for IntButton {
         let mut btn = div()
             .id(self.id)
             .h(px(height_px))
+            .when(min_w_px > 0.0, |el| el.min_w(px(min_w_px)))
             .px(pad_x)
             .rounded(px(CONTROL_RADIUS_PX as f32))
             .flex()
@@ -183,7 +210,14 @@ impl RenderOnce for IntButton {
             })
             .when(!self.disabled, |el| {
                 el.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(hover_bg)))
+                    .hover(move |s| {
+                        let s = s.bg(rgb(hover_bg));
+                        if let Some(hb) = hover_border {
+                            s.border_color(rgb(hb))
+                        } else {
+                            s
+                        }
+                    })
                     .active(move |s| s.bg(rgb(pressed_bg)))
             })
             .when_some(self.icon, |el, (path, custom_color)| {

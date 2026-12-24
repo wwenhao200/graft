@@ -175,14 +175,11 @@ impl RenderOnce for IntListRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
         let sel_bg = selection_background(self.selected, self.pane_active, &self.palette);
+        // Official Jewel `SimpleListItemColors`: selected rows retain crisp Gray12 / Gray1 text
         let text_col = if self.disabled {
             t.disabled_fg
         } else {
-            self.label_color.unwrap_or(if self.selected {
-                t.text_bright
-            } else {
-                t.text_primary
-            })
+            self.label_color.unwrap_or(t.text_primary)
         };
         let has_hover_actions = !self.hover_actions.is_empty();
         let group_name = SharedString::from(format!("int-row-{}", self.id));
@@ -216,12 +213,12 @@ impl RenderOnce for IntListRow {
             .group(group_name.clone())
             .h(px(self.height_px))
             .w_full()
-            .px(px(8.0))
+            .px(px(6.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
-            .when(self.rounded, |el| el.rounded(px(6.0)))
+            .gap(px(5.0))
+            .when(self.rounded, |el| el.rounded(px(4.0)))
             .when_some(sel_bg, |el, bg| el.bg(rgb(bg)))
             .when(self.focused && !self.disabled, |el| {
                 el.border_1().border_color(rgb(t.focus_ring))

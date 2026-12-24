@@ -51,26 +51,28 @@ impl IntSegmentedControl {
 impl RenderOnce for IntSegmentedControl {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
+        // Official Jewel `SegmentedControlStyle` + `SegmentedControlButtonStyle`:
+        // Transparent outer frame with 1px `control_border` (Gray5 Dark / Gray9 Light),
+        // 3px corner radius, flush 1px padding, and 22px segment buttons with Gray7/Gray8 selected border.
         div()
             .flex()
             .items_center()
-            .p(px(2.0))
-            .gap(px(1.0))
+            .p(px(1.0))
             .rounded(px(CONTROL_RADIUS_PX as f32))
-            .bg(rgb(t.segmented_track_bg))
             .border_1()
-            .border_color(rgb(t.hairline_border))
+            .border_color(rgb(t.control_border))
             .children(self.items.into_iter().map(|item| {
                 let on_click = item.on_click;
                 div()
                     .id(item.id)
-                    .h(px(20.0))
-                    .px(px(8.0))
+                    .h(px(22.0))
+                    .px(px(10.0))
                     .rounded(px(3.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_size(px(12.0))
+                    .whitespace_nowrap()
                     .cursor_pointer()
                     .when(item.active, |el| {
                         el.bg(rgb(t.segmented_selected_bg))

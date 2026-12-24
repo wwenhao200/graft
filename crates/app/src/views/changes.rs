@@ -504,6 +504,7 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(6.0))
                             .child(
                                 IntCheckbox::new("chk-commit-amend", amend_state, p)
                                     .label(translate("changes.commit_amend"))
@@ -514,14 +515,39 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(if subject_len > 72 {
-                                        t.warning
-                                    } else {
-                                        t.text_muted
-                                    }))
-                                    .child(format!("{subject_len}/72")),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_shrink_0()
+                                    .when(staged_any_count > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .whitespace_nowrap()
+                                                .child(format!(
+                                                    "{staged_any_count} {}",
+                                                    translate("changes.staged_count")
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(t.hairline_border))
+                                                .child("·"),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .font_family(p.mono_font.clone())
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(if subject_len > 72 {
+                                                t.warning
+                                            } else {
+                                                t.text_muted
+                                            }))
+                                            .child(format!("{subject_len}/72")),
+                                    ),
                             ),
                     )
                     .child(
@@ -573,18 +599,21 @@ impl GraftWindow {
                                         ),
                                     ),
                             )
-                            .when(staged_any_count > 0, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .whitespace_nowrap()
-                                        .child(format!(
-                                            "{staged_any_count} {}",
-                                            translate("changes.staged_count")
-                                        )),
+                            .child(
+                                IntIconButton::new(
+                                    "btn-commit-options",
+                                    "icons/ui/settings.svg",
+                                    p,
                                 )
-                            }),
+                                .compact()
+                                .tooltip(translate("settings.title"))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.settings_open = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
                     ),
             )
             .when(speed_active, |el| {
