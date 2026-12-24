@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version label (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
 
 permissions:
   contents: write
@@ -11,22 +17,136 @@ permissions:
 jobs:
   package:
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            platform_key: windows-x86_64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform_key: macos-aarch64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install cargo-packager
-        run: cargo install cargo-packager --locked
-      - name: Build & Package
-        run: cargo packager --release --target ${{ matrix.target }}
-      - name: Upload artifacts
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ github.event.inputs.tag || 'v0.1.0' }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Build GUI release binary
+        run: cargo build -p graft-app --release --features gui --target ${{ matrix.target }}
+      - name: Package Windows release archive
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $stage = "dist/stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/graft.exe" "$stage/graft.exe"
+          Copy-Item "LICENSE", "NOTICE", "README.md" "$stage/"
+          $archive = "dist/graft-$tag-windows-x86_64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          Remove-Item -Recurse -Force $stage
+      - name: Package macOS release bundle
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          STAGE="dist/stage"
+          APP="$STAGE/Graft.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/graft" "$APP/Contents/MacOS/graft"
+          chmod +x "$APP/Contents/MacOS/graft"
+          cp LICENSE NOTICE README.md "$STAGE/"
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Graft</string>
+            <key>CFBundleDisplayName</key><string>Graft</string>
+            <key>CFBundleIdentifier</key><string>dev.graft.app</string>
+            <key>CFBundleVersion</key><string>${VER}</string>
+            <key>CFBundleShortVersionString</key><string>${VER}</string>
+            <key>CFBundleExecutable</key><string>graft</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          tar -C "$STAGE" -czf "dist/graft-${TAG}-macos-aarch64.tar.gz" Graft.app LICENSE NOTICE README.md
+          rm -rf "$STAGE"
+      - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: graft-${{ matrix.target }}
-          path: target/release/packager/*
+          name: graft-${{ matrix.platform_key }}
+          path: dist/graft-*
+
+  publish:
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS and latest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          REPO="${GITHUB_REPOSITORY}"
+          cd release-assets
+          sha256sum graft-* > SHA256SUMS.txt
+          WIN_FILE="graft-${TAG}-windows-x86_64.zip"
+          MAC_FILE="graft-${TAG}-macos-aarch64.tar.gz"
+          WIN_SHA=$(sha256sum "$WIN_FILE" | awk '{print $1}')
+          MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          cat > latest.json <<EOF
+          {
+            "version": "${VER}",
+            "pub_date": "${PUB_DATE}",
+            "notes_en": "Graft ${TAG} desktop release (JetBrains Int UI / Islands style).",
+            "notes_zh": "Graft ${TAG} 桌面端正式包（JetBrains Int UI / Islands 风格）。",
+            "platforms": {
+              "windows-x86_64": {
+                "url": "https://github.com/${REPO}/releases/download/${TAG}/${WIN_FILE}",
+                "sha256": "${WIN_SHA}"
+              },
+              "macos-aarch64": {
+                "url": "https://github.com/${REPO}/releases/download/${TAG}/${MAC_FILE}",
+                "sha256": "${MAC_SHA}"
+              }
+            }
+          }
+          EOF
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Graft ${TAG}" \
+              --generate-notes
+          fi

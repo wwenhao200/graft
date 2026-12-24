@@ -6,6 +6,7 @@ use gpui_kit::App;
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeRegistry};
 use graft_i18n::AppLocale;
 use graft_theme_intui::IntUiMode;
+#[cfg(debug_assertions)]
 use std::path::PathBuf;
 
 /// Register bundled SIL OFL-1.1 fonts (`Inter` + `JetBrains Mono`), load Int UI Dark/Light

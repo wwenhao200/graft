@@ -1,6 +1,11 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+#![cfg_attr(
+    all(not(debug_assertions), feature = "gui", target_os = "windows"),
+    windows_subsystem = "windows"
+)]
+
 #[cfg(feature = "gui")]
 mod app_theme;
 #[cfg(feature = "gui")]
