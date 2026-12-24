@@ -412,7 +412,7 @@ impl RenderOnce for IntSplitButton {
         let mut primary_seg = div()
             .id(SharedString::from(format!("{}-primary", self.id)))
             .h_full()
-            .px(px(10.0))
+            .px(px(8.0))
             .flex()
             .items_center()
             .justify_center()

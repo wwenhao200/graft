@@ -268,7 +268,7 @@ impl GraftWindow {
                                         .child(icon_svg_sized(
                                             "icons/ui/chevron-down.svg",
                                             IconSize::Xs,
-                                            t.text_muted,
+                                            t.icon_default,
                                         )),
                                 )
                                 .child(sep())

@@ -1246,10 +1246,11 @@ impl GraftWindow {
                     view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
                     let editor = view.merge_editor.clone();
+                    let display = preview.strip_suffix('\n').unwrap_or(&preview).to_string();
                     view.merge_editor_syncing = true;
                     let _ = window_handle.update(cx, |_, window, cx| {
                         editor.update(cx, |ed, cx| {
-                            ed.set_value(preview, window, cx);
+                            ed.set_value(display, window, cx);
                             ed.set_highlighter(lang, cx);
                         });
                     });
@@ -1270,10 +1271,12 @@ impl GraftWindow {
                             view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                             view.shell.set_active_pane(ActivePane::DiffOrMerge);
                             let editor = view.merge_editor.clone();
+                            let display =
+                                preview.strip_suffix('\n').unwrap_or(&preview).to_string();
                             view.merge_editor_syncing = true;
                             let _ = window_handle.update(cx, |_, window, cx| {
                                 editor.update(cx, |ed, cx| {
-                                    ed.set_value(preview, window, cx);
+                                    ed.set_value(display, window, cx);
                                     ed.set_highlighter(lang, cx);
                                 });
                             });
@@ -1349,9 +1352,10 @@ impl GraftWindow {
             return;
         };
         let preview = session.render_preview_text();
+        let display = preview.strip_suffix('\n').unwrap_or(&preview).to_string();
         self.merge_editor_syncing = true;
         self.merge_editor.update(cx, |ed, cx| {
-            ed.set_value(preview, window, cx);
+            ed.set_value(display, window, cx);
         });
         self.merge_editor_syncing = false;
     }

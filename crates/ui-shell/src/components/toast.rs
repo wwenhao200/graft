@@ -60,14 +60,14 @@ impl RenderOnce for IntToast {
             IntBannerKind::Info => ("icons/ui/search.svg", t.accent),
             IntBannerKind::Warning => ("icons/ui/lock.svg", t.warning),
             IntBannerKind::Error => ("icons/ui/close.svg", t.danger),
-            IntBannerKind::Success => ("icons/ui/check.svg", t.success),
+            IntBannerKind::Success => ("icons/ui/check.svg", t.git_added),
         };
 
         let dismiss_el = self.on_dismiss.map(|cb| {
             div()
                 .id(SharedString::from(format!("{}-dismiss", self.id)))
-                .w(px(20.0))
-                .h(px(20.0))
+                .w(px(18.0))
+                .h(px(18.0))
                 .rounded(px(4.0))
                 .flex()
                 .items_center()
@@ -104,11 +104,18 @@ impl RenderOnce for IntToast {
                     .flex()
                     .items_start()
                     .gap(px(8.0))
-                    .child(div().pt(px(1.0)).child(icon_svg_sized(
-                        icon_path,
-                        IconSize::Md,
-                        icon_col,
-                    )))
+                    .child(
+                        div()
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded_full()
+                            .bg(rgb(t.hover_surface))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(icon_svg_sized(icon_path, IconSize::Xs, icon_col)),
+                    )
                     .child(
                         div()
                             .flex_1()

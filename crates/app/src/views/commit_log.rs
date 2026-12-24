@@ -467,7 +467,8 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
-                                            .w(px(author_col_px))
+                                            .w(px(author_col_px + 6.0))
+                                            .pl(px(10.0))
                                             .flex_shrink_0()
                                             .overflow_hidden()
                                             .text_ellipsis()
@@ -478,7 +479,8 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
-                                            .w(px(date_col_px))
+                                            .w(px(date_col_px + 6.0))
+                                            .pl(px(10.0))
                                             .flex_shrink_0()
                                             .whitespace_nowrap()
                                             .text_size(px(12.0))
@@ -487,7 +489,8 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
-                                            .w(px(hash_col_px))
+                                            .w(px(hash_col_px + 6.0))
+                                            .pl(px(10.0))
                                             .flex_shrink_0()
                                             .font_family(p_cloned.mono_font.clone())
                                             .text_size(px(12.0))

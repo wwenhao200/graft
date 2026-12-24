@@ -17,15 +17,15 @@ fn default_bottom_height() -> u32 {
     260
 }
 
-pub const LOG_COL_AUTHOR_DEFAULT_PX: u32 = 120;
+pub const LOG_COL_AUTHOR_DEFAULT_PX: u32 = 96;
 pub const LOG_COL_AUTHOR_MIN_PX: u32 = 72;
 pub const LOG_COL_AUTHOR_MAX_PX: u32 = 240;
 
-pub const LOG_COL_DATE_DEFAULT_PX: u32 = 72;
-pub const LOG_COL_DATE_MIN_PX: u32 = 52;
+pub const LOG_COL_DATE_DEFAULT_PX: u32 = 56;
+pub const LOG_COL_DATE_MIN_PX: u32 = 48;
 pub const LOG_COL_DATE_MAX_PX: u32 = 140;
 
-pub const LOG_COL_HASH_DEFAULT_PX: u32 = 68;
+pub const LOG_COL_HASH_DEFAULT_PX: u32 = 64;
 pub const LOG_COL_HASH_MIN_PX: u32 = 56;
 pub const LOG_COL_HASH_MAX_PX: u32 = 110;
 

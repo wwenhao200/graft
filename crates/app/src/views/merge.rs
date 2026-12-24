@@ -152,7 +152,7 @@ impl GraftWindow {
         let can_undo = session.can_undo();
         let can_redo = session.can_redo();
         let file_label = file_path.clone();
-        let line_h = 20.0f32;
+        let line_h = 21.0f32;
 
         let empty_syn: &[crate::views::diff::LineCaptures] = &[];
         let left_syntax = self
@@ -210,23 +210,29 @@ impl GraftWindow {
                 || chunk.right != chunk.base;
             let is_unresolved = chunk.resolution == Resolution::Unresolved && is_actionable;
 
+            let has_left_change = chunk.conflict_type != ConflictType::RightOnly;
+            let has_right_change = chunk.conflict_type != ConflictType::LeftOnly;
             if let Some((col, resolved)) = chunk_ribbon_color(chunk, p) {
-                left_bands.push(RibbonBand {
-                    src_y0: left_y,
-                    src_y1: left_y + l_h,
-                    dst_y0,
-                    dst_y1,
-                    color: col,
-                    resolved,
-                });
-                right_bands.push(RibbonBand {
-                    src_y0: right_y,
-                    src_y1: right_y + r_h,
-                    dst_y0,
-                    dst_y1,
-                    color: col,
-                    resolved,
-                });
+                if has_left_change {
+                    left_bands.push(RibbonBand {
+                        src_y0: left_y,
+                        src_y1: left_y + l_h,
+                        dst_y0,
+                        dst_y1,
+                        color: col,
+                        resolved,
+                    });
+                }
+                if has_right_change {
+                    right_bands.push(RibbonBand {
+                        src_y0: right_y,
+                        src_y1: right_y + r_h,
+                        dst_y0,
+                        dst_y1,
+                        color: col,
+                        resolved,
+                    });
+                }
             }
 
             // Official JetBrains 3-Way Merge color grammar:
@@ -309,10 +315,8 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
                                     .pl(px(8.0))
-                                    .pr(px(6.0))
-                                    .overflow_hidden()
+                                    .pr(px(12.0))
                                     .whitespace_nowrap()
                                     .text_size(px(13.0))
                                     .text_color(rgb(t.text_primary))
@@ -360,146 +364,188 @@ impl GraftWindow {
             if is_actionable {
                 let top_l = left_y + 1.0;
                 let top_r = right_y + 1.0;
-                left_controls.push(
-                    div()
-                        .absolute()
-                        .top(px(top_l))
-                        .left(px(3.0))
-                        .right(px(3.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("m-accept-left-{cid}")))
-                                .w(px(17.0))
-                                .h(px(18.0))
-                                .rounded(px(3.0))
-                                .when(chunk.resolution == Resolution::AcceptLeft, |el| {
-                                    el.bg(rgb(t.accent))
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(if chunk.resolution == Resolution::AcceptLeft {
-                                    t.accent_fg
-                                } else {
-                                    t.text_bright
-                                }))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some((_, sess)) = this.active_merge.as_mut() {
-                                        sess.resolve_chunk(cid, Resolution::AcceptLeft);
-                                    }
-                                    this.sync_merge_editor_from_session(window, cx);
-                                    cx.notify();
-                                }))
-                                .child("»"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("m-ignore-left-{cid}")))
-                                .w(px(15.0))
-                                .h(px(18.0))
-                                .rounded(px(3.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.0))
-                                .text_color(rgb(t.text_muted))
-                                .cursor_pointer()
-                                .hover(move |s| {
-                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some((_, sess)) = this.active_merge.as_mut() {
-                                        sess.resolve_chunk(cid, Resolution::Ignored);
-                                    }
-                                    this.sync_merge_editor_from_session(window, cx);
-                                    cx.notify();
-                                }))
-                                .child("×"),
-                        ),
-                );
+                if has_left_change {
+                    left_controls.push(
+                        div()
+                            .absolute()
+                            .top(px(top_l))
+                            .left(px(3.0))
+                            .right(px(3.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("m-accept-left-{cid}")))
+                                    .w(px(17.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .when(chunk.resolution == Resolution::AcceptLeft, |el| {
+                                        el.bg(rgb(t.accent))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(
+                                        if chunk.resolution == Resolution::AcceptLeft {
+                                            t.accent_fg
+                                        } else {
+                                            t.text_bright
+                                        },
+                                    ))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.resolve_chunk(cid, Resolution::AcceptLeft);
+                                        }
+                                        this.sync_merge_editor_from_session(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("»"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("m-ignore-left-{cid}")))
+                                    .w(px(15.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.resolve_chunk(cid, Resolution::Ignored);
+                                        }
+                                        this.sync_merge_editor_from_session(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            ),
+                    );
+                }
 
-                right_controls.push(
-                    div()
-                        .absolute()
-                        .top(px(top_r))
-                        .left(px(3.0))
-                        .right(px(3.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("m-accept-right-{cid}")))
-                                .w(px(17.0))
-                                .h(px(18.0))
-                                .rounded(px(3.0))
-                                .when(chunk.resolution == Resolution::AcceptRight, |el| {
-                                    el.bg(rgb(t.accent))
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(if chunk.resolution == Resolution::AcceptRight {
-                                    t.accent_fg
-                                } else {
-                                    t.text_bright
-                                }))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some((_, sess)) = this.active_merge.as_mut() {
-                                        sess.resolve_chunk(cid, Resolution::AcceptRight);
-                                    }
-                                    this.sync_merge_editor_from_session(window, cx);
-                                    cx.notify();
-                                }))
-                                .child("«"),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("m-accept-both-{cid}")))
-                                .w(px(15.0))
-                                .h(px(18.0))
-                                .rounded(px(3.0))
-                                .when(chunk.resolution == Resolution::AcceptBothLeftFirst, |el| {
-                                    el.bg(rgb(t.accent))
-                                })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.0))
-                                .text_color(rgb(
-                                    if chunk.resolution == Resolution::AcceptBothLeftFirst {
-                                        t.accent_fg
-                                    } else {
-                                        t.text_secondary
-                                    },
-                                ))
-                                .cursor_pointer()
-                                .hover(move |s| {
-                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if let Some((_, sess)) = this.active_merge.as_mut() {
-                                        sess.resolve_chunk(cid, Resolution::AcceptBothLeftFirst);
-                                    }
-                                    this.sync_merge_editor_from_session(window, cx);
-                                    cx.notify();
-                                }))
-                                .child("+"),
-                        ),
-                );
+                if has_right_change {
+                    let is_true_conflict = chunk.conflict_type == ConflictType::TrueConflict;
+                    right_controls.push(
+                        div()
+                            .absolute()
+                            .top(px(top_r))
+                            .left(px(3.0))
+                            .right(px(3.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("m-accept-right-{cid}")))
+                                    .w(px(17.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .when(chunk.resolution == Resolution::AcceptRight, |el| {
+                                        el.bg(rgb(t.accent))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(
+                                        if chunk.resolution == Resolution::AcceptRight {
+                                            t.accent_fg
+                                        } else {
+                                            t.text_bright
+                                        },
+                                    ))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.resolve_chunk(cid, Resolution::AcceptRight);
+                                        }
+                                        this.sync_merge_editor_from_session(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("«"),
+                            )
+                            .child(if is_true_conflict {
+                                div()
+                                    .id(SharedString::from(format!("m-accept-both-{cid}")))
+                                    .w(px(15.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .when(
+                                        chunk.resolution == Resolution::AcceptBothLeftFirst,
+                                        |el| el.bg(rgb(t.accent)),
+                                    )
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(
+                                        if chunk.resolution == Resolution::AcceptBothLeftFirst {
+                                            t.accent_fg
+                                        } else {
+                                            t.text_secondary
+                                        },
+                                    ))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.resolve_chunk(
+                                                cid,
+                                                Resolution::AcceptBothLeftFirst,
+                                            );
+                                        }
+                                        this.sync_merge_editor_from_session(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("+")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .id(SharedString::from(format!("m-ignore-right-{cid}")))
+                                    .w(px(15.0))
+                                    .h(px(18.0))
+                                    .rounded(px(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                            sess.resolve_chunk(cid, Resolution::Ignored);
+                                        }
+                                        this.sync_merge_editor_from_session(window, cx);
+                                        cx.notify();
+                                    }))
+                                    .child("×")
+                                    .into_any_element()
+                            }),
+                    );
+                }
             }
 
             left_y += l_h;
@@ -748,13 +794,20 @@ impl GraftWindow {
                             // Track 1: Local (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Left Gutter)
                             .child(
                                 div()
+                                    .id("merge-left-scroll")
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .py(px(6.0))
-                                    .flex()
-                                    .flex_col()
-                                    .children(left_chunk_cards),
+                                    .overflow_x_scroll()
+                                    .child(
+                                        div()
+                                            .min_w_full()
+                                            .h_full()
+                                            .py(px(6.0))
+                                            .flex()
+                                            .flex_col()
+                                            .children(left_chunk_cards),
+                                    ),
                             )
                             // Track 2: Left Gutter Canvas + >> / × action overlays
                             .child(
@@ -775,6 +828,8 @@ impl GraftWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
+                                    .text_size(px(13.0))
+                                    .line_height(px(line_h))
                                     .bg(rgb(t.island_bg))
                                     .child(
                                         Editor::new(&self.merge_editor).bordered(false).h_full(),
@@ -796,13 +851,20 @@ impl GraftWindow {
                             // Track 5: Remote (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Right Gutter)
                             .child(
                                 div()
+                                    .id("merge-right-scroll")
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .py(px(6.0))
-                                    .flex()
-                                    .flex_col()
-                                    .children(right_chunk_cards),
+                                    .overflow_x_scroll()
+                                    .child(
+                                        div()
+                                            .min_w_full()
+                                            .h_full()
+                                            .py(px(6.0))
+                                            .flex()
+                                            .flex_col()
+                                            .children(right_chunk_cards),
+                                    ),
                             ),
                     ),
             )

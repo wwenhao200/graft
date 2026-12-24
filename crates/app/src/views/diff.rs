@@ -631,7 +631,10 @@ impl GraftWindow {
 
         let has_file = !subtitle.is_empty();
         let is_empty_diff = matches!(&self.diff_content, DiffContent::Empty);
-        let show_revision_bar = matches!(&self.diff_content, DiffContent::Hunks(h) if !h.is_empty())
+        let inline_commit_rev =
+            self.selected_commit_details.is_some() && unified_active && has_file;
+        let show_revision_bar = !inline_commit_rev
+            && matches!(&self.diff_content, DiffContent::Hunks(h) if !h.is_empty())
             && !left_rev.is_empty();
 
         let body = match &self.diff_content {
@@ -716,7 +719,7 @@ impl GraftWindow {
                                 .child(file_title.clone()),
                         )
                     })
-                    .when(has_file, |el| {
+                    .when(has_file && !inline_commit_rev, |el| {
                         el.child(
                             div()
                                 .h(px(24.0))
@@ -760,8 +763,73 @@ impl GraftWindow {
                                 }),
                         )
                     })
+                    .when(inline_commit_rev, |el| {
+                        let short_hash: String = self
+                            .selected_commit_oid
+                            .as_deref()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(7)
+                            .collect();
+                        let compact_right = if short_hash.is_empty() {
+                            right_rev.clone()
+                        } else {
+                            short_hash
+                        };
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_size(px(12.0))
+                                .child(
+                                    div()
+                                        .text_color(rgb(t.text_secondary))
+                                        .whitespace_nowrap()
+                                        .child(left_rev.clone()),
+                                )
+                                .child(div().text_color(rgb(t.text_muted)).child("→"))
+                                .child(
+                                    div()
+                                        .font_family(p.mono_font.clone())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_primary))
+                                        .whitespace_nowrap()
+                                        .child(compact_right),
+                                ),
+                        )
+                    })
                     .when_some(lang_badge, |el, lang| {
                         el.child(div().flex_shrink_0().child(IntBadge::neutral(lang, p)))
+                    })
+                    .when(inline_commit_rev, |el| {
+                        el.when_some(stats, |row, s| {
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .flex_shrink_0()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .when(s.added > 0, |e| {
+                                        e.child(
+                                            div()
+                                                .text_color(rgb(t.git_added))
+                                                .child(format!("+{}", s.added)),
+                                        )
+                                    })
+                                    .when(s.deleted > 0, |e| {
+                                        e.child(
+                                            div()
+                                                .text_color(rgb(t.text_secondary))
+                                                .child(format!("−{}", s.deleted)),
+                                        )
+                                    }),
+                            )
+                        })
                     }),
             )
             .when(has_file, |el| {
@@ -1017,7 +1085,7 @@ impl GraftWindow {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .overflow_y_scroll()
+                            .overflow_scroll()
                             .child(body)
                             .into_any_element()
                     })
@@ -1051,10 +1119,10 @@ impl GraftWindow {
             .child(
                 div()
                     .px(px(10.0))
-                    .py(px(8.0))
+                    .py(px(6.0))
                     .flex()
                     .flex_col()
-                    .gap(px(5.0))
+                    .gap(px(4.0))
                     .child(
                         div()
                             .flex()
@@ -1446,10 +1514,8 @@ impl GraftWindow {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
                                 .pl(px(10.0))
-                                .pr(px(8.0))
-                                .overflow_hidden()
+                                .pr(px(16.0))
                                 .whitespace_nowrap()
                                 .text_color(rgb(t.text_primary))
                                 .child(styled_code_line(text, &syntax_runs, &word_spans, word_bg)),
@@ -1458,7 +1524,7 @@ impl GraftWindow {
                 );
             }
         }
-        div().w_full().flex().flex_col().children(rendered)
+        div().min_w_full().flex().flex_col().children(rendered)
     }
 
     /// Official JetBrains Side-by-Side Diff:
