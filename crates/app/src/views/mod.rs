@@ -11,4 +11,5 @@ pub mod merge;
 pub mod overlays;
 pub mod stripes;
 pub mod toolbar;
+pub mod welcome;
 pub mod worktrees;

@@ -27,7 +27,7 @@ use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliMode {
-    Normal,
+    Normal(Option<PathBuf>),
     SmokeTest,
     VerifyUi,
     UiCapture(PathBuf),
@@ -39,21 +39,26 @@ where
     S: AsRef<str>,
 {
     let mut iter = args.into_iter().skip(1);
+    let mut repo_arg: Option<PathBuf> = None;
     while let Some(arg) = iter.next() {
-        match arg.as_ref() {
+        let s = arg.as_ref();
+        match s {
             "--smoke-test" => return CliMode::SmokeTest,
             "--verify-ui" => return CliMode::VerifyUi,
             "--ui-capture" => {
                 let dir = iter
                     .next()
-                    .map(|s| PathBuf::from(s.as_ref()))
+                    .map(|v| PathBuf::from(v.as_ref()))
                     .unwrap_or_else(|| PathBuf::from("ui-capture"));
                 return CliMode::UiCapture(dir);
+            }
+            other if !other.starts_with('-') && repo_arg.is_none() => {
+                repo_arg = Some(PathBuf::from(other));
             }
             _ => {}
         }
     }
-    CliMode::Normal
+    CliMode::Normal(repo_arg)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -81,7 +86,7 @@ fn main() -> anyhow::Result<()> {
             );
             return Ok(());
         }
-        CliMode::Normal | CliMode::SmokeTest => {}
+        CliMode::Normal(_) | CliMode::SmokeTest => {}
     }
 
     #[cfg(not(feature = "gui"))]
@@ -132,14 +137,25 @@ fn main() -> anyhow::Result<()> {
     );
 
     #[cfg(feature = "gui")]
-    if !smoke_test {
-        let repo_root = state
-            .last_repo_path
+    if let CliMode::Normal(cli_repo_arg) = mode {
+        let initial_repo = cli_repo_arg
             .as_deref()
-            .map(PathBuf::from)
-            .filter(|p| p.exists())
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| ".".into()));
-        workbench::run_gui(&repo_root, settings_path, state_path, settings, state);
+            .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
+            .or_else(|| {
+                state
+                    .last_repo_path
+                    .as_deref()
+                    .map(PathBuf::from)
+                    .as_deref()
+                    .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
+            })
+            .or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .as_deref()
+                    .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
+            });
+        workbench::run_gui(initial_repo, settings_path, state_path, settings, state);
     }
 
     Ok(())
@@ -151,7 +167,11 @@ mod cli_tests {
 
     #[test]
     fn parses_smoke_verify_and_ui_capture_cli_modes() {
-        assert_eq!(parse_cli_mode(["graft"]), CliMode::Normal);
+        assert_eq!(parse_cli_mode(["graft"]), CliMode::Normal(None));
+        assert_eq!(
+            parse_cli_mode(["graft", "E:/code/demo"]),
+            CliMode::Normal(Some(PathBuf::from("E:/code/demo")))
+        );
         assert_eq!(
             parse_cli_mode(["graft", "--smoke-test"]),
             CliMode::SmokeTest

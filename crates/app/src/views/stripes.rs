@@ -195,24 +195,32 @@ impl GraftWindow {
     /// Seamless 26px IntelliJ Islands Status Bar with breadcrumb path on left and calm widgets on right.
     pub(crate) fn render_status_bar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let t = p.tokens;
+        let has_repo = self.has_valid_repo;
         let branch = self
             .shell
             .status
             .active_branch
             .clone()
             .unwrap_or_else(|| "detached".to_string());
-        let wt_name = self
-            .active_repo_path()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("repo")
-            .to_string();
-        let active_file_crumb = match &self.diff_source {
-            DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
-                let (fname, _) = split_file_dir_name(path);
-                Some(fname.to_string())
+        let wt_name = if has_repo {
+            self.active_repo_path()
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("repo")
+                .to_string()
+        } else {
+            translate("project.no_repo")
+        };
+        let active_file_crumb = if has_repo {
+            match &self.diff_source {
+                DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                    let (fname, _) = split_file_dir_name(path);
+                    Some(fname.to_string())
+                }
+                DiffSource::None => None,
             }
-            DiffSource::None => None,
+        } else {
+            None
         };
 
         div()
@@ -234,13 +242,42 @@ impl GraftWindow {
                     .gap(px(6.0))
                     .min_w_0()
                     .overflow_hidden()
-                    .child(icon_svg("icons/ui/worktree.svg", 12.0, t.text_muted))
-                    .child(
+                    .child(if has_repo {
                         div()
-                            .text_color(rgb(t.text_primary))
-                            .whitespace_nowrap()
-                            .child(wt_name),
-                    )
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(icon_svg("icons/ui/worktree.svg", 12.0, t.text_muted))
+                            .child(
+                                div()
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(wt_name),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id("status-open-repo")
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prompt_open_repository(cx);
+                            }))
+                            .child(icon_svg("icons/ui/plus.svg", 11.0, t.accent))
+                            .child(
+                                div()
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(wt_name),
+                            )
+                            .into_any_element()
+                    })
                     .when_some(active_file_crumb, |el, fname| {
                         el.child(div().text_color(rgb(t.text_muted)).child("›"))
                             .child(icon_svg("icons/ui/file.svg", 12.0, t.git_modified))
@@ -251,15 +288,20 @@ impl GraftWindow {
                                     .child(fname),
                             )
                     })
-                    .child(div().px(px(2.0)).text_color(rgb(t.text_muted)).child("·"))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(rgb(t.text_muted))
-                            .child(self.status_message.clone()),
+                    .when(
+                        has_repo || self.status_message != translate("project.no_repo"),
+                        |el| {
+                            el.child(div().px(px(2.0)).text_color(rgb(t.text_muted)).child("·"))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_color(rgb(t.text_muted))
+                                        .child(self.status_message.clone()),
+                                )
+                        },
                     ),
             )
             .child(
@@ -268,87 +310,91 @@ impl GraftWindow {
                     .items_center()
                     .gap(px(6.0))
                     .flex_shrink_0()
-                    .when(
-                        self.shell.status.blocked_agents > 0 || self.shell.status.done_agents > 0,
-                        |el| {
-                            el.child(
-                                div()
-                                    .id("status-agents-pill")
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shell.active_left_panel = Some(ToolPanel::Agents);
-                                        this.shell.active_right_panel = Some(RightPanel::AgentLogs);
-                                        this.shell.set_active_pane(ActivePane::LeftDock(
-                                            ToolPanel::Agents,
-                                        ));
-                                        cx.notify();
-                                    }))
-                                    .child(icon_svg("icons/ui/agent.svg", 12.0, t.icon_default))
-                                    .child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(rgb(t.agent_blocked)),
-                                    )
-                                    .child(format!("{}", self.shell.status.blocked_agents))
-                                    .child(
-                                        div()
-                                            .w(px(6.0))
-                                            .h(px(6.0))
-                                            .rounded_full()
-                                            .bg(rgb(t.agent_done)),
-                                    )
-                                    .child(format!("{}", self.shell.status.done_agents)),
-                            )
-                            .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
-                        },
-                    )
-                    .child(
-                        div()
-                            .id("status-branch-trigger")
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_branch_picker(window, cx);
-                            }))
-                            .child(icon_svg("icons/ui/branch.svg", 12.0, t.ref_local_icon))
-                            .child(div().text_color(rgb(t.text_primary)).child(branch)),
-                    )
-                    .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
-                    .child(div().px(px(4.0)).child(format!(
-                        "{} {}",
-                        translate("status.worktrees_short"),
-                        self.shell.status.worktree_count
-                    )))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .text_color(rgb(if self.shell.status.dirty_files > 0 {
-                                t.git_modified
-                            } else {
-                                t.text_muted
-                            }))
-                            .child(format!(
-                                "{} {}",
-                                translate("status.dirty_short"),
-                                self.shell.status.dirty_files
-                            )),
-                    )
-                    .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                    .when(has_repo, |el| {
+                        el.when(
+                            self.shell.status.blocked_agents > 0
+                                || self.shell.status.done_agents > 0,
+                            |el| {
+                                el.child(
+                                    div()
+                                        .id("status-agents-pill")
+                                        .px(px(6.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.shell.active_left_panel = Some(ToolPanel::Agents);
+                                            this.shell.active_right_panel =
+                                                Some(RightPanel::AgentLogs);
+                                            this.shell.set_active_pane(ActivePane::LeftDock(
+                                                ToolPanel::Agents,
+                                            ));
+                                            cx.notify();
+                                        }))
+                                        .child(icon_svg("icons/ui/agent.svg", 12.0, t.icon_default))
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(rgb(t.agent_blocked)),
+                                        )
+                                        .child(format!("{}", self.shell.status.blocked_agents))
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded_full()
+                                                .bg(rgb(t.agent_done)),
+                                        )
+                                        .child(format!("{}", self.shell.status.done_agents)),
+                                )
+                                .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                            },
+                        )
+                        .child(
+                            div()
+                                .id("status-branch-trigger")
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_branch_picker(window, cx);
+                                }))
+                                .child(icon_svg("icons/ui/branch.svg", 12.0, t.ref_local_icon))
+                                .child(div().text_color(rgb(t.text_primary)).child(branch)),
+                        )
+                        .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                        .child(div().px(px(4.0)).child(format!(
+                            "{} {}",
+                            translate("status.worktrees_short"),
+                            self.shell.status.worktree_count
+                        )))
+                        .child(
+                            div()
+                                .px(px(4.0))
+                                .text_color(rgb(if self.shell.status.dirty_files > 0 {
+                                    t.git_modified
+                                } else {
+                                    t.text_muted
+                                }))
+                                .child(format!(
+                                    "{} {}",
+                                    translate("status.dirty_short"),
+                                    self.shell.status.dirty_files
+                                )),
+                        )
+                        .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                    })
                     .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF"))
                     .child(
                         div()

@@ -81,6 +81,22 @@ impl Default for WindowBounds {
     }
 }
 
+#[cfg(any(feature = "gui", test))]
+pub const MAX_RECENT_REPOS: usize = 12;
+
+#[cfg(any(feature = "gui", test))]
+fn normalize_repo_key(path: &str) -> String {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    #[cfg(target_os = "windows")]
+    {
+        trimmed.replace('\\', "/").to_ascii_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        trimmed.to_string()
+    }
+}
+
 /// Ephemeral workspace UI state persisted separately from user preferences (`settings.json`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppState {
@@ -93,6 +109,38 @@ pub struct AppState {
     pub right_dock_width_px: u32,
     #[serde(default = "default_bottom_height")]
     pub bottom_dock_height_px: u32,
+}
+
+#[cfg(any(feature = "gui", test))]
+impl AppState {
+    /// Record an opened Git repository at the front of `recent_repos` (deduplicated & capped)
+    /// and update `last_repo_path`.
+    pub fn record_recent_repo(&mut self, path: &Path) {
+        let display = path.to_string_lossy().to_string();
+        if display.trim().is_empty() {
+            return;
+        }
+        let target_key = normalize_repo_key(&display);
+        self.recent_repos
+            .retain(|existing| normalize_repo_key(existing) != target_key);
+        self.recent_repos.insert(0, display.clone());
+        self.recent_repos.truncate(MAX_RECENT_REPOS);
+        self.last_repo_path = Some(display);
+    }
+
+    /// Remove a repository entry from `recent_repos` and clear `last_repo_path` if it matches.
+    pub fn remove_recent_repo(&mut self, path: &str) {
+        let target_key = normalize_repo_key(path);
+        self.recent_repos
+            .retain(|existing| normalize_repo_key(existing) != target_key);
+        if self
+            .last_repo_path
+            .as_deref()
+            .is_some_and(|p| normalize_repo_key(p) == target_key)
+        {
+            self.last_repo_path = None;
+        }
+    }
 }
 
 impl Default for AppState {
@@ -194,5 +242,33 @@ mod tests {
         };
         save_json_atomic(&path, &custom).expect("save custom");
         assert_eq!(load_or_default_settings(&path), custom);
+    }
+
+    #[test]
+    fn records_deduplicates_caps_and_removes_recent_repos() {
+        let mut state = AppState::default();
+        for i in 0..15 {
+            state.record_recent_repo(Path::new(&format!("E:/repos/project-{i}")));
+        }
+        assert_eq!(state.recent_repos.len(), MAX_RECENT_REPOS);
+        assert_eq!(state.recent_repos[0], "E:/repos/project-14");
+        assert_eq!(state.last_repo_path.as_deref(), Some("E:/repos/project-14"));
+
+        // Re-recording an existing entry promotes it to front without duplicates.
+        state.record_recent_repo(Path::new("E:/repos/project-10"));
+        assert_eq!(state.recent_repos.len(), MAX_RECENT_REPOS);
+        assert_eq!(state.recent_repos[0], "E:/repos/project-10");
+        assert_eq!(
+            state
+                .recent_repos
+                .iter()
+                .filter(|p| p.ends_with("project-10"))
+                .count(),
+            1
+        );
+
+        state.remove_recent_repo("E:/repos/project-10");
+        assert!(!state.recent_repos.iter().any(|p| p.ends_with("project-10")));
+        assert!(state.last_repo_path.is_none());
     }
 }

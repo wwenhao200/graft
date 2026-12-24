@@ -12,6 +12,7 @@ pub enum Platform {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandId {
     SearchEverywhere,
+    OpenRepository,
     Commit,
     AmendCommit,
     Push,
@@ -44,6 +45,12 @@ pub const KEYMAP: &[Keybinding] = &[
         mac: "Cmd+Shift+A",
         windows: "Ctrl+Shift+A",
         label: "Search Everywhere",
+    },
+    Keybinding {
+        command: CommandId::OpenRepository,
+        mac: "Cmd+O",
+        windows: "Ctrl+O",
+        label: "Open Repository...",
     },
     Keybinding {
         command: CommandId::Commit,

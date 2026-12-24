@@ -2,10 +2,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use anyhow::{Context, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn configure_git_command(cmd: &mut Command, cwd: &Path) {
+    cmd.current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.arg("-c").arg("core.longpaths=true");
+    }
+}
+
+fn configure_std_git_command(cmd: &mut std::process::Command, cwd: &Path) {
+    cmd.current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.arg("-c").arg("core.longpaths=true");
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct GitOutput {
@@ -33,19 +61,49 @@ impl GitRawOutput {
     }
 }
 
+/// Resolve the Git working-tree top-level directory synchronously without flashing a console window.
+/// Returns `None` if `dir` does not exist or is not inside a Git working tree.
+pub fn resolve_git_toplevel_sync(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("git");
+    configure_std_git_command(&mut cmd, dir);
+    cmd.args(["rev-parse", "--show-toplevel"]);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
+/// Resolve the Git working-tree top-level directory asynchronously without flashing a console window.
+pub async fn resolve_git_toplevel(dir: &Path) -> Option<PathBuf> {
+    if !dir.is_dir() {
+        return None;
+    }
+    let out = run_git(dir, &["rev-parse", "--show-toplevel"]).await.ok()?;
+    if !out.success() {
+        return None;
+    }
+    let raw = out.stdout.trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
 /// Execute system `git` CLI returning raw `stdout` bytes without UTF-8 lossy conversion
 /// so binary / non-UTF-8 blobs remain intact for accurate detection.
 pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
     let mut cmd = Command::new("git");
-    cmd.current_dir(cwd)
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0");
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.arg("-c").arg("core.longpaths=true");
-    }
-
+    configure_git_command(&mut cmd, cwd);
     cmd.args(args);
     let output = cmd
         .output()
@@ -62,15 +120,7 @@ pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
 /// Execute system `git` CLI with `LC_ALL=C` enforced so parsing is independent of OS locale.
 pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
     let mut cmd = Command::new("git");
-    cmd.current_dir(cwd)
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0");
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.arg("-c").arg("core.longpaths=true");
-    }
-
+    configure_git_command(&mut cmd, cwd);
     cmd.args(args);
     let output = cmd
         .output()
@@ -87,18 +137,10 @@ pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
 /// Execute system `git` CLI while piping `stdin_data` into its standard input (e.g., `git apply --cached -`).
 pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> Result<GitOutput> {
     let mut cmd = Command::new("git");
-    cmd.current_dir(cwd)
-        .env("LC_ALL", "C")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::piped())
+    configure_git_command(&mut cmd, cwd);
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    #[cfg(target_os = "windows")]
-    {
-        cmd.arg("-c").arg("core.longpaths=true");
-    }
-
     cmd.args(args);
     let mut child = cmd
         .spawn()
@@ -135,5 +177,33 @@ mod tests {
             .expect("worktree list");
         assert!(wt_list.success());
         assert!(wt_list.stdout.contains("worktree "));
+    }
+
+    #[tokio::test]
+    async fn resolves_git_toplevel_from_subdirectory_and_rejects_non_repo() {
+        let non_repo = tempdir().expect("non-repo tempdir");
+        assert!(resolve_git_toplevel_sync(non_repo.path()).is_none());
+        assert!(resolve_git_toplevel(non_repo.path()).await.is_none());
+
+        let repo = tempdir().expect("repo tempdir");
+        assert!(
+            run_git(repo.path(), &["init", "-b", "main"])
+                .await
+                .expect("git init")
+                .success()
+        );
+        let nested = repo.path().join("src").join("nested");
+        std::fs::create_dir_all(&nested).expect("mkdir nested");
+
+        let sync_top = resolve_git_toplevel_sync(&nested).expect("sync toplevel");
+        let async_top = resolve_git_toplevel(&nested).await.expect("async toplevel");
+        assert_eq!(
+            std::fs::canonicalize(&sync_top).expect("canon sync"),
+            std::fs::canonicalize(repo.path()).expect("canon repo")
+        );
+        assert_eq!(
+            std::fs::canonicalize(&async_top).expect("canon async"),
+            std::fs::canonicalize(repo.path()).expect("canon repo")
+        );
     }
 }

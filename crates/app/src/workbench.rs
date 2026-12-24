@@ -181,6 +181,9 @@ pub(crate) enum PendingConfirm {
 
 pub struct GraftWindow {
     pub(crate) repo_root: PathBuf,
+    pub(crate) has_valid_repo: bool,
+    pub(crate) repo_generation: u64,
+    pub(crate) open_repo_error: Option<String>,
     pub(crate) settings_path: PathBuf,
     pub(crate) state_path: PathBuf,
     pub(crate) settings: AppSettings,
@@ -228,6 +231,7 @@ pub struct GraftWindow {
     pub(crate) merge_editor_syncing: bool,
 
     // Overlays & modals
+    pub(crate) project_picker_open: bool,
     pub(crate) branch_picker_open: bool,
     pub(crate) branch_picker_query: String,
     pub(crate) palette_open: bool,
@@ -257,14 +261,20 @@ pub struct GraftWindow {
 
 impl GraftWindow {
     pub fn new(
-        repo_root: PathBuf,
+        repo_root: Option<PathBuf>,
         settings_path: PathBuf,
         state_path: PathBuf,
         settings: AppSettings,
-        state: AppState,
+        mut state: AppState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let has_valid_repo = repo_root.is_some();
+        let repo_root = repo_root.unwrap_or_default();
+        if has_valid_repo {
+            state.record_recent_repo(&repo_root);
+            let _ = save_json_atomic(&state_path, &state);
+        }
         let focus_handle = cx.focus_handle();
         let commit_placeholder = translate("changes.commit_placeholder");
         let palette_placeholder = translate("palette.search_placeholder");
@@ -359,12 +369,16 @@ impl GraftWindow {
         let bg_rt = build_bg_runtime();
         let auto_refresh_flag = Arc::new(AtomicBool::new(settings.auto_refresh));
         let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
-        let fs_watcher = Self::start_fs_watcher(
-            &repo_root,
-            &repo_root,
-            fs_tx.clone(),
-            Arc::clone(&auto_refresh_flag),
-        );
+        let fs_watcher = if has_valid_repo {
+            Self::start_fs_watcher(
+                &repo_root,
+                &repo_root,
+                fs_tx.clone(),
+                Arc::clone(&auto_refresh_flag),
+            )
+        } else {
+            None
+        };
 
         // Event-driven filesystem watcher consumer (parks at 0% CPU when idle).
         cx.spawn(async move |this, cx| {
@@ -374,7 +388,7 @@ impl GraftWindow {
                     .await;
                 while fs_rx.try_recv().is_ok() {}
                 let alive = this.update(cx, |this, cx| {
-                    if this.settings.auto_refresh && !this.is_loading {
+                    if this.has_valid_repo && this.settings.auto_refresh && !this.is_loading {
                         this.reload_repo(cx);
                     }
                 });
@@ -407,6 +421,9 @@ impl GraftWindow {
 
         let mut view = Self {
             repo_root,
+            has_valid_repo,
+            repo_generation: 0,
+            open_repo_error: None,
             settings_path,
             state_path,
             settings,
@@ -422,7 +439,11 @@ impl GraftWindow {
             is_loading_more_commits: false,
             commit_log_current_branch_only: false,
             commit_log_filter_query: String::new(),
-            status_message: "Ready".to_string(),
+            status_message: if has_valid_repo {
+                "Ready".to_string()
+            } else {
+                translate("project.no_repo")
+            },
             selected_commit_oid: None,
             selected_commit_details: None,
             selected_commit_file: None,
@@ -444,6 +465,7 @@ impl GraftWindow {
             active_merge: None,
             merge_editor,
             merge_editor_syncing: false,
+            project_picker_open: false,
             branch_picker_open: false,
             branch_picker_query: String::new(),
             palette_open: false,
@@ -472,7 +494,9 @@ impl GraftWindow {
                 merge_sub,
             ],
         };
-        view.reload_repo(cx);
+        if has_valid_repo {
+            view.reload_repo(cx);
+        }
         view
     }
 
@@ -501,6 +525,10 @@ impl GraftWindow {
     }
 
     pub(crate) fn retarget_fs_watcher(&mut self) {
+        if !self.has_valid_repo {
+            self._fs_watcher = None;
+            return;
+        }
         let active_wt = self.active_repo_path();
         self._fs_watcher = Self::start_fs_watcher(
             &self.repo_root,
@@ -595,11 +623,15 @@ impl GraftWindow {
     }
 
     pub(crate) fn persist_state(&mut self) {
-        self.state.last_repo_path = Some(self.repo_root.display().to_string());
-        self.state.active_worktree_path = self
-            .workbench
-            .active_worktree()
-            .map(|w| w.path.display().to_string());
+        if self.has_valid_repo {
+            self.state.last_repo_path = Some(self.repo_root.display().to_string());
+            self.state.active_worktree_path = self
+                .workbench
+                .active_worktree()
+                .map(|w| w.path.display().to_string());
+        } else {
+            self.state.active_worktree_path = None;
+        }
         self.state.left_dock_width_px = self.shell.docks.left_width_px;
         self.state.right_dock_width_px = self.shell.docks.right_width_px;
         self.state.bottom_dock_height_px = self.shell.docks.bottom_height_px;
@@ -627,12 +659,16 @@ impl GraftWindow {
     }
 
     pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
         if self.is_loading {
             self.reload_pending = true;
             return;
         }
         self.is_loading = true;
         self.reload_pending = false;
+        let req_gen = self.repo_generation;
         let repo = self.repo_root.clone();
         let active_wt = self.active_repo_path();
         let pool = self.pool.clone();
@@ -684,6 +720,9 @@ impl GraftWindow {
             .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None));
 
             let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
                 let (wts, branches, commits, status, refreshed_diff) = result;
                 view.has_more_commits = commits.len() >= COMMIT_LOG_PAGE_SIZE;
                 view.workbench.worktrees = wts;
@@ -744,10 +783,11 @@ impl GraftWindow {
     }
 
     pub(crate) fn load_more_commits(&mut self, cx: &mut Context<Self>) {
-        if self.is_loading_more_commits || !self.has_more_commits {
+        if !self.has_valid_repo || self.is_loading_more_commits || !self.has_more_commits {
             return;
         }
         self.is_loading_more_commits = true;
+        let req_gen = self.repo_generation;
         let repo = self.repo_root.clone();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
@@ -763,6 +803,9 @@ impl GraftWindow {
             .await
             .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
                 view.is_loading_more_commits = false;
                 view.has_more_commits = more.len() >= COMMIT_LOG_PAGE_SIZE;
                 if !more.is_empty() {
@@ -777,6 +820,10 @@ impl GraftWindow {
     }
 
     pub(crate) fn reload_active_worktree_status(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let req_gen = self.repo_generation;
         let active_wt = self.active_repo_path();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
@@ -787,6 +834,9 @@ impl GraftWindow {
             .await
             .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
                 let wt = view.active_repo_path();
                 view.workbench.update_worktree_status(wt, status);
                 view.sync_status_bar();
@@ -797,6 +847,10 @@ impl GraftWindow {
     }
 
     pub(crate) fn reload_reflog(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let req_gen = self.repo_generation;
         let repo = self.active_repo_path();
         let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
@@ -806,6 +860,9 @@ impl GraftWindow {
             .await
             .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
                 view.reflog_entries = entries;
                 cx.notify();
             });
@@ -1124,6 +1181,11 @@ impl GraftWindow {
     }
 
     pub(crate) fn register_agent_preset(&mut self, preset: AgentPreset, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            self.status_message = translate("project.no_repo");
+            cx.notify();
+            return;
+        }
         let wt_path = self.active_repo_path();
         let id = format!("agent-{}", self.next_agent_seq);
         self.next_agent_seq += 1;
@@ -1287,13 +1349,17 @@ impl GraftWindow {
         self.commit_log_filter_input.update(cx, |input, cx| {
             input.set_placeholder(translate("commit_log.filter_placeholder"), window, cx);
         });
-        self.status_message = format!(
-            "{} {} · {} {}",
-            self.workbench.commits.len(),
-            translate("status.commits_loaded"),
-            self.workbench.worktrees.len(),
-            translate("status.worktrees_loaded"),
-        );
+        self.status_message = if self.has_valid_repo {
+            format!(
+                "{} {} · {} {}",
+                self.workbench.commits.len(),
+                translate("status.commits_loaded"),
+                self.workbench.worktrees.len(),
+                translate("status.worktrees_loaded"),
+            )
+        } else {
+            translate("project.no_repo")
+        };
         self.persist_settings();
         cx.notify();
     }
@@ -1338,9 +1404,180 @@ impl GraftWindow {
         cx.notify();
     }
 
+    pub(crate) fn toggle_project_picker(&mut self, cx: &mut Context<Self>) {
+        self.project_picker_open = !self.project_picker_open;
+        if self.project_picker_open {
+            self.branch_picker_open = false;
+            self.palette_open = false;
+            self.settings_open = false;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn prompt_open_repository(&mut self, cx: &mut Context<Self>) {
+        self.project_picker_open = false;
+        self.branch_picker_open = false;
+        self.palette_open = false;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from(translate("project.open_dialog_title"))),
+        });
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let chosen = match rx.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(chosen) = chosen else {
+                return;
+            };
+            let chosen_bg = chosen.clone();
+            let resolved = run_bg(&bg_rt, async move {
+                graft_git_core::cli::resolve_git_toplevel(&chosen_bg).await
+            })
+            .await
+            .ok()
+            .flatten();
+
+            let _ = this.update(cx, |view, cx| {
+                if let Some(root) = resolved {
+                    view.open_repository(root, cx);
+                } else {
+                    let msg = format!(
+                        "{}: {}",
+                        translate("project.not_git_repo"),
+                        chosen.display()
+                    );
+                    view.open_repo_error = Some(msg.clone());
+                    view.status_message = msg;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_recent_repository(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.project_picker_open = false;
+        self.branch_picker_open = false;
+        self.palette_open = false;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let path_bg = path.clone();
+        cx.spawn(async move |this, cx| {
+            let resolved = run_bg(&bg_rt, async move {
+                graft_git_core::cli::resolve_git_toplevel(&path_bg).await
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = this.update(cx, |view, cx| {
+                if let Some(root) = resolved {
+                    view.open_repository(root, cx);
+                } else {
+                    let msg = format!("{}: {}", translate("project.not_git_repo"), path.display());
+                    view.open_repo_error = Some(msg.clone());
+                    view.status_message = msg;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn remove_recent_repository(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.state.remove_recent_repo(path);
+        let _ = save_json_atomic(&self.state_path, &self.state);
+        cx.notify();
+    }
+
+    pub(crate) fn open_repository(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        for (_, mut handle) in self.agent_handles.drain() {
+            let _ = handle.send_interrupt_or_stop();
+        }
+        self.repo_root = root.clone();
+        self.has_valid_repo = true;
+        self.repo_generation = self.repo_generation.wrapping_add(1);
+        self.open_repo_error = None;
+        self.workbench = WorkbenchState::default();
+        self.is_loading = false;
+        self.reload_pending = false;
+        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+        self.has_more_commits = false;
+        self.is_loading_more_commits = false;
+        self.selected_commit_oid = None;
+        self.selected_commit_details = None;
+        self.selected_commit_file = None;
+        self.selected_file_path = None;
+        self.selected_agent_id = None;
+        self.diff_source = DiffSource::None;
+        self.diff_content = DiffContent::Empty;
+        self.diff_syntax_cache = None;
+        self.active_merge = None;
+        self.console_logs.clear();
+        self.reflog_entries.clear();
+        self.pending_confirm = None;
+        self.amend_commit = false;
+        self.project_picker_open = false;
+        self.branch_picker_open = false;
+        self.palette_open = false;
+        self.shell.workspace_mode = WorkspaceMode::Workbench;
+        self.state.record_recent_repo(&root);
+        self.sync_status_bar();
+        self.persist_state();
+        self.retarget_fs_watcher();
+        self.reload_repo(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_repository(&mut self, cx: &mut Context<Self>) {
+        for (_, mut handle) in self.agent_handles.drain() {
+            let _ = handle.send_interrupt_or_stop();
+        }
+        self.repo_root = PathBuf::new();
+        self.has_valid_repo = false;
+        self.repo_generation = self.repo_generation.wrapping_add(1);
+        self.open_repo_error = None;
+        self._fs_watcher = None;
+        self.workbench = WorkbenchState::default();
+        self.is_loading = false;
+        self.reload_pending = false;
+        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+        self.has_more_commits = false;
+        self.is_loading_more_commits = false;
+        self.selected_commit_oid = None;
+        self.selected_commit_details = None;
+        self.selected_commit_file = None;
+        self.selected_file_path = None;
+        self.selected_agent_id = None;
+        self.diff_source = DiffSource::None;
+        self.diff_content = DiffContent::Empty;
+        self.diff_syntax_cache = None;
+        self.active_merge = None;
+        self.console_logs.clear();
+        self.reflog_entries.clear();
+        self.pending_confirm = None;
+        self.amend_commit = false;
+        self.project_picker_open = false;
+        self.branch_picker_open = false;
+        self.palette_open = false;
+        self.shell.workspace_mode = WorkspaceMode::Workbench;
+        self.state.last_repo_path = None;
+        self.status_message = translate("project.no_repo");
+        self.sync_status_bar();
+        self.persist_state();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            self.toggle_project_picker(cx);
+            return;
+        }
         self.branch_picker_open = !self.branch_picker_open;
         if self.branch_picker_open {
+            self.project_picker_open = false;
             self.palette_open = false;
             self.settings_open = false;
             self.branch_picker_query.clear();
@@ -1355,6 +1592,7 @@ impl GraftWindow {
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
         if self.palette_open {
+            self.project_picker_open = false;
             self.branch_picker_open = false;
             self.settings_open = false;
             self.palette_query.clear();
@@ -1370,6 +1608,7 @@ impl GraftWindow {
     pub(crate) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
         if self.settings_open {
+            self.project_picker_open = false;
             self.branch_picker_open = false;
             self.palette_open = false;
         }
@@ -1385,25 +1624,36 @@ impl GraftWindow {
     ) where
         F: Future<Output = anyhow::Result<String>> + Send + 'static,
     {
+        if !self.has_valid_repo {
+            self.status_message = translate("project.no_repo");
+            cx.notify();
+            return;
+        }
         self.status_message = in_progress;
         cx.notify();
 
+        let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
             let outcome = run_bg(&bg_rt, op)
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
-            let _ = this.update(cx, |view, cx| match outcome {
-                Ok(msg) => {
-                    view.record_console_log(cmd_label, msg.clone(), true);
-                    view.status_message = msg;
-                    view.reload_repo(cx);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
                 }
-                Err(err) => {
-                    let err_text = format!("{err}");
-                    view.record_console_log(cmd_label, err_text.clone(), false);
-                    view.status_message = format!("Error: {err_text}");
-                    cx.notify();
+                match outcome {
+                    Ok(msg) => {
+                        view.record_console_log(cmd_label, msg.clone(), true);
+                        view.status_message = msg;
+                        view.reload_repo(cx);
+                    }
+                    Err(err) => {
+                        let err_text = format!("{err}");
+                        view.record_console_log(cmd_label, err_text.clone(), false);
+                        view.status_message = format!("Error: {err_text}");
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -1955,6 +2205,7 @@ impl GraftWindow {
     ) {
         self.palette_open = false;
         match cmd {
+            CommandId::OpenRepository => self.prompt_open_repository(cx),
             CommandId::Fetch => self.action_fetch(cx),
             CommandId::Pull => self.action_pull(cx),
             CommandId::Push => self.action_push(cx),
@@ -2054,6 +2305,11 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
+            if self.project_picker_open {
+                self.project_picker_open = false;
+                cx.notify();
+                return;
+            }
             if self.branch_picker_open {
                 self.branch_picker_open = false;
                 cx.notify();
@@ -2117,6 +2373,10 @@ impl GraftWindow {
         }
 
         // Spec Section 4.4 IntelliJ keymap
+        if primary && !mods.shift && !mods.alt && key == "o" {
+            self.prompt_open_repository(cx);
+            return;
+        }
         if key == "f5" || (primary && key == "r") {
             self.reload_repo(cx);
             return;
@@ -2165,7 +2425,9 @@ impl GraftWindow {
 
         // Speed Search on focused lists/trees (strictly bypassed whenever any text input is focused)
         let input_focused = self.any_text_input_focused(window, cx)
+            || !self.has_valid_repo
             || self.palette_open
+            || self.project_picker_open
             || self.branch_picker_open
             || self.settings_open
             || self.pending_confirm.is_some();
@@ -2431,83 +2693,91 @@ impl Render for GraftWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let t = p.tokens;
+        let has_repo = self.has_valid_repo;
 
-        let main_area: AnyElement = match self.shell.workspace_mode {
-            WorkspaceMode::ThreeWayMerge => {
-                Self::wrap_island(self.render_merge_workspace(&p, cx), true, &p)
-            }
-            WorkspaceMode::Workbench => {
-                let has_left = self.shell.active_left_panel.is_some();
-                let has_right = self.shell.active_right_panel.is_some();
-                let mut row = h_resizable("workbench-h-split")
-                    .with_handle_appearance(Self::island_handle_renderer(t.accent))
-                    .on_resize(
-                        cx.listener(move |this, state: &Entity<ResizableState>, _, cx| {
-                            let sizes = state.read(cx).sizes();
-                            let mut changed = false;
-                            if has_left && let Some(&left_px) = sizes.first() {
-                                let w = f32::from(left_px).round() as u32;
-                                if w > 0 && w != this.shell.docks.left_width_px {
-                                    this.shell.set_left_dock_width(w);
-                                    changed = true;
-                                }
-                            }
-                            if has_right && let Some(&right_px) = sizes.last() {
-                                let w = f32::from(right_px).round() as u32;
-                                if w > 0 && w != this.shell.docks.right_width_px {
-                                    this.shell.set_right_dock_width(w);
-                                    changed = true;
-                                }
-                            }
-                            if changed {
-                                this.persist_state();
-                            }
-                        }),
-                    );
-                if has_left {
-                    row = row.child(
-                        resizable_panel()
-                            .size(px(self.shell.docks.left_width_px as f32))
-                            .size_range(px(180.0)..px(560.0))
-                            .child(self.render_left_dock_panel(&p, cx)),
-                    );
+        let main_area: AnyElement = if !has_repo {
+            Self::wrap_island(self.render_welcome_screen(&p, cx), true, &p)
+        } else {
+            match self.shell.workspace_mode {
+                WorkspaceMode::ThreeWayMerge => {
+                    Self::wrap_island(self.render_merge_workspace(&p, cx), true, &p)
                 }
-                row = row.child(resizable_panel().child(self.render_primary_center_island(&p, cx)));
-                if has_right {
-                    row = row.child(
-                        resizable_panel()
-                            .size(px(self.shell.docks.right_width_px as f32))
-                            .size_range(px(240.0)..px(820.0))
-                            .child(self.render_right_dock_panel(&p, cx)),
-                    );
-                }
-                let top_row = row.into_any_element();
-
-                // Full-width Bottom Git Island (exact IntelliJ Islands layout!)
-                if self.shell.active_bottom_panel.is_some() {
-                    let bottom_island = self.render_bottom_dock_panel(&p, cx);
-                    v_resizable("workbench-v-split")
+                WorkspaceMode::Workbench => {
+                    let has_left = self.shell.active_left_panel.is_some();
+                    let has_right = self.shell.active_right_panel.is_some();
+                    let mut row = h_resizable("workbench-h-split")
                         .with_handle_appearance(Self::island_handle_renderer(t.accent))
-                        .on_resize(cx.listener(|this, state: &Entity<ResizableState>, _, cx| {
-                            let sizes = state.read(cx).sizes();
-                            if let Some(&bottom_px) = sizes.get(1) {
-                                let h = f32::from(bottom_px).round() as u32;
-                                if h > 0 && h != this.shell.docks.bottom_height_px {
-                                    this.shell.set_bottom_dock_height(h);
+                        .on_resize(cx.listener(
+                            move |this, state: &Entity<ResizableState>, _, cx| {
+                                let sizes = state.read(cx).sizes();
+                                let mut changed = false;
+                                if has_left && let Some(&left_px) = sizes.first() {
+                                    let w = f32::from(left_px).round() as u32;
+                                    if w > 0 && w != this.shell.docks.left_width_px {
+                                        this.shell.set_left_dock_width(w);
+                                        changed = true;
+                                    }
+                                }
+                                if has_right && let Some(&right_px) = sizes.last() {
+                                    let w = f32::from(right_px).round() as u32;
+                                    if w > 0 && w != this.shell.docks.right_width_px {
+                                        this.shell.set_right_dock_width(w);
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
                                     this.persist_state();
                                 }
-                            }
-                        }))
-                        .child(resizable_panel().child(top_row))
-                        .child(
+                            },
+                        ));
+                    if has_left {
+                        row = row.child(
                             resizable_panel()
-                                .size(px(self.shell.docks.bottom_height_px as f32))
-                                .size_range(px(160.0)..px(640.0))
-                                .child(bottom_island),
-                        )
-                        .into_any_element()
-                } else {
-                    top_row
+                                .size(px(self.shell.docks.left_width_px as f32))
+                                .size_range(px(180.0)..px(560.0))
+                                .child(self.render_left_dock_panel(&p, cx)),
+                        );
+                    }
+                    row = row
+                        .child(resizable_panel().child(self.render_primary_center_island(&p, cx)));
+                    if has_right {
+                        row = row.child(
+                            resizable_panel()
+                                .size(px(self.shell.docks.right_width_px as f32))
+                                .size_range(px(240.0)..px(820.0))
+                                .child(self.render_right_dock_panel(&p, cx)),
+                        );
+                    }
+                    let top_row = row.into_any_element();
+
+                    // Full-width Bottom Git Island (exact IntelliJ Islands layout!)
+                    if self.shell.active_bottom_panel.is_some() {
+                        let bottom_island = self.render_bottom_dock_panel(&p, cx);
+                        v_resizable("workbench-v-split")
+                            .with_handle_appearance(Self::island_handle_renderer(t.accent))
+                            .on_resize(cx.listener(
+                                |this, state: &Entity<ResizableState>, _, cx| {
+                                    let sizes = state.read(cx).sizes();
+                                    if let Some(&bottom_px) = sizes.get(1) {
+                                        let h = f32::from(bottom_px).round() as u32;
+                                        if h > 0 && h != this.shell.docks.bottom_height_px {
+                                            this.shell.set_bottom_dock_height(h);
+                                            this.persist_state();
+                                        }
+                                    }
+                                },
+                            ))
+                            .child(resizable_panel().child(top_row))
+                            .child(
+                                resizable_panel()
+                                    .size(px(self.shell.docks.bottom_height_px as f32))
+                                    .size_range(px(160.0)..px(640.0))
+                                    .child(bottom_island),
+                            )
+                            .into_any_element()
+                    } else {
+                        top_row
+                    }
                 }
             }
         };
@@ -2536,18 +2806,21 @@ impl Render for GraftWindow {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(self.render_left_stripe(&p, cx))
+                    .when(has_repo, |el| el.child(self.render_left_stripe(&p, cx)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .px(px(1.0))
+                            .px(px(if has_repo { 1.0 } else { 5.0 }))
                             .child(main_area),
                     )
-                    .child(self.render_right_stripe(&p, cx)),
+                    .when(has_repo, |el| el.child(self.render_right_stripe(&p, cx))),
             )
             .child(self.render_status_bar(&p, cx))
+            .when(self.project_picker_open, |el| {
+                el.child(self.render_project_picker_popover(&p, cx))
+            })
             .when(self.branch_picker_open, |el| {
                 el.child(self.render_branch_picker_popover(&p, cx))
             })
@@ -2564,13 +2837,12 @@ impl Render for GraftWindow {
 }
 
 pub fn run_gui(
-    repo_root: &Path,
+    repo_root: Option<PathBuf>,
     settings_path: PathBuf,
     state_path: PathBuf,
     settings: AppSettings,
     state: AppState,
 ) {
-    let repo = repo_root.to_path_buf();
     let initial_theme_mode = settings.theme_mode;
     let initial_locale = settings.locale;
     gpui_kit::application()
@@ -2590,7 +2862,7 @@ pub fn run_gui(
                 ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, move |window, cx| {
-                let repo = repo.clone();
+                let repo = repo_root.clone();
                 let settings_path = settings_path.clone();
                 let state_path = state_path.clone();
                 let settings = settings.clone();

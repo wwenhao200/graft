@@ -2944,16 +2944,17 @@ dependencies = [
 
 [[package]]
 name = "graft-agent-manager"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "graft-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "gpui-kit",
  "graft-agent-manager",
  "graft-diff-engine",
@@ -2980,11 +2981,11 @@ dependencies = [
 
 [[package]]
 name = "graft-diff-engine"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "graft-git-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -2994,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "graft-i18n"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rust-i18n 3.1.5",
  "serde",
@@ -3003,11 +3004,11 @@ dependencies = [
 
 [[package]]
 name = "graft-syntax"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "graft-theme-intui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -3016,7 +3017,7 @@ dependencies = [
 
 [[package]]
 name = "graft-ui-shell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gpui-kit",
  "graft-theme-intui",
@@ -3024,7 +3025,7 @@ dependencies = [
 
 [[package]]
 name = "graft-updater"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "hex",
@@ -3035,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "graft-views"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "graft-agent-manager",
  "graft-git-core",

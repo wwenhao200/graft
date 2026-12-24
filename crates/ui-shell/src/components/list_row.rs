@@ -184,11 +184,13 @@ impl RenderOnce for IntListRow {
         let has_hover_actions = !self.hover_actions.is_empty();
         let group_name = SharedString::from(format!("int-row-{}", self.id));
 
+        let has_secondary = self.secondary.is_some();
         let label_el = self.label.map(|text| {
             let segments = split_highlight_segments(&text, &self.label_highlights);
             let mut container = div()
                 .flex()
                 .items_center()
+                .when(has_secondary, |el| el.flex_shrink_0())
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_size(px(self.palette.base_font_size))
@@ -242,7 +244,9 @@ impl RenderOnce for IntListRow {
                         el.child(
                             div()
                                 .min_w_0()
+                                .flex_1()
                                 .overflow_hidden()
+                                .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(12.0))
                                 .text_color(rgb(t.text_muted))

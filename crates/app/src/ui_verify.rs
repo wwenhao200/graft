@@ -36,7 +36,11 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.env("LC_ALL", "C");
     #[cfg(target_os = "windows")]
-    cmd.args(["-c", "core.longpaths=true"]);
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+        cmd.args(["-c", "core.longpaths=true"]);
+    }
     let out = cmd
         .args(args)
         .current_dir(dir)
@@ -58,6 +62,11 @@ fn git_hash_object(repo: &Path, content: &str) -> Result<String> {
     use std::process::Stdio;
     let mut cmd = Command::new("git");
     cmd.env("LC_ALL", "C");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut child = cmd
         .args(["hash-object", "-w", "--stdin"])
         .current_dir(repo)
@@ -83,6 +92,11 @@ fn git_update_index_info(repo: &Path, lines: &str) -> Result<()> {
     use std::process::Stdio;
     let mut cmd = Command::new("git");
     cmd.env("LC_ALL", "C");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut child = cmd
         .args(["update-index", "--index-info"])
         .current_dir(repo)
@@ -735,7 +749,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 let view = cx.new(|cx| {
                     GraftWindow::new(
-                        main_repo.clone(),
+                        Some(main_repo.clone()),
                         settings_path.clone(),
                         state_path.clone(),
                         settings.clone(),
@@ -1240,6 +1254,61 @@ pub fn max_workers() -> usize {
                                 "saved merge file mismatch: {saved_disk}"
                             ));
                         }
+
+                        // === L3 Scenario 7: Project Switcher popover, Close -> Welcome screen, and Reopen ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.toggle_project_picker(cx);
+                                if !v.project_picker_open {
+                                    return Err(anyhow!("project picker did not open"));
+                                }
+                                if v.state.recent_repos.is_empty() {
+                                    return Err(anyhow!("expected active repo recorded in recent_repos"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("09-dark-en-project-picker.png"),
+                            )?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.project_picker_open {
+                                    return Err(anyhow!("Escape failed to close project picker"));
+                                }
+                                v.close_repository(cx);
+                                if v.has_valid_repo {
+                                    return Err(anyhow!("close_repository did not transition to Welcome state"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(240, cx).await;
+
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("10-dark-en-welcome.png"),
+                            )?;
+                        }
+
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_repository(main_repo_check.clone(), cx);
+                                if !v.has_valid_repo {
+                                    return Err(anyhow!("open_repository did not reopen fixture repo"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(320, cx).await;
 
                         Ok(())
                     }
