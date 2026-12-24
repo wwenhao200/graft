@@ -47,7 +47,7 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.panel_surface))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
@@ -94,6 +94,7 @@ impl GraftWindow {
                             Vec::new()
                         };
 
+                        let _ = wt_folder;
                         IntListRow::new(format!("agent-row-{idx}"), p)
                             .height(self.shell.row_height_px)
                             .selected(selected, pane_active)
@@ -107,7 +108,6 @@ impl GraftWindow {
                             )
                             .label(agent.spec.name.clone())
                             .highlight_ranges(hl)
-                            .secondary(wt_folder)
                             .trailing(IntBadge::colored(
                                 Self::agent_state_label(agent.state),
                                 t.hover_surface,
@@ -228,7 +228,7 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.editor_bg))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.shell
@@ -261,9 +261,9 @@ impl GraftWindow {
                 el.child(
                     div()
                         .p(px(8.0))
-                        .bg(rgb(t.panel_surface))
+                        .bg(rgb(t.island_bg))
                         .border_t_1()
-                        .border_color(rgb(t.hairline_border))
+                        .border_color(rgb(t.island_border))
                         .flex()
                         .flex_col()
                         .gap(px(6.0))

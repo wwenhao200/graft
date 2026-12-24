@@ -1,18 +1,20 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::workbench::GraftWindow;
+use crate::views::changes::split_file_dir_name;
+use crate::workbench::{DiffSource, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
 use graft_ui_shell::components::{IntIconButton, IntUiPalette, icon_svg};
 use graft_ui_shell::{
-    ActivePane, BOTTOM_STRIPE_HEIGHT_PX, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX,
-    STRIPE_WIDTH_PX, ToolPanel,
+    ActivePane, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ToolPanel,
 };
 
 impl GraftWindow {
-    /// Left 38px IntelliJ Tool Window Stripe (`Commit`, `Worktrees`, `Agents`, `Branches`).
+    /// Left 38px IntelliJ Islands Tool Window Stripe:
+    /// Top cluster (`Commit`, `Worktrees`, `Branches`, `Agents`) + bottom-anchored
+    /// Git dock triggers (`Git Log`, `Git Console`, `Reflog`) matching IntelliJ Islands.
     pub(crate) fn render_left_stripe(
         &self,
         p: &IntUiPalette,
@@ -44,15 +46,36 @@ impl GraftWindow {
                 false,
                 t.accent,
             ),
+            (
+                ToolPanel::Agents,
+                "ag",
+                "icons/ui/agent.svg",
+                translate("panel.agents"),
+                self.shell.status.blocked_agents > 0,
+                t.agent_blocked,
+            ),
         ];
-        let bottom_items = [(
-            ToolPanel::Agents,
-            "ag",
-            "icons/ui/agent.svg",
-            translate("panel.agents"),
-            self.shell.status.blocked_agents > 0,
-            t.agent_blocked,
-        )];
+
+        let bottom_dock_items = [
+            (
+                BottomPanel::Console,
+                "console",
+                "icons/ui/console.svg",
+                translate("panel.console"),
+            ),
+            (
+                BottomPanel::Reflog,
+                "reflog",
+                "icons/ui/history.svg",
+                translate("panel.reflog"),
+            ),
+            (
+                BottomPanel::GitLog,
+                "git",
+                "icons/ui/branch.svg",
+                translate("panel.git_log"),
+            ),
+        ];
 
         let build_left_btn = |(panel, short, icon_path, tip, has_dot, dot_col): (
             ToolPanel,
@@ -87,23 +110,34 @@ impl GraftWindow {
             .flex_col()
             .items_center()
             .gap(px(5.0))
-            .bg(rgb(t.panel_surface))
-            .border_r_1()
-            .border_color(rgb(t.hairline_border))
+            .bg(rgb(t.island_frame_bg))
             .flex_shrink_0()
             .children(top_items.into_iter().map(build_left_btn))
-            .child(
-                div()
-                    .w(px(16.0))
-                    .h(px(1.0))
-                    .my(px(4.0))
-                    .bg(rgb(t.stripe_separator)),
+            .child(div().flex_1())
+            .children(
+                bottom_dock_items
+                    .into_iter()
+                    .map(|(panel, short, icon_path, tip)| {
+                        let is_open = self.shell.active_bottom_panel == Some(panel);
+                        let is_focused = self.shell.active_pane == ActivePane::BottomDock(panel);
+                        IntIconButton::new(format!("stripe-bottom-{short}"), icon_path, p)
+                            .stripe_style()
+                            .active(is_open && is_focused)
+                            .selected_inactive(is_open && !is_focused)
+                            .tooltip(tip)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.shell.toggle_bottom_panel(panel);
+                                if panel == BottomPanel::Reflog && this.reflog_entries.is_empty() {
+                                    this.reload_reflog(cx);
+                                }
+                                cx.notify();
+                            }))
+                    }),
             )
-            .children(bottom_items.into_iter().map(build_left_btn))
             .into_any_element()
     }
 
-    /// Right 38px IntelliJ Tool Window Stripe (`Diff` when in MainCenter mode, `Agent Logs`).
+    /// Right 38px IntelliJ Islands Tool Window Stripe (`Diff`, `Agent Logs`).
     pub(crate) fn render_right_stripe(
         &self,
         p: &IntUiPalette,
@@ -120,9 +154,7 @@ impl GraftWindow {
             .flex_col()
             .items_center()
             .gap(px(5.0))
-            .bg(rgb(t.panel_surface))
-            .border_l_1()
-            .border_color(rgb(t.hairline_border))
+            .bg(rgb(t.island_frame_bg))
             .flex_shrink_0()
             .children(panels.into_iter().map(|panel| {
                 let (short, icon_path, tip, has_dot, dot_col) = match panel {
@@ -160,106 +192,7 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Bottom 26px IntelliJ Tool Window Tab Strip (`Git Log`, `Git Console`, `Reflog`) with blue active underline.
-    pub(crate) fn render_bottom_stripe(
-        &self,
-        p: &IntUiPalette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = p.tokens;
-        let items = [
-            (
-                BottomPanel::GitLog,
-                "log",
-                "icons/ui/branch.svg",
-                translate("panel.git_log"),
-            ),
-            (
-                BottomPanel::Console,
-                "console",
-                "icons/ui/console.svg",
-                translate("panel.console"),
-            ),
-            (
-                BottomPanel::Reflog,
-                "reflog",
-                "icons/ui/history.svg",
-                translate("panel.reflog"),
-            ),
-        ];
-
-        div()
-            .h(px(BOTTOM_STRIPE_HEIGHT_PX as f32))
-            .w_full()
-            .px(px(8.0))
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .bg(rgb(t.panel_surface))
-            .border_t_1()
-            .border_color(rgb(t.hairline_border))
-            .flex_shrink_0()
-            .children(items.into_iter().map(|(panel, short, icon_path, label)| {
-                let is_open = self.shell.active_bottom_panel == Some(panel);
-                let is_focused = self.shell.active_pane == ActivePane::BottomDock(panel);
-                div()
-                    .id(SharedString::from(format!("stripe-bottom-{short}")))
-                    .relative()
-                    .h_full()
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.shell.toggle_bottom_panel(panel);
-                        if panel == BottomPanel::Reflog && this.reflog_entries.is_empty() {
-                            this.reload_reflog(cx);
-                        }
-                        cx.notify();
-                    }))
-                    .child(icon_svg(
-                        icon_path,
-                        13.0,
-                        if is_open {
-                            t.text_bright
-                        } else {
-                            t.icon_default
-                        },
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(if is_open {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(rgb(if is_open {
-                                t.text_bright
-                            } else {
-                                t.text_secondary
-                            }))
-                            .child(label),
-                    )
-                    .when(is_open, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .left(px(4.0))
-                                .right(px(4.0))
-                                .bottom_0()
-                                .h(px(2.0))
-                                .rounded_t(px(2.0))
-                                .bg(rgb(if is_focused { t.accent } else { t.text_muted })),
-                        )
-                    })
-            }))
-            .into_any_element()
-    }
-
-    /// Compact 25px IntelliJ Status Bar at the bottom edge of the window.
+    /// Seamless 26px IntelliJ Islands Status Bar with breadcrumb path on left and calm widgets on right.
     pub(crate) fn render_status_bar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let t = p.tokens;
         let branch = self
@@ -274,6 +207,13 @@ impl GraftWindow {
             .and_then(|n| n.to_str())
             .unwrap_or("repo")
             .to_string();
+        let active_file_crumb = match &self.diff_source {
+            DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                let (fname, _) = split_file_dir_name(path);
+                Some(fname.to_string())
+            }
+            DiffSource::None => None,
+        };
 
         div()
             .h(px(STATUS_BAR_HEIGHT_PX as f32))
@@ -283,34 +223,42 @@ impl GraftWindow {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .text_size(px(12.0))
-            .bg(rgb(t.toolbar_bg))
-            .border_t_1()
-            .border_color(rgb(t.hairline_border))
+            .text_size(px(11.5))
+            .bg(rgb(t.island_frame_bg))
             .text_color(rgb(t.text_secondary))
             .flex_shrink_0()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(6.0))
                     .min_w_0()
                     .overflow_hidden()
-                    .child(icon_svg("icons/ui/worktree.svg", 13.0, t.text_muted))
+                    .child(icon_svg("icons/ui/worktree.svg", 12.0, t.text_muted))
                     .child(
                         div()
-                            .text_color(rgb(t.text_bright))
-                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
                             .whitespace_nowrap()
                             .child(wt_name),
                     )
-                    .child(div().text_color(rgb(t.text_muted)).child("·"))
+                    .when_some(active_file_crumb, |el, fname| {
+                        el.child(div().text_color(rgb(t.text_muted)).child("›"))
+                            .child(icon_svg("icons/ui/file.svg", 12.0, t.git_modified))
+                            .child(
+                                div()
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(fname),
+                            )
+                    })
+                    .child(div().px(px(2.0)).text_color(rgb(t.text_muted)).child("·"))
                     .child(
                         div()
                             .min_w_0()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_color(rgb(t.text_secondary))
+                            .text_color(rgb(t.text_muted))
                             .child(self.status_message.clone()),
                     ),
             )
@@ -328,7 +276,7 @@ impl GraftWindow {
                                     .id("status-agents-pill")
                                     .px(px(6.0))
                                     .py(px(1.0))
-                                    .rounded(px(3.0))
+                                    .rounded(px(4.0))
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
@@ -360,7 +308,7 @@ impl GraftWindow {
                                     )
                                     .child(format!("{}", self.shell.status.done_agents)),
                             )
-                            .child(div().w(px(1.0)).h(px(12.0)).bg(rgb(t.hairline_border)))
+                            .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
                         },
                     )
                     .child(
@@ -368,7 +316,7 @@ impl GraftWindow {
                             .id("status-branch-trigger")
                             .px(px(6.0))
                             .py(px(1.0))
-                            .rounded(px(3.0))
+                            .rounded(px(4.0))
                             .flex()
                             .items_center()
                             .gap(px(4.0))
@@ -380,7 +328,7 @@ impl GraftWindow {
                             .child(icon_svg("icons/ui/branch.svg", 12.0, t.ref_local_icon))
                             .child(div().text_color(rgb(t.text_primary)).child(branch)),
                     )
-                    .child(div().w(px(1.0)).h(px(12.0)).bg(rgb(t.hairline_border)))
+                    .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
                     .child(div().px(px(4.0)).child(format!(
                         "{} {}",
                         translate("status.worktrees_short"),
@@ -400,14 +348,14 @@ impl GraftWindow {
                                 self.shell.status.dirty_files
                             )),
                     )
-                    .child(div().w(px(1.0)).h(px(12.0)).bg(rgb(t.hairline_border)))
+                    .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                    .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF"))
                     .child(
                         div()
                             .px(px(4.0))
                             .text_color(rgb(t.text_muted))
                             .child("UTF-8"),
-                    )
-                    .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF")),
+                    ),
             )
             .into_any_element()
     }

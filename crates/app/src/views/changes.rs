@@ -9,9 +9,9 @@ use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     CheckState, IntButton, IntButtonVariant, IntCheckbox, IntIconButton, IntListRow,
-    IntPanelHeader, IntSpeedSearchBar, IntUiPalette, icon_svg,
+    IntSpeedSearchBar, IntUiPalette, icon_svg,
 };
-use graft_ui_shell::{ActivePane, ToolPanel};
+use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
 
 /// Split `"crates/ui-shell/src/lib.rs"` into `("lib.rs", Some("crates/ui-shell/src"))`.
 pub(crate) fn split_file_dir_name(path: &str) -> (&str, Option<&str>) {
@@ -248,22 +248,152 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.panel_surface))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
+            // Official JetBrains Islands Commit Header (`[Commit]  Worktrees  Branches`)
             .child(
-                IntPanelHeader::new(translate("panel.commit"), p)
-                    .count(total)
-                    .active(pane_active)
-                    .action(
+                div()
+                    .h(px(36.0))
+                    .w_full()
+                    .px(px(10.0))
+                    .bg(rgb(t.island_bg))
+                    .border_b_1()
+                    .border_color(rgb(t.island_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .h(px(24.0))
+                                    .px(px(8.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(if pane_active {
+                                        t.island_tab_active_bg
+                                    } else {
+                                        t.island_tab_bg
+                                    }))
+                                    .border_1()
+                                    .border_color(rgb(if pane_active {
+                                        t.island_tab_active_border
+                                    } else {
+                                        t.island_tab_border
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_bright))
+                                    .child(translate("panel.commit")),
+                            )
+                            .child(
+                                div()
+                                    .id("commit-tab-worktrees")
+                                    .h(px(24.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(t.text_secondary))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shell.active_left_panel = Some(ToolPanel::Worktrees);
+                                        this.shell.set_active_pane(ActivePane::LeftDock(
+                                            ToolPanel::Worktrees,
+                                        ));
+                                        cx.notify();
+                                    }))
+                                    .child(translate("panel.worktrees")),
+                            )
+                            .child(
+                                div()
+                                    .id("commit-tab-branches")
+                                    .h(px(24.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(t.text_secondary))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.shell.active_left_panel = Some(ToolPanel::Branches);
+                                        this.shell.set_active_pane(ActivePane::LeftDock(
+                                            ToolPanel::Branches,
+                                        ));
+                                        cx.notify();
+                                    }))
+                                    .child(translate("panel.branches")),
+                            ),
+                    )
+                    .child(
+                        IntIconButton::new("btn-commit-collapse", "icons/ui/minus.svg", p)
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.shell.active_left_panel = None;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // IntelliJ Commit Mini-Action Strip (`Refresh`, `Stage All`, `Unstage All`, `Preview Diff`)
+            .child(
+                div()
+                    .h(px(28.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .bg(rgb(t.island_bg))
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .flex_shrink_0()
+                    .child(
                         IntIconButton::new("btn-changes-refresh", "icons/ui/refresh.svg", p)
                             .compact()
                             .tooltip(translate("toolbar.refresh"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reload_active_worktree_status(cx);
+                            })),
+                    )
+                    .child(
+                        IntIconButton::new("btn-changes-stage-all", "icons/ui/check.svg", p)
+                            .compact()
+                            .tooltip(translate("changes.stage_all"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.action_stage_all(cx);
+                            })),
+                    )
+                    .child(
+                        IntIconButton::new("btn-changes-unstage-all", "icons/ui/rollback.svg", p)
+                            .compact()
+                            .tooltip(translate("changes.unstage_all"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.action_unstage_all(cx);
+                            })),
+                    )
+                    .child(
+                        IntIconButton::new("btn-changes-diff-preview", "icons/ui/diff.svg", p)
+                            .compact()
+                            .tooltip(translate("diff.title"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.shell.active_right_panel = Some(RightPanel::Diff);
+                                cx.notify();
                             })),
                     ),
             )
@@ -355,21 +485,22 @@ impl GraftWindow {
                         )
                     }),
             )
-            // Bottom IntelliJ Commit Message Editor (full-bleed editor surface + clean 40px action bar)
+            // Bottom IntelliJ Islands Commit Message Composer (inset rounded bordered editor + clean action row)
             .child(
                 div()
                     .border_t_1()
-                    .border_color(rgb(t.hairline_border))
+                    .border_color(rgb(t.island_border))
+                    .bg(rgb(t.island_bg))
+                    .pt(px(6.0))
+                    .pb(px(10.0))
+                    .px(px(10.0))
                     .flex()
                     .flex_col()
+                    .gap(px(8.0))
                     .flex_shrink_0()
                     .child(
                         div()
-                            .h(px(26.0))
-                            .px(px(10.0))
-                            .bg(rgb(t.panel_surface))
-                            .border_b_1()
-                            .border_color(rgb(t.hairline_border))
+                            .h(px(20.0))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -395,18 +526,17 @@ impl GraftWindow {
                     )
                     .child(
                         div()
-                            .h(px(80.0))
+                            .h(px(84.0))
                             .w_full()
-                            .bg(rgb(t.editor_bg))
+                            .rounded(px(6.0))
+                            .bg(rgb(t.island_bg))
+                            .border_1()
+                            .border_color(rgb(t.island_border))
+                            .overflow_hidden()
                             .child(Textarea::new(&self.commit_input).appearance(false).h_full()),
                     )
                     .child(
                         div()
-                            .h(px(40.0))
-                            .px(px(10.0))
-                            .bg(rgb(t.panel_surface))
-                            .border_t_1()
-                            .border_color(rgb(t.hairline_border))
                             .flex()
                             .items_center()
                             .justify_between()

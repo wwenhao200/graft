@@ -232,7 +232,7 @@ fn render_overview_stripe(markers: Vec<OverviewMarker>, p: &IntUiPalette) -> Any
         .w(px(DIFF_OVERVIEW_WIDTH_PX))
         .h_full()
         .flex_shrink_0()
-        .bg(rgb(t.panel_surface))
+        .bg(rgb(t.island_bg))
         .border_l_1()
         .border_color(rgb(t.diff_gutter_border))
         .child(
@@ -659,51 +659,65 @@ impl GraftWindow {
             },
         };
 
-        // Top JetBrains Diff Action Toolbar (`32px`)
+        // Top JetBrains Islands File Tab Bar (`36px`, rounded pill tab like IntelliJ Islands Editor)
         let header = div()
-            .h(px(32.0))
+            .h(px(36.0))
             .w_full()
             .px(px(10.0))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(8.0))
-            .bg(rgb(t.panel_surface))
+            .bg(rgb(t.island_bg))
             .border_b_1()
-            .border_color(rgb(t.hairline_border))
+            .border_color(rgb(t.island_border))
             .flex_shrink_0()
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .min_w_0()
                     .overflow_hidden()
-                    .child(icon_svg("icons/ui/file.svg", 14.0, t.git_modified))
                     .child(
                         div()
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(rgb(t.island_tab_bg))
+                            .border_1()
+                            .border_color(rgb(t.island_tab_border))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .min_w_0()
                             .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_bright))
-                            .child(file_title),
+                            .child(icon_svg("icons/ui/file.svg", 13.0, t.git_modified))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_bright))
+                                    .child(file_title),
+                            )
+                            .when_some(file_dir, |el, dir| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .whitespace_nowrap()
+                                        .child(dir),
+                                )
+                            }),
                     )
-                    .when_some(file_dir, |el, dir| {
-                        el.child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_size(px(11.5))
-                                .text_color(rgb(t.text_muted))
-                                .whitespace_nowrap()
-                                .child(dir),
-                        )
-                    })
                     .when_some(lang_badge, |el, lang| {
                         el.child(div().flex_shrink_0().child(IntBadge::neutral(lang, p)))
                     }),
@@ -813,10 +827,10 @@ impl GraftWindow {
         let revision_bar = show_revision_bar.then(|| {
             if unified_active {
                 div()
-                    .h(px(23.0))
+                    .h(px(24.0))
                     .w_full()
                     .px(px(10.0))
-                    .bg(rgb(t.diff_hunk_bg))
+                    .bg(rgb(t.island_bg))
                     .border_b_1()
                     .border_color(rgb(t.diff_gutter_border))
                     .flex()
@@ -845,7 +859,7 @@ impl GraftWindow {
                 div()
                     .h(px(24.0))
                     .w_full()
-                    .bg(rgb(t.diff_hunk_bg))
+                    .bg(rgb(t.island_bg))
                     .border_b_1()
                     .border_color(rgb(t.diff_gutter_border))
                     .flex()
@@ -875,7 +889,7 @@ impl GraftWindow {
                             .w(px(DIFF_DIVIDER_WIDTH_PX))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
+                            .bg(rgb(t.island_bg))
                             .border_x_1()
                             .border_color(rgb(t.diff_gutter_border))
                             .flex()
@@ -917,7 +931,7 @@ impl GraftWindow {
                             .w(px(DIFF_OVERVIEW_WIDTH_PX))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
+                            .bg(rgb(t.island_bg))
                             .border_l_1()
                             .border_color(rgb(t.diff_gutter_border)),
                     )
@@ -930,7 +944,7 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.editor_bg))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
@@ -978,9 +992,9 @@ impl GraftWindow {
             .w_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.panel_surface))
+            .bg(rgb(t.island_bg))
             .border_b_1()
-            .border_color(rgb(t.stripe_separator))
+            .border_color(rgb(t.island_border))
             .flex_shrink_0()
             .child(
                 div()
@@ -1344,7 +1358,7 @@ impl GraftWindow {
                         .bg(rgb(bg))
                         .child(
                             div()
-                                .w(px(62.0))
+                                .w(px(61.0))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -1375,8 +1389,7 @@ impl GraftWindow {
                                         .w(px(3.0))
                                         .h_full()
                                         .when_some(gutter_bar, |el, col| el.bg(rgb(col))),
-                                )
-                                .child(div().w(px(1.0)).h_full().bg(rgb(t.diff_gutter_border))),
+                                ),
                         )
                         .child(
                             div()
@@ -1489,7 +1502,7 @@ impl GraftWindow {
                         .overflow_hidden()
                         .child(
                             div()
-                                .w(px(38.0))
+                                .w(px(37.0))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -1510,8 +1523,7 @@ impl GraftWindow {
                                         .w(px(3.0))
                                         .h_full()
                                         .when_some(l_bar, |el, col| el.bg(rgb(col))),
-                                )
-                                .child(div().w(px(1.0)).h_full().bg(rgb(t.diff_gutter_border))),
+                                ),
                         )
                         .child(
                             div()
@@ -1541,7 +1553,7 @@ impl GraftWindow {
                         .overflow_hidden()
                         .child(
                             div()
-                                .w(px(38.0))
+                                .w(px(37.0))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -1562,8 +1574,7 @@ impl GraftWindow {
                                         .w(px(3.0))
                                         .h_full()
                                         .when_some(r_bar, |el, col| el.bg(rgb(col))),
-                                )
-                                .child(div().w(px(1.0)).h_full().bg(rgb(t.diff_gutter_border))),
+                                ),
                         )
                         .child(
                             div()
@@ -1675,7 +1686,7 @@ impl GraftWindow {
                             .w(px(DIFF_DIVIDER_WIDTH_PX))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
+                            .bg(rgb(t.island_bg))
                             .border_x_1()
                             .border_color(rgb(t.diff_gutter_border))
                             .child(render_sbs_bezier_divider(bands))

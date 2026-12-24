@@ -82,9 +82,7 @@ impl GraftWindow {
         TitleBar::new()
             .h(px(TOOLBAR_HEIGHT_PX as f32))
             .when(!cfg!(target_os = "macos"), |el| el.pl(px(0.0)))
-            .bg(rgb(t.toolbar_bg))
-            .border_b_1()
-            .border_color(rgb(t.hairline_border))
+            .bg(rgb(t.island_frame_bg))
             .child(
                 div()
                     .flex_1()
@@ -149,15 +147,13 @@ impl GraftWindow {
                                             .w(px(20.0))
                                             .h(px(20.0))
                                             .rounded(px(5.0))
-                                            .bg(rgb(t.badge_worktree_bg))
-                                            .border_1()
-                                            .border_color(rgb(t.badge_worktree_fg))
+                                            .bg(rgb(t.project_badge_bg))
                                             .flex()
                                             .items_center()
                                             .justify_center()
                                             .text_size(px(10.0))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(t.badge_worktree_fg))
+                                            .text_color(rgb(t.project_badge_fg))
                                             .child(monogram),
                                     )
                                     .child(

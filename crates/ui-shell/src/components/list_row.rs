@@ -1,8 +1,8 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::ROW_HEIGHT_DEFAULT_PX;
 use crate::components::palette::IntUiPalette;
-use crate::{CONTROL_RADIUS_PX, ROW_HEIGHT_DEFAULT_PX};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
@@ -221,7 +221,7 @@ impl RenderOnce for IntListRow {
             .items_center()
             .justify_between()
             .gap(px(6.0))
-            .when(self.rounded, |el| el.rounded(px(CONTROL_RADIUS_PX as f32)))
+            .when(self.rounded, |el| el.rounded(px(6.0)))
             .when_some(sel_bg, |el, bg| el.bg(rgb(bg)))
             .when(self.focused && !self.disabled, |el| {
                 el.border_1().border_color(rgb(t.focus_ring))

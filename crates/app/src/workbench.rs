@@ -4,6 +4,7 @@
 use crate::app_theme::{apply_intui_locale, apply_intui_mode, init_intui_theme_and_fonts};
 use crate::assets::GraftAssets;
 use crate::config::{AppSettings, AppState, save_json_atomic};
+use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
@@ -27,7 +28,7 @@ use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRem
 use graft_i18n::{AppLocale, translate};
 use graft_syntax::detect_language;
 use graft_theme_intui::IntUiMode;
-use graft_ui_shell::components::IntUiPalette;
+use graft_ui_shell::components::{IntIconButton, IntUiPalette};
 use graft_ui_shell::keymap::{CommandId, DoubleShiftTracker, Platform};
 use graft_ui_shell::{
     ActivePane, BottomPanel, GitLogPlacement, RightPanel, ShellState, ToolPanel, WorkspaceMode,
@@ -2210,70 +2211,219 @@ impl GraftWindow {
         }
     }
 
+    /// Clean JetBrains Islands splitter renderer: completely invisible when idle (pure frame gap
+    /// between floating rounded Islands) and highlights in `#3574F0` on hover or drag.
+    fn island_handle_renderer(accent: u32) -> ResizeHandleRenderer {
+        std::rc::Rc::new(move |ctx: &ResizeHandleContext, _window, _cx| {
+            let state = ctx.state();
+            if state == ResizeHandleState::Idle {
+                return Some(div().into_any_element());
+            }
+            let bar = match ctx.axis() {
+                Axis::Horizontal => div().w(px(2.0)).h_full().rounded_full().bg(rgb(accent)),
+                Axis::Vertical => div().h(px(2.0)).w_full().rounded_full().bg(rgb(accent)),
+            };
+            Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(bar)
+                    .into_any_element(),
+            )
+        })
+    }
+
+    /// Wrap any docked panel inside an authentic JetBrains Islands floating rounded card
+    /// (`10px` radius, `1px` perimeter border, `3px` outer gutter pad -> `6px` frame breathing gap).
+    fn wrap_island(child: AnyElement, focused: bool, p: &IntUiPalette) -> AnyElement {
+        let t = p.tokens;
+        div()
+            .size_full()
+            .p(px(3.0))
+            .bg(rgb(t.island_frame_bg))
+            .child(
+                div()
+                    .size_full()
+                    .rounded(px(10.0))
+                    .bg(rgb(t.island_bg))
+                    .border_1()
+                    .border_color(rgb(if focused {
+                        t.island_border_focused
+                    } else {
+                        t.island_border
+                    }))
+                    .overflow_hidden()
+                    .child(child),
+            )
+            .into_any_element()
+    }
+
     fn render_left_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let Some(panel) = self.shell.active_left_panel else {
             return div().into_any_element();
         };
-        match panel {
+        let focused = self.shell.active_pane == ActivePane::LeftDock(panel);
+        let inner = match panel {
             ToolPanel::Commit => self.render_changes_panel(p, cx),
             ToolPanel::Worktrees => self.render_worktrees_panel(p, cx),
             ToolPanel::Agents => self.render_agents_panel(p, cx),
             ToolPanel::Branches => self.render_branches_panel(p, cx),
             _ => div().into_any_element(),
-        }
+        };
+        Self::wrap_island(inner, focused, p)
     }
 
     fn render_right_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let Some(panel) = self.shell.active_right_panel else {
             return div().into_any_element();
         };
-        match panel {
+        let focused = self.shell.active_pane == ActivePane::RightDock(panel);
+        let inner = match panel {
             RightPanel::Diff => self.render_diff_pane(p, cx),
             RightPanel::AgentLogs => self.render_agent_log_pane(p, cx),
-        }
+        };
+        Self::wrap_island(inner, focused, p)
     }
 
+    /// Official JetBrains Islands Bottom Git Tool Window:
+    /// Header with `Git` title + Islands pill tabs (`Log: <branch>`, `Git Console`, `Reflog`) + body.
     fn render_bottom_dock_panel(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let Some(panel) = self.shell.active_bottom_panel else {
             return div().into_any_element();
         };
-        match panel {
+        let t = p.tokens;
+        let focused = self.shell.active_pane == ActivePane::BottomDock(panel);
+        let branch = self
+            .shell
+            .status
+            .active_branch
+            .clone()
+            .unwrap_or_else(|| "HEAD".to_string());
+        let log_tab_label = format!("{}: {branch}", translate("panel.git_log"));
+
+        let tabs = [
+            (BottomPanel::GitLog, "bot-tab-log", log_tab_label),
+            (
+                BottomPanel::Console,
+                "bot-tab-console",
+                translate("panel.console"),
+            ),
+            (
+                BottomPanel::Reflog,
+                "bot-tab-reflog",
+                translate("panel.reflog"),
+            ),
+        ];
+
+        let tab_header = div()
+            .h(px(36.0))
+            .w_full()
+            .px(px(12.0))
+            .bg(rgb(t.island_bg))
+            .border_b_1()
+            .border_color(rgb(t.island_border))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .pr(px(4.0))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_bright))
+                            .child("Git"),
+                    )
+                    .children(tabs.into_iter().map(|(bp, id, label)| {
+                        let active = bp == panel;
+                        div()
+                            .id(id)
+                            .h(px(24.0))
+                            .px(px(9.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.5))
+                            .cursor_pointer()
+                            .when(active, |el| {
+                                el.bg(rgb(if focused {
+                                    t.island_tab_active_bg
+                                } else {
+                                    t.island_tab_bg
+                                }))
+                                .border_1()
+                                .border_color(rgb(if focused {
+                                    t.island_tab_active_border
+                                } else {
+                                    t.island_tab_border
+                                }))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_bright))
+                            })
+                            .when(!active, |el| {
+                                el.text_color(rgb(t.text_secondary)).hover(move |s| {
+                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
+                                })
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.shell.active_bottom_panel = Some(bp);
+                                this.shell.set_active_pane(ActivePane::BottomDock(bp));
+                                if bp == BottomPanel::Reflog && this.reflog_entries.is_empty() {
+                                    this.reload_reflog(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(label)
+                    })),
+            )
+            .child(
+                IntIconButton::new("btn-bottom-collapse", "icons/ui/minus.svg", p)
+                    .compact()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.shell.active_bottom_panel = None;
+                        cx.notify();
+                    })),
+            );
+
+        let body = match panel {
             BottomPanel::GitLog => self.render_commit_log(p, cx),
             BottomPanel::Console => self.render_git_console(p, cx),
             BottomPanel::Reflog => self.render_reflog_panel(p, cx),
-        }
-    }
-
-    fn render_center_column(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
-        let primary_view = match self.shell.git_log_placement {
-            GitLogPlacement::MainCenter => self.render_commit_log(p, cx),
-            GitLogPlacement::BottomDock => self.render_diff_pane(p, cx),
         };
 
-        if self.shell.active_bottom_panel.is_some() {
-            let bottom_view = self.render_bottom_dock_panel(p, cx);
-            v_resizable("center-v-split")
-                .on_resize(cx.listener(|this, state: &Entity<ResizableState>, _, cx| {
-                    let sizes = state.read(cx).sizes();
-                    if let Some(&bottom_px) = sizes.get(1) {
-                        let h = f32::from(bottom_px).round() as u32;
-                        if h > 0 && h != this.shell.docks.bottom_height_px {
-                            this.shell.set_bottom_dock_height(h);
-                            this.persist_state();
-                        }
-                    }
-                }))
-                .child(resizable_panel().child(primary_view))
-                .child(
-                    resizable_panel()
-                        .size(px(self.shell.docks.bottom_height_px as f32))
-                        .size_range(px(150.0)..px(640.0))
-                        .child(bottom_view),
-                )
-                .into_any_element()
-        } else {
-            div().size_full().child(primary_view).into_any_element()
-        }
+        let container = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.island_bg))
+            .overflow_hidden()
+            .child(tab_header)
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .into_any_element();
+
+        Self::wrap_island(container, focused, p)
+    }
+
+    fn render_primary_center_island(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+        let (focused, inner) = match self.shell.git_log_placement {
+            GitLogPlacement::MainCenter => (
+                self.shell.active_pane == commit_log_pane_id_for(self.shell.git_log_placement),
+                self.render_commit_log(p, cx),
+            ),
+            GitLogPlacement::BottomDock => (
+                self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement),
+                self.render_diff_pane(p, cx),
+            ),
+        };
+        Self::wrap_island(inner, focused, p)
     }
 }
 
@@ -2283,33 +2433,37 @@ impl Render for GraftWindow {
         let t = p.tokens;
 
         let main_area: AnyElement = match self.shell.workspace_mode {
-            WorkspaceMode::ThreeWayMerge => self.render_merge_workspace(&p, cx),
+            WorkspaceMode::ThreeWayMerge => {
+                Self::wrap_island(self.render_merge_workspace(&p, cx), true, &p)
+            }
             WorkspaceMode::Workbench => {
                 let has_left = self.shell.active_left_panel.is_some();
                 let has_right = self.shell.active_right_panel.is_some();
-                let mut row = h_resizable("workbench-h-split").on_resize(cx.listener(
-                    move |this, state: &Entity<ResizableState>, _, cx| {
-                        let sizes = state.read(cx).sizes();
-                        let mut changed = false;
-                        if has_left && let Some(&left_px) = sizes.first() {
-                            let w = f32::from(left_px).round() as u32;
-                            if w > 0 && w != this.shell.docks.left_width_px {
-                                this.shell.set_left_dock_width(w);
-                                changed = true;
+                let mut row = h_resizable("workbench-h-split")
+                    .with_handle_appearance(Self::island_handle_renderer(t.accent))
+                    .on_resize(
+                        cx.listener(move |this, state: &Entity<ResizableState>, _, cx| {
+                            let sizes = state.read(cx).sizes();
+                            let mut changed = false;
+                            if has_left && let Some(&left_px) = sizes.first() {
+                                let w = f32::from(left_px).round() as u32;
+                                if w > 0 && w != this.shell.docks.left_width_px {
+                                    this.shell.set_left_dock_width(w);
+                                    changed = true;
+                                }
                             }
-                        }
-                        if has_right && let Some(&right_px) = sizes.last() {
-                            let w = f32::from(right_px).round() as u32;
-                            if w > 0 && w != this.shell.docks.right_width_px {
-                                this.shell.set_right_dock_width(w);
-                                changed = true;
+                            if has_right && let Some(&right_px) = sizes.last() {
+                                let w = f32::from(right_px).round() as u32;
+                                if w > 0 && w != this.shell.docks.right_width_px {
+                                    this.shell.set_right_dock_width(w);
+                                    changed = true;
+                                }
                             }
-                        }
-                        if changed {
-                            this.persist_state();
-                        }
-                    },
-                ));
+                            if changed {
+                                this.persist_state();
+                            }
+                        }),
+                    );
                 if has_left {
                     row = row.child(
                         resizable_panel()
@@ -2318,7 +2472,7 @@ impl Render for GraftWindow {
                             .child(self.render_left_dock_panel(&p, cx)),
                     );
                 }
-                row = row.child(resizable_panel().child(self.render_center_column(&p, cx)));
+                row = row.child(resizable_panel().child(self.render_primary_center_island(&p, cx)));
                 if has_right {
                     row = row.child(
                         resizable_panel()
@@ -2327,7 +2481,34 @@ impl Render for GraftWindow {
                             .child(self.render_right_dock_panel(&p, cx)),
                     );
                 }
-                row.into_any_element()
+                let top_row = row.into_any_element();
+
+                // Full-width Bottom Git Island (exact IntelliJ Islands layout!)
+                if self.shell.active_bottom_panel.is_some() {
+                    let bottom_island = self.render_bottom_dock_panel(&p, cx);
+                    v_resizable("workbench-v-split")
+                        .with_handle_appearance(Self::island_handle_renderer(t.accent))
+                        .on_resize(cx.listener(|this, state: &Entity<ResizableState>, _, cx| {
+                            let sizes = state.read(cx).sizes();
+                            if let Some(&bottom_px) = sizes.get(1) {
+                                let h = f32::from(bottom_px).round() as u32;
+                                if h > 0 && h != this.shell.docks.bottom_height_px {
+                                    this.shell.set_bottom_dock_height(h);
+                                    this.persist_state();
+                                }
+                            }
+                        }))
+                        .child(resizable_panel().child(top_row))
+                        .child(
+                            resizable_panel()
+                                .size(px(self.shell.docks.bottom_height_px as f32))
+                                .size_range(px(160.0)..px(640.0))
+                                .child(bottom_island),
+                        )
+                        .into_any_element()
+                } else {
+                    top_row
+                }
             }
         };
 
@@ -2345,7 +2526,7 @@ impl Render for GraftWindow {
             .flex()
             .flex_col()
             .font_family(p.ui_font.clone())
-            .bg(rgb(t.window_canvas))
+            .bg(rgb(t.island_frame_bg))
             .text_color(rgb(t.text_primary))
             .child(self.render_toolbar(&p, cx))
             .child(
@@ -2356,10 +2537,16 @@ impl Render for GraftWindow {
                     .flex()
                     .overflow_hidden()
                     .child(self.render_left_stripe(&p, cx))
-                    .child(div().flex_1().min_w_0().h_full().child(main_area))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px(px(1.0))
+                            .child(main_area),
+                    )
                     .child(self.render_right_stripe(&p, cx)),
             )
-            .child(self.render_bottom_stripe(&p, cx))
             .child(self.render_status_bar(&p, cx))
             .when(self.branch_picker_open, |el| {
                 el.child(self.render_branch_picker_popover(&p, cx))

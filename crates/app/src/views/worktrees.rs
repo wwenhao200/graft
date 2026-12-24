@@ -50,7 +50,7 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.panel_surface))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
@@ -61,9 +61,9 @@ impl GraftWindow {
                     .count(total)
                     .active(pane_active)
                     .action(
-                        IntButton::new("btn-wt-prune", translate("worktree.action.prune"), p)
-                            .variant(IntButtonVariant::Ghost)
+                        IntIconButton::new("btn-wt-prune", "icons/ui/trash.svg", p)
                             .compact()
+                            .tooltip(translate("worktree.action.prune"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.action_prune_worktrees(cx);
                             })),

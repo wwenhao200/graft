@@ -282,8 +282,7 @@ impl GraftWindow {
                                             .w(px(3.0))
                                             .h_full()
                                             .when_some(bar_col, |el, col| el.bg(rgb(col))),
-                                    )
-                                    .child(div().w(px(1.0)).h_full().bg(rgb(t.diff_gutter_border))),
+                                    ),
                             )
                             .child(
                                 div()
@@ -494,7 +493,7 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.editor_bg))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             // Top Merge Action Bar
             .child(
@@ -506,9 +505,9 @@ impl GraftWindow {
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
-                    .bg(rgb(t.panel_surface))
+                    .bg(rgb(t.island_bg))
                     .border_b_1()
-                    .border_color(rgb(t.hairline_border))
+                    .border_color(rgb(t.island_border))
                     .flex_shrink_0()
                     .child(
                         div()
@@ -642,7 +641,7 @@ impl GraftWindow {
                     .w_full()
                     .flex()
                     .items_center()
-                    .bg(rgb(t.diff_hunk_bg))
+                    .bg(rgb(t.island_bg))
                     .border_b_1()
                     .border_color(rgb(t.diff_gutter_border))
                     .text_size(px(11.5))
@@ -670,7 +669,7 @@ impl GraftWindow {
                             .w(px(40.0))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
+                            .bg(rgb(t.island_bg))
                             .border_x_1()
                             .border_color(rgb(t.diff_gutter_border)),
                     )
@@ -690,7 +689,7 @@ impl GraftWindow {
                             .w(px(40.0))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
+                            .bg(rgb(t.island_bg))
                             .border_x_1()
                             .border_color(rgb(t.diff_gutter_border)),
                     )
@@ -742,7 +741,7 @@ impl GraftWindow {
                                     .w(px(40.0))
                                     .h_full()
                                     .flex_shrink_0()
-                                    .bg(rgb(t.panel_surface))
+                                    .bg(rgb(t.island_bg))
                                     .border_x_1()
                                     .border_color(rgb(t.diff_gutter_border))
                                     .child(render_bezier_gutter(left_bands, true))
@@ -754,7 +753,7 @@ impl GraftWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .bg(rgb(t.editor_bg))
+                                    .bg(rgb(t.island_bg))
                                     .child(
                                         Editor::new(&self.merge_editor).bordered(false).h_full(),
                                     ),
@@ -766,7 +765,7 @@ impl GraftWindow {
                                     .w(px(40.0))
                                     .h_full()
                                     .flex_shrink_0()
-                                    .bg(rgb(t.panel_surface))
+                                    .bg(rgb(t.island_bg))
                                     .border_x_1()
                                     .border_color(rgb(t.diff_gutter_border))
                                     .child(render_bezier_gutter(right_bands, false))

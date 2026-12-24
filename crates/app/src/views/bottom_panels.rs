@@ -7,8 +7,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IntBadge, IntButton, IntButtonVariant, IntIconButton, IntListRow, IntPanelHeader,
-    IntSpeedSearchBar, IntUiPalette,
+    IntBadge, IntButton, IntButtonVariant, IntIconButton, IntListRow, IntSpeedSearchBar,
+    IntUiPalette,
 };
 use graft_ui_shell::{ActivePane, BottomPanel};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,7 +32,7 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.editor_bg))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.shell
@@ -40,10 +40,19 @@ impl GraftWindow {
                 cx.notify();
             }))
             .child(
-                IntPanelHeader::new(translate("panel.console"), p)
-                    .count(count)
-                    .active(self.shell.active_pane == ActivePane::BottomDock(BottomPanel::Console))
-                    .action(
+                div()
+                    .h(px(26.0))
+                    .w_full()
+                    .px(px(10.0))
+                    .bg(rgb(t.island_bg))
+                    .border_b_1()
+                    .border_color(rgb(t.diff_gutter_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(IntBadge::neutral(count.to_string(), p))
+                    .child(
                         IntButton::new("btn-console-clear", translate("console.clear"), p)
                             .variant(IntButtonVariant::Ghost)
                             .compact()
@@ -186,16 +195,26 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.editor_bg))
+            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
             .child(
-                IntPanelHeader::new(translate("panel.reflog"), p)
-                    .count(total)
-                    .action(
+                div()
+                    .h(px(26.0))
+                    .w_full()
+                    .px(px(10.0))
+                    .bg(rgb(t.island_bg))
+                    .border_b_1()
+                    .border_color(rgb(t.diff_gutter_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(IntBadge::neutral(total.to_string(), p))
+                    .child(
                         IntIconButton::new("btn-reflog-refresh", "icons/ui/refresh.svg", p)
                             .compact()
                             .tooltip(translate("toolbar.refresh"))
