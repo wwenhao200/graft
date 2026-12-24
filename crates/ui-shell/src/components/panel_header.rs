@@ -1,10 +1,13 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::PANEL_HEADER_HEIGHT_PX;
 use crate::components::badge::IntBadge;
 use crate::components::button::IntIconButton;
 use crate::components::palette::IntUiPalette;
+use crate::{
+    BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, PANEL_HEADER_HEIGHT_PX,
+    PANEL_PADDING_X_PX,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -137,50 +140,55 @@ impl RenderOnce for IntPanelHeader {
         };
 
         let left_cluster = if self.tabs.is_empty() {
-            div().flex().items_center().gap(px(6.0)).min_w_0().child(
-                div()
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(rgb(pill_bg))
-                    .border_1()
-                    .border_color(rgb(pill_border))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if pane_focused {
-                                t.text_bright
-                            } else {
-                                t.text_primary
-                            }))
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(self.title),
-                    )
-                    .when_some(self.count, |el, n| {
-                        el.child(IntBadge::neutral(n.to_string(), &palette))
-                    }),
-            )
+            div()
+                .flex()
+                .items_center()
+                .gap(palette.s(CONTROL_GAP_PX as f32))
+                .min_w_0()
+                .child(
+                    div()
+                        .h(palette.s(BUTTON_HEIGHT_COMPACT_PX as f32))
+                        .px(palette.s(CONTROL_PADDING_X_COMPACT_PX as f32))
+                        .rounded(palette.s(6.0))
+                        .bg(rgb(pill_bg))
+                        .border_1()
+                        .border_color(rgb(pill_border))
+                        .flex()
+                        .items_center()
+                        .gap(palette.s(CONTROL_GAP_PX as f32))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(palette.font(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if pane_focused {
+                                    t.text_bright
+                                } else {
+                                    t.text_primary
+                                }))
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(self.title),
+                        )
+                        .when_some(self.count, |el, n| {
+                            el.child(IntBadge::neutral(n.to_string(), &palette))
+                        }),
+                )
         } else {
             div()
                 .flex_1()
                 .flex()
                 .items_center()
-                .gap(px(2.0))
+                .gap(palette.s(2.0))
                 .min_w_0()
                 .overflow_hidden()
                 .when_some(self.leading_label, |el, label| {
                     el.child(
                         div()
-                            .pr(px(4.0))
-                            .text_size(px(13.0))
+                            .pr(palette.s(4.0))
+                            .text_size(palette.font(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_primary))
                             .whitespace_nowrap()
@@ -190,12 +198,12 @@ impl RenderOnce for IntPanelHeader {
                 .children(self.tabs.into_iter().map(|tab| {
                     let mut pill = div()
                         .id(tab.id)
-                        .h(px(24.0))
-                        .px(px(6.0))
-                        .rounded(px(6.0))
+                        .h(palette.s(BUTTON_HEIGHT_COMPACT_PX as f32))
+                        .px(palette.s(CONTROL_PADDING_X_COMPACT_PX as f32))
+                        .rounded(palette.s(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(palette.s(4.0))
                         .flex_shrink_0()
                         .cursor_pointer()
                         .when(tab.selected, |el| {
@@ -208,7 +216,7 @@ impl RenderOnce for IntPanelHeader {
                         })
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(palette.font(13.0))
                                 .font_weight(if tab.selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -246,14 +254,13 @@ impl RenderOnce for IntPanelHeader {
         });
 
         div()
-            .h(px(PANEL_HEADER_HEIGHT_PX as f32))
+            .h(palette.s(PANEL_HEADER_HEIGHT_PX as f32))
             .w_full()
-            .px(px(8.0))
+            .px(palette.s(PANEL_PADDING_X_PX as f32))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(4.0))
-            .bg(rgb(t.island_bg))
+            .gap(palette.s(CONTROL_GAP_PX as f32))
             .border_b_1()
             .border_color(rgb(t.island_border))
             .flex_shrink_0()
@@ -262,7 +269,7 @@ impl RenderOnce for IntPanelHeader {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
+                    .gap(palette.s(2.0))
                     .flex_shrink_0()
                     .children(self.actions)
                     .when_some(collapse_btn, |el, btn| el.child(btn)),

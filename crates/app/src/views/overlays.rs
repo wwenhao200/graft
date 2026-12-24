@@ -1,12 +1,14 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::config::AppSettings;
+use crate::config::{
+    AppSettings, EDITOR_FONT_FAMILY_PRESETS, EDITOR_FONT_SIZE_PRESETS, UI_FONT_FAMILY_PRESETS,
+    UI_FONT_SIZE_PRESETS, UI_ZOOM_PRESETS,
+};
 use crate::workbench::{
     ContextMenuTarget, DiffStagedScope, GraftWindow, PendingConfirm, SearchEverywhereScope,
-    SettingsCategory,
+    SettingsCategory, SettingsDropdown,
 };
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_git_core::worktree::resolve_worktree_path;
@@ -14,11 +16,11 @@ use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntBadge, IntButton, IntButtonVariant, IntCheckbox, IntContextMenu,
-    IntIconButton, IntLink, IntListRow, IntMenuItem, IntModalDialog, IntSegmentItem,
-    IntSegmentedControl, IntTextField, IntToast, IntUiPalette, icon_svg_sized,
+    IntDropdown, IntDropdownOption, IntLink, IntListRow, IntMenuItem, IntModalDialog, IntTextField,
+    IntToast, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_search_matches};
-use graft_ui_shell::{OVERLAY_RADIUS_PX, RightPanel, ToolPanel};
+use graft_ui_shell::{RightPanel, ToolPanel};
 
 #[derive(Clone)]
 pub(crate) enum PaletteEntry {
@@ -67,6 +69,8 @@ fn scope_label(scope: SearchEverywhereScope) -> String {
 fn category_label(cat: SettingsCategory) -> String {
     match cat {
         SettingsCategory::Appearance => translate("settings.cat.appearance"),
+        SettingsCategory::Notifications => translate("settings.cat.notifications"),
+        SettingsCategory::Editor => translate("settings.cat.editor"),
         SettingsCategory::Git => translate("settings.cat.git"),
         SettingsCategory::Worktrees => translate("settings.cat.worktrees"),
         SettingsCategory::Agents => translate("settings.cat.agents"),
@@ -85,7 +89,25 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
     }
     let keywords: &[&str] = match cat {
         SettingsCategory::Appearance => &[
-            "theme", "dark", "light", "language", "locale", "density", "compact",
+            "theme", "dark", "light", "language", "locale", "density", "compact", "zoom", "scale",
+            "font", "size", "缩放", "字体",
+        ],
+        SettingsCategory::Notifications => &[
+            "notification", "notifications", "balloon", "system", "toast", "alert", "popup",
+            "通知", "系统通知", "气泡",
+        ],
+        SettingsCategory::Editor => &[
+            "editor",
+            "code",
+            "font",
+            "size",
+            "mono",
+            "diff",
+            "merge",
+            "console",
+            "代码",
+            "字体",
+            "编辑器",
         ],
         SettingsCategory::Git => &[
             "git",
@@ -269,13 +291,13 @@ impl GraftWindow {
                     last_section = Some(sec);
                     list_elements.push(
                         div()
-                            .h(px(22.0))
+                            .h(p.s(22.0))
                             .w_full()
-                            .px(px(10.0))
-                            .mt(px(if idx == 0 { 0.0 } else { 4.0 }))
+                            .px(p.s(10.0))
+                            .mt(p.s(if idx == 0 { 0.0 } else { 4.0 }))
                             .flex()
                             .items_center()
-                            .text_size(px(11.0))
+                            .text_size(p.font(11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_muted))
                             .child(translate(sec))
@@ -312,17 +334,20 @@ impl GraftWindow {
                         | CommandId::PrevDiffChange => ("icons/ui/diff.svg", t.icon_default),
                         CommandId::ToggleConsole => ("icons/ui/console.svg", t.icon_default),
                         CommandId::ToggleReflog => ("icons/ui/history.svg", t.icon_default),
+                        CommandId::ZoomIn | CommandId::ZoomOut | CommandId::ResetZoom => {
+                            ("icons/ui/search.svg", t.icon_default)
+                        }
                         CommandId::OpenSettings => ("icons/ui/settings.svg", t.icon_default),
                     };
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)
                         .selected(selected, true)
-                        .leading(icon_svg_sized(icon_path, IconSize::Sm, icon_col))
+                        .leading(p.icon(icon_path, IconSize::Sm, icon_col))
                         .label(label.clone())
                         .trailing(
                             div()
                                 .font_family(p.mono_font.clone())
-                                .text_size(px(11.0))
+                                .text_size(p.font(11.0))
                                 .text_color(rgb(t.text_muted))
                                 .child(*shortcut),
                         )
@@ -334,7 +359,7 @@ impl GraftWindow {
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)
                         .selected(selected, true)
-                        .leading(icon_svg_sized(
+                        .leading(p.icon(
                             "icons/ui/worktree.svg",
                             IconSize::Sm,
                             t.badge_worktree_fg,
@@ -350,7 +375,7 @@ impl GraftWindow {
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)
                         .selected(selected, true)
-                        .leading(icon_svg_sized(
+                        .leading(p.icon(
                             "icons/ui/branch.svg",
                             IconSize::Sm,
                             if *is_remote {
@@ -376,7 +401,7 @@ impl GraftWindow {
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)
                         .selected(selected, true)
-                        .leading(icon_svg_sized("icons/ui/agent.svg", IconSize::Sm, t.accent))
+                        .leading(p.icon("icons/ui/agent.svg", IconSize::Sm, t.accent))
                         .label(name.clone())
                         .trailing(IntBadge::neutral(state.clone(), p))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -390,184 +415,164 @@ impl GraftWindow {
         let is_empty = list_elements.is_empty();
         let can_reset_scope = self.palette_scope != SearchEverywhereScope::All;
 
-        div()
-            .id("search-everywhere-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .justify_center()
-            .items_start()
-            .pt(px(64.0))
-            .bg(rgba(0x00000044))
-            .on_click(cx.listener(|this, _, _, cx| {
+        IntModalDialog::new("search-everywhere-popup", "", p)
+            .headless()
+            .width(600.0)
+            .top_offset(64.0)
+            .flush_body()
+            .dismiss_on_backdrop(true)
+            .on_close(cx.listener(|this, _, _, cx| {
                 this.palette_open = false;
                 cx.notify();
             }))
-            .child(
+            // 36px Scope Tab Bar + Include Remotes
+            .body(
                 div()
-                    .id("search-everywhere-popup")
-                    .w(px(600.0))
-                    .max_w_full()
-                    .rounded(px(OVERLAY_RADIUS_PX as f32))
-                    .bg(rgb(t.popover_surface))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .shadow(p.overlay_shadow())
-                    .overflow_hidden()
+                    .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
+                    .w_full()
+                    .px(p.s(12.0))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(p.s(graft_ui_shell::CONTROL_GAP_PX as f32))
+                    .child(div().h_full().flex().items_center().gap(px(14.0)).children(
+                        SearchEverywhereScope::ALL_TABS.into_iter().map(|tab| {
+                            let active = self.palette_scope == tab;
+                            div()
+                                .id(SharedString::from(format!("se-tab-{tab:?}")))
+                                .relative()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(p.font(13.0))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if active {
+                                    t.text_bright
+                                } else {
+                                    t.text_secondary
+                                }))
+                                .hover(move |s| s.text_color(rgb(t.text_primary)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.palette_scope = tab;
+                                    this.palette_selected_idx = 0;
+                                    cx.notify();
+                                }))
+                                .child(scope_label(tab))
+                                .when(active, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .bottom_0()
+                                            .left_0()
+                                            .right_0()
+                                            .h(px(2.0))
+                                            .rounded_t(px(2.0))
+                                            .bg(rgb(t.accent)),
+                                    )
+                                })
+                        }),
+                    ))
+                    .child(
+                        IntCheckbox::new("chk-se-remotes", remotes_check, p)
+                            .label(translate("palette.include_remotes"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.palette_include_remotes = !this.palette_include_remotes;
+                                this.palette_selected_idx = 0;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            // 40px Borderless Search Input Row
+            .body(
+                div()
+                    .h(p.s(40.0))
+                    .w_full()
+                    .px(p.s(12.0))
+                    .bg(rgb(t.island_bg))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex()
+                    .items_center()
+                    .gap(p.s(8.0))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            IntTextField::new("palette-search-field", p)
+                                .focused(true)
+                                .leading_icon("icons/ui/search.svg")
+                                .clearable(
+                                    !self.palette_query.is_empty(),
+                                    cx.listener(|this, _, window, cx| {
+                                        this.palette_query.clear();
+                                        this.palette_input
+                                            .update(cx, |inp, cx| inp.set_value("", window, cx));
+                                        cx.notify();
+                                    }),
+                                )
+                                .input(&self.palette_input),
+                        ),
+                    ),
+            )
+            // Grouped Results List (`max_h: 360px`)
+            .body(if is_empty {
+                div()
+                    .h(p.s(120.0))
+                    .w_full()
                     .flex()
                     .flex_col()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    // 36px Scope Tab Bar + Include Remotes
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .h(px(36.0))
-                            .w_full()
-                            .px(px(12.0))
-                            .border_b_1()
-                            .border_color(rgb(t.hairline_border))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(div().h_full().flex().items_center().gap(px(14.0)).children(
-                                SearchEverywhereScope::ALL_TABS.into_iter().map(|tab| {
-                                    let active = self.palette_scope == tab;
-                                    div()
-                                        .id(SharedString::from(format!("se-tab-{tab:?}")))
-                                        .relative()
-                                        .h_full()
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .text_size(px(13.0))
-                                        .font_weight(if active {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(rgb(if active {
-                                            t.text_bright
-                                        } else {
-                                            t.text_secondary
-                                        }))
-                                        .hover(move |s| s.text_color(rgb(t.text_primary)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.palette_scope = tab;
-                                            this.palette_selected_idx = 0;
-                                            cx.notify();
-                                        }))
-                                        .child(scope_label(tab))
-                                        .when(active, |el| {
-                                            el.child(
-                                                div()
-                                                    .absolute()
-                                                    .bottom_0()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .h(px(2.0))
-                                                    .rounded_t(px(2.0))
-                                                    .bg(rgb(t.accent)),
-                                            )
-                                        })
-                                }),
-                            ))
-                            .child(
-                                IntCheckbox::new("chk-se-remotes", remotes_check, p)
-                                    .label(translate("palette.include_remotes"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.palette_include_remotes =
-                                            !this.palette_include_remotes;
-                                        this.palette_selected_idx = 0;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    // 40px Borderless Search Input Row
-                    .child(
-                        div()
-                            .h(px(40.0))
-                            .w_full()
-                            .px(px(12.0))
-                            .bg(rgb(t.island_bg))
-                            .border_b_1()
-                            .border_color(rgb(t.hairline_border))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon_svg_sized(
-                                "icons/ui/search.svg",
-                                IconSize::Md,
-                                t.text_muted,
-                            ))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.palette_input)
-                                        .appearance(false)
-                                        .cleanable(true),
-                                ),
-                            ),
-                    )
-                    // Grouped Results List (`max_h: 360px`)
-                    .child(if is_empty {
-                        div()
-                            .h(px(120.0))
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .child(translate("palette.empty")),
-                            )
-                            .when(can_reset_scope, |el| {
-                                el.child(
-                                    IntLink::new(
-                                        "btn-se-reset-scope",
-                                        translate("palette.reset_scope"),
-                                        p,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.palette_scope = SearchEverywhereScope::All;
-                                            this.palette_selected_idx = 0;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            })
-                            .into_any_element()
-                    } else {
-                        div()
-                            .id("palette-list-scroll")
-                            .max_h(px(360.0))
-                            .p(px(6.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .overflow_y_scroll()
-                            .children(list_elements)
-                            .into_any_element()
-                    })
-                    // 28px Bottom Advertiser Hint Bar
-                    .child(
-                        div()
-                            .h(px(28.0))
-                            .w_full()
-                            .px(px(12.0))
-                            .bg(rgb(t.popup_advertiser_bg))
-                            .border_t_1()
-                            .border_color(rgb(t.hairline_border))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .text_size(px(11.0))
+                            .text_size(p.font(13.0))
                             .text_color(rgb(t.text_muted))
-                            .child(translate("palette.hint_tabs")),
-                    ),
+                            .child(translate("palette.empty")),
+                    )
+                    .when(can_reset_scope, |el| {
+                        el.child(
+                            IntLink::new("btn-se-reset-scope", translate("palette.reset_scope"), p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.palette_scope = SearchEverywhereScope::All;
+                                    this.palette_selected_idx = 0;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .id("palette-list-scroll")
+                    .max_h(px(360.0))
+                    .p(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .children(list_elements)
+                    .overflow_scrollbar()
+                    .into_any_element()
+            })
+            // 28px Bottom Advertiser Hint Bar
+            .body(
+                div()
+                    .h(p.s(28.0))
+                    .w_full()
+                    .px(p.s(12.0))
+                    .bg(rgb(t.popup_advertiser_bg))
+                    .border_t_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(p.font(11.0))
+                    .text_color(rgb(t.text_muted))
+                    .child(translate("palette.hint_tabs")),
             )
             .into_any_element()
     }
@@ -621,15 +626,15 @@ impl GraftWindow {
         let form_row = |label: String, control: AnyElement| {
             div()
                 .w_full()
-                .min_h(px(32.0))
+                .min_h(p.s(32.0))
                 .flex()
                 .items_center()
-                .gap(px(16.0))
+                .gap(p.s(16.0))
                 .child(
                     div()
-                        .w(px(168.0))
+                        .w(p.s(168.0))
                         .flex_shrink_0()
-                        .text_size(px(13.0))
+                        .text_size(p.font(13.0))
                         .text_color(rgb(t.text_primary))
                         .child(label),
                 )
@@ -643,176 +648,586 @@ impl GraftWindow {
                 )
         };
 
+        type DropdownOptionItem = (
+            IntDropdownOption,
+            Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+        );
+        let open_dd = self.settings_open_dropdown;
+        let combo_box = |dd_kind: SettingsDropdown,
+                         trigger_id: &'static str,
+                         menu_id: &'static str,
+                         selected_label: String,
+                         options: Vec<DropdownOptionItem>,
+                         cx: &mut Context<Self>| {
+            let is_open = open_dd == Some(dd_kind);
+            div()
+                .relative()
+                .child(
+                    IntDropdown::new(trigger_id, selected_label, p)
+                        .min_width(220.0)
+                        .open(is_open)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.settings_open_dropdown =
+                                if this.settings_open_dropdown == Some(dd_kind) {
+                                    None
+                                } else {
+                                    Some(dd_kind)
+                                };
+                            cx.notify();
+                        })),
+                )
+                .when(is_open, |el| {
+                    let mut panel = IntDropdown::menu_panel(menu_id, 220.0, p)
+                        .max_h(p.s(220.0))
+                        .on_click(|_, _, cx| cx.stop_propagation());
+                    for (opt, handler) in options {
+                        panel =
+                            panel.child(IntDropdown::option_row(&opt, p, move |ev, win, app| {
+                                handler(ev, win, app);
+                            }));
+                    }
+                    el.child(
+                        deferred(
+                            div()
+                                .absolute()
+                                .top(p.s(32.0))
+                                .left_0()
+                                .child(panel.overflow_scrollbar()),
+                        )
+                        .with_priority(2),
+                    )
+                })
+                .into_any_element()
+        };
+
         let right_body: AnyElement = match active_cat {
-            SettingsCategory::Appearance => div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(form_row(
-                    translate("settings.theme"),
-                    IntSegmentedControl::new(
-                        vec![
-                            IntSegmentItem::new(
+            SettingsCategory::Appearance => {
+                let theme_label = if is_dark {
+                    translate("settings.theme_dark")
+                } else {
+                    translate("settings.theme_light")
+                };
+                let theme_ctrl = combo_box(
+                    SettingsDropdown::Theme,
+                    "set-dd-theme",
+                    "set-dd-theme-menu",
+                    theme_label,
+                    vec![
+                        (
+                            IntDropdownOption::new(
                                 "set-theme-dark",
                                 translate("settings.theme_dark"),
                                 is_dark,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.theme_mode = IntUiMode::Dark,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
                             ),
-                            IntSegmentItem::new(
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.theme_mode = IntUiMode::Dark,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
                                 "set-theme-light",
                                 translate("settings.theme_light"),
                                 !is_dark,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.theme_mode = IntUiMode::Light,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
                             ),
-                        ],
-                        p,
-                    )
-                    .into_any_element(),
-                ))
-                .child(form_row(
-                    translate("settings.language"),
-                    IntSegmentedControl::new(
-                        vec![
-                            IntSegmentItem::new(
-                                "set-lang-en",
-                                "English",
-                                is_en,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.locale = AppLocale::En,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                            IntSegmentItem::new(
-                                "set-lang-zh",
-                                "简体中文",
-                                !is_en,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.locale = AppLocale::ZhCn,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        ],
-                        p,
-                    )
-                    .into_any_element(),
-                ))
-                .child(form_row(
-                    translate("settings.density"),
-                    IntSegmentedControl::new(
-                        vec![
-                            IntSegmentItem::new(
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.theme_mode = IntUiMode::Light,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+                let lang_label = if is_en {
+                    "English".to_string()
+                } else {
+                    "简体中文".to_string()
+                };
+                let lang_ctrl = combo_box(
+                    SettingsDropdown::Language,
+                    "set-dd-language",
+                    "set-dd-language-menu",
+                    lang_label,
+                    vec![
+                        (
+                            IntDropdownOption::new("set-lang-en", "English", is_en),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.locale = AppLocale::En,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new("set-lang-zh", "简体中文", !is_en),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.locale = AppLocale::ZhCn,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+                let density_label = if is_compact {
+                    translate("settings.density_compact")
+                } else {
+                    translate("settings.density_default")
+                };
+                let density_ctrl = combo_box(
+                    SettingsDropdown::Density,
+                    "set-dd-density",
+                    "set-dd-density-menu",
+                    density_label,
+                    vec![
+                        (
+                            IntDropdownOption::new(
                                 "set-density-default",
                                 translate("settings.density_default"),
                                 !is_compact,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.compact_density = false,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
                             ),
-                            IntSegmentItem::new(
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.compact_density = false,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
                                 "set-density-compact",
                                 translate("settings.density_compact"),
                                 is_compact,
-                                cx.listener(|this, _, window, cx| {
+                            ),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.compact_density = true,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+                let cur_zoom = draft.ui_zoom_percent;
+                let zoom_ctrl = combo_box(
+                    SettingsDropdown::UiZoom,
+                    "set-dd-ui-zoom",
+                    "set-dd-ui-zoom-menu",
+                    format!("{cur_zoom}%"),
+                    UI_ZOOM_PRESETS
+                        .iter()
+                        .map(|&pct| {
+                            (
+                                IntDropdownOption::new(
+                                    format!("set-zoom-{pct}"),
+                                    format!("{pct}%"),
+                                    cur_zoom == pct,
+                                ),
+                                Box::new(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_open_dropdown = None;
                                     this.update_settings_draft(
-                                        |d| d.compact_density = true,
+                                        |d| d.ui_zoom_percent = pct,
                                         Some(window),
                                         cx,
                                     );
-                                }),
+                                }))
+                                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+                            )
+                        })
+                        .collect(),
+                    cx,
+                );
+                let cur_ui_family = draft.ui_font_family.clone();
+                let ui_family_ctrl = combo_box(
+                    SettingsDropdown::UiFontFamily,
+                    "set-dd-ui-family",
+                    "set-dd-ui-family-menu",
+                    cur_ui_family.clone(),
+                    UI_FONT_FAMILY_PRESETS
+                        .iter()
+                        .map(|&fam| {
+                            let fam_str = fam.to_string();
+                            (
+                                IntDropdownOption::new(
+                                    format!("set-ui-family-{fam}"),
+                                    fam,
+                                    cur_ui_family == fam,
+                                ),
+                                Box::new(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_open_dropdown = None;
+                                    let selected = fam_str.clone();
+                                    this.update_settings_draft(
+                                        move |d| d.ui_font_family = selected,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }))
+                                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+                            )
+                        })
+                        .collect(),
+                    cx,
+                );
+                let cur_ui_font = draft.ui_font_size_px;
+                let ui_font_ctrl = combo_box(
+                    SettingsDropdown::UiFontSize,
+                    "set-dd-ui-font",
+                    "set-dd-ui-font-menu",
+                    format!("{cur_ui_font}px"),
+                    UI_FONT_SIZE_PRESETS
+                        .iter()
+                        .map(|&sz| {
+                            (
+                                IntDropdownOption::new(
+                                    format!("set-ui-font-{sz}"),
+                                    format!("{sz}px"),
+                                    cur_ui_font == sz,
+                                ),
+                                Box::new(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_open_dropdown = None;
+                                    this.update_settings_draft(
+                                        |d| d.ui_font_size_px = sz,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }))
+                                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+                            )
+                        })
+                        .collect(),
+                    cx,
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(12.0))
+                    .child(form_row(translate("settings.theme"), theme_ctrl))
+                    .child(form_row(translate("settings.language"), lang_ctrl))
+                    .child(form_row(translate("settings.ui_zoom"), zoom_ctrl))
+                    .child(form_row(
+                        translate("settings.ui_font_family"),
+                        ui_family_ctrl,
+                    ))
+                    .child(form_row(translate("settings.ui_font_size"), ui_font_ctrl))
+                    .child(form_row(translate("settings.density"), density_ctrl))
+                    .into_any_element()
+            }
+            SettingsCategory::Notifications => {
+                let balloon_state = if draft.display_balloon_notifications {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                let system_state = if draft.enable_system_notifications {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(8.0))
+                    .child(
+                        div()
+                            .id("set-notif-balloon-row")
+                            .min_h(p.s(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.display_balloon_notifications =
+                                            !d.display_balloon_notifications;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-notif-balloon", balloon_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(translate("settings.notifications_balloon")),
                             ),
-                        ],
-                        p,
                     )
-                    .into_any_element(),
-                ))
-                .into_any_element(),
-            SettingsCategory::Git => div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .child(form_row(
-                    translate("settings.git_log_placement"),
-                    IntSegmentedControl::new(
-                        vec![
-                            IntSegmentItem::new(
+                    .child(
+                        div()
+                            .id("set-notif-system-row")
+                            .min_h(p.s(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.enable_system_notifications =
+                                            !d.enable_system_notifications;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-notif-system", system_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(translate("settings.notifications_system")),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            SettingsCategory::Editor => {
+                let cur_code_family = draft.editor_font_family.clone();
+                let code_family_ctrl = combo_box(
+                    SettingsDropdown::EditorFontFamily,
+                    "set-dd-editor-family",
+                    "set-dd-editor-family-menu",
+                    cur_code_family.clone(),
+                    EDITOR_FONT_FAMILY_PRESETS
+                        .iter()
+                        .map(|&fam| {
+                            let fam_str = fam.to_string();
+                            (
+                                IntDropdownOption::new(
+                                    format!("set-editor-family-{fam}"),
+                                    fam,
+                                    cur_code_family == fam,
+                                ),
+                                Box::new(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_open_dropdown = None;
+                                    let selected = fam_str.clone();
+                                    this.update_settings_draft(
+                                        move |d| d.editor_font_family = selected,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }))
+                                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+                            )
+                        })
+                        .collect(),
+                    cx,
+                );
+                let cur_code_font = draft.editor_font_size_px;
+                let code_font_ctrl = combo_box(
+                    SettingsDropdown::EditorFontSize,
+                    "set-dd-editor-font",
+                    "set-dd-editor-font-menu",
+                    format!("{cur_code_font}px"),
+                    EDITOR_FONT_SIZE_PRESETS
+                        .iter()
+                        .map(|&sz| {
+                            (
+                                IntDropdownOption::new(
+                                    format!("set-editor-font-{sz}"),
+                                    format!("{sz}px"),
+                                    cur_code_font == sz,
+                                ),
+                                Box::new(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.settings_open_dropdown = None;
+                                    this.update_settings_draft(
+                                        |d| d.editor_font_size_px = sz,
+                                        Some(window),
+                                        cx,
+                                    );
+                                }))
+                                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+                            )
+                        })
+                        .collect(),
+                    cx,
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(12.0))
+                    .child(form_row(
+                        translate("settings.editor_font_family"),
+                        code_family_ctrl,
+                    ))
+                    .child(form_row(
+                        translate("settings.editor_font_size"),
+                        code_font_ctrl,
+                    ))
+                    .child(
+                        div()
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(translate("settings.editor_font_hint")),
+                    )
+                    .child(
+                        div()
+                            .p(p.s(10.0))
+                            .rounded(p.s(6.0))
+                            .bg(rgb(t.panel_surface))
+                            .border_1()
+                            .border_color(rgb(t.hairline_border))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(6.0))
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(translate("settings.editor_font_preview")),
+                            )
+                            .child(
+                                div()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.code_font(13.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(p.s(2.0))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(t.text_primary))
+                                            .child("fn merge_branch(repo: &Repo, name: &str) -> Result<()> {"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(p.s(4.0))
+                                            .bg(rgb(t.diff_del_bg))
+                                            .text_color(rgb(t.text_primary))
+                                            .child("-   let scale = 1.0;"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px(p.s(4.0))
+                                            .bg(rgb(t.diff_add_bg))
+                                            .text_color(rgb(t.text_primary))
+                                            .child("+   let scale = settings.ui_zoom_percent as f32 / 100.0;"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(rgb(t.text_primary))
+                                            .child("}"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            SettingsCategory::Git => {
+                let placement_label = if is_center {
+                    translate("settings.placement_center")
+                } else {
+                    translate("settings.placement_bottom")
+                };
+                let placement_ctrl = combo_box(
+                    SettingsDropdown::GitLogPlacement,
+                    "set-dd-placement",
+                    "set-dd-placement-menu",
+                    placement_label,
+                    vec![
+                        (
+                            IntDropdownOption::new(
                                 "set-place-center",
                                 translate("settings.placement_center"),
                                 is_center,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.git_log_placement_bottom = false,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
                             ),
-                            IntSegmentItem::new(
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.git_log_placement_bottom = false,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
                                 "set-place-bottom",
                                 translate("settings.placement_bottom"),
                                 !is_center,
-                                cx.listener(|this, _, window, cx| {
-                                    this.update_settings_draft(
-                                        |d| d.git_log_placement_bottom = true,
-                                        Some(window),
-                                        cx,
-                                    );
-                                }),
                             ),
-                        ],
-                        p,
-                    )
-                    .into_any_element(),
-                ))
-                .child(form_row(
-                    translate("settings.auto_refresh"),
-                    IntCheckbox::new("set-auto-refresh", auto_check, p)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.update_settings_draft(
-                                |d| d.auto_refresh = !d.auto_refresh,
-                                Some(window),
-                                cx,
-                            );
-                        }))
-                        .into_any_element(),
-                ))
-                .child(form_row(
-                    translate("changes.group_by_dir"),
-                    IntCheckbox::new("set-changes-tree", tree_check, p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_changes_tree_view(cx);
-                        }))
-                        .into_any_element(),
-                ))
-                .into_any_element(),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.git_log_placement_bottom = true,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(form_row(
+                        translate("settings.git_log_placement"),
+                        placement_ctrl,
+                    ))
+                    .child(form_row(
+                        translate("settings.auto_refresh"),
+                        IntCheckbox::new("set-auto-refresh", auto_check, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| d.auto_refresh = !d.auto_refresh,
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(form_row(
+                        translate("changes.group_by_dir"),
+                        IntCheckbox::new("set-changes-tree", tree_check, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_changes_tree_view(cx);
+                            }))
+                            .into_any_element(),
+                    ))
+                    .into_any_element()
+            }
             SettingsCategory::Worktrees => div()
                 .flex()
                 .flex_col()
-                .gap(px(10.0))
+                .gap(p.s(10.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(p.font(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.text_primary))
                         .child(translate("settings.worktree_template")),
@@ -824,21 +1239,21 @@ impl GraftWindow {
                                 .focus_handle(cx)
                                 .is_focused(window),
                         )
-                        .child(Input::new(&self.worktree_template_input).appearance(false)),
+                        .input(&self.worktree_template_input),
                 )
                 .child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(6.0))
+                        .p(p.s(10.0))
+                        .rounded(p.s(6.0))
                         .bg(rgb(t.panel_surface))
                         .border_1()
                         .border_color(rgb(t.hairline_border))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(p.s(4.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(p.font(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(t.text_secondary))
                                 .child(translate("settings.worktree_preview")),
@@ -846,7 +1261,7 @@ impl GraftWindow {
                         .child(
                             div()
                                 .font_family(p.mono_font.clone())
-                                .text_size(px(12.0))
+                                .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_primary))
                                 .overflow_hidden()
                                 .text_ellipsis()
@@ -865,12 +1280,12 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(p.s(8.0))
                     .children(presets.into_iter().map(|(name, bin)| {
                         div()
-                            .h(px(34.0))
-                            .px(px(10.0))
-                            .rounded(px(6.0))
+                            .h(p.s(34.0))
+                            .px(p.s(10.0))
+                            .rounded(p.s(6.0))
                             .bg(rgb(t.panel_surface))
                             .border_1()
                             .border_color(rgb(t.hairline_border))
@@ -881,15 +1296,11 @@ impl GraftWindow {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .child(icon_svg_sized(
-                                        "icons/ui/agent.svg",
-                                        IconSize::Sm,
-                                        t.accent,
-                                    ))
+                                    .gap(p.s(8.0))
+                                    .child(p.icon("icons/ui/agent.svg", IconSize::Sm, t.accent))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(p.font(13.0))
                                             .text_color(rgb(t.text_primary))
                                             .child(name),
                                     ),
@@ -897,7 +1308,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .font_family(p.mono_font.clone())
-                                    .text_size(px(12.0))
+                                    .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(bin),
                             )
@@ -919,17 +1330,17 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(p.s(2.0))
                     .child(
                         div()
-                            .h(px(24.0))
-                            .px(px(8.0))
+                            .h(p.s(24.0))
+                            .px(p.s(8.0))
                             .border_b_1()
                             .border_color(rgb(t.hairline_border))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(12.0))
+                            .text_size(p.font(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_muted))
                             .child(translate("settings.keymap_action"))
@@ -938,27 +1349,27 @@ impl GraftWindow {
                     .children(bindings.into_iter().map(|kb| {
                         let sc = shortcut_for(kb.command, platform).unwrap_or("");
                         div()
-                            .h(px(26.0))
-                            .px(px(8.0))
-                            .rounded(px(4.0))
+                            .h(p.s(26.0))
+                            .px(p.s(8.0))
+                            .rounded(p.s(4.0))
                             .flex()
                             .items_center()
                             .justify_between()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(p.font(13.0))
                                     .text_color(rgb(t.text_primary))
                                     .child(kb.label),
                             )
                             .child(
                                 div()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(3.0))
+                                    .px(p.s(6.0))
+                                    .py(p.s(1.0))
+                                    .rounded(p.s(3.0))
                                     .bg(rgb(t.island_tab_bg))
                                     .font_family(p.mono_font.clone())
-                                    .text_size(px(11.0))
+                                    .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_secondary))
                                     .child(sc),
                             )
@@ -984,193 +1395,162 @@ impl GraftWindow {
                 this.apply_settings_draft(false, Some(window), cx);
             }));
 
-        div()
-            .id("settings-modal-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000055))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, window, cx| {
+        IntModalDialog::new("settings-dialog-card", translate("settings.title"), p)
+            .title_icon(
+                div()
+                    .w(p.s(18.0))
+                    .h(p.s(18.0))
+                    .rounded(p.s(4.0))
+                    .bg(rgb(t.accent))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(p.icon("icons/ui/graft-mark.svg", IconSize::Xs, t.accent_fg)),
+            )
+            .width(760.0)
+            .height(540.0)
+            .card_bg(t.island_bg)
+            .header_bar(true)
+            .flush_body()
+            .flush_footer()
+            .on_close(cx.listener(|this, _, window, cx| {
                 this.cancel_settings_draft(Some(window), cx);
             }))
-            .child(
+            .on_card_click(cx.listener(|this, _, _, cx| {
+                if this.settings_open_dropdown.is_some() {
+                    this.settings_open_dropdown = None;
+                    cx.notify();
+                }
+            }))
+            // Two-Column Body (`220px` sidebar + scrollable right pane)
+            .body(
                 div()
-                    .id("settings-dialog-card")
-                    .w(px(760.0))
-                    .h(px(540.0))
-                    .max_w_full()
-                    .max_h_full()
-                    .rounded(px(OVERLAY_RADIUS_PX as f32))
-                    .bg(rgb(t.island_bg))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .shadow(p.overlay_shadow())
-                    .overflow_hidden()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    // 36px Dialog Title Bar
+                    .overflow_hidden()
                     .child(
                         div()
-                            .h(px(36.0))
-                            .w_full()
-                            .px(px(14.0))
-                            .bg(rgb(t.panel_surface))
-                            .border_b_1()
-                            .border_color(rgb(t.hairline_border))
-                            .flex()
-                            .items_center()
-                            .justify_between()
+                            .w(p.s(220.0))
+                            .h_full()
                             .flex_shrink_0()
+                            .bg(rgb(t.island_bg))
+                            .border_r_1()
+                            .border_color(rgb(t.hairline_border))
+                            .py(p.s(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(8.0))
                             .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(translate("settings.title")),
+                                div().px(p.s(10.0)).child(
+                                    IntTextField::new("settings-search-field", p)
+                                        .focused(
+                                            self.settings_search_input
+                                                .focus_handle(cx)
+                                                .is_focused(window),
+                                        )
+                                        .leading_icon("icons/ui/search.svg")
+                                        .clearable(
+                                            !self.settings_search_query.is_empty(),
+                                            cx.listener(|this, _, window, cx| {
+                                                this.settings_search_query.clear();
+                                                this.settings_search_input.update(cx, |inp, cx| {
+                                                    inp.set_value("", window, cx)
+                                                });
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .input(&self.settings_search_input),
+                                ),
                             )
                             .child(
-                                IntIconButton::new("btn-settings-x", "icons/ui/close.svg", p)
-                                    .compact()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel_settings_draft(Some(window), cx);
-                                    })),
-                            ),
-                    )
-                    // Two-Column Body (`210px` sidebar + scrollable right pane)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .flex()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w(px(220.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .bg(rgb(t.panel_surface))
-                                    .border_r_1()
-                                    .border_color(rgb(t.hairline_border))
-                                    .p(px(10.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8.0))
-                                    .child(
-                                        IntTextField::new("settings-search-field", p)
-                                            .compact()
-                                            .focused(
-                                                self.settings_search_input
-                                                    .focus_handle(cx)
-                                                    .is_focused(window),
-                                            )
-                                            .leading_icon("icons/ui/search.svg")
-                                            .clearable(
-                                                !self.settings_search_query.is_empty(),
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.settings_search_query.clear();
-                                                    this.settings_search_input
-                                                        .update(cx, |inp, cx| {
-                                                            inp.set_value("", window, cx)
-                                                        });
+                                div().flex_1().min_h_0().child(
+                                    div()
+                                        .id("settings-left-nav-scroll")
+                                        .size_full()
+                                        .px(px(6.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .children(visible_categories.into_iter().map(|cat| {
+                                            let selected = cat == active_cat;
+                                            IntListRow::new(format!("set-cat-{cat:?}"), p)
+                                                .height(28)
+                                                .selected(selected, true)
+                                                .label(category_label(cat))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.settings_category = cat;
+                                                    this.settings_open_dropdown = None;
                                                     cx.notify();
-                                                }),
-                                            )
-                                            .child(
-                                                Input::new(&self.settings_search_input)
-                                                    .appearance(false),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.0))
-                                            .children(visible_categories.into_iter().map(|cat| {
-                                                let selected = cat == active_cat;
-                                                IntListRow::new(format!("set-cat-{cat:?}"), p)
-                                                    .height(28)
-                                                    .selected(selected, true)
-                                                    .label(category_label(cat))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.settings_category = cat;
-                                                        cx.notify();
-                                                    }))
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-right-scroll")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .p(px(20.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(14.0))
-                                    .overflow_y_scroll()
-                                    .child(
-                                        div()
-                                            .pb(px(8.0))
-                                            .border_b_1()
-                                            .border_color(rgb(t.hairline_border))
-                                            .text_size(px(15.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(t.text_bright))
-                                            .child(category_label(active_cat)),
-                                    )
-                                    .child(right_body),
+                                                }))
+                                        }))
+                                        .overflow_scrollbar(),
+                                ),
                             ),
                     )
-                    // 48px Footer (`Reset to Defaults` left, OS-specific `OK / Cancel / Apply` right)
                     .child(
+                        div().flex_1().min_w_0().h_full().child(
+                            div()
+                                .id("settings-right-scroll")
+                                .size_full()
+                                .px(p.s(20.0))
+                                .py(p.s(16.0))
+                                .flex()
+                                .flex_col()
+                                .gap(p.s(16.0))
+                                .child(
+                                    div()
+                                        .text_size(p.font(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_bright))
+                                        .child(category_label(active_cat)),
+                                )
+                                .child(right_body)
+                                .overflow_scrollbar(),
+                        ),
+                    ),
+            )
+            // 48px Footer (`Reset to Defaults` left, OS-specific `OK / Cancel / Apply` right)
+            .footer(
+                div()
+                    .h(p.s(48.0))
+                    .w_full()
+                    .px(p.s(16.0))
+                    .bg(rgb(t.island_bg))
+                    .border_t_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(
+                        IntLink::new(
+                            "btn-settings-reset",
+                            translate("settings.reset_defaults"),
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset_settings_draft_to_defaults(window, cx);
+                        })),
+                    )
+                    .child(if cfg!(target_os = "macos") {
                         div()
-                            .h(px(48.0))
-                            .w_full()
-                            .px(px(16.0))
-                            .bg(rgb(t.panel_surface))
-                            .border_t_1()
-                            .border_color(rgb(t.hairline_border))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .flex_shrink_0()
-                            .child(
-                                IntLink::new(
-                                    "btn-settings-reset",
-                                    translate("settings.reset_defaults"),
-                                    p,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.reset_settings_draft_to_defaults(window, cx);
-                                    },
-                                )),
-                            )
-                            .child(if cfg!(target_os = "macos") {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(btn_cancel)
-                                    .child(btn_apply)
-                                    .child(btn_ok)
-                            } else {
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .child(btn_ok)
-                                    .child(btn_cancel)
-                                    .child(btn_apply)
-                            }),
-                    ),
+                            .gap(px(8.0))
+                            .child(btn_cancel)
+                            .child(btn_apply)
+                            .child(btn_ok)
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(btn_ok)
+                            .child(btn_cancel)
+                            .child(btn_apply)
+                    }),
             )
             .into_any_element()
     }
@@ -1233,7 +1613,7 @@ impl GraftWindow {
         }))
         .body(
             div()
-                .text_size(px(13.0))
+                .text_size(p.font(13.0))
                 .text_color(rgb(t.text_primary))
                 .child(summary),
         )
@@ -1267,33 +1647,237 @@ impl GraftWindow {
 
         let items: Vec<IntMenuItem> = match &menu.target {
             ContextMenuTarget::Commit {
-                oid,
+                oid: _,
                 short_oid,
-                summary,
+                summary: _,
             } => {
-                let view_oid = oid.clone();
                 let copy_hash = short_oid.clone();
-                let copy_msg = summary.clone();
+                let cur_branch = self
+                    .shell
+                    .status
+                    .active_branch
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".to_string());
+                let rebase_label = translate("context.rebase_onto_commit")
+                    .replace("{branch}", &cur_branch);
+                let todo_item = |id: &'static str,
+                                 label: String,
+                                 icon: Option<&'static str>,
+                                 shortcut: Option<&'static str>,
+                                 disabled: bool,
+                                 cx: &mut Context<Self>| {
+                    let toast_title = label.clone();
+                    let mut item = IntMenuItem::action(id, label).disabled(disabled);
+                    if let Some(ic) = icon {
+                        item = item.with_icon(ic);
+                    }
+                    if let Some(sc) = shortcut {
+                        item = item.with_shortcut(sc);
+                    }
+                    item.on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.push_toast(
+                            toast_title.clone(),
+                            translate("toast.todo_feature"),
+                            false,
+                            cx,
+                        );
+                    }))
+                };
                 vec![
-                    IntMenuItem::action("ctx-commit-view", translate("context.view_commit"))
-                        .with_icon("icons/ui/diff.svg")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.select_commit(view_oid.clone(), cx);
-                        })),
-                    IntMenuItem::Separator,
                     IntMenuItem::action("ctx-commit-hash", translate("context.copy_hash"))
                         .with_icon("icons/ui/commit.svg")
+                        .with_shortcut("Ctrl+Alt+Shift+C")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
                             this.copy_to_clipboard(copy_hash.clone(), cx);
                         })),
-                    IntMenuItem::action("ctx-commit-msg", translate("context.copy_message"))
-                        .with_icon("icons/ui/file.svg")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.copy_to_clipboard(copy_msg.clone(), cx);
-                        })),
+                    // TODO: implement Create Patch from commit
+                    todo_item(
+                        "ctx-commit-create-patch",
+                        translate("context.create_patch"),
+                        Some("icons/ui/plus.svg"),
+                        None,
+                        false,
+                        cx,
+                    ),
+                    // TODO: implement Cherry-Pick commit
+                    todo_item(
+                        "ctx-commit-cherry-pick",
+                        translate("context.cherry_pick"),
+                        Some("icons/ui/merge.svg"),
+                        None,
+                        false,
+                        cx,
+                    ),
+                    IntMenuItem::Separator,
+                    // TODO: implement Checkout Revision
+                    todo_item(
+                        "ctx-commit-checkout",
+                        translate("context.checkout_revision"),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    // TODO: implement Show Repository at Revision
+                    todo_item(
+                        "ctx-commit-show-repo",
+                        translate("context.show_repo_at_revision"),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    // TODO: implement Compare with Local
+                    todo_item(
+                        "ctx-commit-compare-local",
+                        translate("context.compare_with_local"),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    IntMenuItem::Separator,
+                    // TODO: implement Reset Current Branch to Here (Soft/Mixed/Hard/Keep modal)
+                    todo_item(
+                        "ctx-commit-reset",
+                        translate("context.reset_branch_here"),
+                        Some("icons/ui/undo.svg"),
+                        None,
+                        false,
+                        cx,
+                    ),
+                    // TODO: implement Revert Commit
+                    todo_item(
+                        "ctx-commit-revert",
+                        translate("context.revert_commit"),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    // TODO: implement Undo Commit (HEAD commit only)
+                    todo_item(
+                        "ctx-commit-undo",
+                        translate("context.undo_commit"),
+                        None,
+                        None,
+                        true,
+                        cx,
+                    ),
+                    IntMenuItem::Separator,
+                    // TODO: implement Edit Commit Message / Fixup / Squash / Drop / Interactive Rebase / Push All up to Here
+                    todo_item(
+                        "ctx-commit-edit-msg",
+                        translate("context.edit_commit_message"),
+                        None,
+                        Some("F2"),
+                        true,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-fixup",
+                        translate("context.fixup"),
+                        None,
+                        None,
+                        true,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-squash-into",
+                        translate("context.squash_into"),
+                        None,
+                        None,
+                        true,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-drop",
+                        translate("context.drop_commits"),
+                        None,
+                        None,
+                        true,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-squash",
+                        translate("context.squash_commits"),
+                        None,
+                        None,
+                        true,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-irebase",
+                        translate("context.interactive_rebase"),
+                        None,
+                        None,
+                        true,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-push-up-to",
+                        translate("context.push_all_up_to_here"),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    IntMenuItem::Separator,
+                    // TODO: implement Rebase onto Selected Commit, New Branch from commit, New Tag on commit
+                    todo_item(
+                        "ctx-commit-rebase-onto",
+                        rebase_label,
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-new-branch",
+                        translate("context.new_branch"),
+                        None,
+                        Some("Ctrl+Alt+N"),
+                        false,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-new-tag",
+                        translate("context.new_tag"),
+                        None,
+                        None,
+                        false,
+                        cx,
+                    ),
+                    IntMenuItem::Separator,
+                    // TODO: implement Go to Child / Parent Commit navigation
+                    todo_item(
+                        "ctx-commit-go-child",
+                        translate("context.go_to_child"),
+                        None,
+                        Some("←"),
+                        false,
+                        cx,
+                    ),
+                    todo_item(
+                        "ctx-commit-go-parent",
+                        translate("context.go_to_parent"),
+                        None,
+                        Some("→"),
+                        false,
+                        cx,
+                    ),
+                    IntMenuItem::Separator,
+                    // TODO: implement View Commit in Browser (open GitHub/GitLab remote commit URL)
+                    todo_item(
+                        "ctx-commit-view-browser",
+                        translate("context.view_in_browser"),
+                        Some("icons/ui/globe.svg"),
+                        None,
+                        false,
+                        cx,
+                    ),
                 ]
             }
             ContextMenuTarget::Branch { name } => {
@@ -1340,6 +1924,7 @@ impl GraftWindow {
                                 window,
                                 cx,
                             );
+                            this.open_working_diff_tab(diff_path.clone(), cx);
                         })),
                     IntMenuItem::action(
                         "ctx-file-stage",
@@ -1384,9 +1969,14 @@ impl GraftWindow {
             }
         };
 
+        let clamped_top = if items.len() > 10 {
+            menu.top_px.min(180.0)
+        } else {
+            menu.top_px
+        };
         IntContextMenu::new("graft-context-menu", p)
-            .position(menu.left_px, menu.top_px)
-            .min_width(210.0)
+            .position(menu.left_px, clamped_top)
+            .min_width(if items.len() > 10 { 280.0 } else { 210.0 })
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.context_menu = None;
                 cx.notify();

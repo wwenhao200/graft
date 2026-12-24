@@ -1,8 +1,12 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
-use crate::{BUTTON_HEIGHT_COMPACT_PX, CONTROL_RADIUS_PX, INPUT_HEIGHT_PX};
+use crate::components::palette::{IconSize, IntUiPalette};
+use crate::{
+    BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
+    CONTROL_RADIUS_PX, INPUT_HEIGHT_PX,
+};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -92,6 +96,19 @@ impl IntTextField {
         self
     }
 
+    /// Embed a bound `InputState` using the unified borderless Int UI text input.
+    pub fn input(mut self, state: &Entity<InputState>) -> Self {
+        self.child = Some(
+            Input::new(state)
+                .appearance(false)
+                .px_0()
+                .py_0()
+                .h_full()
+                .into_any_element(),
+        );
+        self
+    }
+
     pub fn is_invalid(&self) -> bool {
         self.error.is_some()
     }
@@ -99,11 +116,17 @@ impl IntTextField {
 
 impl RenderOnce for IntTextField {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         let height_px = if self.compact {
             BUTTON_HEIGHT_COMPACT_PX as f32
         } else {
             INPUT_HEIGHT_PX as f32
+        };
+        let pad_x = if self.compact {
+            CONTROL_PADDING_X_COMPACT_PX as f32
+        } else {
+            CONTROL_PADDING_X_PX as f32
         };
         let invalid = self.error.is_some();
         let border_col = if self.disabled {
@@ -120,20 +143,16 @@ impl RenderOnce for IntTextField {
         let clear_btn = if self.show_clear && !self.disabled {
             let mut btn = div()
                 .id(SharedString::from(format!("{}-clear", self.id)))
-                .w(px(18.0))
-                .h(px(18.0))
-                .rounded(px(3.0))
+                .w(p.s(18.0))
+                .h(p.s(18.0))
+                .rounded(p.s(4.0))
                 .flex()
                 .items_center()
                 .justify_center()
                 .flex_shrink_0()
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(t.hover_surface)))
-                .child(icon_svg_sized(
-                    "icons/ui/close.svg",
-                    IconSize::Xs,
-                    t.text_muted,
-                ));
+                .child(p.icon("icons/ui/close.svg", IconSize::Xs, t.text_secondary));
             if let Some(cb) = self.on_clear {
                 btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
             }
@@ -144,10 +163,10 @@ impl RenderOnce for IntTextField {
 
         let field = div()
             .id(self.id)
-            .h(px(height_px))
+            .h(p.s(height_px))
             .w_full()
-            .px(px(8.0))
-            .rounded(px(CONTROL_RADIUS_PX as f32))
+            .px(p.s(pad_x))
+            .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .bg(rgb(if self.disabled {
                 t.disabled_bg
             } else {
@@ -155,18 +174,23 @@ impl RenderOnce for IntTextField {
             }))
             .border_1()
             .border_color(rgb(border_col))
+            .when(!self.disabled && !self.focused && !invalid, |el| {
+                el.hover(move |s| s.border_color(rgb(t.segmented_selected_border)))
+            })
             .when(self.focused && !self.disabled, |el| {
                 el.shadow(input_focus_ring(ring_col))
             })
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(p.s(CONTROL_GAP_PX as f32))
             .when_some(self.leading_icon, |el, icon| {
-                el.child(icon_svg_sized(
+                el.child(p.icon(
                     icon,
                     IconSize::Sm,
                     if self.disabled {
                         t.disabled_fg
+                    } else if self.focused {
+                        t.text_secondary
                     } else {
                         t.text_muted
                     },
@@ -176,6 +200,9 @@ impl RenderOnce for IntTextField {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .when_some(self.child, |el, c| el.child(c)),
             )
             .when_some(clear_btn, |el, btn| el.child(btn));
@@ -185,11 +212,11 @@ impl RenderOnce for IntTextField {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(p.s(4.0))
                 .child(field)
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(p.font(12.0))
                         .text_color(rgb(t.danger))
                         .child(err_msg),
                 )
@@ -250,11 +277,23 @@ impl IntTextArea {
         self.child = Some(el.into_any_element());
         self
     }
+
+    /// Embed a bound `TextareaState` using the unified borderless Int UI multi-line input.
+    pub fn textarea(mut self, state: &Entity<TextareaState>) -> Self {
+        self.child = Some(
+            Textarea::new(state)
+                .appearance(false)
+                .h_full()
+                .into_any_element(),
+        );
+        self
+    }
 }
 
 impl RenderOnce for IntTextArea {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         let border_col = if self.disabled {
             t.hairline_border
         } else if self.focused {
@@ -262,17 +301,17 @@ impl RenderOnce for IntTextArea {
         } else {
             t.control_border
         };
-        // Approximate 13px JetBrains Mono advance width (`7.8px` per character + `8px` left padding).
+        // Approximate scaled monospace advance width (`7.8px * scale` per char + `8px` left padding).
         let guide_left_px = self
             .column_guide_chars
-            .map(|cols| 8.0 + (cols as f32) * 7.8);
+            .map(|cols| p.s_f32(8.0 + (cols as f32) * 7.8));
 
         div()
             .id(self.id)
             .relative()
-            .h(px(self.height_px))
+            .h(p.s(self.height_px))
             .w_full()
-            .rounded(px(CONTROL_RADIUS_PX as f32))
+            .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .bg(rgb(if self.disabled {
                 t.disabled_bg
             } else {

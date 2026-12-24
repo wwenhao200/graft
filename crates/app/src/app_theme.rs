@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::assets::{INT_UI_DARK_THEME_JSON, INT_UI_LIGHT_THEME_JSON, bundled_fonts};
-use gpui_kit::App;
+use crate::config::{
+    EDITOR_FONT_FAMILY_DEFAULT, EDITOR_FONT_SIZE_MAX_PX, EDITOR_FONT_SIZE_MIN_PX,
+    UI_FONT_FAMILY_DEFAULT, UI_FONT_SIZE_MAX_PX, UI_FONT_SIZE_MIN_PX, UI_ZOOM_MAX_PERCENT,
+    UI_ZOOM_MIN_PERCENT,
+};
 use gpui_kit::component::theme::{Theme, ThemeMode, ThemeRegistry};
+use gpui_kit::{App, SharedString, Window, px};
 use graft_i18n::AppLocale;
 use graft_theme_intui::IntUiMode;
 #[cfg(debug_assertions)]
@@ -59,6 +64,52 @@ pub fn apply_intui_mode(mode: IntUiMode, cx: &mut App) {
         theme.apply_config(&cfg);
     }
     Theme::change(target_mode, None, cx);
+}
+
+/// Apply IntelliJ-style global UI zoom + independent UI font/size and Code/Editor font/size.
+/// Updates `Theme::font_family`, `Theme::mono_font_family`, `Theme::font_size`,
+/// `Theme::mono_font_size`, and `window.set_rem_size(...)` so both `gpui-component` primitives
+/// (`Input`, `Textarea`, `Editor`, `Scrollbar`) and `ui-shell` scale together while keeping
+/// code/diff typography independently configurable.
+pub fn apply_intui_typography(
+    ui_zoom_percent: u32,
+    ui_font_size_px: u32,
+    ui_font_family: &str,
+    editor_font_size_px: u32,
+    editor_font_family: &str,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) {
+    let zoom_scale =
+        (ui_zoom_percent.clamp(UI_ZOOM_MIN_PERCENT, UI_ZOOM_MAX_PERCENT) as f32) / 100.0;
+    let ui_px = (ui_font_size_px.clamp(UI_FONT_SIZE_MIN_PX, UI_FONT_SIZE_MAX_PX) as f32
+        * zoom_scale)
+        .clamp(9.0, 36.0);
+    let mono_px = (editor_font_size_px.clamp(EDITOR_FONT_SIZE_MIN_PX, EDITOR_FONT_SIZE_MAX_PX)
+        as f32
+        * zoom_scale)
+        .clamp(9.0, 42.0);
+    let ui_family = if ui_font_family.trim().is_empty() {
+        UI_FONT_FAMILY_DEFAULT
+    } else {
+        ui_font_family.trim()
+    };
+    let editor_family = if editor_font_family.trim().is_empty() {
+        EDITOR_FONT_FAMILY_DEFAULT
+    } else {
+        editor_font_family.trim()
+    };
+    {
+        let theme = Theme::global_mut(cx);
+        theme.font_family = SharedString::from(ui_family.to_string());
+        theme.mono_font_family = SharedString::from(editor_family.to_string());
+        theme.font_size = px(ui_px);
+        theme.mono_font_size = px(mono_px);
+    }
+    if let Some(win) = window {
+        let ui_scale = (ui_px / 13.0).clamp(0.75, 2.5);
+        win.set_rem_size(px(16.0 * ui_scale));
+    }
 }
 
 pub fn apply_intui_locale(locale: AppLocale) {

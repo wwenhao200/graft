@@ -2,18 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::workbench::{GraftWindow, LogColumn, commit_log_pane_id_for};
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_git_core::dag::{DagRowLayout, EdgeKind};
+use graft_git_core::dag::DagRowLayout;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    BranchPillKind, IconSize, IntBranchPill, IntDropdown, IntDropdownOption, IntIconButton,
-    IntLink, IntListRow, IntSpeedSearchBar, IntTextField, IntUiPalette, IntWorktreeBadge,
-    icon_svg_sized, selection_background, split_highlight_segments,
+    BranchPillKind, IconSize, IntBranchPill, IntButton, IntButtonVariant, IntDropdown,
+    IntDropdownOption, IntIconButton, IntLink, IntListRow, IntScrollbar, IntSpeedSearchBar,
+    IntTextField, IntUiPalette, IntWorktreeBadge, ScrollableElement, selection_background,
+    split_highlight_segments,
 };
 use graft_ui_shell::keymap::speed_search_matches;
-use graft_ui_shell::{GitLogPlacement, OVERLAY_RADIUS_PX};
+use graft_ui_shell::{CONTROL_GAP_PX, GitLogPlacement, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -62,6 +62,125 @@ pub(crate) fn format_relative_time(commit_ts: i64, now_ts: i64) -> String {
         &translate("time.month_suffix"),
         &translate("time.year_suffix"),
     )
+}
+
+/// Convert days since Unix epoch (`1970-01-01`) to `(year, month, day)`.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m as u32, d as u32)
+}
+
+/// Query the OS local timezone offset from UTC in seconds (positive east of UTC).
+#[cfg(target_os = "windows")]
+fn local_timezone_offset_secs() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tzi = TIME_ZONE_INFORMATION::default();
+    let mode = unsafe { GetTimeZoneInformation(&mut tzi) };
+    // Windows Bias satisfies `UTC = local + bias` in minutes, so `local = UTC - bias`.
+    let bias_mins = match mode {
+        1 => tzi.Bias + tzi.StandardBias,
+        2 => tzi.Bias + tzi.DaylightBias,
+        _ => tzi.Bias,
+    };
+    -(bias_mins as i64) * 60
+}
+
+#[cfg(all(not(target_os = "windows"), unix))]
+fn local_timezone_offset_secs() -> i64 {
+    static CACHED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let Ok(out) = std::process::Command::new("date").arg("+%z").output() else {
+            return 0;
+        };
+        let s = String::from_utf8_lossy(&out.stdout);
+        let trimmed = s.trim();
+        if trimmed.len() == 5 {
+            let sign: i64 = if trimmed.starts_with('-') { -1 } else { 1 };
+            if let (Ok(h), Ok(m)) = (trimmed[1..3].parse::<i64>(), trimmed[3..5].parse::<i64>()) {
+                return sign * (h * 3600 + m * 60);
+            }
+        }
+        0
+    })
+}
+
+#[cfg(all(not(target_os = "windows"), not(unix)))]
+fn local_timezone_offset_secs() -> i64 {
+    0
+}
+
+/// IntelliJ IDEA Git Log date formatting with an explicit UTC offset in seconds.
+pub(crate) fn format_idea_commit_time_with_offset(
+    commit_ts: i64,
+    now_ts: i64,
+    tz_offset_secs: i64,
+) -> String {
+    if commit_ts <= 0 {
+        return String::new();
+    }
+    let local_ts = commit_ts + tz_offset_secs;
+    let local_now = now_ts + tz_offset_secs;
+    let day_num = local_ts.div_euclid(86_400);
+    let now_day = local_now.div_euclid(86_400);
+    let sec_of_day = local_ts.rem_euclid(86_400);
+    let hour = sec_of_day / 3600;
+    let min = (sec_of_day % 3600) / 60;
+    if day_num == now_day {
+        format!("{} {hour}:{min:02}", translate("time.today"))
+    } else if day_num + 1 == now_day {
+        format!("{} {hour}:{min:02}", translate("time.yesterday"))
+    } else {
+        let (y, m, d) = civil_from_days(day_num);
+        format!("{y}/{m}/{d} {hour}:{min:02}")
+    }
+}
+
+/// IntelliJ IDEA Git Log date formatting: `Today H:MM`, `Yesterday H:MM`, or `YYYY/M/D H:MM`.
+pub(crate) fn format_idea_commit_time(commit_ts: i64, now_ts: i64) -> String {
+    format_idea_commit_time_with_offset(commit_ts, now_ts, local_timezone_offset_secs())
+}
+
+/// Collect all commit OIDs reachable from `start_short_oid` by walking parent pointers
+/// inside the loaded commit list.
+pub(crate) fn reachable_commit_oids(
+    commits: &[graft_git_core::dag::CommitNode],
+    start_short_oid: &str,
+) -> HashSet<String> {
+    let mut reachable = HashSet::new();
+    if start_short_oid.is_empty() {
+        return reachable;
+    }
+    let by_oid: HashMap<&str, &graft_git_core::dag::CommitNode> = commits
+        .iter()
+        .map(|c| (c.oid.as_str(), c))
+        .collect();
+    let mut stack: Vec<&str> = commits
+        .iter()
+        .filter(|c| c.oid.starts_with(start_short_oid))
+        .map(|c| c.oid.as_str())
+        .collect();
+    while let Some(oid) = stack.pop() {
+        if !reachable.insert(oid.to_string()) {
+            continue;
+        }
+        if let Some(commit) = by_oid.get(oid) {
+            for parent in &commit.parents {
+                if !reachable.contains(parent.as_str()) {
+                    stack.push(parent.as_str());
+                }
+            }
+        }
+    }
+    reachable
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,9 +245,9 @@ impl GraftWindow {
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
         let speed_query = self.shell.speed_search.query.clone();
 
-        let author_col_px = self.state.log_col_author_px as f32;
-        let date_col_px = self.state.log_col_date_px as f32;
-        let hash_col_px = self.state.log_col_hash_px as f32;
+        let author_col_px = p.s_f32(self.state.log_col_author_px as f32);
+        let date_col_px = p.s_f32(self.state.log_col_date_px as f32);
+        let hash_col_px = p.s_f32(self.state.log_col_hash_px as f32);
 
         let mut refs_by_oid: HashMap<String, Vec<RefTag>> = HashMap::new();
         let active_branch = self.shell.status.active_branch.as_deref();
@@ -189,13 +308,29 @@ impl GraftWindow {
         let total_commits = self.workbench.commits.len();
         let filter_q = self.commit_log_filter_query.trim();
         let current_only = self.commit_log_current_branch_only;
+        let branch_filter = self.commit_log_branch_filter.as_deref();
+        let branch_reachable_oids: Option<HashSet<String>> = branch_filter.map(|ref_name| {
+            self.workbench
+                .branches
+                .iter()
+                .find(|b| b.name == ref_name)
+                .map(|b| reachable_commit_oids(&self.workbench.commits, &b.short_oid))
+                .unwrap_or_default()
+        });
         let author_filter = self.commit_log_author_filter.as_deref();
-        let has_active_filters = !filter_q.is_empty() || current_only || author_filter.is_some();
+        let has_active_filters = !filter_q.is_empty()
+            || current_only
+            || branch_filter.is_some()
+            || author_filter.is_some();
 
         let filtered_indices: Vec<usize> = (0..total_commits)
             .filter(|&i| {
                 let c = &self.workbench.commits[i];
-                if current_only
+                if let Some(ref reachable) = branch_reachable_oids {
+                    if !reachable.contains(&c.oid) {
+                        return false;
+                    }
+                } else if current_only
                     && let Some(lay) = self.workbench.dag_layout.get(i)
                     && lay.lane != 0
                 {
@@ -206,12 +341,19 @@ impl GraftWindow {
                 {
                     return false;
                 }
-                if !filter_q.is_empty()
-                    && !(speed_search_matches(filter_q, &c.summary)
-                        || speed_search_matches(filter_q, &c.author)
-                        || speed_search_matches(filter_q, &c.oid))
-                {
-                    return false;
+                if !filter_q.is_empty() {
+                    let matched = if self.commit_log_filter_case {
+                        c.summary.contains(filter_q)
+                            || c.author.contains(filter_q)
+                            || c.oid.contains(filter_q)
+                    } else {
+                        speed_search_matches(filter_q, &c.summary)
+                            || speed_search_matches(filter_q, &c.author)
+                            || speed_search_matches(filter_q, &c.oid)
+                    };
+                    if !matched {
+                        return false;
+                    }
                 }
                 if !speed_active {
                     return true;
@@ -222,7 +364,7 @@ impl GraftWindow {
             })
             .collect();
         let matched_count = filtered_indices.len();
-        let row_h = self.shell.row_height_px as f32;
+        let row_h = p.s_f32(self.shell.row_height_px as f32);
         let now_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -231,115 +373,117 @@ impl GraftWindow {
         let refs_map = std::rc::Rc::new(refs_by_oid);
         let filtered_rc = std::rc::Rc::new(filtered_indices);
 
-        let overflow_popover_refs: Option<(String, Vec<RefTag>)> =
-            self.log_ref_overflow_oid.as_ref().and_then(|oid| {
-                let short: String = oid.chars().take(7).collect();
-                refs_map.get(short.as_str()).map(|tags| {
-                    let (mut inline, overflow) =
-                        partition_ref_pills(tags.clone(), MAX_INLINE_REF_PILLS);
-                    inline.extend(overflow);
-                    (short, inline)
-                })
-            });
+        let list_el =
+            if matched_count == 0 {
+                div()
+                    .flex_1()
+                    .p(p.s(16.0))
+                    .text_size(p.font(13.0))
+                    .text_color(rgb(t.text_muted))
+                    .child(translate("commit_log.empty"))
+                    .into_any_element()
+            } else {
+                let refs_for_list = std::rc::Rc::clone(&refs_map);
+                let idx_for_list = std::rc::Rc::clone(&filtered_rc);
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        uniform_list(
+                            SharedString::from(format!("commit-log-virtual-list-{matched_count}")),
+                            matched_count,
+                            cx.processor(
+                                move |this, range: std::ops::Range<usize>, _window, cx| {
+                                    let mut items = Vec::with_capacity(range.len());
+                                    for vis_idx in range {
+                                        let commit_idx = idx_for_list[vis_idx];
+                                        let commit = &this.workbench.commits[commit_idx];
+                                        let layout =
+                                            this.workbench.dag_layout.get(commit_idx).cloned();
+                                        let short_oid: String =
+                                            commit.oid.chars().take(7).collect();
+                                        let oid = commit.oid.clone();
+                                        let overflow_oid = commit.oid.clone();
+                                        let selected = this.selected_commit_oid.as_deref()
+                                            == Some(commit.oid.as_str());
+                                        let sel_bg =
+                                            selection_background(selected, pane_active, &p_cloned);
+                                        let is_head_commit = commit_idx == 0;
+                                        let row_bg = sel_bg.or_else(|| {
+                                            (is_head_commit && !selected)
+                                                .then_some(p_cloned.tokens.current_branch_bg)
+                                        });
+                                        let raw_badges = refs_for_list
+                                            .get(short_oid.as_str())
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        let has_wt_badge =
+                                            raw_badges.iter().any(|b| b.worktree_folder.is_some());
+                                        let max_inline = if has_wt_badge && raw_badges.len() > 1 {
+                                            1
+                                        } else {
+                                            MAX_INLINE_REF_PILLS
+                                        };
+                                        let (inline_badges, overflow_badges) =
+                                            partition_ref_pills(raw_badges, max_inline);
+                                        let overflow_count = overflow_badges.len();
+                                        let ranges = if speed_active {
+                                            this.shell.speed_search.match_ranges(&commit.summary)
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        let summary_segs =
+                                            split_highlight_segments(&commit.summary, &ranges);
+                                        let rel_date =
+                                            format_idea_commit_time(commit.timestamp, now_ts);
+                                        let tt = p_cloned.tokens;
 
-        let list_el = if matched_count == 0 {
-            div()
-                .flex_1()
-                .p(px(16.0))
-                .text_size(px(13.0))
-                .text_color(rgb(t.text_muted))
-                .child(translate("commit_log.empty"))
-                .into_any_element()
-        } else {
-            let refs_for_list = std::rc::Rc::clone(&refs_map);
-            let idx_for_list = std::rc::Rc::clone(&filtered_rc);
-            uniform_list(
-                "commit-log-virtual-list",
-                matched_count,
-                cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                    let mut items = Vec::with_capacity(range.len());
-                    for vis_idx in range {
-                        let commit_idx = idx_for_list[vis_idx];
-                        let commit = &this.workbench.commits[commit_idx];
-                        let layout = this.workbench.dag_layout.get(commit_idx).cloned();
-                        let short_oid: String = commit.oid.chars().take(7).collect();
-                        let oid = commit.oid.clone();
-                        let overflow_oid = commit.oid.clone();
-                        let selected =
-                            this.selected_commit_oid.as_deref() == Some(commit.oid.as_str());
-                        let sel_bg = selection_background(selected, pane_active, &p_cloned);
-                        let is_head_commit = commit_idx == 0;
-                        let row_bg = sel_bg.or_else(|| {
-                            (is_head_commit && !selected)
-                                .then_some(p_cloned.tokens.current_branch_bg)
-                        });
-                        let raw_badges = refs_for_list
-                            .get(short_oid.as_str())
-                            .cloned()
-                            .unwrap_or_default();
-                        let has_wt_badge = raw_badges.iter().any(|b| b.worktree_folder.is_some());
-                        let max_inline = if has_wt_badge && raw_badges.len() > 1 {
-                            1
-                        } else {
-                            MAX_INLINE_REF_PILLS
-                        };
-                        let (inline_badges, overflow_badges) =
-                            partition_ref_pills(raw_badges, max_inline);
-                        let overflow_count = overflow_badges.len();
-                        let ranges = if speed_active {
-                            this.shell.speed_search.match_ranges(&commit.summary)
-                        } else {
-                            Vec::new()
-                        };
-                        let summary_segs = split_highlight_segments(&commit.summary, &ranges);
-                        let rel_date = format_relative_time(commit.timestamp, now_ts);
-                        let tt = p_cloned.tokens;
-                        let halo_bg = row_bg.unwrap_or(tt.island_bg);
-                        let is_merge_commit = layout.as_ref().is_some_and(|l| l.is_merge);
-                        let summary_fg = if selected {
-                            tt.text_primary
-                        } else if is_merge_commit {
-                            tt.text_secondary
-                        } else {
-                            tt.text_primary
-                        };
+                                        let is_merge_commit =
+                                            layout.as_ref().is_some_and(|l| l.is_merge);
+                                        let summary_fg = if selected {
+                                            tt.text_primary
+                                        } else if is_merge_commit {
+                                            tt.text_secondary
+                                        } else {
+                                            tt.text_primary
+                                        };
 
-                        let summary_el = if ranges.is_empty() {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_size(px(13.0))
-                                .text_color(rgb(summary_fg))
-                                .child(commit.summary.clone())
-                        } else {
-                            let mut s = div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_size(px(13.0))
-                                .text_color(rgb(summary_fg));
-                            for (seg, is_match) in summary_segs {
-                                s = s.child(
-                                    div()
-                                        .when(is_match, |el| {
-                                            el.rounded(px(3.0))
-                                                .bg(rgb(tt.speed_search_match_bg))
-                                                .text_color(rgb(tt.text_bright))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                        })
-                                        .child(seg),
-                                );
-                            }
-                            s
-                        };
+                                        let summary_el = if ranges.is_empty() {
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .text_size(p_cloned.font(13.0))
+                                                .text_color(rgb(summary_fg))
+                                                .child(commit.summary.clone())
+                                        } else {
+                                            let mut s = div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(p_cloned.font(13.0))
+                                                .text_color(rgb(summary_fg));
+                                            for (seg, is_match) in summary_segs {
+                                                s = s.child(
+                                                    div()
+                                                        .when(is_match, |el| {
+                                                            el.rounded(px(3.0))
+                                                                .bg(rgb(tt.speed_search_match_bg))
+                                                                .text_color(rgb(tt.text_bright))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                        })
+                                                        .child(seg),
+                                                );
+                                            }
+                                            s
+                                        };
 
-                        let row = div()
+                                        let row = div()
                             .w_full()
                             .h(px(row_h))
                             .px(px(4.0))
@@ -348,7 +492,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("commit-row-{commit_idx}")))
-                                    .h(px((row_h - 1.0).max(20.0)))
+                                    .h_full()
                                     .flex_1()
                                     .min_w_0()
                                     .px(px(6.0))
@@ -391,61 +535,49 @@ impl GraftWindow {
                                     })
                                     .when_some(layout, |el, lay| {
                                         el.child(Self::render_dag_graph_cell(
-                                            lay, commit_idx, halo_bg, &p_cloned,
+                                            lay,
+                                            is_head_commit,
+                                            &p_cloned,
                                         ))
                                     })
-                                    .child(
+                                    .child({
+                                        // Official IntelliJ IDEA style: commit summary on left, compact stacked
+                                        // colored tag icons + muted ref summary (`origin & master`) on right.
+                                        let all_ref_names: String = inline_badges
+                                            .iter()
+                                            .map(|b| b.name.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(" & ");
+                                        let has_refs = !inline_badges.is_empty();
+                                        let wt_folder = inline_badges
+                                            .iter()
+                                            .find_map(|b| b.worktree_folder.clone());
                                         div()
                                             .flex_1()
                                             .min_w_0()
                                             .flex()
                                             .items_center()
-                                            .gap(px(5.0))
+                                            .gap(p_cloned.s(6.0))
                                             .overflow_hidden()
-                                            .children(inline_badges.into_iter().map(|tag| {
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(3.0))
-                                                    .flex_shrink_0()
-                                                    .child(IntBranchPill::new(
-                                                        tag.name, tag.kind, &p_cloned,
-                                                    ))
-                                                    .when_some(tag.worktree_folder, |el, folder| {
-                                                        el.child(IntWorktreeBadge::new(
-                                                            folder, &p_cloned,
-                                                        ))
-                                                    })
-                                            }))
-                                            .when(overflow_count > 0, |el| {
+                                            .child(summary_el)
+                                            .when(has_refs, |el| {
                                                 el.child(
                                                     div()
                                                         .id(SharedString::from(format!(
-                                                            "ref-overflow-{commit_idx}"
+                                                            "ref-cluster-{commit_idx}"
                                                         )))
-                                                        .h(px(18.0))
-                                                        .px(px(5.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(rgb(tt.ref_pill_bg))
-                                                        .border_1()
-                                                        .border_color(rgb(tt.ref_pill_border))
                                                         .flex()
                                                         .items_center()
-                                                        .justify_center()
+                                                        .gap(p_cloned.s(4.0))
                                                         .flex_shrink_0()
-                                                        .text_size(px(11.0))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(rgb(tt.text_secondary))
                                                         .cursor_pointer()
-                                                        .hover(move |s| {
-                                                            s.bg(rgb(tt.hover_surface))
-                                                                .text_color(rgb(tt.text_primary))
-                                                        })
                                                         .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
+                                                            move |this, ev: &ClickEvent, _, cx| {
                                                                 cx.stop_propagation();
                                                                 this.log_branch_menu_open = false;
+                                                                this.log_branch_submenu = None;
                                                                 this.log_author_menu_open = false;
+                                                                this.log_search_history_open = false;
                                                                 if this
                                                                     .log_ref_overflow_oid
                                                                     .as_deref()
@@ -453,18 +585,63 @@ impl GraftWindow {
                                                                 {
                                                                     this.log_ref_overflow_oid =
                                                                         None;
+                                                                    this.log_ref_overflow_pos =
+                                                                        None;
                                                                 } else {
                                                                     this.log_ref_overflow_oid =
                                                                         Some(overflow_oid.clone());
+                                                                    this.log_ref_overflow_pos =
+                                                                        Some(ev.position());
                                                                 }
                                                                 cx.notify();
                                                             },
                                                         ))
-                                                        .child(format!("+{overflow_count}")),
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .children(
+                                                                    inline_badges
+                                                                        .iter()
+                                                                        .enumerate()
+                                                                        .map(|(ti, tag)| {
+                                                                            let ic_col = match tag.kind {
+                                                                                BranchPillKind::Head => tt.ref_head_icon,
+                                                                                BranchPillKind::Local => tt.ref_local_icon,
+                                                                                BranchPillKind::Remote => tt.ref_remote_icon,
+                                                                            };
+                                                                            div()
+                                                                                .when(ti > 0, |d| d.ml(px(-4.0)))
+                                                                                .child(p_cloned.icon(
+                                                                                    "icons/ui/tag.svg",
+                                                                                    IconSize::Sm,
+                                                                                    ic_col,
+                                                                                ))
+                                                                        }),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .max_w(p_cloned.s(150.0))
+                                                                .overflow_hidden()
+                                                                .text_ellipsis()
+                                                                .whitespace_nowrap()
+                                                                .text_size(p_cloned.font(12.0))
+                                                                .text_color(rgb(tt.text_muted))
+                                                                .child(if overflow_count > 0 {
+                                                                    format!("{all_ref_names} +{overflow_count}")
+                                                                } else {
+                                                                    all_ref_names
+                                                                }),
+                                                        )
+                                                        .when_some(wt_folder, |el, folder| {
+                                                            el.child(IntWorktreeBadge::new(
+                                                                folder, &p_cloned,
+                                                            ))
+                                                        }),
                                                 )
                                             })
-                                            .child(summary_el),
-                                    )
+                                    })
                                     .child(
                                         div()
                                             .w(px(author_col_px + 6.0))
@@ -473,39 +650,48 @@ impl GraftWindow {
                                             .overflow_hidden()
                                             .text_ellipsis()
                                             .whitespace_nowrap()
-                                            .text_size(px(12.0))
+                                            .text_size(p_cloned.font(12.0))
                                             .text_color(rgb(tt.text_secondary))
                                             .child(commit.author.clone()),
                                     )
                                     .child(
                                         div()
                                             .w(px(date_col_px + 6.0))
-                                            .pl(px(10.0))
+                                            .pl(p_cloned.s(10.0))
                                             .flex_shrink_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
                                             .whitespace_nowrap()
-                                            .text_size(px(12.0))
+                                            .text_size(p_cloned.font(12.0))
                                             .text_color(rgb(tt.text_muted))
                                             .child(rel_date),
                                     )
                                     .child(
                                         div()
                                             .w(px(hash_col_px + 6.0))
-                                            .pl(px(10.0))
+                                            .pl(p_cloned.s(10.0))
                                             .flex_shrink_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
                                             .font_family(p_cloned.mono_font.clone())
-                                            .text_size(px(12.0))
+                                            .text_size(p_cloned.code_font(12.0))
                                             .text_color(rgb(tt.text_muted))
                                             .child(short_oid),
                                     ),
                             );
-                        items.push(row);
-                    }
-                    items
-                }),
-            )
-            .size_full()
-            .into_any_element()
-        };
+                                        items.push(row);
+                                    }
+                                    items
+                                },
+                            ),
+                        )
+                        .track_scroll(&self.commit_log_scroll_handle)
+                        .size_full(),
+                    )
+                    .child(IntScrollbar::vertical(&self.commit_log_scroll_handle))
+                    .into_any_element()
+            };
 
         let in_bottom_dock = self.shell.git_log_placement == GitLogPlacement::BottomDock;
         let grouped_branches = in_bottom_dock.then(|| self.workbench.grouped_branches());
@@ -516,7 +702,9 @@ impl GraftWindow {
             Vec::new()
         };
 
-        let branch_filter_label = if self.commit_log_current_branch_only {
+        let branch_filter_label = if let Some(ref b) = self.commit_log_branch_filter {
+            b.clone()
+        } else if self.commit_log_current_branch_only {
             translate("commit_log.filter_branch_current")
         } else {
             translate("commit_log.filter_branch_all")
@@ -526,39 +714,36 @@ impl GraftWindow {
             None => translate("commit_log.filter_author_all"),
         };
 
-        let bottom_branch_rail =
-            grouped_branches.map(|grouped| {
-                div()
-                    .w(px(210.0))
-                    .h_full()
-                    .flex_shrink_0()
-                    .bg(rgb(t.island_bg))
-                    .border_r_1()
-                    .border_color(rgb(t.island_border))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(
+        let bottom_branch_rail = grouped_branches.map(|grouped| {
+            div()
+                .w(px(210.0))
+                .h_full()
+                .flex_shrink_0()
+                .border_r_1()
+                .border_color(rgb(t.island_border))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div().flex_1().min_h_0().child(
                         div()
                             .id("bottom-log-branches-scroll")
-                            .flex_1()
-                            .min_h_0()
+                            .size_full()
                             .p(px(6.0))
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .overflow_y_scroll()
                             .child(
                                 div()
-                                    .h(px(22.0))
-                                    .px(px(6.0))
+                                    .h(p.s(22.0))
+                                    .px(p.s(6.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
-                                    .text_size(px(12.0))
+                                    .gap(p.s(4.0))
+                                    .text_size(p.font(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(t.text_secondary))
-                                    .child(icon_svg_sized(
+                                    .child(p.icon(
                                         "icons/ui/chevron-down.svg",
                                         IconSize::Xs,
                                         t.text_muted,
@@ -572,7 +757,7 @@ impl GraftWindow {
                                 IntListRow::new(format!("bot-br-local-{idx}"), p)
                                     .height(22)
                                     .selected(is_head, pane_active)
-                                    .leading(icon_svg_sized(
+                                    .leading(p.icon(
                                         if is_head {
                                             "icons/ui/head.svg"
                                         } else {
@@ -593,16 +778,16 @@ impl GraftWindow {
                             .when(!grouped.remote.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .h(px(22.0))
-                                        .mt(px(4.0))
-                                        .px(px(6.0))
+                                        .h(p.s(22.0))
+                                        .mt(p.s(4.0))
+                                        .px(p.s(6.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
-                                        .text_size(px(12.0))
+                                        .gap(p.s(4.0))
+                                        .text_size(p.font(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_secondary))
-                                        .child(icon_svg_sized(
+                                        .child(p.icon(
                                             "icons/ui/chevron-down.svg",
                                             IconSize::Xs,
                                             t.text_muted,
@@ -615,7 +800,7 @@ impl GraftWindow {
                                             let bname = b.name.clone();
                                             IntListRow::new(format!("bot-br-rem-{idx}"), p)
                                                 .height(22)
-                                                .leading(icon_svg_sized(
+                                                .leading(p.icon(
                                                     "icons/ui/remote-branch.svg",
                                                     IconSize::Sm,
                                                     t.ref_remote_icon,
@@ -627,9 +812,11 @@ impl GraftWindow {
                                         },
                                     ),
                                 )
-                            }),
-                    )
-            });
+                            })
+                            .overflow_scrollbar(),
+                    ),
+                )
+        });
 
         let dragging_col = self.log_col_drag.map(|(c, _, _)| c);
         let log_filter_focused = self
@@ -684,63 +871,251 @@ impl GraftWindow {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
-            // Official IntelliJ Islands Git Log Filter Toolbar (`36px`, IntTextField + Branch/Author Dropdowns)
-            .child(
+            // Official IntelliJ IDEA Git Log Filter Toolbar (`36px`: Search + inline borderless filters + `>` overflow + 4 action icons)
+            .child({
+                let active_branch_name = self
+                    .shell
+                    .status
+                    .active_branch
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".to_string());
+                let inline_filter_pill = |id: &'static str, label: String, open: bool| {
+                    div()
+                        .id(id)
+                        .h(p.s(24.0))
+                        .px(p.s(6.0))
+                        .rounded(p.s(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(4.0))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .when(open, |d| d.bg(rgb(t.hover_surface)))
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .child(
+                            div()
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_secondary))
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .child(p.icon("icons/ui/chevron-down.svg", IconSize::Xs, t.text_muted))
+                };
+
                 div()
-                    .h(px(36.0))
+                    .h(p.s(PANEL_HEADER_HEIGHT_PX as f32))
                     .w_full()
-                    .px(px(8.0))
+                    .px(p.s(PANEL_PADDING_X_PX as f32))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .bg(rgb(t.island_bg))
+                    .gap(p.s(CONTROL_GAP_PX as f32))
                     .border_b_1()
                     .border_color(rgb(t.island_border))
                     .flex_shrink_0()
+                    // IDEA Search History trigger (`Q⌄`) + `Text or hash` search field
                     .child(
-                        div().w(px(220.0)).flex_shrink_0().child(
-                            IntTextField::new("log-filter-field", p)
-                                .focused(log_filter_focused)
-                                .compact()
-                                .leading_icon("icons/ui/search.svg")
-                                .clearable(
-                                    !self.commit_log_filter_query.is_empty(),
-                                    cx.listener(|this, _, window, cx| {
-                                        this.commit_log_filter_query.clear();
-                                        this.commit_log_filter_input.update(cx, |inp, cx| {
-                                            inp.set_value("", window, cx);
-                                        });
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(2.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("btn-log-search-history")
+                                    .h(p.s(24.0))
+                                    .px(p.s(4.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(1.0))
+                                    .cursor_pointer()
+                                    .when(self.log_search_history_open, |s| {
+                                        s.bg(rgb(t.hover_surface))
+                                    })
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let q = this.commit_log_filter_query.trim().to_string();
+                                        if !q.is_empty() {
+                                            this.record_log_search_query(&q);
+                                        }
+                                        this.log_search_history_open =
+                                            !this.log_search_history_open;
+                                        this.log_branch_menu_open = false;
+                                        this.log_branch_submenu = None;
+                                        this.log_author_menu_open = false;
+                                        this.log_filter_overflow_open = false;
                                         cx.notify();
-                                    }),
-                                )
-                                .child(Input::new(&self.commit_log_filter_input).appearance(false)),
-                        ),
+                                    }))
+                                    .child(p.icon(
+                                        "icons/ui/search.svg",
+                                        IconSize::Sm,
+                                        t.text_muted,
+                                    ))
+                                    .child(p.icon(
+                                        "icons/ui/chevron-down.svg",
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    )),
+                            )
+                            .child(
+                                div().w(p.s(184.0)).flex_shrink_0().child(
+                                    IntTextField::new("log-filter-field", p)
+                                        .focused(log_filter_focused)
+                                        .compact()
+                                        .clearable(
+                                            !self.commit_log_filter_query.is_empty(),
+                                            cx.listener(|this, _, window, cx| {
+                                                this.commit_log_filter_query.clear();
+                                                this.commit_log_filter_input.update(
+                                                    cx,
+                                                    |inp, cx| {
+                                                        inp.set_value("", window, cx);
+                                                    },
+                                                );
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .input(&self.commit_log_filter_input),
+                                ),
+                            ),
+                    )
+                    // IDEA inline Regex (`.*`) & Match Case (`Cc`) search toggles
+                    .child(
+                        IntButton::new("btn-log-regex", ".*", p)
+                            .variant(IntButtonVariant::Toggle(self.commit_log_filter_regex))
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                // TODO: implement regex matching for commit log filter
+                                this.commit_log_filter_regex = !this.commit_log_filter_regex;
+                                this.push_toast(
+                                    translate("commit_log.filter_regex_tip"),
+                                    translate("toast.todo_feature"),
+                                    false,
+                                    cx,
+                                );
+                            })),
                     )
                     .child(
-                        IntDropdown::new("dd-log-branch", branch_filter_label, p)
+                        IntButton::new("btn-log-case", "Cc", p)
+                            .variant(IntButtonVariant::Toggle(self.commit_log_filter_case))
                             .compact()
-                            .open(self.log_branch_menu_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.commit_log_filter_case = !this.commit_log_filter_case;
+                                cx.notify();
+                            })),
+                    )
+                    // Borderless IntelliJ IDEA inline filter pills (`Branch: master ×` / `User ⌄` / `Date ⌄`)
+                    .child(if self.commit_log_current_branch_only || self.commit_log_branch_filter.is_some() {
+                        let active_label = self
+                            .commit_log_branch_filter
+                            .clone()
+                            .unwrap_or(active_branch_name);
+                        div()
+                            .id("dd-log-branch")
+                            .h(p.s(24.0))
+                            .px(p.s(6.0))
+                            .rounded(p.s(4.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(4.0))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.log_branch_menu_open = !this.log_branch_menu_open;
+                                if !this.log_branch_menu_open {
+                                    this.log_branch_submenu = None;
+                                }
                                 this.log_author_menu_open = false;
+                                this.log_filter_overflow_open = false;
                                 this.log_ref_overflow_oid = None;
+                                this.log_ref_overflow_pos = None;
                                 cx.notify();
-                            })),
+                            }))
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .whitespace_nowrap()
+                                    .child("Branch:"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(active_label),
+                            )
+                            .child(
+                                div()
+                                    .id("btn-log-branch-clear")
+                                    .w(p.s(14.0))
+                                    .h(p.s(14.0))
+                                    .rounded(p.s(3.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.commit_log_current_branch_only = false;
+                                        this.commit_log_branch_filter = None;
+                                        this.log_branch_menu_open = false;
+                                        this.log_branch_submenu = None;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon("icons/ui/close.svg", IconSize::Xs, t.text_muted)),
+                            )
+                            .into_any_element()
+                    } else {
+                        inline_filter_pill(
+                            "dd-log-branch",
+                            branch_filter_label.clone(),
+                            self.log_branch_menu_open,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.log_branch_menu_open = !this.log_branch_menu_open;
+                            this.log_author_menu_open = false;
+                            this.log_filter_overflow_open = false;
+                            this.log_ref_overflow_oid = None;
+                            cx.notify();
+                        }))
+                        .into_any_element()
+                    })
+                    .child(
+                        inline_filter_pill(
+                            "dd-log-author",
+                            author_filter_label.clone(),
+                            self.log_author_menu_open,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.log_author_menu_open = !this.log_author_menu_open;
+                            this.log_branch_menu_open = false;
+                            this.log_filter_overflow_open = false;
+                            this.log_ref_overflow_oid = None;
+                            cx.notify();
+                        })),
                     )
                     .child(
-                        IntDropdown::new("dd-log-author", author_filter_label, p)
-                            .compact()
-                            .open(self.log_author_menu_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_author_menu_open = !this.log_author_menu_open;
-                                this.log_branch_menu_open = false;
-                                this.log_ref_overflow_oid = None;
-                                cx.notify();
-                            })),
+                        inline_filter_pill(
+                            "dd-log-date",
+                            translate("commit_log.filter_date"),
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // TODO: wire Date range filter dropdown
+                            this.push_toast(
+                                translate("commit_log.filter_date"),
+                                translate("toast.todo_feature"),
+                                false,
+                                cx,
+                            );
+                        })),
                     )
                     .when(has_active_filters, |el| {
                         el.child(
@@ -757,6 +1132,7 @@ impl GraftWindow {
                                     this.commit_log_author_filter = None;
                                     this.log_branch_menu_open = false;
                                     this.log_author_menu_open = false;
+                                    this.log_filter_overflow_open = false;
                                     this.commit_log_filter_input.update(cx, |inp, cx| {
                                         inp.set_value("", window, cx);
                                     });
@@ -766,37 +1142,89 @@ impl GraftWindow {
                         )
                     })
                     .child(div().flex_1())
+                    // IDEA `>` More Filters overflow trigger (expands Paths + Graph Options bar)
                     .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(t.text_muted))
-                            .whitespace_nowrap()
-                            .child(format!(
-                                "{matched_count} {}",
-                                translate("status.commits_loaded")
-                            )),
+                        IntIconButton::new(
+                            "btn-log-filter-overflow",
+                            "icons/ui/chevron-right.svg",
+                            p,
+                        )
+                        .toolbar()
+                        .active(self.log_filter_overflow_open)
+                        .tooltip(translate("commit_log.more_filters"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.log_filter_overflow_open = !this.log_filter_overflow_open;
+                            this.log_branch_menu_open = false;
+                            this.log_author_menu_open = false;
+                            this.log_ref_overflow_oid = None;
+                            cx.notify();
+                        })),
                     )
+                    // IDEA 4 right-side Git Log toolbar icons: Refresh, Cherry-Pick, Presentation Settings, Go to Hash/Branch/Tag
                     .child(
                         IntIconButton::new("btn-log-refresh", "icons/ui/refresh.svg", p)
                             .toolbar()
                             .tooltip(translate("toolbar.refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx))),
-                    ),
-            )
+                    )
+                    .child(
+                        IntIconButton::new("btn-log-cherry-pick", "icons/ui/merge.svg", p)
+                            .toolbar()
+                            .tooltip(translate("commit_log.cherry_pick"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                // TODO: wire Cherry-Pick selected commit action
+                                this.push_toast(
+                                    translate("commit_log.cherry_pick"),
+                                    translate("toast.todo_feature"),
+                                    false,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        IntIconButton::new("btn-log-presentation", "icons/ui/settings.svg", p)
+                            .toolbar()
+                            .tooltip(translate("commit_log.presentation_settings"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                // TODO: wire Git Log Presentation Settings popup (IntelliSort, Show Tag Names, Compact References, etc.)
+                                this.push_toast(
+                                    translate("commit_log.presentation_settings"),
+                                    translate("toast.todo_feature"),
+                                    false,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        IntIconButton::new("btn-log-goto-hash", "icons/ui/search.svg", p)
+                            .toolbar()
+                            .tooltip(translate("commit_log.go_to_hash"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                // TODO: wire Go to Hash/Branch/Tag quick navigation popup
+                                this.push_toast(
+                                    translate("commit_log.go_to_hash"),
+                                    translate("toast.todo_feature"),
+                                    false,
+                                    cx,
+                                );
+                            })),
+                    )
+            })
             // Compact resizable column header (MainCenter mode; synced with persisted `AppState` column widths)
             .when(!in_bottom_dock, |el| {
                 el.child(
                     div()
-                        .h(px(24.0))
+                        .h(p.s(24.0))
                         .w_full()
-                        .px(px(10.0))
+                        .px(p.s(PANEL_PADDING_X_PX as f32))
                         .flex()
                         .items_center()
-                        .gap(px(2.0))
+                        .gap(p.s(2.0))
                         .bg(rgb(t.island_bg))
                         .border_b_1()
                         .border_color(rgb(t.diff_gutter_border))
-                        .text_size(px(12.0))
+                        .text_size(p.font(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.text_muted))
                         .flex_shrink_0()
@@ -842,7 +1270,7 @@ impl GraftWindow {
                 el.child(
                     div()
                         .id("commit-log-load-more")
-                        .h(px(26.0))
+                        .h(p.s(graft_ui_shell::STATUS_BAR_HEIGHT_PX as f32))
                         .w_full()
                         .flex()
                         .items_center()
@@ -850,7 +1278,7 @@ impl GraftWindow {
                         .bg(rgb(t.island_bg))
                         .border_t_1()
                         .border_color(rgb(t.island_border))
-                        .text_size(px(12.0))
+                        .text_size(p.font(12.0))
                         .text_color(rgb(if loading { t.text_muted } else { t.accent }))
                         .when(!loading, |d| {
                             d.cursor_pointer()
@@ -866,54 +1294,463 @@ impl GraftWindow {
                         }),
                 )
             })
-            // Floating Branch filter dropdown menu
-            .when(self.log_branch_menu_open, |el| {
-                let opt_all = IntDropdownOption::new(
-                    "opt-log-br-all",
-                    translate("commit_log.filter_branch_all"),
-                    !self.commit_log_current_branch_only,
-                );
-                let opt_cur = IntDropdownOption::new(
-                    "opt-log-br-cur",
-                    translate("commit_log.filter_branch_current"),
-                    self.commit_log_current_branch_only,
-                );
+            // Floating Search History dropdown under `Text or hash` (IDEA style)
+            .when(self.log_search_history_open, |el| {
+                let history = self.log_search_history.clone();
                 el.child(
-                    div()
-                        .id("log-branch-dropdown-menu")
+                    IntDropdown::menu_panel("log-search-history-popover", 260.0, p)
+                        .absolute()
+                        .top(px(36.0))
+                        .left(px(8.0))
+                        .w(px(260.0))
+                        .max_h(px(240.0))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .when(history.is_empty(), |menu| {
+                            menu.child(
+                                div()
+                                    .px(p.s(10.0))
+                                    .py(p.s(6.0))
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child("No recent searches"),
+                            )
+                        })
+                        .children(history.into_iter().enumerate().map(|(idx, item)| {
+                            let q = item.clone();
+                            let active = self.commit_log_filter_query == item;
+                            div()
+                                .id(SharedString::from(format!("log-search-hist-{idx}")))
+                                .w_full()
+                                .h(p.s(26.0))
+                                .px(p.s(10.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .when(active, |s| s.bg(rgb(t.selected_active)))
+                                .hover(move |s| {
+                                    if active {
+                                        s
+                                    } else {
+                                        s.bg(rgb(t.hover_surface))
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.commit_log_filter_query = q.clone();
+                                    this.commit_log_filter_input.update(cx, |inp, cx| {
+                                        inp.set_value(q.clone(), window, cx);
+                                    });
+                                    this.log_search_history_open = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .truncate()
+                                        .child(item),
+                                )
+                        }))
+                        .overflow_scrollbar(),
+                )
+            })
+            // Floating IntelliJ IDEA Branch filter dropdown menu (Select..., Favorites, Local >, <remote>/... >)
+            .when(self.log_branch_menu_open, |el| {
+                let cur_branch = self
+                    .shell
+                    .status
+                    .active_branch
+                    .clone()
+                    .unwrap_or_else(|| "master".to_string());
+                let tracking_remote = self
+                    .workbench
+                    .branches
+                    .iter()
+                    .find(|b| b.is_remote && b.name.ends_with(&format!("/{cur_branch}")))
+                    .map(|b| b.name.clone());
+                let mut remote_groups: Vec<String> = self
+                    .workbench
+                    .branches
+                    .iter()
+                    .filter(|b| b.is_remote)
+                    .filter_map(|b| b.name.split('/').next().map(ToOwned::to_owned))
+                    .collect();
+                remote_groups.sort();
+                remote_groups.dedup();
+
+                let cur_branch_for_row = cur_branch.clone();
+                el.child(
+                    IntDropdown::menu_panel("log-branch-dropdown-menu", 216.0, p)
                         .absolute()
                         .top(px(36.0))
                         .left(px(234.0))
-                        .w(px(180.0))
-                        .p(px(4.0))
-                        .rounded(px(OVERLAY_RADIUS_PX as f32))
-                        .bg(rgb(t.popover_surface))
-                        .border_1()
-                        .border_color(rgb(t.popup_border))
-                        .shadow(p.overlay_shadow())
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
+                        .w(px(216.0))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(IntDropdown::option_row(
-                            &opt_all,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.commit_log_current_branch_only = false;
-                                this.log_branch_menu_open = false;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(IntDropdown::option_row(
-                            &opt_cur,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.commit_log_current_branch_only = true;
-                                this.log_branch_menu_open = false;
-                                cx.notify();
-                            }),
-                        )),
+                        // Select...
+                        .child(
+                            div()
+                                .id("opt-log-br-select")
+                                .w_full()
+                                .h(p.s(26.0))
+                                .pl(p.s(26.0))
+                                .pr(p.s(10.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.log_branch_menu_open = false;
+                                    // TODO: open multi-branch Select... filter dialog
+                                    this.push_toast(
+                                        "Select Branch Filter".to_string(),
+                                        translate("toast.todo_feature"),
+                                        false,
+                                        cx,
+                                    );
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child("Select..."),
+                                ),
+                        )
+                        // Favorites section label
+                        .child(
+                            div()
+                                .w_full()
+                                .h(p.s(24.0))
+                                .pl(p.s(26.0))
+                                .pr(p.s(10.0))
+                                .flex()
+                                .items_center()
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_muted))
+                                .child("Favorites"),
+                        )
+                        // ★ HEAD
+                        .child(
+                            div()
+                                .id("opt-log-br-head")
+                                .w_full()
+                                .h(p.s(26.0))
+                                .px(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .cursor_pointer()
+                                .when(
+                                    self.commit_log_current_branch_only
+                                        && self.commit_log_branch_filter.is_none(),
+                                    |s| s.bg(rgb(t.selected_active)),
+                                )
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.commit_log_current_branch_only = true;
+                                    this.commit_log_branch_filter = None;
+                                    this.log_branch_menu_open = false;
+                                    this.log_branch_submenu = None;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .w(p.s(12.0))
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.ref_head_icon))
+                                        .child("★"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child("HEAD"),
+                                ),
+                        )
+                        // ★ <active_branch>
+                        .child(
+                            div()
+                                .id("opt-log-br-cur")
+                                .w_full()
+                                .h(p.s(26.0))
+                                .px(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .cursor_pointer()
+                                .when(
+                                    self.commit_log_branch_filter.as_deref()
+                                        == Some(cur_branch_for_row.as_str()),
+                                    |s| s.bg(rgb(t.selected_active)),
+                                )
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.commit_log_current_branch_only = true;
+                                    this.commit_log_branch_filter = None;
+                                    this.log_branch_menu_open = false;
+                                    this.log_branch_submenu = None;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .w(p.s(12.0))
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.ref_head_icon))
+                                        .child("★"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .truncate()
+                                        .child(cur_branch_for_row),
+                                ),
+                        )
+                        // ★ <origin>/<active_branch>
+                        .when_some(tracking_remote, |menu, remote_ref| {
+                            let r_select = remote_ref.clone();
+                            let is_active = self.commit_log_branch_filter.as_deref()
+                                == Some(remote_ref.as_str());
+                            menu.child(
+                                div()
+                                    .id("opt-log-br-tracking")
+                                    .w_full()
+                                    .h(p.s(26.0))
+                                    .px(p.s(8.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .cursor_pointer()
+                                    .when(is_active, |s| s.bg(rgb(t.selected_active)))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.commit_log_current_branch_only = false;
+                                        this.commit_log_branch_filter = Some(r_select.clone());
+                                        this.log_branch_menu_open = false;
+                                        this.log_branch_submenu = None;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(p.s(12.0))
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.ref_head_icon))
+                                            .child("★"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .truncate()
+                                            .child(remote_ref),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .my(p.s(4.0))
+                                .mx(p.s(6.0))
+                                .h(px(1.0))
+                                .bg(rgb(t.hairline_border)),
+                        )
+                        // Local >
+                        .child(
+                            div()
+                                .id("opt-log-br-local-sub")
+                                .w_full()
+                                .h(p.s(26.0))
+                                .pl(p.s(26.0))
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .cursor_pointer()
+                                .when(self.log_branch_submenu.as_deref() == Some("local"), |s| {
+                                    s.bg(rgb(t.selected_active))
+                                })
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if this.log_branch_submenu.as_deref() == Some("local") {
+                                        this.log_branch_submenu = None;
+                                    } else {
+                                        this.log_branch_submenu = Some("local".to_string());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("branches.local")),
+                                )
+                                .child(p.icon(
+                                    "icons/ui/chevron-right.svg",
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                )),
+                        )
+                        // Remote groups (`github/... >`, `origin/... >`)
+                        .children(remote_groups.into_iter().enumerate().map(|(ri, rem)| {
+                            let r_name = rem.clone();
+                            let sub_open =
+                                self.log_branch_submenu.as_deref() == Some(rem.as_str());
+                            div()
+                                .id(SharedString::from(format!("opt-log-br-rem-{ri}")))
+                                .w_full()
+                                .h(p.s(26.0))
+                                .pl(p.s(26.0))
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .cursor_pointer()
+                                .when(sub_open, |s| s.bg(rgb(t.selected_active)))
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if this.log_branch_submenu.as_deref() == Some(r_name.as_str())
+                                    {
+                                        this.log_branch_submenu = None;
+                                    } else {
+                                        this.log_branch_submenu = Some(r_name.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(format!("{rem}/...")),
+                                )
+                                .child(p.icon(
+                                    "icons/ui/chevron-right.svg",
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
+                        }))
+                        .child(
+                            div()
+                                .my(p.s(4.0))
+                                .mx(p.s(6.0))
+                                .h(px(1.0))
+                                .bg(rgb(t.hairline_border)),
+                        )
+                        // All Branches reset
+                        .child(
+                            div()
+                                .id("opt-log-br-all")
+                                .w_full()
+                                .h(p.s(26.0))
+                                .pl(p.s(26.0))
+                                .pr(p.s(10.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .when(
+                                    !self.commit_log_current_branch_only
+                                        && self.commit_log_branch_filter.is_none(),
+                                    |s| s.bg(rgb(t.selected_active)),
+                                )
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.commit_log_current_branch_only = false;
+                                    this.commit_log_branch_filter = None;
+                                    this.log_branch_menu_open = false;
+                                    this.log_branch_submenu = None;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("commit_log.filter_branch_all")),
+                                ),
+                        ),
                 )
+                .when_some(self.log_branch_submenu.clone(), |el2, sub_group| {
+                    let items: Vec<String> = if sub_group == "local" {
+                        self.workbench
+                            .branches
+                            .iter()
+                            .filter(|b| !b.is_remote)
+                            .map(|b| b.name.clone())
+                            .collect()
+                    } else {
+                        let prefix = format!("{sub_group}/");
+                        self.workbench
+                            .branches
+                            .iter()
+                            .filter(|b| b.is_remote && b.name.starts_with(&prefix))
+                            .map(|b| b.name.clone())
+                            .collect()
+                    };
+                    el2.child(
+                        IntDropdown::menu_panel("log-branch-submenu", 232.0, p)
+                            .absolute()
+                            .top(px(140.0))
+                            .left(px(454.0))
+                            .w(px(232.0))
+                            .max_h(px(260.0))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .children(items.into_iter().enumerate().map(|(bi, bname)| {
+                                let active = self.commit_log_branch_filter.as_deref()
+                                    == Some(bname.as_str());
+                                let select_name = bname.clone();
+                                div()
+                                    .id(SharedString::from(format!("opt-log-br-sub-item-{bi}")))
+                                    .w_full()
+                                    .h(p.s(26.0))
+                                    .px(p.s(10.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .cursor_pointer()
+                                    .when(active, |s| s.bg(rgb(t.selected_active)))
+                                    .hover(move |s| {
+                                        if active {
+                                            s
+                                        } else {
+                                            s.bg(rgb(t.hover_surface))
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.commit_log_current_branch_only = false;
+                                        this.commit_log_branch_filter = Some(select_name.clone());
+                                        this.log_branch_menu_open = false;
+                                        this.log_branch_submenu = None;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon("icons/ui/branch.svg", IconSize::Xs, t.text_muted))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .truncate()
+                                            .child(bname),
+                                    )
+                            }))
+                            .overflow_scrollbar(),
+                    )
+                })
             })
             // Floating Author filter dropdown menu
             .when(self.log_author_menu_open, |el| {
@@ -923,24 +1760,14 @@ impl GraftWindow {
                     self.commit_log_author_filter.is_none(),
                 );
                 el.child(
-                    div()
-                        .id("log-author-dropdown-menu")
+                    IntDropdown::menu_panel("log-author-dropdown-menu", 210.0, p)
                         .absolute()
                         .top(px(36.0))
                         .left(px(340.0))
                         .w(px(210.0))
                         .max_h(px(240.0))
-                        .p(px(4.0))
-                        .rounded(px(OVERLAY_RADIUS_PX as f32))
-                        .bg(rgb(t.popover_surface))
-                        .border_1()
-                        .border_color(rgb(t.popup_border))
-                        .shadow(p.overlay_shadow())
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .overflow_y_scroll()
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .overflow_scrollbar()
                         .child(IntDropdown::option_row(
                             &opt_all,
                             p,
@@ -973,84 +1800,126 @@ impl GraftWindow {
                         })),
                 )
             })
-            // Floating `+N` Ref Overflow Popover
-            .when_some(overflow_popover_refs, |el, (short_oid, tags)| {
+            // Floating Expanded Filter Bar (`>` overflow popover: Branch | User | Date | Paths | Graph Options)
+            .when(self.log_filter_overflow_open, |el| {
+                let pill = |id: &'static str, label: String| {
+                    div()
+                        .id(id)
+                        .h(p.s(24.0))
+                        .px(p.s(6.0))
+                        .rounded(p.s(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(4.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .child(
+                            div()
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_secondary))
+                                .whitespace_nowrap()
+                                .child(label),
+                        )
+                        .child(p.icon("icons/ui/chevron-down.svg", IconSize::Xs, t.text_muted))
+                };
                 el.child(
                     div()
-                        .id("log-ref-overflow-popover")
+                        .id("log-filter-overflow-bar")
                         .absolute()
-                        .top(px(44.0))
-                        .left(px(28.0))
-                        .w(px(260.0))
-                        .max_h(px(240.0))
-                        .p(px(6.0))
-                        .rounded(px(OVERLAY_RADIUS_PX as f32))
+                        .top(p.s(4.0))
+                        .right(p.s(112.0))
+                        .h(p.s(28.0))
+                        .px(p.s(8.0))
+                        .rounded(p.s(6.0))
                         .bg(rgb(t.popover_surface))
                         .border_1()
                         .border_color(rgb(t.popup_border))
                         .shadow(p.overlay_shadow())
                         .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .overflow_y_scroll()
+                        .items_center()
+                        .gap(p.s(6.0))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(format!(
-                                            "{} ({short_oid})",
-                                            translate("commit_log.refs_title")
-                                        )),
-                                )
-                                .child(
-                                    IntIconButton::new(
-                                        "btn-close-ref-popover",
-                                        "icons/ui/close.svg",
-                                        p,
-                                    )
-                                    .compact()
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.log_ref_overflow_oid = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
+                            pill("ov-log-branch", branch_filter_label.clone()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.log_filter_overflow_open = false;
+                                    this.log_branch_menu_open = true;
+                                    cx.notify();
+                                }),
+                            ),
                         )
-                        .children(tags.into_iter().enumerate().map(|(i, tag)| {
-                            let bname = tag.name.clone();
-                            IntListRow::new(format!("overflow-ref-row-{i}"), p)
-                                .height(24)
-                                .leading(IntBranchPill::new(tag.name, tag.kind, p))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.log_ref_overflow_oid = None;
-                                    this.action_click_branch(bname.clone(), cx);
-                                }))
-                        })),
+                        .child(
+                            pill("ov-log-author", author_filter_label.clone()).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.log_filter_overflow_open = false;
+                                    this.log_author_menu_open = true;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            pill("ov-log-date", translate("commit_log.filter_date")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    // TODO: wire Date range filter dropdown
+                                    this.log_filter_overflow_open = false;
+                                    this.push_toast(
+                                        translate("commit_log.filter_date"),
+                                        translate("toast.todo_feature"),
+                                        false,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            pill("ov-log-paths", translate("commit_log.filter_paths")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    // TODO: wire Paths filter dropdown
+                                    this.log_filter_overflow_open = false;
+                                    this.push_toast(
+                                        translate("commit_log.filter_paths"),
+                                        translate("toast.todo_feature"),
+                                        false,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        )
+                        .child(
+                            IntIconButton::new("ov-log-graph-opts", "icons/ui/settings.svg", p)
+                                .compact()
+                                .tooltip(translate("commit_log.graph_options"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    // TODO: wire Graph Options dropdown (IntelliSort, Collapse Linear Branches, etc.)
+                                    this.log_filter_overflow_open = false;
+                                    this.push_toast(
+                                        translate("commit_log.graph_options"),
+                                        translate("toast.todo_feature"),
+                                        false,
+                                        cx,
+                                    );
+                                })),
+                        ),
                 )
-            });
+            })
+;
 
         div()
             .id("commit-log-pane")
             .relative()
             .size_full()
             .flex()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
                 this.log_branch_menu_open = false;
+                this.log_branch_submenu = None;
                 this.log_author_menu_open = false;
+                this.log_search_history_open = false;
                 this.log_ref_overflow_oid = None;
+                this.log_ref_overflow_pos = None;
                 cx.notify();
             }))
             .when_some(bottom_branch_rail, |el, rail| el.child(rail))
@@ -1068,85 +1937,264 @@ impl GraftWindow {
             .into_any_element()
     }
 
+    /// Top-level viewport-clamped popover for `+N` Commit References so it is never clipped
+    /// by the Commit Log island bounds.
+    pub(crate) fn render_log_ref_overflow_overlay(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(ref oid) = self.log_ref_overflow_oid else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let short_oid: String = oid.chars().take(7).collect();
+        let active_branch = self.shell.status.active_branch.as_deref();
+        let mut tags: Vec<RefTag> = self
+            .workbench
+            .branches
+            .iter()
+            .filter(|b| b.short_oid.starts_with(short_oid.as_str()))
+            .map(|b| RefTag {
+                name: b.name.clone(),
+                kind: if active_branch == Some(b.name.as_str()) {
+                    BranchPillKind::Head
+                } else if b.is_remote {
+                    BranchPillKind::Remote
+                } else {
+                    BranchPillKind::Local
+                },
+                worktree_folder: None,
+            })
+            .collect();
+        for wt in &self.workbench.worktrees {
+            if let Some(branch) = wt.branch.as_ref()
+                && wt.head_oid.starts_with(short_oid.as_str())
+                && !tags.iter().any(|r| r.name == *branch)
+            {
+                tags.push(RefTag {
+                    name: branch.clone(),
+                    kind: if active_branch == Some(branch.as_str()) {
+                        BranchPillKind::Head
+                    } else {
+                        BranchPillKind::Local
+                    },
+                    worktree_folder: None,
+                });
+            }
+        }
+        let (mut ordered, overflow) = partition_ref_pills(tags, MAX_INLINE_REF_PILLS);
+        ordered.extend(overflow);
+        if ordered.is_empty() {
+            return div().into_any_element();
+        }
+
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width).max(360.0);
+        let vp_h = f32::from(vp.height).max(280.0);
+        let pop_w = 296.0_f32;
+        let est_h = (46.0 + ordered.len() as f32 * 28.0).min(260.0);
+        let (left_px, top_px) = if let Some(pt) = self.log_ref_overflow_pos {
+            let raw_x = f32::from(pt.x) - 24.0;
+            let raw_y = f32::from(pt.y) + 14.0;
+            let x = raw_x.clamp(12.0, (vp_w - pop_w - 12.0).max(12.0));
+            let y = if raw_y + est_h > vp_h - 12.0 {
+                (f32::from(pt.y) - est_h - 10.0).max(12.0)
+            } else {
+                raw_y.max(12.0)
+            };
+            (x, y)
+        } else {
+            let x = (vp_w * 0.35).clamp(12.0, (vp_w - pop_w - 12.0).max(12.0));
+            (x, 120.0)
+        };
+
+        div()
+            .id("log-ref-overflow-backdrop")
+            .absolute()
+            .inset_0()
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.log_ref_overflow_oid = None;
+                this.log_ref_overflow_pos = None;
+                cx.notify();
+            }))
+            .child(
+                IntDropdown::menu_panel("log-ref-overflow-popover", pop_w, p)
+                    .absolute()
+                    .top(px(top_px))
+                    .left(px(left_px))
+                    .w(px(pop_w))
+                    .max_h(px(260.0))
+                    .p(px(8.0))
+                    .gap(px(4.0))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .w_full()
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(p.font(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(format!(
+                                        "{} ({short_oid})",
+                                        translate("commit_log.refs_title")
+                                    )),
+                            )
+                            .child(
+                                IntIconButton::new(
+                                    "btn-close-ref-popover",
+                                    "icons/ui/close.svg",
+                                    p,
+                                )
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.log_ref_overflow_oid = None;
+                                    this.log_ref_overflow_pos = None;
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("log-ref-overflow-list")
+                            .w_full()
+                            .max_h(px(210.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .children(ordered.into_iter().enumerate().map(|(i, tag)| {
+                                let bname = tag.name.clone();
+                                IntListRow::new(format!("overflow-ref-row-{i}"), p)
+                                    .height(24)
+                                    .leading(IntBranchPill::new(tag.name, tag.kind, p))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.log_ref_overflow_oid = None;
+                                        this.log_ref_overflow_pos = None;
+                                        this.action_click_branch(bname.clone(), cx);
+                                    }))
+                            }))
+                            .overflow_scrollbar(),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_dag_graph_cell(
         layout: DagRowLayout,
-        row_index: usize,
-        halo_bg: u32,
+        is_head: bool,
         p: &IntUiPalette,
     ) -> impl IntoElement {
         let t = p.tokens;
-        let max_lane = layout
-            .edges
+        let max_lane_x2 = layout
+            .top_segments
             .iter()
-            .map(|e| e.from_lane.max(e.to_lane))
-            .fold(layout.lane, usize::max)
-            .min(MAX_RENDER_LANES - 1);
-        let width_px = ((max_lane + 1) as f32 * LANE_SPACING_PX) + 12.0;
+            .chain(layout.bottom_segments.iter())
+            .map(|s| s.top_lane_x2.max(s.bottom_lane_x2))
+            .fold(layout.lane * 2, usize::max)
+            .min((MAX_RENDER_LANES - 1) * 2);
+        let max_lane = max_lane_x2.div_ceil(2);
+        let lane_spacing = p.s_f32(LANE_SPACING_PX);
+        let width_px = ((max_lane + 1) as f32 * lane_spacing) + p.s_f32(12.0);
+        let pad_x = p.s_f32(8.0);
 
         div().w(px(width_px)).h_full().flex_shrink_0().child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let lane_x = |lane: usize| -> Pixels {
-                        bounds.origin.x
-                            + px(8.0 + (lane.min(MAX_RENDER_LANES - 1) as f32) * LANE_SPACING_PX)
+                    let max_x2 = (MAX_RENDER_LANES - 1) * 2;
+                    let lane_x_half = |x2: usize| -> f32 {
+                        f32::from(bounds.origin.x)
+                            + pad_x
+                            + (x2.min(max_x2) as f32 * 0.5) * lane_spacing
                     };
-                    let top_y = bounds.origin.y;
-                    let mid_y = bounds.origin.y + bounds.size.height * 0.5;
-                    let bot_y = bounds.origin.y + bounds.size.height;
-                    let node_x = lane_x(layout.lane);
+                    let top_y = f32::from(bounds.origin.y);
+                    let mid_y = top_y + f32::from(bounds.size.height) * 0.5;
+                    let bot_y = top_y + f32::from(bounds.size.height);
+                    let stroke_w = px(2.0);
+
+                    // Paint a collinear segment with 0.5px overshoot at the row seam so straight
+                    // rails and diagonals join cleanly at any DPI scale.
+                    let paint_segment = |window: &mut Window,
+                                         x0: f32,
+                                         y0: f32,
+                                         x1: f32,
+                                         y1: f32,
+                                         extend_start: bool,
+                                         extend_end: bool,
+                                         color_idx: usize| {
+                        let dx = x1 - x0;
+                        let dy = y1 - y0;
+                        let len = (dx * dx + dy * dy).sqrt().max(0.001);
+                        let ux = dx / len;
+                        let uy = dy / len;
+                        let sx = if extend_start { x0 - ux * 0.5 } else { x0 };
+                        let sy = if extend_start { y0 - uy * 0.5 } else { y0 };
+                        let ex = if extend_end { x1 + ux * 0.5 } else { x1 };
+                        let ey = if extend_end { y1 + uy * 0.5 } else { y1 };
+                        let color = rgb(t.dag_lanes[color_idx % t.dag_lanes.len()]);
+                        let mut path = PathBuilder::stroke(stroke_w);
+                        path.move_to(point(px(sx), px(sy)));
+                        path.line_to(point(px(ex), px(ey)));
+                        if let Ok(built) = path.build() {
+                            window.paint_path(built, color);
+                        }
+                    };
+
+                    // 1. Top-half collinear rails & diagonals (`top_y -> mid_y`).
+                    for seg in &layout.top_segments {
+                        paint_segment(
+                            window,
+                            lane_x_half(seg.top_lane_x2),
+                            top_y,
+                            lane_x_half(seg.bottom_lane_x2),
+                            mid_y,
+                            true,
+                            false,
+                            seg.color_index,
+                        );
+                    }
+
+                    // 2. Bottom-half collinear rails & diagonals (`mid_y -> bot_y`).
+                    for seg in &layout.bottom_segments {
+                        let x0 = lane_x_half(seg.top_lane_x2);
+                        let x1 = lane_x_half(seg.bottom_lane_x2);
+                        paint_segment(
+                            window,
+                            x0,
+                            mid_y,
+                            x1,
+                            bot_y,
+                            false,
+                            true,
+                            seg.color_index,
+                        );
+                    }
+
+                    // 3. Commit node: IDEA concentric bull's-eye ring for HEAD, solid dot otherwise.
+                    let node_x = px(lane_x_half(layout.lane * 2));
                     let node_color = rgb(t.dag_lanes[layout.color_index % t.dag_lanes.len()]);
-
-                    if row_index > 0 {
-                        let mut incoming = PathBuilder::stroke(px(1.75));
-                        incoming.move_to(point(node_x, top_y));
-                        incoming.line_to(point(node_x, mid_y));
-                        if let Ok(path) = incoming.build() {
-                            window.paint_path(path, node_color);
-                        }
-                    }
-
-                    for edge in &layout.edges {
-                        let from_x = lane_x(edge.from_lane);
-                        let to_x = lane_x(edge.to_lane);
-                        let edge_color = rgb(t.dag_lanes[edge.color_index % t.dag_lanes.len()]);
-                        let mut builder = PathBuilder::stroke(px(1.75));
-                        builder.move_to(point(from_x, mid_y));
-                        match edge.kind {
-                            EdgeKind::Straight => {
-                                builder.line_to(point(to_x, bot_y));
-                            }
-                            EdgeKind::MergeIn | EdgeKind::BranchOut => {
-                                let ctrl_a = point(from_x, mid_y + (bot_y - mid_y) * 0.55);
-                                let ctrl_b = point(to_x, mid_y + (bot_y - mid_y) * 0.45);
-                                builder.cubic_bezier_to(point(to_x, bot_y), ctrl_a, ctrl_b);
-                            }
-                        }
-                        if let Ok(path) = builder.build() {
-                            window.paint_path(path, edge_color);
-                        }
-                    }
-
-                    // Normal commit: 1.5px cutout halo + solid circle; Merge commit: cutout halo + hollow ring.
-                    let halo_r = if layout.is_merge { px(6.25) } else { px(5.0) };
-                    window.paint_quad(
-                        fill(
-                            Bounds::new(
-                                point(node_x - halo_r, mid_y - halo_r),
-                                size(halo_r * 2.0, halo_r * 2.0),
-                            ),
-                            rgb(halo_bg),
-                        )
-                        .corner_radii(Corners::all(halo_r)),
-                    );
-
-                    if layout.is_merge {
-                        let outer_r = px(4.75);
-                        let inner_r = px(2.5);
+                    if is_head {
+                        let outer_r = px(5.0);
+                        let inner_bg_r = px(3.1);
+                        let core_r = px(1.6);
                         window.paint_quad(
                             fill(
                                 Bounds::new(
-                                    point(node_x - outer_r, mid_y - outer_r),
+                                    point(node_x - outer_r, px(mid_y) - outer_r),
                                     size(outer_r * 2.0, outer_r * 2.0),
                                 ),
                                 node_color,
@@ -1156,19 +2204,29 @@ impl GraftWindow {
                         window.paint_quad(
                             fill(
                                 Bounds::new(
-                                    point(node_x - inner_r, mid_y - inner_r),
-                                    size(inner_r * 2.0, inner_r * 2.0),
+                                    point(node_x - inner_bg_r, px(mid_y) - inner_bg_r),
+                                    size(inner_bg_r * 2.0, inner_bg_r * 2.0),
                                 ),
-                                rgb(halo_bg),
+                                rgb(t.island_bg),
                             )
-                            .corner_radii(Corners::all(inner_r)),
+                            .corner_radii(Corners::all(inner_bg_r)),
                         );
-                    } else {
-                        let radius = px(3.5);
                         window.paint_quad(
                             fill(
                                 Bounds::new(
-                                    point(node_x - radius, mid_y - radius),
+                                    point(node_x - core_r, px(mid_y) - core_r),
+                                    size(core_r * 2.0, core_r * 2.0),
+                                ),
+                                node_color,
+                            )
+                            .corner_radii(Corners::all(core_r)),
+                        );
+                    } else {
+                        let radius = px(3.75);
+                        window.paint_quad(
+                            fill(
+                                Bounds::new(
+                                    point(node_x - radius, px(mid_y) - radius),
                                     size(radius * 2.0, radius * 2.0),
                                 ),
                                 node_color,
@@ -1185,7 +2243,11 @@ impl GraftWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{RefTag, format_relative_time_with, partition_ref_pills};
+    use super::{
+        RefTag, format_idea_commit_time_with_offset, format_relative_time_with,
+        partition_ref_pills, reachable_commit_oids,
+    };
+    use graft_git_core::dag::CommitNode;
     use graft_ui_shell::components::BranchPillKind;
 
     #[core::prelude::v1::test]
@@ -1201,6 +2263,45 @@ mod tests {
             |ts| format_relative_time_with(ts, now, "刚刚", "分钟", "小时", "天", "个月", "年");
         assert_eq!(zh(now), "刚刚");
         assert_eq!(zh(now - 7200), "2小时");
+    }
+
+    #[core::prelude::v1::test]
+    fn formats_idea_commit_time_respecting_timezone_offset() {
+        // 2024-01-15 00:30:00 UTC -> 2024-01-15 09:30 in UTC+9, 2024-01-14 19:30 in UTC-5
+        let ts = 1_705_278_600_i64;
+        let now = ts + 86_400 * 10;
+        assert_eq!(format_idea_commit_time_with_offset(ts, now, 9 * 3600), "2024/1/15 9:30");
+        assert_eq!(format_idea_commit_time_with_offset(ts, now, -5 * 3600), "2024/1/14 19:30");
+    }
+
+    #[core::prelude::v1::test]
+    fn walks_reachable_commit_oids_for_branch_filter() {
+        let c1 = CommitNode {
+            oid: "aaaa1110000".into(),
+            parents: vec![],
+            author: "A".into(),
+            timestamp: 1,
+            summary: "init".into(),
+        };
+        let c2 = CommitNode {
+            oid: "bbbb2220000".into(),
+            parents: vec!["aaaa1110000".into()],
+            author: "A".into(),
+            timestamp: 2,
+            summary: "main".into(),
+        };
+        let c3 = CommitNode {
+            oid: "cccc3330000".into(),
+            parents: vec!["aaaa1110000".into()],
+            author: "B".into(),
+            timestamp: 3,
+            summary: "side".into(),
+        };
+        let commits = vec![c3, c2, c1];
+        let reach = reachable_commit_oids(&commits, "bbbb222");
+        assert!(reach.contains("bbbb2220000"));
+        assert!(reach.contains("aaaa1110000"));
+        assert!(!reach.contains("cccc3330000"));
     }
 
     #[core::prelude::v1::test]

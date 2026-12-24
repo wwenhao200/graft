@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::workbench::GraftWindow;
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     IconSize, IntBadge, IntButton, IntButtonVariant, IntIconButton, IntListRow, IntPanelHeader,
-    IntSpeedSearchBar, IntUiPalette, icon_svg_sized,
+    IntSpeedSearchBar, IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
 
@@ -16,6 +15,7 @@ impl GraftWindow {
     pub(crate) fn render_worktrees_panel(
         &self,
         p: &IntUiPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -50,7 +50,6 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
@@ -80,10 +79,16 @@ impl GraftWindow {
                     .gap(px(6.0))
                     .flex_shrink_0()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.worktree_branch_input).cleanable(true)),
+                        div().flex_1().min_w_0().child(
+                            IntTextField::new("worktree-branch-field", p)
+                                .compact()
+                                .focused(
+                                    self.worktree_branch_input
+                                        .focus_handle(cx)
+                                        .is_focused(window),
+                                )
+                                .input(&self.worktree_branch_input),
+                        ),
                     )
                     .child(
                         IntButton::new("btn-wt-create", translate("worktree.create_btn"), p)
@@ -97,143 +102,152 @@ impl GraftWindow {
             )
             // Worktree list
             .child(
-                div()
-                    .id("worktrees-list-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .overflow_y_scroll()
-                    .children(filtered.into_iter().map(|(idx, wt)| {
-                        let active = idx == self.workbench.active_worktree_idx;
-                        let label = wt
-                            .branch
-                            .clone()
-                            .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
-                        let folder = wt
-                            .path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let wt_path = wt.path.clone();
-                        let wt_clone = wt.clone();
-                        let locked = wt.is_locked;
-                        let is_main = wt.is_main;
-                        let hl = if speed_active {
-                            self.shell.speed_search.match_ranges(&label)
-                        } else {
-                            Vec::new()
-                        };
+                div().flex_1().min_h_0().child(
+                    div()
+                        .id("worktrees-list-scroll")
+                        .size_full()
+                        .p(px(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .children(filtered.into_iter().map(|(idx, wt)| {
+                            let active = idx == self.workbench.active_worktree_idx;
+                            let label = wt
+                                .branch
+                                .clone()
+                                .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
+                            let folder = wt
+                                .path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let wt_path = wt.path.clone();
+                            let wt_clone = wt.clone();
+                            let locked = wt.is_locked;
+                            let is_main = wt.is_main;
+                            let hl = if speed_active {
+                                self.shell.speed_search.match_ranges(&label)
+                            } else {
+                                Vec::new()
+                            };
 
-                        let mut row = IntListRow::new(format!("wt-row-{idx}"), p)
-                            .height(self.shell.row_height_px.max(26))
-                            .selected(active, pane_active)
-                            .leading(icon_svg_sized(
-                                "icons/ui/worktree.svg",
-                                IconSize::Sm,
-                                if active {
-                                    t.accent
-                                } else {
-                                    t.badge_worktree_fg
-                                },
-                            ))
-                            .label(label)
-                            .highlight_ranges(hl)
-                            .hover_action({
-                                let term_path = wt_path.clone();
-                                IntIconButton::new(
-                                    format!("wt-term-{idx}"),
-                                    "icons/ui/terminal.svg",
-                                    p,
-                                )
-                                .compact()
-                                .tooltip(translate("worktree.open_terminal"))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.action_open_worktree_terminal(term_path.clone(), cx);
+                            let mut row = IntListRow::new(format!("wt-row-{idx}"), p)
+                                .height(self.shell.row_height_px.max(26))
+                                .selected(active, pane_active)
+                                .leading(p.icon(
+                                    "icons/ui/worktree.svg",
+                                    IconSize::Sm,
+                                    if active {
+                                        t.accent
+                                    } else {
+                                        t.badge_worktree_fg
                                     },
                                 ))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shell.set_active_pane(pane_id);
-                                let _ = this.switch_worktree_index(idx, cx);
-                                cx.notify();
-                            }));
-                        let _ = &folder;
-
-                        if !is_main {
-                            let lock_path = wt_path.clone();
-                            let rm_wt = wt_clone.clone();
-                            row = row
-                                .hover_action(
+                                .label(label)
+                                .highlight_ranges(hl)
+                                .hover_action({
+                                    let term_path = wt_path.clone();
                                     IntIconButton::new(
-                                        format!("wt-lock-{idx}"),
-                                        if locked {
-                                            "icons/ui/unlock.svg"
-                                        } else {
-                                            "icons/ui/lock.svg"
-                                        },
+                                        format!("wt-term-{idx}"),
+                                        "icons/ui/terminal.svg",
                                         p,
                                     )
                                     .compact()
-                                    .tooltip(if locked {
-                                        translate("worktree.action.unlock")
-                                    } else {
-                                        translate("worktree.action.lock")
-                                    })
+                                    .tooltip(translate("worktree.open_terminal"))
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.action_toggle_lock_worktree(
-                                                lock_path.clone(),
-                                                locked,
+                                            this.action_open_worktree_terminal(
+                                                term_path.clone(),
                                                 cx,
                                             );
                                         },
-                                    )),
-                                )
-                                .hover_action(
-                                    IntIconButton::new(
-                                        format!("wt-rm-{idx}"),
-                                        "icons/ui/trash.svg",
-                                        p,
-                                    )
-                                    .compact()
-                                    .icon_color(t.danger)
-                                    .tooltip(translate("worktree.action.remove"))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.action_request_remove_worktree(rm_wt.clone(), cx);
-                                        },
-                                    )),
-                                );
-                        }
+                                    ))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.shell.set_active_pane(pane_id);
+                                    let _ = this.switch_worktree_index(idx, cx);
+                                    cx.notify();
+                                }));
+                            let _ = &folder;
 
-                        if is_main {
-                            row = row
-                                .trailing(IntBadge::neutral(translate("worktree.main_badge"), p));
-                        }
-                        if locked {
-                            row = row.trailing(icon_svg_sized(
-                                "icons/ui/lock.svg",
-                                IconSize::Xs,
-                                t.warning,
-                            ));
-                        }
-                        if wt.dirty_count > 0 {
-                            row = row.trailing(IntBadge::colored(
-                                format!("{}*", wt.dirty_count),
-                                t.badge_head_bg,
-                                t.badge_head_fg,
-                            ));
-                        }
-                        row
-                    })),
+                            if !is_main {
+                                let lock_path = wt_path.clone();
+                                let rm_wt = wt_clone.clone();
+                                row = row
+                                    .hover_action(
+                                        IntIconButton::new(
+                                            format!("wt-lock-{idx}"),
+                                            if locked {
+                                                "icons/ui/unlock.svg"
+                                            } else {
+                                                "icons/ui/lock.svg"
+                                            },
+                                            p,
+                                        )
+                                        .compact()
+                                        .tooltip(if locked {
+                                            translate("worktree.action.unlock")
+                                        } else {
+                                            translate("worktree.action.lock")
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.action_toggle_lock_worktree(
+                                                    lock_path.clone(),
+                                                    locked,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                    .hover_action(
+                                        IntIconButton::new(
+                                            format!("wt-rm-{idx}"),
+                                            "icons/ui/trash.svg",
+                                            p,
+                                        )
+                                        .compact()
+                                        .icon_color(t.danger)
+                                        .tooltip(translate("worktree.action.remove"))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.action_request_remove_worktree(
+                                                    rm_wt.clone(),
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    );
+                            }
+
+                            if is_main {
+                                row = row.trailing(IntBadge::neutral(
+                                    translate("worktree.main_badge"),
+                                    p,
+                                ));
+                            }
+                            if locked {
+                                row = row.trailing(p.icon(
+                                    "icons/ui/lock.svg",
+                                    IconSize::Xs,
+                                    t.warning,
+                                ));
+                            }
+                            if wt.dirty_count > 0 {
+                                row = row.trailing(IntBadge::colored(
+                                    format!("{}*", wt.dirty_count),
+                                    t.badge_head_bg,
+                                    t.badge_head_fg,
+                                ));
+                            }
+                            row
+                        }))
+                        .overflow_scrollbar(),
+                ),
             )
             .when(speed_active, |el| {
                 el.child(

@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
+use crate::components::palette::{IconSize, IntUiPalette};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -101,10 +101,11 @@ impl RenderOnce for IntBanner {
             IntBannerKind::Success => "icons/ui/check.svg",
         };
 
+        let p = &self.palette;
         let action_el = self.action_label.map(|label| {
             let mut link = div()
                 .id("int-banner-action")
-                .text_size(px(13.0))
+                .text_size(p.font(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(t.link))
                 .cursor_pointer()
@@ -120,9 +121,9 @@ impl RenderOnce for IntBanner {
         let close_el = self.on_close.map(|cb| {
             div()
                 .id("int-banner-close")
-                .w(px(20.0))
-                .h(px(20.0))
-                .rounded(px(4.0))
+                .w(p.s(20.0))
+                .h(p.s(20.0))
+                .rounded(p.s(4.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -130,38 +131,34 @@ impl RenderOnce for IntBanner {
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                 .on_click(move |ev, window, cx| cb(ev, window, cx))
-                .child(icon_svg_sized(
-                    "icons/ui/close.svg",
-                    IconSize::Xs,
-                    t.text_secondary,
-                ))
+                .child(p.icon("icons/ui/close.svg", IconSize::Xs, t.text_secondary))
         });
 
         div()
             .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
-            .rounded(px(6.0))
+            .px(p.s(12.0))
+            .py(p.s(8.0))
+            .rounded(p.s(6.0))
             .bg(rgb(bg))
             .border_1()
             .border_color(rgb(border))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
+            .gap(p.s(10.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(icon_svg_sized(icon_path, IconSize::Md, icon_col))
+                    .gap(p.s(8.0))
+                    .child(p.icon(icon_path, IconSize::Md, icon_col))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(13.0))
+                            .text_size(p.font(13.0))
                             .text_color(rgb(t.text_primary))
                             .child(self.message),
                     ),

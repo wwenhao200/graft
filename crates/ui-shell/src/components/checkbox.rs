@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
+use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{CHECKBOX_RADIUS_PX, CHECKBOX_SIZE_PX};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -139,12 +139,13 @@ impl RenderOnce for IntCheckbox {
             inset: false,
         }];
 
+        let p = &self.palette;
         let box_id = SharedString::from(format!("{}-box", self.id));
         let indicator = div()
             .id(box_id)
-            .w(px(CHECKBOX_SIZE_PX as f32))
-            .h(px(CHECKBOX_SIZE_PX as f32))
-            .rounded(px(CHECKBOX_RADIUS_PX as f32))
+            .w(p.s(CHECKBOX_SIZE_PX as f32))
+            .h(p.s(CHECKBOX_SIZE_PX as f32))
+            .rounded(p.s(CHECKBOX_RADIUS_PX as f32))
             .bg(rgb(box_bg))
             .border_1()
             .border_color(rgb(box_border))
@@ -165,16 +166,12 @@ impl RenderOnce for IntCheckbox {
             })
             .when(self.focused && !self.disabled, |el| el.shadow(focus_halo))
             .when(self.state == CheckState::Checked, |el| {
-                el.child(icon_svg_sized(
-                    "icons/ui/check.svg",
-                    IconSize::Xs,
-                    icon_color,
-                ))
+                el.child(p.icon("icons/ui/check.svg", IconSize::Xs, icon_color))
             })
             .when(self.state == CheckState::Indeterminate, |el| {
                 el.child(
                     div()
-                        .w(px(8.0))
+                        .w(p.s(8.0))
                         .h(px(2.0))
                         .rounded(px(1.0))
                         .bg(rgb(icon_color)),
@@ -185,14 +182,14 @@ impl RenderOnce for IntCheckbox {
             .id(self.id)
             .flex()
             .items_center()
-            .gap(px(5.0))
+            .gap(p.s(5.0))
             .flex_shrink_0()
             .when(!self.disabled, |el| el.cursor_pointer())
             .child(indicator)
             .when_some(self.label, |el, text| {
                 el.child(
                     div()
-                        .text_size(px(self.palette.base_font_size))
+                        .text_size(px(p.base_font_size))
                         .text_color(rgb(label_color))
                         .child(text),
                 )

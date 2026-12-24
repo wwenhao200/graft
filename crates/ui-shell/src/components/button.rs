@@ -1,8 +1,11 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
-use crate::{BUTTON_HEIGHT_COMPACT_PX, BUTTON_HEIGHT_PX, CONTROL_RADIUS_PX};
+use crate::components::palette::{IconSize, IntUiPalette};
+use crate::{
+    BUTTON_HEIGHT_COMPACT_PX, BUTTON_HEIGHT_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
+    CONTROL_RADIUS_PX,
+};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -19,35 +22,6 @@ pub enum IntButtonVariant {
     Toggle(bool),
 }
 
-fn focus_ring_shadows(palette: &IntUiPalette, dual_ring: bool) -> Vec<BoxShadow> {
-    let t = palette.tokens;
-    if dual_ring {
-        vec![
-            BoxShadow {
-                color: rgb(t.focus_ring_inner).into(),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(1.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: rgb(t.focus_ring).into(),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(0.0),
-                spread_radius: px(3.0),
-                inset: false,
-            },
-        ]
-    } else {
-        vec![BoxShadow {
-            color: rgb(t.focus_ring).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(2.0),
-            inset: false,
-        }]
-    }
-}
 
 /// Int UI desktop button (`28px` default / `24px` compact, `4px` radius, adaptive width for CJK/EN,
 /// explicit Default / Hover / Pressed / Focused / Disabled / Active states, zero-shift focus ring).
@@ -131,13 +105,18 @@ impl IntButton {
 
 impl RenderOnce for IntButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         let height_px = if self.compact {
             BUTTON_HEIGHT_COMPACT_PX as f32
         } else {
             BUTTON_HEIGHT_PX as f32
         };
-        let pad_x = if self.compact { px(9.0) } else { px(12.0) };
+        let pad_x = if self.compact {
+            p.s(CONTROL_PADDING_X_COMPACT_PX as f32)
+        } else {
+            p.s(CONTROL_PADDING_X_PX as f32)
+        };
         let min_w_px = if self.compact { 0.0 } else { 72.0 };
         let text_px = if self.compact { 12.0 } else { 13.0 };
 
@@ -221,22 +200,38 @@ impl RenderOnce for IntButton {
             }
         };
 
+        let radius = p.s(CONTROL_RADIUS_PX as f32);
         let mut btn = div()
             .id(self.id)
-            .h(px(height_px))
-            .when(min_w_px > 0.0, |el| el.min_w(px(min_w_px)))
+            .relative()
+            .h(p.s(height_px))
+            .when(min_w_px > 0.0, |el| el.min_w(p.s(min_w_px)))
             .px(pad_x)
-            .rounded(px(CONTROL_RADIUS_PX as f32))
+            .rounded(radius)
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(5.0))
+            .gap(p.s(5.0))
             .flex_shrink_0()
             .whitespace_nowrap()
             .when_some(bg, |el, c| el.bg(rgb(c)))
-            .when_some(border_col, |el, c| el.border_1().border_color(rgb(c)))
-            .when(self.focused && !self.disabled, |el| {
-                el.shadow(focus_ring_shadows(&self.palette, dual_ring))
+            .when_some(border_col, |el, c| {
+                el.border_1().border_color(rgb(if self.focused && !self.disabled && !dual_ring {
+                    t.focus_ring
+                } else {
+                    c
+                }))
+            })
+            // Crisp IntelliJ Islands double-line focus ring (pure vector borders, zero drop-shadow blur)
+            .when(self.focused && !self.disabled && dual_ring, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(px(-3.0))
+                        .rounded(p.s(CONTROL_RADIUS_PX as f32 + 2.5))
+                        .border_2()
+                        .border_color(rgb(t.focus_ring)),
+                )
             })
             .when(!self.disabled, |el| {
                 el.cursor_pointer()
@@ -248,7 +243,7 @@ impl RenderOnce for IntButton {
                             s
                         }
                     })
-                    .active(move |s| s.bg(rgb(pressed_bg)))
+                    .active(move |s| s.bg(rgb(pressed_bg)).border_1().border_color(rgb(t.focus_ring)))
             })
             .when_some(self.icon, |el, (path, custom_color)| {
                 let icon_col = if self.disabled {
@@ -256,7 +251,7 @@ impl RenderOnce for IntButton {
                 } else {
                     custom_color.unwrap_or(fg)
                 };
-                el.child(icon_svg_sized(
+                el.child(p.icon(
                     path,
                     if self.compact {
                         IconSize::Sm
@@ -268,7 +263,7 @@ impl RenderOnce for IntButton {
             })
             .child(
                 div()
-                    .text_size(px(text_px))
+                    .text_size(p.font(text_px))
                     .font_weight(match self.variant {
                         IntButtonVariant::Primary | IntButtonVariant::Danger => FontWeight::MEDIUM,
                         _ => FontWeight::NORMAL,
@@ -363,7 +358,8 @@ impl IntSplitButton {
 
 impl RenderOnce for IntSplitButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         let height_px = if self.compact {
             BUTTON_HEIGHT_COMPACT_PX as f32
         } else {
@@ -412,7 +408,7 @@ impl RenderOnce for IntSplitButton {
         let mut primary_seg = div()
             .id(SharedString::from(format!("{}-primary", self.id)))
             .h_full()
-            .px(px(8.0))
+            .px(p.s(8.0))
             .flex()
             .items_center()
             .justify_center()
@@ -424,7 +420,7 @@ impl RenderOnce for IntSplitButton {
             })
             .child(
                 div()
-                    .text_size(px(text_px))
+                    .text_size(p.font(text_px))
                     .font_weight(if is_primary {
                         FontWeight::MEDIUM
                     } else {
@@ -441,7 +437,7 @@ impl RenderOnce for IntSplitButton {
 
         let mut menu_seg = div()
             .id(SharedString::from(format!("{}-menu", self.id)))
-            .w(px(22.0))
+            .w(p.s(22.0))
             .h_full()
             .flex()
             .items_center()
@@ -451,11 +447,7 @@ impl RenderOnce for IntSplitButton {
                     .hover(move |s| s.bg(rgb(hover_bg)))
                     .active(move |s| s.bg(rgb(pressed_bg)))
             })
-            .child(icon_svg_sized(
-                "icons/ui/chevron-down.svg",
-                IconSize::Xs,
-                fg,
-            ));
+            .child(p.icon("icons/ui/chevron-down.svg", IconSize::Xs, fg));
         if !self.disabled
             && let Some(cb) = self.on_menu_click
         {
@@ -464,14 +456,25 @@ impl RenderOnce for IntSplitButton {
 
         div()
             .id(self.id)
-            .h(px(height_px))
-            .rounded(px(CONTROL_RADIUS_PX as f32))
-            .overflow_hidden()
+            .relative()
+            .h(p.s(height_px))
+            .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .border_1()
-            .border_color(rgb(border_col))
+            .border_color(rgb(if self.focused && !self.disabled && !is_primary {
+                t.focus_ring
+            } else {
+                border_col
+            }))
             .when_some(bg, |el, c| el.bg(rgb(c)))
-            .when(self.focused && !self.disabled, |el| {
-                el.shadow(focus_ring_shadows(&self.palette, is_primary))
+            .when(self.focused && !self.disabled && is_primary, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(px(-3.0))
+                        .rounded(p.s(CONTROL_RADIUS_PX as f32 + 2.5))
+                        .border_2()
+                        .border_color(rgb(t.focus_ring)),
+                )
             })
             .flex()
             .items_center()
@@ -537,19 +540,20 @@ impl IntLink {
 
 impl RenderOnce for IntLink {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         let fg = if self.disabled { t.disabled_fg } else { t.link };
         let mut el = div()
             .id(self.id)
-            .px(px(2.0))
-            .rounded(px(3.0))
+            .px(p.s(2.0))
+            .rounded(p.s(3.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .text_size(px(13.0))
+            .gap(p.s(4.0))
+            .text_size(p.font(13.0))
             .text_color(rgb(fg))
             .when(self.focused && !self.disabled, |d| {
-                d.shadow(focus_ring_shadows(&self.palette, false))
+                d.border_1().border_color(rgb(t.focus_ring))
             })
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
@@ -557,7 +561,7 @@ impl RenderOnce for IntLink {
             })
             .child(self.label)
             .when(self.external, |d| {
-                d.child(icon_svg_sized("icons/ui/external.svg", IconSize::Xs, fg))
+                d.child(p.icon("icons/ui/external.svg", IconSize::Xs, fg))
             });
 
         if !self.disabled
@@ -581,6 +585,7 @@ pub struct IntIconButton {
     active: bool,
     selected_inactive: bool,
     stripe_style: bool,
+    dialog_close: bool,
     disabled: bool,
     focused: bool,
     badge_dot: Option<u32>,
@@ -601,6 +606,7 @@ impl IntIconButton {
             active: false,
             selected_inactive: false,
             stripe_style: false,
+            dialog_close: false,
             disabled: false,
             focused: false,
             badge_dot: None,
@@ -616,11 +622,11 @@ impl IntIconButton {
         self
     }
 
-    /// Official Figma Int UI Kit `Toolbar / Icon` (`26x26px` target with `16x16px` icon, `4px` radius).
+    /// Official Figma Int UI Kit `Toolbar / Icon` (`24x24px` compact target with `16x16px` icon, `4px` radius).
     pub fn toolbar(mut self) -> Self {
-        self.size_px = 26.0;
+        self.size_px = BUTTON_HEIGHT_COMPACT_PX as f32;
         self.icon_size = IconSize::Md;
-        self.radius_px = 4.0;
+        self.radius_px = CONTROL_RADIUS_PX as f32;
         self
     }
 
@@ -638,6 +644,16 @@ impl IntIconButton {
         self.size_px = 32.0;
         self.icon_size = IconSize::Lg;
         self.radius_px = 6.0;
+        self
+    }
+
+    /// Native IntelliJ / Windows dialog titlebar close button (`40x36px` flush right, transparent at rest, red on hover).
+    pub fn dialog_close(mut self) -> Self {
+        self.dialog_close = true;
+        self.size_px = 36.0;
+        self.icon_size = IconSize::Md;
+        self.radius_px = 0.0;
+        self.icon_color = Some(self.palette.tokens.text_secondary);
         self
     }
 
@@ -721,35 +737,55 @@ impl RenderOnce for IntIconButton {
         };
         let cutout_ring_bg = bg.unwrap_or(t.island_frame_bg);
 
+        let width_px = if self.dialog_close {
+            40.0
+        } else {
+            self.size_px
+        };
+
+        let p = &self.palette;
         let mut btn = div()
             .id(self.id)
             .relative()
-            .w(px(self.size_px))
-            .h(px(self.size_px))
-            .rounded(px(self.radius_px))
+            .w(p.s(width_px))
+            .h(p.s(self.size_px))
+            .rounded(p.s(self.radius_px))
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
+            .text_color(rgb(icon_col))
             .when_some(bg, |el, c| el.bg(rgb(c)))
             .when(self.focused && !self.disabled, |el| {
-                el.shadow(focus_ring_shadows(&self.palette, false))
+                el.border_1().border_color(rgb(t.focus_ring))
             })
-            .when(!self.disabled && !self.active, |el| {
+            .when(!self.disabled && !self.active && self.dialog_close, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
+                    .active(|s| s.bg(rgb(0xA82417)).text_color(rgb(0xFFFFFF)))
+            })
+            .when(!self.disabled && !self.active && !self.dialog_close, |el| {
                 el.cursor_pointer()
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                     .active(move |s| s.bg(rgb(t.pressed_surface)))
             })
             .when(!self.disabled && self.active, |el| el.cursor_pointer())
-            .child(icon_svg_sized(self.icon_path, self.icon_size, icon_col))
+            .child(if self.dialog_close {
+                svg()
+                    .path(self.icon_path)
+                    .size(p.s(self.icon_size.px_f32()))
+                    .flex_shrink_0()
+            } else {
+                p.icon(self.icon_path, self.icon_size, icon_col)
+            })
             .when_some(self.badge_dot, |el, dot_col| {
                 el.child(
                     div()
                         .absolute()
-                        .top(px(3.0))
-                        .right(px(3.0))
-                        .w(px(8.0))
-                        .h(px(8.0))
+                        .top(p.s(3.0))
+                        .right(p.s(3.0))
+                        .w(p.s(8.0))
+                        .h(p.s(8.0))
                         .rounded_full()
                         .bg(rgb(dot_col))
                         .border(px(1.5))
@@ -791,9 +827,13 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn focus_ring_shadows_support_single_and_dual_ring() {
+    fn primary_and_secondary_buttons_preserve_focus_state() {
         let p = IntUiPalette::from_mode(IntUiMode::Light);
-        assert_eq!(focus_ring_shadows(&p, false).len(), 1);
-        assert_eq!(focus_ring_shadows(&p, true).len(), 2);
+        let ok = IntButton::new("ok", "OK", &p)
+            .variant(IntButtonVariant::Primary)
+            .focused(true);
+        let cancel = IntButton::new("cancel", "Cancel", &p).focused(true);
+        assert!(ok.focused);
+        assert!(cancel.focused);
     }
 }

@@ -2,17 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::workbench::{DiffStagedScope, GraftWindow, PendingConfirm};
-use gpui_kit::component::input::Textarea;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    CheckState, IconSize, IntButton, IntButtonVariant, IntCheckbox, IntIconButton, IntListRow,
-    IntPanelHeader, IntPanelTab, IntSpeedSearchBar, IntSplitButton, IntTextArea, IntUiPalette,
-    icon_svg_sized,
+    CheckState, IconSize, IntButton, IntButtonVariant, IntCheckbox, IntDropdown, IntIconButton,
+    IntListRow, IntPanelHeader, IntPanelTab, IntSpeedSearchBar, IntSplitButton, IntTextArea,
+    IntUiPalette, ScrollableElement,
 };
-use graft_ui_shell::{ActivePane, OVERLAY_RADIUS_PX, RightPanel, ToolPanel};
+use graft_ui_shell::{
+    ActivePane, PANEL_PADDING_X_PX, PANEL_PADDING_Y_PX, PANEL_TOOLBAR_HEIGHT_PX, RightPanel,
+    TOOLBAR_ICON_GAP_PX, ToolPanel,
+};
 use std::collections::{BTreeMap, HashSet};
 
 /// Split `"crates/ui-shell/src/lib.rs"` into `("lib.rs", Some("crates/ui-shell/src"))`.
@@ -255,6 +257,7 @@ impl GraftWindow {
     pub(crate) fn render_changes_panel(
         &self,
         p: &IntUiPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -381,11 +384,7 @@ impl GraftWindow {
                                 }),
                             ),
                         )
-                        .child(icon_svg_sized(
-                            "icons/ui/file.svg",
-                            IconSize::Sm,
-                            status_col,
-                        )),
+                        .child(p.icon("icons/ui/file.svg", IconSize::Sm, status_col)),
                 )
                 .label(file_name.to_string())
                 .label_color(status_col)
@@ -402,6 +401,7 @@ impl GraftWindow {
                                 window,
                                 cx,
                             );
+                            this.open_working_diff_tab(diff_path.clone(), cx);
                         })),
                 )
                 .hover_action(
@@ -421,13 +421,14 @@ impl GraftWindow {
                 .trailing(
                     div()
                         .font_family(p.mono_font.clone())
-                        .text_size(px(11.0))
+                        .text_size(p.font(11.0))
                         .text_color(rgb(status_col))
                         .child(badge),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.shell.set_active_pane(pane_id);
                     this.select_working_file(path.clone(), DiffStagedScope::Unstaged, window, cx);
+                    this.open_working_diff_tab(path.clone(), cx);
                 }));
 
             if show_parent_dir && let Some(dir) = parent_dir {
@@ -499,7 +500,6 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
@@ -509,36 +509,54 @@ impl GraftWindow {
                 }
                 cx.notify();
             }))
-            // Unified IntelliJ Islands Commit Header (`[Commit]  Worktrees  Branches`)
+            // Unified IntelliJ Islands Commit Header (`[Commit]  Shelf  Stash`)
             .child(
-                IntPanelHeader::new(translate("panel.commit"), p)
+                IntPanelHeader::new(translate("changes.tab_commit"), p)
                     .active(pane_active)
-                    .tab(IntPanelTab::new(
-                        "commit-tab-commit",
-                        translate("panel.commit"),
-                        true,
-                    ))
                     .tab(
                         IntPanelTab::new(
-                            "commit-tab-worktrees",
-                            translate("panel.worktrees"),
-                            false,
+                            "commit-tab-commit",
+                            translate("changes.tab_commit"),
+                            self.commit_panel_tab == 0,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.shell.active_left_panel = Some(ToolPanel::Worktrees);
-                            this.shell
-                                .set_active_pane(ActivePane::LeftDock(ToolPanel::Worktrees));
+                            this.commit_panel_tab = 0;
                             cx.notify();
                         })),
                     )
                     .tab(
-                        IntPanelTab::new("commit-tab-branches", translate("panel.branches"), false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.shell.active_left_panel = Some(ToolPanel::Branches);
-                                this.shell
-                                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Branches));
-                                cx.notify();
-                            })),
+                        IntPanelTab::new(
+                            "commit-tab-shelf",
+                            translate("changes.tab_shelf"),
+                            self.commit_panel_tab == 1,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // TODO: implement IntelliJ Shelf storage
+                            this.commit_panel_tab = 1;
+                            this.push_toast(
+                                translate("changes.tab_shelf"),
+                                translate("toast.todo_feature"),
+                                false,
+                                cx,
+                            );
+                        })),
+                    )
+                    .tab(
+                        IntPanelTab::new(
+                            "commit-tab-stash",
+                            translate("changes.tab_stash"),
+                            self.commit_panel_tab == 2,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            // TODO: wire full Stash browser tab
+                            this.commit_panel_tab = 2;
+                            this.push_toast(
+                                translate("changes.tab_stash"),
+                                translate("toast.todo_feature"),
+                                false,
+                                cx,
+                            );
+                        })),
                     )
                     .on_collapse(
                         "Hide",
@@ -548,19 +566,17 @@ impl GraftWindow {
                         }),
                     ),
             )
-            // Official Figma Int UI Commit Toolbar (`34px` height, `26x26px` `Toolbar / Icon` buttons)
+            // Official JetBrains Int UI Commit Action Toolbar (`PANEL_TOOLBAR_HEIGHT_PX` scaled, `PANEL_PADDING_X_PX` horizontal padding)
             .child(
                 div()
-                    .h(px(34.0))
+                    .h(p.s(PANEL_TOOLBAR_HEIGHT_PX as f32))
                     .w_full()
-                    .px(px(7.0))
-                    .py(px(4.0))
-                    .bg(rgb(t.island_bg))
+                    .px(p.s(PANEL_PADDING_X_PX as f32))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
                     .flex()
                     .items_center()
-                    .gap(px(1.0))
+                    .gap(p.s(TOOLBAR_ICON_GAP_PX as f32))
                     .flex_shrink_0()
                     .child(
                         IntIconButton::new("btn-changes-refresh", "icons/ui/refresh.svg", p)
@@ -606,8 +622,8 @@ impl GraftWindow {
                     .child(
                         div()
                             .w(px(1.0))
-                            .h(px(14.0))
-                            .mx(px(4.0))
+                            .h(p.s(14.0))
+                            .mx(p.s(4.0))
                             .bg(rgb(t.hairline_border)),
                     )
                     .child(
@@ -656,129 +672,134 @@ impl GraftWindow {
             )
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node)
             .child(
-                div()
-                    .id("changes-list-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(4.0))
-                    .py(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.0))
-                    .overflow_y_scroll()
-                    .when(total == 0, |el| {
-                        el.child(
-                            div()
-                                .p(px(10.0))
-                                .text_size(px(13.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(translate("changes.empty")),
-                        )
-                    })
-                    .when(total > 0, |el| {
-                        el.child(
-                            div()
-                                .id("hdr-changes-group")
-                                .h(px(24.0))
-                                .px(px(4.0))
-                                .rounded(px(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.changes_group_expanded = !this.changes_group_expanded;
-                                    cx.notify();
-                                }))
-                                .child(icon_svg_sized(
-                                    if self.changes_group_expanded {
-                                        "icons/ui/chevron-down.svg"
-                                    } else {
-                                        "icons/ui/chevron-right.svg"
-                                    },
-                                    IconSize::Xs,
-                                    t.text_muted,
-                                ))
-                                .child(
-                                    IntCheckbox::new("chk-changes-all", header_check, p)
-                                        .label(format!(
-                                            "{} ({tracked_total})",
-                                            translate("changes.header")
-                                        ))
-                                        .disabled(tracked_total == 0)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if header_check == CheckState::Checked {
-                                                this.action_unstage_all(cx);
-                                            } else {
-                                                this.action_stage_all(cx);
-                                            }
-                                        })),
-                                ),
-                        )
-                        .when(self.changes_group_expanded, |d| {
-                            d.child(
+                div().flex_1().min_h_0().child(
+                    div()
+                        .id("changes-list-scroll")
+                        .size_full()
+                        .px(p.s(PANEL_PADDING_X_PX as f32))
+                        .py(p.s(PANEL_PADDING_Y_PX as f32))
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .when(total == 0, |el| {
+                            el.child(
                                 div()
-                                    .pl(px(10.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .children(tracked_rows),
+                                    .py(p.s(8.0))
+                                    .px(p.s(2.0))
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(translate("changes.empty")),
                             )
                         })
-                    })
-                    .when(untracked_count > 0, |el| {
-                        el.child(
-                            div()
-                                .id("hdr-unversioned-group")
-                                .h(px(24.0))
-                                .mt(px(4.0))
-                                .px(px(4.0))
-                                .rounded(px(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.unversioned_group_expanded =
-                                        !this.unversioned_group_expanded;
-                                    cx.notify();
-                                }))
-                                .child(icon_svg_sized(
-                                    if self.unversioned_group_expanded {
-                                        "icons/ui/chevron-down.svg"
-                                    } else {
-                                        "icons/ui/chevron-right.svg"
-                                    },
-                                    IconSize::Xs,
-                                    t.text_muted,
-                                ))
-                                .child(
+                        .when(total > 0, |el| {
+                            el.child(
+                                div()
+                                    .id("hdr-changes-group")
+                                    .h(p.s(graft_ui_shell::ROW_HEIGHT_DEFAULT_PX as f32))
+                                    .px(p.s(4.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(4.0))
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.changes_group_expanded = !this.changes_group_expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if self.changes_group_expanded {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
+                                    .child(
+                                        IntCheckbox::new("chk-changes-all", header_check, p)
+                                            .label(format!(
+                                                "{} ({tracked_total})",
+                                                translate("changes.header")
+                                            ))
+                                            .disabled(tracked_total == 0)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if header_check == CheckState::Checked {
+                                                    this.action_unstage_all(cx);
+                                                } else {
+                                                    this.action_stage_all(cx);
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .when(self.changes_group_expanded, |d| {
+                                d.child(
                                     div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(format!(
-                                            "{} ({untracked_count})",
-                                            translate("changes.unversioned")
-                                        )),
-                                ),
-                        )
-                        .when(self.unversioned_group_expanded, |d| {
-                            d.child(
+                                        .pl(px(10.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .children(tracked_rows),
+                                )
+                            })
+                        })
+                        .when(untracked_count > 0, |el| {
+                            el.child(
                                 div()
-                                    .pl(px(10.0))
+                                    .id("hdr-unversioned-group")
+                                    .h(p.s(graft_ui_shell::ROW_HEIGHT_DEFAULT_PX as f32))
+                                    .mt(p.s(4.0))
+                                    .px(p.s(4.0))
+                                    .rounded(p.s(4.0))
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .children(untracked_rows),
+                                    .items_center()
+                                    .gap(p.s(5.0))
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.unversioned_group_expanded =
+                                            !this.unversioned_group_expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if self.unversioned_group_expanded {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_secondary))
+                                            .child(format!(
+                                                "{} ({untracked_count})",
+                                                translate("changes.unversioned")
+                                            )),
+                                    ),
+                            )
+                            .when(
+                                self.unversioned_group_expanded,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .pl(px(10.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .children(untracked_rows),
+                                    )
+                                },
                             )
                         })
-                    }),
+                        .overflow_scrollbar(),
+                ),
             )
             // Bottom IntelliJ Islands Commit Message Composer (`IntTextArea` 72-col guide + History + `IntSplitButton`)
             .child(
@@ -786,17 +807,16 @@ impl GraftWindow {
                     .relative()
                     .border_t_1()
                     .border_color(rgb(t.island_border))
-                    .bg(rgb(t.island_bg))
-                    .pt(px(6.0))
-                    .pb(px(10.0))
-                    .px(px(10.0))
+                    .pt(p.s(6.0))
+                    .pb(p.s(10.0))
+                    .px(p.s(PANEL_PADDING_X_PX as f32))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(p.s(8.0))
                     .flex_shrink_0()
                     .child(
                         div()
-                            .h(px(22.0))
+                            .h(p.s(graft_ui_shell::ROW_HEIGHT_COMPACT_PX as f32))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -843,7 +863,7 @@ impl GraftWindow {
                                     .when(staged_any_count > 0, |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(p.font(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(t.git_modified))
                                                 .whitespace_nowrap()
@@ -854,7 +874,7 @@ impl GraftWindow {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .text_size(p.font(11.0))
                                                 .text_color(rgb(t.hairline_border))
                                                 .child("·"),
                                         )
@@ -862,7 +882,7 @@ impl GraftWindow {
                                     .child(
                                         div()
                                             .font_family(p.mono_font.clone())
-                                            .text_size(px(11.0))
+                                            .text_size(p.font(11.0))
                                             .text_color(rgb(if subject_len > 72 {
                                                 t.warning
                                             } else {
@@ -874,27 +894,17 @@ impl GraftWindow {
                     )
                     .when(self.commit_history_open, |el| {
                         el.child(
-                            div()
-                                .id("commit-history-popover")
+                            IntDropdown::menu_panel("commit-history-popover", 0.0, p)
                                 .w_full()
                                 .max_h(px(150.0))
-                                .p(px(4.0))
-                                .rounded(px(OVERLAY_RADIUS_PX as f32))
-                                .bg(rgb(t.popover_surface))
-                                .border_1()
-                                .border_color(rgb(t.popup_border))
-                                .shadow(p.overlay_shadow())
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
-                                .overflow_y_scroll()
                                 .on_click(|_, _, cx| cx.stop_propagation())
+                                .overflow_scrollbar()
                                 .when(commit_history_items.is_empty(), |d| {
                                     d.child(
                                         div()
-                                            .px(px(8.0))
-                                            .py(px(6.0))
-                                            .text_size(px(12.0))
+                                            .px(p.s(8.0))
+                                            .py(p.s(6.0))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_muted))
                                             .child(translate("changes.commit_history_empty")),
                                     )
@@ -920,30 +930,19 @@ impl GraftWindow {
                     .child(
                         IntTextArea::new("commit-message-area", p)
                             .height(84.0)
+                            .focused(self.commit_input.focus_handle(cx).is_focused(window))
                             .column_guide(72)
-                            .child(div().size_full().font_family(p.mono_font.clone()).child(
-                                Textarea::new(&self.commit_input).appearance(false).h_full(),
-                            )),
+                            .textarea(&self.commit_input),
                     )
                     .when(self.commit_split_menu_open, |el| {
                         el.child(
-                            div()
-                                .id("commit-split-menu")
+                            IntDropdown::menu_panel("commit-split-menu", 0.0, p)
                                 .w_full()
-                                .p(px(4.0))
-                                .rounded(px(OVERLAY_RADIUS_PX as f32))
-                                .bg(rgb(t.popover_surface))
-                                .border_1()
-                                .border_color(rgb(t.popup_border))
-                                .shadow(p.overlay_shadow())
-                                .flex()
-                                .flex_col()
-                                .gap(px(1.0))
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .child(
                                     IntListRow::new("commit-menu-push", p)
                                         .height(24)
-                                        .leading(icon_svg_sized(
+                                        .leading(p.icon(
                                             "icons/ui/push.svg",
                                             IconSize::Sm,
                                             t.icon_default,
@@ -957,7 +956,7 @@ impl GraftWindow {
                                 .child(
                                     IntListRow::new("commit-menu-amend-push", p)
                                         .height(24)
-                                        .leading(icon_svg_sized(
+                                        .leading(p.icon(
                                             "icons/ui/commit.svg",
                                             IconSize::Sm,
                                             t.icon_default,
@@ -1090,7 +1089,7 @@ impl GraftWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
-                                .child(icon_svg_sized(
+                                .child(p.icon(
                                     if expanded {
                                         "icons/ui/chevron-down.svg"
                                     } else {
@@ -1111,7 +1110,7 @@ impl GraftWindow {
                                             }
                                         })),
                                 )
-                                .child(icon_svg_sized(
+                                .child(p.icon(
                                     "icons/ui/folder.svg",
                                     IconSize::Sm,
                                     t.icon_default,

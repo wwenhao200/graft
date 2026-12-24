@@ -218,19 +218,20 @@ impl RenderOnce for IntListRow {
             container
         });
 
-        let left_pad = 6.0 + (self.indent_depth as f32) * 14.0;
+        let p = &self.palette;
+        let left_pad = p.s_f32(6.0 + (self.indent_depth as f32) * 14.0);
         let mut row = div()
             .id(self.id)
             .group(group_name.clone())
-            .h(px(self.height_px))
+            .h(p.s(self.height_px))
             .w_full()
             .pl(px(left_pad))
-            .pr(px(6.0))
+            .pr(p.s(6.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(5.0))
-            .when(self.rounded, |el| el.rounded(px(4.0)))
+            .gap(p.s(5.0))
+            .when(self.rounded, |el| el.rounded(p.s(4.0)))
             .when_some(sel_bg, |el, bg| el.bg(rgb(bg)))
             .when(self.focused && !self.disabled, |el| {
                 el.border_1().border_color(rgb(t.focus_ring))
@@ -246,7 +247,7 @@ impl RenderOnce for IntListRow {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(p.s(6.0))
                     .overflow_hidden()
                     .when_some(self.leading, |el, leading| el.child(leading))
                     .when_some(label_el, |el, lbl| el.child(lbl))
@@ -258,7 +259,7 @@ impl RenderOnce for IntListRow {
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .text_size(px(12.0))
+                                .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
                                 .child(sec),
                         )
@@ -268,15 +269,16 @@ impl RenderOnce for IntListRow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(p.s(4.0))
                     .flex_shrink_0()
                     .when(has_hover_actions, |el| {
                         el.child(
                             div()
-                                .hidden()
+                                .flex()
                                 .items_center()
-                                .gap(px(2.0))
-                                .group_hover(group_name, |s| s.flex())
+                                .gap(p.s(2.0))
+                                .opacity(0.0)
+                                .group_hover(group_name, |s| s.opacity(1.0))
                                 .children(self.hover_actions),
                         )
                     })

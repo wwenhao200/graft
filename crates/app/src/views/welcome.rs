@@ -3,7 +3,6 @@
 
 use crate::views::toolbar::{project_monogram, project_monogram_bg};
 use crate::workbench::{GraftWindow, WelcomeNav};
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::{AppLocale, translate};
@@ -11,7 +10,7 @@ use graft_theme_intui::IntUiMode;
 use graft_ui_shell::GitLogPlacement;
 use graft_ui_shell::components::{
     IconSize, IntBanner, IntButton, IntButtonVariant, IntIconButton, IntLink, IntListRow,
-    IntSegmentItem, IntSegmentedControl, IntTextField, IntUiPalette, icon_svg_sized,
+    IntSegmentItem, IntSegmentedControl, IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::keymap::speed_search_matches;
 use std::path::{Path, PathBuf};
@@ -53,13 +52,13 @@ impl GraftWindow {
             .collect();
 
         let left_rail = div()
-            .w(px(220.0))
+            .w(p.s(220.0))
             .h_full()
             .flex_shrink_0()
             .bg(rgb(t.panel_surface))
             .border_r_1()
             .border_color(rgb(t.hairline_border))
-            .p(px(14.0))
+            .p(p.s(14.0))
             .flex()
             .flex_col()
             .justify_between()
@@ -67,19 +66,19 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
+                    .gap(p.s(16.0))
                     // Brand header
                     .child(
                         div()
-                            .px(px(4.0))
+                            .px(p.s(4.0))
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(p.s(10.0))
                             .child(
                                 div()
-                                    .w(px(34.0))
-                                    .h(px(34.0))
-                                    .rounded(px(8.0))
+                                    .w(p.s(34.0))
+                                    .h(p.s(34.0))
+                                    .rounded(p.s(8.0))
                                     .bg(rgb(t.accent))
                                     .flex()
                                     .items_center()
@@ -88,7 +87,7 @@ impl GraftWindow {
                                     .child(
                                         svg()
                                             .path("icons/ui/graft-mark.svg")
-                                            .size(px(20.0))
+                                            .size(p.s(20.0))
                                             .text_color(rgb(t.accent_fg))
                                             .flex_shrink_0(),
                                     ),
@@ -99,14 +98,14 @@ impl GraftWindow {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(px(14.0))
+                                            .text_size(p.font(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(t.text_bright))
                                             .child("Graft"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.0))
+                                            .text_size(p.font(11.0))
                                             .text_color(rgb(t.text_muted))
                                             .child("Islands UI"),
                                     ),
@@ -122,7 +121,7 @@ impl GraftWindow {
                                 IntListRow::new("welcome-nav-projects", p)
                                     .height(30)
                                     .selected(self.welcome_nav == WelcomeNav::Projects, true)
-                                    .leading(icon_svg_sized(
+                                    .leading(p.icon(
                                         "icons/ui/folder.svg",
                                         IconSize::Md,
                                         if self.welcome_nav == WelcomeNav::Projects {
@@ -141,7 +140,7 @@ impl GraftWindow {
                                 IntListRow::new("welcome-nav-customize", p)
                                     .height(30)
                                     .selected(self.welcome_nav == WelcomeNav::Customize, true)
-                                    .leading(icon_svg_sized(
+                                    .leading(p.icon(
                                         "icons/ui/settings.svg",
                                         IconSize::Md,
                                         if self.welcome_nav == WelcomeNav::Customize {
@@ -183,18 +182,18 @@ impl GraftWindow {
                 // Top Search & Primary CTA Header (`56px`)
                 .child(
                     div()
-                        .h(px(56.0))
+                        .h(p.s(56.0))
                         .w_full()
-                        .px(px(20.0))
+                        .px(p.s(20.0))
                         .border_b_1()
                         .border_color(rgb(t.hairline_border))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .gap(p.s(12.0))
                         .flex_shrink_0()
                         .child(
-                            div().flex_1().max_w(px(340.0)).child(
+                            div().flex_1().max_w(p.s(340.0)).child(
                                 IntTextField::new("welcome-search-field", p)
                                     .focused(
                                         self.welcome_search_input
@@ -212,9 +211,7 @@ impl GraftWindow {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(
-                                        Input::new(&self.welcome_search_input).appearance(false),
-                                    ),
+                                    .input(&self.welcome_search_input),
                             ),
                         )
                         .child(
@@ -246,7 +243,7 @@ impl GraftWindow {
                                         .border_1()
                                         .border_color(rgb(t.hairline_border))
                                         .font_family(p.mono_font.clone())
-                                        .text_size(px(11.0))
+                                        .text_size(p.font(11.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(open_shortcut),
                                 ),
@@ -257,10 +254,10 @@ impl GraftWindow {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .p(px(20.0))
+                        .p(p.s(20.0))
                         .flex()
                         .flex_col()
-                        .gap(px(14.0))
+                        .gap(p.s(14.0))
                         .overflow_hidden()
                         .when_some(error_notice, |el, msg| {
                             el.child(IntBanner::error(msg, p).on_close(cx.listener(
@@ -272,7 +269,7 @@ impl GraftWindow {
                         })
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(p.font(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.text_secondary))
                                 .child(translate("project.recent")),
@@ -284,18 +281,18 @@ impl GraftWindow {
                                 .flex_col()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(8.0))
+                                .gap(p.s(8.0))
                                 .child(
                                     div()
-                                        .text_size(px(15.0))
+                                        .text_size(p.font(15.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_bright))
                                         .child(translate("project.welcome_title")),
                                 )
                                 .child(
                                     div()
-                                        .max_w(px(380.0))
-                                        .text_size(px(13.0))
+                                        .max_w(p.s(380.0))
+                                        .text_size(p.font(13.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(if self.state.recent_repos.is_empty() {
                                             translate("project.welcome_subtitle")
@@ -306,38 +303,43 @@ impl GraftWindow {
                                 .into_any_element()
                         } else {
                             div()
-                                .id("welcome-recent-list")
                                 .flex_1()
                                 .min_h_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .overflow_y_scroll()
-                                .children(filtered_recent.into_iter().map(|(idx, repo_str)| {
-                                    let path_buf = PathBuf::from(repo_str);
-                                    let folder_name = Path::new(repo_str)
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or(repo_str.as_str())
-                                        .to_string();
-                                    let monogram = project_monogram(&folder_name);
-                                    let monogram_bg = project_monogram_bg(&folder_name, p);
-                                    let open_target = path_buf.clone();
-                                    let remove_target = repo_str.clone();
-                                    let group_name =
-                                        SharedString::from(format!("welcome-row-{idx}"));
-
+                                .child(
                                     div()
+                                        .id("welcome-recent-list")
+                                        .size_full()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .children(filtered_recent.into_iter().map(
+                                            |(idx, repo_str)| {
+                                                let path_buf = PathBuf::from(repo_str);
+                                                let folder_name = Path::new(repo_str)
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .unwrap_or(repo_str.as_str())
+                                                    .to_string();
+                                                let monogram = project_monogram(&folder_name);
+                                                let monogram_bg =
+                                                    project_monogram_bg(&folder_name, p);
+                                                let open_target = path_buf.clone();
+                                                let remove_target = repo_str.clone();
+                                                let group_name = SharedString::from(format!(
+                                                    "welcome-row-{idx}"
+                                                ));
+
+                                                div()
                                         .id(format!("welcome-recent-{idx}"))
                                         .group(group_name.clone())
-                                        .h(px(48.0))
+                                        .h(p.s(48.0))
                                         .w_full()
-                                        .px(px(10.0))
-                                        .rounded(px(6.0))
+                                        .px(p.s(10.0))
+                                        .rounded(p.s(6.0))
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(12.0))
+                                        .gap(p.s(12.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .active(move |s| s.bg(rgb(t.pressed_surface)))
@@ -350,19 +352,19 @@ impl GraftWindow {
                                                 .min_w_0()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(12.0))
+                                                .gap(p.s(12.0))
                                                 .overflow_hidden()
                                                 .child(
                                                     div()
-                                                        .w(px(28.0))
-                                                        .h(px(28.0))
-                                                        .rounded(px(6.0))
+                                                        .w(p.s(28.0))
+                                                        .h(p.s(28.0))
+                                                        .rounded(p.s(6.0))
                                                         .bg(rgb(monogram_bg))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
                                                         .flex_shrink_0()
-                                                        .text_size(px(11.0))
+                                                        .text_size(p.font(11.0))
                                                         .font_weight(FontWeight::BOLD)
                                                         .text_color(rgb(t.accent_fg))
                                                         .child(monogram),
@@ -377,7 +379,7 @@ impl GraftWindow {
                                                         .overflow_hidden()
                                                         .child(
                                                             div()
-                                                                .text_size(px(13.0))
+                                                                .text_size(p.font(13.0))
                                                                 .font_weight(FontWeight::MEDIUM)
                                                                 .text_color(rgb(t.text_bright))
                                                                 .overflow_hidden()
@@ -387,7 +389,7 @@ impl GraftWindow {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(12.0))
+                                                                .text_size(p.font(12.0))
                                                                 .text_color(rgb(t.text_muted))
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()
@@ -398,9 +400,11 @@ impl GraftWindow {
                                         )
                                         .child(
                                             div()
-                                                .hidden()
+                                                .flex()
+                                                .items_center()
                                                 .flex_shrink_0()
-                                                .group_hover(group_name, |s| s.flex())
+                                                .opacity(0.0)
+                                                .group_hover(group_name, |s| s.opacity(1.0))
                                                 .child(
                                                     IntIconButton::new(
                                                         format!("welcome-recent-rm-{idx}"),
@@ -418,7 +422,10 @@ impl GraftWindow {
                                                     })),
                                                 ),
                                         )
-                                }))
+                                            },
+                                        ))
+                                        .overflow_scrollbar(),
+                                )
                                 .into_any_element()
                         }),
                 )
@@ -431,15 +438,15 @@ impl GraftWindow {
                 let pref_row = |label: String, control: AnyElement| {
                     div()
                         .w_full()
-                        .max_w(px(520.0))
-                        .min_h(px(34.0))
+                        .max_w(p.s(520.0))
+                        .min_h(p.s(34.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(16.0))
+                        .gap(p.s(16.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(p.font(13.0))
                                 .text_color(rgb(t.text_primary))
                                 .child(label),
                         )
@@ -451,13 +458,13 @@ impl GraftWindow {
                     .min_w_0()
                     .h_full()
                     .bg(rgb(t.island_bg))
-                    .p(px(28.0))
+                    .p(p.s(28.0))
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
+                    .gap(p.s(16.0))
                     .child(
                         div()
-                            .text_size(px(18.0))
+                            .text_size(p.font(18.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_bright))
                             .child(translate("welcome.nav.customize")),
@@ -465,7 +472,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(520.0))
+                            .max_w(p.s(520.0))
                             .h(px(1.0))
                             .bg(rgb(t.hairline_border)),
                     )

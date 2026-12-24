@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::workbench::GraftWindow;
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_agent_manager::ManagedAgent;
@@ -10,7 +9,7 @@ use graft_agent_manager::presets::AgentPreset;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     IntBadge, IntButton, IntButtonVariant, IntListRow, IntPanelHeader, IntSpeedSearchBar,
-    IntUiPalette,
+    IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
 
@@ -47,7 +46,6 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
@@ -60,93 +58,101 @@ impl GraftWindow {
             )
             .child(
                 div()
-                    .id("agents-list-scroll")
                     .flex_1()
                     .min_h_0()
-                    .p(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .overflow_y_scroll()
-                    .when(filtered.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .p(px(10.0))
-                                .text_size(px(13.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(translate("agents.no_sessions")),
-                        )
-                    })
-                    .children(filtered.into_iter().enumerate().map(|(idx, agent)| {
-                        let id = agent.id.clone();
-                        let selected = self.selected_agent_id.as_deref() == Some(agent.id.as_str());
-                        let state_col = Self::agent_state_color(agent.state, p);
-                        let wt_folder = agent
-                            .spec
-                            .worktree_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let hl = if speed_active {
-                            self.shell.speed_search.match_ranges(&agent.spec.name)
-                        } else {
-                            Vec::new()
-                        };
-
-                        let _ = wt_folder;
-                        IntListRow::new(format!("agent-row-{idx}"), p)
-                            .height(self.shell.row_height_px)
-                            .selected(selected, pane_active)
-                            .leading(
-                                div()
-                                    .w(px(7.0))
-                                    .h(px(7.0))
-                                    .rounded_full()
-                                    .bg(rgb(state_col))
-                                    .flex_shrink_0(),
-                            )
-                            .label(agent.spec.name.clone())
-                            .highlight_ranges(hl)
-                            .trailing(IntBadge::colored(
-                                Self::agent_state_label(agent.state),
-                                t.hover_surface,
-                                state_col,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.selected_agent_id = Some(id.clone());
-                                this.shell.active_right_panel = Some(RightPanel::AgentLogs);
-                                this.shell.set_active_pane(pane_id);
-                                cx.notify();
-                            }))
-                    })),
-            )
-            // CLI Presets section
-            .child(
-                div()
-                    .p(px(8.0))
-                    .border_t_1()
-                    .border_color(rgb(t.hairline_border))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .flex_shrink_0()
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_muted))
-                            .child(translate("agents.presets")),
+                            .id("agents-list-scroll")
+                            .size_full()
+                            .p(px(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .when(filtered.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .p(p.s(10.0))
+                                        .text_size(p.font(13.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(translate("agents.no_sessions")),
+                                )
+                            })
+                            .children(filtered.into_iter().enumerate().map(|(idx, agent)| {
+                                let id = agent.id.clone();
+                                let selected =
+                                    self.selected_agent_id.as_deref() == Some(agent.id.as_str());
+                                let state_col = Self::agent_state_color(agent.state, p);
+                                let wt_folder = agent
+                                    .spec
+                                    .worktree_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let hl = if speed_active {
+                                    self.shell.speed_search.match_ranges(&agent.spec.name)
+                                } else {
+                                    Vec::new()
+                                };
+
+                                let _ = wt_folder;
+                                IntListRow::new(format!("agent-row-{idx}"), p)
+                                    .height(self.shell.row_height_px)
+                                    .selected(selected, pane_active)
+                                    .leading(
+                                        div()
+                                            .w(px(7.0))
+                                            .h(px(7.0))
+                                            .rounded_full()
+                                            .bg(rgb(state_col))
+                                            .flex_shrink_0(),
+                                    )
+                                    .label(agent.spec.name.clone())
+                                    .highlight_ranges(hl)
+                                    .trailing(IntBadge::colored(
+                                        Self::agent_state_label(agent.state),
+                                        t.hover_surface,
+                                        state_col,
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.selected_agent_id = Some(id.clone());
+                                        this.shell.active_right_panel = Some(RightPanel::AgentLogs);
+                                        this.shell.set_active_pane(pane_id);
+                                        cx.notify();
+                                    }))
+                            })),
                     )
-                    .children(presets.into_iter().enumerate().map(|(idx, preset)| {
-                        IntListRow::new(format!("agent-preset-{idx}"), p)
-                            .height(24)
-                            .label(preset.display_name())
-                            .trailing(IntBadge::accent(translate("agents.register_preset"), p))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.register_agent_preset(preset, cx);
+                    // CLI Presets section
+                    .child(
+                        div()
+                            .p(px(8.0))
+                            .border_t_1()
+                            .border_color(rgb(t.hairline_border))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_muted))
+                                    .child(translate("agents.presets")),
+                            )
+                            .children(presets.into_iter().enumerate().map(|(idx, preset)| {
+                                IntListRow::new(format!("agent-preset-{idx}"), p)
+                                    .height(24)
+                                    .label(preset.display_name())
+                                    .trailing(IntBadge::accent(
+                                        translate("agents.register_preset"),
+                                        p,
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.register_agent_preset(preset, cx);
+                                    }))
                             }))
-                    })),
+                            .overflow_scrollbar(),
+                    ),
             )
             .when(speed_active, |el| {
                 el.child(
@@ -169,6 +175,7 @@ impl GraftWindow {
     pub(crate) fn render_agent_log_pane(
         &self,
         p: &IntUiPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -228,7 +235,6 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.shell
@@ -237,22 +243,23 @@ impl GraftWindow {
             }))
             .child(header)
             .child(
-                div()
-                    .id("agent-log-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .overflow_y_scroll()
-                    .font_family(p.mono_font.clone())
-                    .text_size(px(12.0))
-                    .children(
-                        log_lines
-                            .into_iter()
-                            .map(|line| div().text_color(rgb(t.text_primary)).child(line)),
-                    ),
+                div().flex_1().min_h_0().child(
+                    div()
+                        .id("agent-log-scroll")
+                        .size_full()
+                        .p(px(10.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .font_family(p.mono_font.clone())
+                        .text_size(p.code_font(12.0))
+                        .children(
+                            log_lines
+                                .into_iter()
+                                .map(|line| div().text_color(rgb(t.text_primary)).child(line)),
+                        )
+                        .overflow_scrollbar(),
+                ),
             )
             .when_some(selected_id, |el, aid| {
                 let aid_approve = aid.clone();
@@ -261,7 +268,6 @@ impl GraftWindow {
                 el.child(
                     div()
                         .p(px(8.0))
-                        .bg(rgb(t.island_bg))
                         .border_t_1()
                         .border_color(rgb(t.island_border))
                         .flex()
@@ -320,10 +326,16 @@ impl GraftWindow {
                                 .items_center()
                                 .gap(px(6.0))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(Input::new(&self.agent_input).cleanable(true)),
+                                    div().flex_1().min_w_0().child(
+                                        IntTextField::new("agent-stdin-field", p)
+                                            .compact()
+                                            .focused(
+                                                self.agent_input
+                                                    .focus_handle(cx)
+                                                    .is_focused(window),
+                                            )
+                                            .input(&self.agent_input),
+                                    ),
                                 )
                                 .child(
                                     IntButton::new(

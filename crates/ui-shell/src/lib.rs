@@ -20,6 +20,15 @@ pub const ROW_HEIGHT_DEFAULT_PX: u32 = 24;
 pub const BUTTON_HEIGHT_PX: u32 = 28;
 pub const BUTTON_HEIGHT_COMPACT_PX: u32 = 24;
 pub const INPUT_HEIGHT_PX: u32 = 28;
+pub const PANEL_PADDING_X_PX: u32 = 8;
+pub const PANEL_PADDING_Y_PX: u32 = 4;
+pub const TOOLBAR_ICON_GAP_PX: u32 = 4;
+pub const CONTROL_GAP_PX: u32 = 6;
+pub const CONTROL_PADDING_X_COMPACT_PX: u32 = 8;
+pub const CONTROL_PADDING_X_PX: u32 = 10;
+pub const DIALOG_PADDING_X_PX: u32 = 20;
+pub const DIALOG_PADDING_Y_PX: u32 = 16;
+pub const FORM_ROW_GAP_PX: u32 = 12;
 pub const CHECKBOX_SIZE_PX: u32 = 16;
 pub const CHECKBOX_RADIUS_PX: u32 = 3;
 pub const CONTROL_RADIUS_PX: u32 = 4;
@@ -29,6 +38,7 @@ pub const ICON_SIZE_PX: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPanel {
+    Project,
     Commit,
     Worktrees,
     Agents,

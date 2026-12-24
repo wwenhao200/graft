@@ -50,33 +50,34 @@ impl IntSegmentedControl {
 
 impl RenderOnce for IntSegmentedControl {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         // Official Jewel `SegmentedControl` + `SegmentedControlButton` geometry:
         // `24px` total height, `1px` outer `control_border`, zero double-border trench:
         // the selected segment overlaps the outer `1px` border (`-1px` margin) cleanly.
         div()
-            .h(px(24.0))
+            .h(p.s(24.0))
             .flex()
             .items_center()
-            .rounded(px(CONTROL_RADIUS_PX as f32))
+            .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .border_1()
             .border_color(rgb(t.control_border))
             .children(self.items.into_iter().map(|item| {
                 let on_click = item.on_click;
                 div()
                     .id(item.id)
-                    .px(px(10.0))
+                    .px(p.s(10.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.0))
+                    .text_size(p.font(12.0))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .when(item.active, |el| {
-                        el.h(px(24.0))
+                        el.h(p.s(24.0))
                             .my(px(-1.0))
                             .mx(px(-1.0))
-                            .rounded(px(CONTROL_RADIUS_PX as f32))
+                            .rounded(p.s(CONTROL_RADIUS_PX as f32))
                             .bg(rgb(t.segmented_selected_bg))
                             .border_1()
                             .border_color(rgb(t.segmented_selected_border))
@@ -84,8 +85,8 @@ impl RenderOnce for IntSegmentedControl {
                             .font_weight(FontWeight::MEDIUM)
                     })
                     .when(!item.active, |el| {
-                        el.h(px(22.0))
-                            .rounded(px(3.0))
+                        el.h(p.s(22.0))
+                            .rounded(p.s(3.0))
                             .text_color(rgb(t.text_secondary))
                             .hover(move |s| {
                                 s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))

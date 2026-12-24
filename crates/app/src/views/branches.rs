@@ -1,16 +1,127 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::workbench::GraftWindow;
+use crate::workbench::{ContextMenuTarget, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use graft_git_core::pool::BranchInfo;
 use graft_git_core::worktree::find_branch_occupant;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    BranchPillKind, IconSize, IntBranchPill, IntListRow, IntPanelHeader, IntSpeedSearchBar,
-    IntUiPalette, IntWorktreeBadge, icon_svg_sized,
+    IconSize, IntPanelHeader, IntSpeedSearchBar, IntUiPalette, IntWorktreeBadge, ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Default)]
+struct BranchTreeNode<'a> {
+    dirs: BTreeMap<String, BranchTreeNode<'a>>,
+    leaves: Vec<(String, &'a BranchInfo)>,
+}
+
+impl<'a> BranchTreeNode<'a> {
+    fn insert(&mut self, branch: &'a BranchInfo) {
+        let parts: Vec<&str> = branch.name.split('/').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return;
+        }
+        let mut cursor = self;
+        for dir in &parts[..parts.len() - 1] {
+            cursor = cursor.dirs.entry((*dir).to_string()).or_default();
+        }
+        cursor
+            .leaves
+            .push((parts[parts.len() - 1].to_string(), branch));
+    }
+}
+
+enum BranchTreeRow<'a> {
+    Folder {
+        key: String,
+        label: String,
+        depth: usize,
+        expanded: bool,
+    },
+    Leaf {
+        label: String,
+        branch: &'a BranchInfo,
+        depth: usize,
+        is_head: bool,
+    },
+}
+
+fn build_branch_tree<'a>(branches: &[&'a BranchInfo]) -> BranchTreeNode<'a> {
+    let mut root = BranchTreeNode::default();
+    for &b in branches {
+        root.insert(b);
+    }
+    root
+}
+
+fn flatten_branch_tree<'a>(
+    node: &BranchTreeNode<'a>,
+    prefix: &str,
+    depth: usize,
+    collapsed: &HashSet<String>,
+    force_expand: bool,
+    active_branch: Option<&str>,
+    out: &mut Vec<BranchTreeRow<'a>>,
+) {
+    // Pin the active HEAD branch at the top of Local root (matching IntelliJ IDEA)
+    let mut pinned_head_name: Option<&str> = None;
+    if depth == 1
+        && let Some(head) = active_branch
+        && let Some((label, branch)) = node.leaves.iter().find(|(_, b)| b.name == head)
+    {
+        pinned_head_name = Some(branch.name.as_str());
+        out.push(BranchTreeRow::Leaf {
+            label: label.clone(),
+            branch,
+            depth,
+            is_head: true,
+        });
+    }
+
+    // Folders alphabetically
+    for (dir_name, child) in &node.dirs {
+        let key = format!("{prefix}/{dir_name}");
+        let expanded = force_expand || !collapsed.contains(&key);
+        out.push(BranchTreeRow::Folder {
+            key: key.clone(),
+            label: dir_name.clone(),
+            depth,
+            expanded,
+        });
+        if expanded {
+            flatten_branch_tree(
+                child,
+                &key,
+                depth + 1,
+                collapsed,
+                force_expand,
+                active_branch,
+                out,
+            );
+        }
+    }
+
+    // Remaining leaf branches alphabetically
+    let mut leaves: Vec<&(String, &'a BranchInfo)> = node
+        .leaves
+        .iter()
+        .filter(|(_, b)| Some(b.name.as_str()) != pinned_head_name)
+        .collect();
+    leaves.sort_by(|(la, _), (lb, _)| la.cmp(lb));
+    for (label, branch) in leaves {
+        let is_head = active_branch == Some(branch.name.as_str());
+        out.push(BranchTreeRow::Leaf {
+            label: label.clone(),
+            branch,
+            depth,
+            is_head,
+        });
+    }
+}
 
 impl GraftWindow {
     pub(crate) fn render_branches_panel(
@@ -26,18 +137,54 @@ impl GraftWindow {
         let active_wt_path = self.workbench.active_worktree().map(|w| w.path.as_path());
         let grouped = self.workbench.grouped_branches();
         let total = self.workbench.branches.len();
+        let row_h = p.s(self.shell.row_height_px as f32);
 
-        let local_filtered: Vec<_> = grouped
+        let local_filtered: Vec<&BranchInfo> = grouped
             .local
             .iter()
             .filter(|b| !speed_active || self.shell.speed_search.matches(&b.name))
             .collect();
-        let remote_filtered: Vec<_> = grouped
+        let remote_filtered: Vec<&BranchInfo> = grouped
             .remote
             .iter()
             .filter(|b| !speed_active || self.shell.speed_search.matches(&b.name))
             .collect();
         let matched = local_filtered.len() + remote_filtered.len();
+
+        let local_tree = build_branch_tree(&local_filtered);
+        let mut local_rows = Vec::new();
+        if self.local_branches_expanded || speed_active {
+            flatten_branch_tree(
+                &local_tree,
+                "local",
+                1,
+                &self.collapsed_branch_dirs,
+                speed_active,
+                active_branch,
+                &mut local_rows,
+            );
+        }
+
+        let remote_tree = build_branch_tree(&remote_filtered);
+        let mut remote_rows = Vec::new();
+        if self.remote_branches_expanded || speed_active {
+            flatten_branch_tree(
+                &remote_tree,
+                "remote",
+                1,
+                &self.collapsed_branch_dirs,
+                speed_active,
+                None,
+                &mut remote_rows,
+            );
+        }
+
+        let head_filter_selected = self.commit_log_current_branch_only;
+        let sel_bg = if pane_active {
+            rgb(t.selected_active)
+        } else {
+            rgb(t.selected_inactive)
+        };
 
         div()
             .id("branches-tool-window")
@@ -45,228 +192,200 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
+            .child(IntPanelHeader::new(translate("panel.branches"), p).active(pane_active))
             .child(
-                IntPanelHeader::new(translate("panel.branches"), p)
-                    .count(total)
-                    .active(pane_active),
-            )
-            .child(
-                div()
-                    .id("branches-list-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(4.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .overflow_y_scroll()
-                    // Local collapsible section
-                    .child(
-                        div()
-                            .id("branches-sec-local")
-                            .h(px(24.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.local_branches_expanded = !this.local_branches_expanded;
-                                cx.notify();
-                            }))
-                            .child(icon_svg_sized(
-                                if self.local_branches_expanded {
-                                    "icons/ui/chevron-down.svg"
-                                } else {
-                                    "icons/ui/chevron-right.svg"
-                                },
-                                IconSize::Xs,
-                                t.text_muted,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(format!(
-                                        "{} ({})",
-                                        translate("branches.local"),
-                                        local_filtered.len()
-                                    )),
-                            ),
-                    )
-                    .when(self.local_branches_expanded || speed_active, |el| {
-                        el.children(local_filtered.into_iter().enumerate().map(|(idx, b)| {
-                            let is_head = active_branch == Some(b.name.as_str());
-                            let branch_name = b.name.clone();
-                            let occupant_folder =
-                                find_branch_occupant(&self.workbench.worktrees, &b.name)
-                                    .filter(|wt| Some(wt.path.as_path()) != active_wt_path)
-                                    .and_then(|wt| wt.path.file_name())
-                                    .and_then(|n| n.to_str())
-                                    .map(ToOwned::to_owned);
-                            let hl = if speed_active {
-                                self.shell.speed_search.match_ranges(&b.name)
-                            } else {
-                                Vec::new()
-                            };
-
-                            let mut row = IntListRow::new(format!("branch-local-{idx}"), p)
-                                .height(self.shell.row_height_px)
-                                .selected(is_head, pane_active)
-                                .leading(icon_svg_sized(
-                                    if is_head {
-                                        "icons/ui/head.svg"
+                div().flex_1().min_h_0().child(
+                    div()
+                        .id("branches-list-scroll")
+                        .size_full()
+                        .p(p.s(4.0))
+                        .flex()
+                        .flex_col()
+                        .gap(p.s(1.0))
+                        // Top entry: HEAD (Current Branch) — plain text, no icon (IDEA style)
+                        .child(
+                            div()
+                                .id("branches-head-current")
+                                .w_full()
+                                .h(row_h)
+                                .pl(p.s(24.0))
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .when(head_filter_selected, |s| s.bg(sel_bg))
+                                .hover(move |s| {
+                                    if head_filter_selected {
+                                        s
                                     } else {
-                                        "icons/ui/branch.svg"
-                                    },
-                                    IconSize::Sm,
-                                    if is_head {
-                                        t.ref_head_icon
-                                    } else {
-                                        t.ref_local_icon
-                                    },
-                                ))
-                                .label(b.name.clone())
-                                .highlight_ranges(hl)
+                                        s.bg(rgb(t.hover_surface))
+                                    }
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.shell.set_active_pane(pane_id);
-                                    this.action_click_branch(branch_name.clone(), cx);
-                                }));
-
-                            if let Some(folder) = occupant_folder {
-                                row = row.trailing(IntWorktreeBadge::new(folder, p));
-                            } else if is_head {
-                                row = row.trailing(IntBranchPill::new(
-                                    "HEAD",
-                                    BranchPillKind::Head,
-                                    p,
-                                ));
-                            } else {
-                                row = row.trailing(
+                                    this.commit_log_current_branch_only =
+                                        !this.commit_log_current_branch_only;
+                                    cx.notify();
+                                }))
+                                .child(
                                     div()
-                                        .font_family(p.mono_font.clone())
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(b.short_oid.clone()),
-                                );
-                            }
-                            let ctx_branch = b.name.clone();
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .truncate()
+                                        .child(translate("branches.head_current")),
+                                ),
+                        )
+                        // Local collapsible section
+                        .child(
                             div()
+                                .id("branches-sec-local")
                                 .w_full()
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.shell.set_active_pane(pane_id);
-                                        this.open_context_menu(
-                                            f32::from(ev.position.x),
-                                            f32::from(ev.position.y),
-                                            crate::workbench::ContextMenuTarget::Branch {
-                                                name: ctx_branch.clone(),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .child(row)
-                        }))
-                    })
-                    // Remote collapsible section
-                    .child(
-                        div()
-                            .id("branches-sec-remote")
-                            .h(px(24.0))
-                            .mt(px(4.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.remote_branches_expanded = !this.remote_branches_expanded;
-                                cx.notify();
-                            }))
-                            .child(icon_svg_sized(
-                                if self.remote_branches_expanded {
-                                    "icons/ui/chevron-down.svg"
-                                } else {
-                                    "icons/ui/chevron-right.svg"
-                                },
-                                IconSize::Xs,
-                                t.text_muted,
-                            ))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(format!(
-                                        "{} ({})",
-                                        translate("branches.remote"),
-                                        remote_filtered.len()
-                                    )),
-                            ),
-                    )
-                    .when(self.remote_branches_expanded || speed_active, |el| {
-                        el.children(remote_filtered.into_iter().enumerate().map(|(idx, b)| {
-                            let branch_name = b.name.clone();
-                            let hl = if speed_active {
-                                self.shell.speed_search.match_ranges(&b.name)
-                            } else {
-                                Vec::new()
-                            };
-                            let row = IntListRow::new(format!("branch-remote-{idx}"), p)
-                                .height(self.shell.row_height_px)
-                                .leading(icon_svg_sized(
-                                    "icons/ui/remote-branch.svg",
-                                    IconSize::Sm,
-                                    t.ref_remote_icon,
+                                .h(row_h)
+                                .pl(p.s(6.0))
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.local_branches_expanded = !this.local_branches_expanded;
+                                    cx.notify();
+                                }))
+                                .child(p.icon(
+                                    if self.local_branches_expanded || speed_active {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
                                 ))
-                                .label(b.name.clone())
-                                .highlight_ranges(hl)
-                                .trailing(
+                                .child(
                                     div()
-                                        .font_family(p.mono_font.clone())
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(b.short_oid.clone()),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.shell.set_active_pane(pane_id);
-                                    this.action_click_branch(branch_name.clone(), cx);
-                                }));
-                            let ctx_branch = b.name.clone();
-                            div()
-                                .w_full()
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.shell.set_active_pane(pane_id);
-                                        this.open_context_menu(
-                                            f32::from(ev.position.x),
-                                            f32::from(ev.position.y),
-                                            crate::workbench::ContextMenuTarget::Branch {
-                                                name: ctx_branch.clone(),
-                                            },
-                                            cx,
-                                        );
-                                    }),
-                                )
-                                .child(row)
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("branches.local")),
+                                ),
+                        )
+                        .children(local_rows.into_iter().enumerate().map(|(idx, row)| {
+                            self.render_branch_tree_row(
+                                "local",
+                                idx,
+                                row,
+                                row_h,
+                                pane_id,
+                                active_wt_path,
+                                p,
+                                cx,
+                            )
                         }))
-                    }),
+                        // Remote collapsible section
+                        .child(
+                            div()
+                                .id("branches-sec-remote")
+                                .w_full()
+                                .h(row_h)
+                                .pl(p.s(6.0))
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.remote_branches_expanded = !this.remote_branches_expanded;
+                                    cx.notify();
+                                }))
+                                .child(p.icon(
+                                    if self.remote_branches_expanded || speed_active {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("branches.remote")),
+                                ),
+                        )
+                        .children(remote_rows.into_iter().enumerate().map(|(idx, row)| {
+                            self.render_branch_tree_row(
+                                "remote",
+                                idx,
+                                row,
+                                row_h,
+                                pane_id,
+                                active_wt_path,
+                                p,
+                                cx,
+                            )
+                        }))
+                        // Tags collapsible section (UI stub; backend tag loading tracked in docs/TODO.md)
+                        .child(
+                            div()
+                                .id("branches-sec-tags")
+                                .w_full()
+                                .h(row_h)
+                                .pl(p.s(6.0))
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.tags_branches_expanded = !this.tags_branches_expanded;
+                                    cx.notify();
+                                }))
+                                .child(p.icon(
+                                    if self.tags_branches_expanded {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("branches.tags")),
+                                ),
+                        )
+                        .when(self.tags_branches_expanded, |el| {
+                            el.child(
+                                div()
+                                    .w_full()
+                                    .h(row_h)
+                                    .pl(p.s(36.0))
+                                    .pr(p.s(8.0))
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(translate("branches.tags_empty")),
+                                    ),
+                            )
+                        })
+                        .overflow_scrollbar(),
+                ),
             )
             .when(speed_active, |el| {
                 el.child(
@@ -283,5 +402,237 @@ impl GraftWindow {
                 )
             })
             .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_branch_tree_row(
+        &self,
+        scope: &'static str,
+        idx: usize,
+        row: BranchTreeRow<'_>,
+        row_h: Pixels,
+        pane_id: ActivePane,
+        active_wt_path: Option<&std::path::Path>,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = p.tokens;
+        match row {
+            BranchTreeRow::Folder {
+                key,
+                label,
+                depth,
+                expanded,
+            } => {
+                let indent = p.s(6.0 + depth as f32 * 14.0);
+                div()
+                    .id(SharedString::from(format!("branch-dir-{scope}-{idx}")))
+                    .w_full()
+                    .h(row_h)
+                    .pl(indent)
+                    .pr(p.s(8.0))
+                    .rounded(p.s(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(p.s(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shell.set_active_pane(pane_id);
+                        if !this.collapsed_branch_dirs.remove(&key) {
+                            this.collapsed_branch_dirs.insert(key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(p.icon(
+                        if expanded {
+                            "icons/ui/chevron-down.svg"
+                        } else {
+                            "icons/ui/chevron-right.svg"
+                        },
+                        IconSize::Xs,
+                        t.text_muted,
+                    ))
+                    .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_muted))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(p.font(12.5))
+                            .text_color(rgb(t.text_primary))
+                            .truncate()
+                            .child(label),
+                    )
+                    .into_any_element()
+            }
+            BranchTreeRow::Leaf {
+                label,
+                branch,
+                depth,
+                is_head,
+            } => {
+                let indent = p.s(6.0 + depth as f32 * 14.0 + 17.0);
+                let branch_name = branch.name.clone();
+                let ctx_branch = branch.name.clone();
+                let occupant_folder = (!branch.is_remote)
+                    .then(|| {
+                        find_branch_occupant(&self.workbench.worktrees, &branch.name)
+                            .filter(|wt| Some(wt.path.as_path()) != active_wt_path)
+                            .and_then(|wt| wt.path.file_name())
+                            .and_then(|n| n.to_str())
+                            .map(ToOwned::to_owned)
+                    })
+                    .flatten();
+
+                let (icon_path, icon_color) = if is_head {
+                    ("icons/ui/tag.svg", t.ref_head_icon)
+                } else {
+                    ("icons/ui/branch.svg", t.text_muted)
+                };
+
+                div()
+                    .w_full()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.shell.set_active_pane(pane_id);
+                            this.open_context_menu(
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                                ContextMenuTarget::Branch {
+                                    name: ctx_branch.clone(),
+                                },
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("branch-leaf-{scope}-{idx}")))
+                            .w_full()
+                            .h(row_h)
+                            .pl(indent)
+                            .pr(p.s(8.0))
+                            .rounded(p.s(4.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(6.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.shell.set_active_pane(pane_id);
+                                this.action_click_branch(branch_name.clone(), cx);
+                            }))
+                            .child(p.icon(icon_path, IconSize::Sm, icon_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.font(12.5))
+                                    .text_color(rgb(t.text_primary))
+                                    .truncate()
+                                    .child(label),
+                            )
+                            .when_some(occupant_folder, |el, folder| {
+                                el.child(IntWorktreeBadge::new(folder, p))
+                            }),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_branch(name: &str, is_remote: bool) -> BranchInfo {
+        BranchInfo {
+            name: name.to_string(),
+            short_oid: "abc1234".to_string(),
+            is_remote,
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn groups_slash_prefixes_into_folders_and_pins_head() {
+        let b1 = mk_branch("feature/AI1-6301-aibuildapp-design", false);
+        let b2 = mk_branch("master", false);
+        let refs = vec![&b1, &b2];
+        let tree = build_branch_tree(&refs);
+        let mut rows = Vec::new();
+        flatten_branch_tree(
+            &tree,
+            "local",
+            1,
+            &HashSet::new(),
+            false,
+            Some("master"),
+            &mut rows,
+        );
+
+        assert_eq!(rows.len(), 3);
+        assert!(matches!(
+            &rows[0],
+            BranchTreeRow::Leaf {
+                label,
+                depth: 1,
+                is_head: true,
+                ..
+            } if label == "master"
+        ));
+        assert!(matches!(
+            &rows[1],
+            BranchTreeRow::Folder {
+                label,
+                depth: 1,
+                expanded: true,
+                ..
+            } if label == "feature"
+        ));
+        assert!(matches!(
+            &rows[2],
+            BranchTreeRow::Leaf {
+                label,
+                depth: 2,
+                is_head: false,
+                ..
+            } if label == "AI1-6301-aibuildapp-design"
+        ));
+    }
+
+    #[core::prelude::v1::test]
+    fn nests_remote_branches_by_remote_and_prefix() {
+        let r1 = mk_branch("github/copilot/understand-codebase-structure", true);
+        let r2 = mk_branch("github/master", true);
+        let r3 = mk_branch("origin/master", true);
+        let refs = vec![&r1, &r2, &r3];
+        let tree = build_branch_tree(&refs);
+        let mut rows = Vec::new();
+        flatten_branch_tree(&tree, "remote", 1, &HashSet::new(), false, None, &mut rows);
+
+        let labels: Vec<(&str, usize)> = rows
+            .iter()
+            .map(|r| match r {
+                BranchTreeRow::Folder { label, depth, .. }
+                | BranchTreeRow::Leaf { label, depth, .. } => (label.as_str(), *depth),
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                ("github", 1),
+                ("copilot", 2),
+                ("understand-codebase-structure", 3),
+                ("master", 2),
+                ("origin", 1),
+                ("master", 2),
+            ]
+        );
     }
 }

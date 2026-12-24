@@ -12,7 +12,7 @@ use graft_i18n::translate;
 use graft_syntax::detect_language;
 use graft_ui_shell::WorkspaceMode;
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntButton, IntButtonVariant, IntUiPalette, icon_svg_sized,
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntUiPalette, ScrollableElement,
 };
 use std::path::Path;
 
@@ -140,9 +140,9 @@ impl GraftWindow {
         let Some((file_path, session)) = self.active_merge.as_ref() else {
             return div()
                 .size_full()
-                .p(px(16.0))
+                .p(p.s(16.0))
                 .bg(rgb(t.editor_bg))
-                .text_size(px(13.0))
+                .text_size(p.font(13.0))
                 .text_color(rgb(t.text_muted))
                 .child(translate("diff.empty"))
                 .into_any_element();
@@ -152,7 +152,7 @@ impl GraftWindow {
         let can_undo = session.can_undo();
         let can_redo = session.can_redo();
         let file_label = file_path.clone();
-        let line_h = 21.0f32;
+        let line_h = p.code_s_f32(21.0);
 
         let empty_syn: &[crate::views::diff::LineCaptures] = &[];
         let left_syntax = self
@@ -203,7 +203,7 @@ impl GraftWindow {
                 .map(|(_, r)| r.clone())
                 .unwrap_or(0..1);
             let dst_y0 = 6.0 + (c_range.start as f32) * line_h;
-            let dst_y1 = (6.0 + (c_range.end as f32) * line_h).max(dst_y0 + 20.0);
+            let dst_y1 = (6.0 + (c_range.end as f32) * line_h).max(dst_y0 + line_h);
 
             let is_actionable = chunk.conflict_type != ConflictType::BothIdentical
                 || chunk.left != chunk.base
@@ -289,7 +289,7 @@ impl GraftWindow {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .w(px(38.0))
+                                    .w(p.code_s(38.0))
                                     .h_full()
                                     .flex()
                                     .items_center()
@@ -297,11 +297,11 @@ impl GraftWindow {
                                     .bg(rgb(t.diff_gutter_bg))
                                     .child(
                                         div()
-                                            .w(px(34.0))
-                                            .pr(px(6.0))
+                                            .w(p.code_s(34.0))
+                                            .pr(p.code_s(6.0))
                                             .flex()
                                             .justify_end()
-                                            .text_size(px(11.0))
+                                            .text_size(p.code_font(11.0))
                                             .text_color(rgb(t.text_muted))
                                             .child(ln_label),
                                     )
@@ -315,10 +315,10 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .flex_1()
-                                    .pl(px(8.0))
-                                    .pr(px(12.0))
+                                    .pl(p.code_s(8.0))
+                                    .pr(p.code_s(12.0))
                                     .whitespace_nowrap()
-                                    .text_size(px(13.0))
+                                    .text_size(p.code_font(13.0))
                                     .text_color(rgb(t.text_primary))
                                     .child(styled_code_line(line, &syn_runs, &[], transparent_bg)),
                             ),
@@ -387,7 +387,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.0))
+                                    .text_size(p.code_font(11.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(
                                         if chunk.resolution == Resolution::AcceptLeft {
@@ -418,7 +418,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.0))
+                                    .text_size(p.code_font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .cursor_pointer()
                                     .hover(move |s| {
@@ -460,7 +460,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.0))
+                                    .text_size(p.code_font(11.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(
                                         if chunk.resolution == Resolution::AcceptRight {
@@ -495,7 +495,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.0))
+                                    .text_size(p.code_font(11.0))
                                     .text_color(rgb(
                                         if chunk.resolution == Resolution::AcceptBothLeftFirst {
                                             t.accent_fg
@@ -528,7 +528,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.0))
+                                    .text_size(p.code_font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .cursor_pointer()
                                     .hover(move |s| {
@@ -561,19 +561,17 @@ impl GraftWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(t.island_bg))
             .overflow_hidden()
             // Top Merge Action Bar
             .child(
                 div()
-                    .h(px(36.0))
+                    .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
                     .w_full()
-                    .px(px(10.0))
+                    .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
-                    .bg(rgb(t.island_bg))
+                    .gap(p.s(graft_ui_shell::CONTROL_GAP_PX as f32))
                     .border_b_1()
                     .border_color(rgb(t.island_border))
                     .flex_shrink_0()
@@ -599,17 +597,17 @@ impl GraftWindow {
                                     },
                                 )),
                             )
-                            .child(icon_svg_sized("icons/ui/merge.svg", IconSize::Md, t.accent))
+                            .child(p.icon("icons/ui/merge.svg", IconSize::Md, t.accent))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(p.font(13.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(t.text_bright))
                                     .child(translate("merge.title")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_secondary))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -705,21 +703,21 @@ impl GraftWindow {
             // 5-track Column Headers (aligned to IntelliJ MergeDialog revision bars)
             .child(
                 div()
-                    .h(px(25.0))
+                    .h(p.s(25.0))
                     .w_full()
                     .flex()
                     .items_center()
                     .bg(rgb(t.island_bg))
                     .border_b_1()
                     .border_color(rgb(t.diff_gutter_border))
-                    .text_size(px(12.0))
+                    .text_size(p.font(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(t.text_secondary))
                     .flex_shrink_0()
                     .child(
                         div()
                             .flex_1()
-                            .px(px(10.0))
+                            .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -744,7 +742,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .flex_1()
-                            .px(px(10.0))
+                            .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -764,7 +762,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .flex_1()
-                            .px(px(10.0))
+                            .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                             .flex()
                             .items_center()
                             .gap(px(6.0))
@@ -780,93 +778,95 @@ impl GraftWindow {
             )
             // 5-track Synchronized Scroll Body (Local | Left Gutter | Editable Center Editor | Right Gutter | Remote)
             .child(
-                div()
-                    .id("merge-unified-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(content_h))
-                            .flex()
-                            // Track 1: Local (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Left Gutter)
-                            .child(
-                                div()
-                                    .id("merge-left-scroll")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .overflow_x_scroll()
-                                    .child(
+                div().flex_1().min_h_0().w_full().child(
+                    div()
+                        .id("merge-unified-scroll")
+                        .size_full()
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(content_h))
+                                .flex()
+                                // Track 1: Local (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Left Gutter)
+                                .child(
+                                    div().flex_1().min_w_0().h_full().child(
                                         div()
-                                            .min_w_full()
-                                            .h_full()
-                                            .py(px(6.0))
-                                            .flex()
-                                            .flex_col()
-                                            .children(left_chunk_cards),
+                                            .id("merge-left-scroll")
+                                            .size_full()
+                                            .child(
+                                                div()
+                                                    .min_w_full()
+                                                    .h_full()
+                                                    .py(px(6.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .children(left_chunk_cards),
+                                            )
+                                            .overflow_x_scrollbar(),
                                     ),
-                            )
-                            // Track 2: Left Gutter Canvas + >> / × action overlays
-                            .child(
-                                div()
-                                    .relative()
-                                    .w(px(40.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .bg(rgb(t.island_bg))
-                                    .border_x_1()
-                                    .border_color(rgb(t.diff_gutter_border))
-                                    .child(render_bezier_gutter(left_bands, true))
-                                    .children(left_controls),
-                            )
-                            // Track 3: Center Result (Live Editable gpui-component Editor)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .text_size(px(13.0))
-                                    .line_height(px(line_h))
-                                    .bg(rgb(t.island_bg))
-                                    .child(
-                                        Editor::new(&self.merge_editor).bordered(false).h_full(),
-                                    ),
-                            )
-                            // Track 4: Right Gutter Canvas + << / + action overlays
-                            .child(
-                                div()
-                                    .relative()
-                                    .w(px(40.0))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .bg(rgb(t.island_bg))
-                                    .border_x_1()
-                                    .border_color(rgb(t.diff_gutter_border))
-                                    .child(render_bezier_gutter(right_bands, false))
-                                    .children(right_controls),
-                            )
-                            // Track 5: Remote (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Right Gutter)
-                            .child(
-                                div()
-                                    .id("merge-right-scroll")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .overflow_x_scroll()
-                                    .child(
+                                )
+                                // Track 2: Left Gutter Canvas + >> / × action overlays
+                                .child(
+                                    div()
+                                        .relative()
+                                        .w(px(40.0))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .bg(rgb(t.island_bg))
+                                        .border_x_1()
+                                        .border_color(rgb(t.diff_gutter_border))
+                                        .child(render_bezier_gutter(left_bands, true))
+                                        .children(left_controls),
+                                )
+                                // Track 3: Center Result (Live Editable gpui-component Editor)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .text_size(p.code_font(13.0))
+                                        .line_height(px(line_h))
+                                        .bg(rgb(t.island_bg))
+                                        .child(
+                                            Editor::new(&self.merge_editor)
+                                                .bordered(false)
+                                                .h_full(),
+                                        ),
+                                )
+                                // Track 4: Right Gutter Canvas + << / + action overlays
+                                .child(
+                                    div()
+                                        .relative()
+                                        .w(px(40.0))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .bg(rgb(t.island_bg))
+                                        .border_x_1()
+                                        .border_color(rgb(t.diff_gutter_border))
+                                        .child(render_bezier_gutter(right_bands, false))
+                                        .children(right_controls),
+                                )
+                                // Track 5: Remote (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Right Gutter)
+                                .child(
+                                    div().flex_1().min_w_0().h_full().child(
                                         div()
-                                            .min_w_full()
-                                            .h_full()
-                                            .py(px(6.0))
-                                            .flex()
-                                            .flex_col()
-                                            .children(right_chunk_cards),
+                                            .id("merge-right-scroll")
+                                            .size_full()
+                                            .child(
+                                                div()
+                                                    .min_w_full()
+                                                    .h_full()
+                                                    .py(px(6.0))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .children(right_chunk_cards),
+                                            )
+                                            .overflow_x_scrollbar(),
                                     ),
-                            ),
-                    ),
+                                ),
+                        )
+                        .overflow_scrollbar(),
+                ),
             )
             .into_any_element()
     }

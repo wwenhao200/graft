@@ -9,6 +9,7 @@ pub mod commit_log;
 pub mod diff;
 pub mod merge;
 pub mod overlays;
+pub mod project_files;
 pub mod stripes;
 pub mod toolbar;
 pub mod welcome;

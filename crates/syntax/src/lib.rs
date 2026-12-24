@@ -84,7 +84,9 @@ pub fn detect_language(path: &Path, first_line: Option<&str>) -> LanguageId {
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
         match name {
             "Cargo.lock" | "Cargo.toml" => return LanguageId::Toml,
-            "Makefile" | "Dockerfile" => return LanguageId::Bash,
+            "Makefile" | "Dockerfile" | ".env" | ".gitignore" | ".dockerignore" | ".npmrc"
+            | ".editorconfig" => return LanguageId::Bash,
+            _ if name.starts_with(".env.") => return LanguageId::Bash,
             _ => {}
         }
     }
@@ -105,7 +107,9 @@ pub fn detect_language(path: &Path, first_line: Option<&str>) -> LanguageId {
             "yml" | "yaml" => LanguageId::Yaml,
             "toml" => LanguageId::Toml,
             "md" | "markdown" => LanguageId::Markdown,
-            "sh" | "bash" | "zsh" => LanguageId::Bash,
+            "sh" | "bash" | "zsh" | "env" | "properties" | "ini" | "conf" | "cfg" => {
+                LanguageId::Bash
+            }
             "vue" => LanguageId::Vue,
             "kt" | "kts" => LanguageId::Kotlin,
             _ => LanguageId::PlainText,

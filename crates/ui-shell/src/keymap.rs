@@ -27,6 +27,9 @@ pub enum CommandId {
     ToggleReflog,
     NextDiffChange,
     PrevDiffChange,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
     OpenSettings,
 }
 
@@ -135,6 +138,24 @@ pub const KEYMAP: &[Keybinding] = &[
         mac: "Shift+F7",
         windows: "Shift+F7",
         label: "Previous Diff Change",
+    },
+    Keybinding {
+        command: CommandId::ZoomIn,
+        mac: "Cmd+=",
+        windows: "Ctrl+=",
+        label: "Zoom In IDE",
+    },
+    Keybinding {
+        command: CommandId::ZoomOut,
+        mac: "Cmd+-",
+        windows: "Ctrl+-",
+        label: "Zoom Out IDE",
+    },
+    Keybinding {
+        command: CommandId::ResetZoom,
+        mac: "Cmd+0",
+        windows: "Ctrl+0",
+        label: "Reset IDE Zoom",
     },
     Keybinding {
         command: CommandId::OpenSettings,

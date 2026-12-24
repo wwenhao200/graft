@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
+use crate::components::palette::{IconSize, IntUiPalette};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -19,6 +19,7 @@ pub struct IntBadge {
     bg: u32,
     fg: u32,
     border: Option<u32>,
+    scale: f32,
 }
 
 impl IntBadge {
@@ -29,6 +30,7 @@ impl IntBadge {
             bg: t.hover_surface,
             fg: t.text_secondary,
             border: None,
+            scale: palette.ui_scale(),
         }
     }
 
@@ -39,6 +41,7 @@ impl IntBadge {
             bg: t.badge_local_bg,
             fg: t.badge_local_fg,
             border: None,
+            scale: palette.ui_scale(),
         }
     }
 
@@ -48,7 +51,13 @@ impl IntBadge {
             bg,
             fg,
             border: None,
+            scale: 1.0,
         }
+    }
+
+    pub fn scaled(mut self, palette: &IntUiPalette) -> Self {
+        self.scale = palette.ui_scale();
+        self
     }
 
     pub fn bordered(mut self, color: u32) -> Self {
@@ -59,17 +68,18 @@ impl IntBadge {
 
 impl RenderOnce for IntBadge {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let s = self.scale;
         div()
-            .h(px(18.0))
-            .px(px(5.0))
-            .rounded(px(3.0))
+            .h(px((18.0 * s).round()))
+            .px(px((5.0 * s).round()))
+            .rounded(px((3.0 * s).round()))
             .bg(rgb(self.bg))
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
             .when_some(self.border, |el, c| el.border_1().border_color(rgb(c)))
-            .text_size(px(11.0))
+            .text_size(px((11.0 * s).max(9.0)))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(self.fg))
             .child(self.label)
@@ -123,27 +133,28 @@ impl RenderOnce for IntBranchPill {
                 t.ref_pill_border,
             ),
         };
+        let p = &self.palette;
         div()
-            .h(px(18.0))
-            .max_w(px(136.0))
-            .px(px(5.0))
-            .rounded(px(4.0))
+            .h(p.s(18.0))
+            .max_w(p.s(136.0))
+            .px(p.s(5.0))
+            .rounded(p.s(4.0))
             .bg(rgb(bg))
             .border_1()
             .border_color(rgb(border))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(p.s(4.0))
             .flex_shrink_0()
             .overflow_hidden()
-            .child(icon_svg_sized(icon_path, IconSize::Xs, icon_color))
+            .child(p.icon(icon_path, IconSize::Xs, icon_color))
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(12.0))
+                    .text_size(p.font(12.0))
                     .font_weight(if self.kind == BranchPillKind::Head {
                         FontWeight::SEMIBOLD
                     } else {
@@ -173,32 +184,29 @@ impl IntWorktreeBadge {
 
 impl RenderOnce for IntWorktreeBadge {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let t = self.palette.tokens;
+        let p = &self.palette;
+        let t = p.tokens;
         div()
-            .h(px(18.0))
-            .max_w(px(92.0))
-            .px(px(5.0))
-            .rounded(px(4.0))
+            .h(p.s(18.0))
+            .max_w(p.s(92.0))
+            .px(p.s(5.0))
+            .rounded(p.s(4.0))
             .bg(rgb(t.badge_worktree_bg))
             .border_1()
             .border_color(rgb(t.hairline_border))
             .flex()
             .items_center()
-            .gap(px(3.0))
+            .gap(p.s(3.0))
             .flex_shrink_0()
             .overflow_hidden()
-            .child(icon_svg_sized(
-                "icons/ui/worktree.svg",
-                IconSize::Xs,
-                t.badge_worktree_fg,
-            ))
+            .child(p.icon("icons/ui/worktree.svg", IconSize::Xs, t.badge_worktree_fg))
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(11.0))
+                    .text_size(p.font(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(t.badge_worktree_fg))
                     .child(self.folder),

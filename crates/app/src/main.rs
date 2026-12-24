@@ -12,6 +12,7 @@ mod app_theme;
 mod assets;
 mod config;
 mod logging;
+mod notifications;
 #[cfg(feature = "gui")]
 mod ui_verify;
 #[cfg(feature = "gui")]
@@ -63,9 +64,17 @@ where
 
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
-    tracing_subscriber::fmt::init();
-
     let mode = parse_cli_mode(std::env::args());
+    let smoke_test = mode == CliMode::SmokeTest;
+    let data_dir = config::app_data_dir();
+    if smoke_test {
+        logging::init_logging(None);
+    } else {
+        let logs_dir = data_dir.join("logs");
+        logging::init_logging(Some(&logs_dir));
+        logging::install_panic_hook(logs_dir);
+    }
+    logging::record_breadcrumb(format!("startup mode={mode:?}"));
 
     #[cfg(feature = "gui")]
     match &mode {
@@ -92,13 +101,6 @@ fn main() -> anyhow::Result<()> {
     #[cfg(not(feature = "gui"))]
     if matches!(mode, CliMode::VerifyUi | CliMode::UiCapture(_)) {
         anyhow::bail!("--verify-ui and --ui-capture require `--features gui`");
-    }
-
-    let smoke_test = mode == CliMode::SmokeTest;
-
-    let data_dir = config::app_data_dir();
-    if !smoke_test {
-        logging::install_panic_hook(data_dir.join("logs"));
     }
 
     let settings_path = data_dir.join("settings.json");

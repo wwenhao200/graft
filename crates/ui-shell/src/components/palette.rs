@@ -62,8 +62,60 @@ impl IntUiPalette {
         }
     }
 
+    pub const BASE_UI_FONT_PX: f32 = 13.0;
+    pub const BASE_MONO_FONT_PX: f32 = 13.0;
+
     pub fn is_dark(&self) -> bool {
         self.mode == IntUiMode::Dark
+    }
+
+    /// Global UI layout/font scale factor derived from the active UI font size (`1.0` at `13px`).
+    pub fn ui_scale(&self) -> f32 {
+        (self.base_font_size / Self::BASE_UI_FONT_PX).clamp(0.75, 2.5)
+    }
+
+    /// Independent Code/Editor scale factor derived from the active monospace font size (`1.0` at `13px`).
+    pub fn code_scale(&self) -> f32 {
+        (self.mono_font_size / Self::BASE_MONO_FONT_PX).clamp(0.75, 2.5)
+    }
+
+    /// Scale a logical UI dimension (height, width, padding, gap, radius) proportionally to `ui_scale`.
+    pub fn s_f32(&self, base_px: f32) -> f32 {
+        (base_px * self.ui_scale()).round()
+    }
+
+    /// Scale a logical UI dimension into GPUI `Pixels`.
+    pub fn s(&self, base_px: f32) -> Pixels {
+        px(self.s_f32(base_px))
+    }
+
+    /// Scale a UI text size proportionally to `ui_scale` (floor `9px`).
+    pub fn font(&self, base_px: f32) -> Pixels {
+        px((base_px * self.ui_scale()).max(9.0))
+    }
+
+    /// Scale a code/editor layout dimension (e.g. diff line height, gutter width) to `code_scale`.
+    pub fn code_s_f32(&self, base_px: f32) -> f32 {
+        (base_px * self.code_scale()).round()
+    }
+
+    /// Scale a code/editor layout dimension into GPUI `Pixels`.
+    pub fn code_s(&self, base_px: f32) -> Pixels {
+        px(self.code_s_f32(base_px))
+    }
+
+    /// Scale a code/editor monospace text size proportionally to `code_scale` (floor `9px`).
+    pub fn code_font(&self, base_px: f32) -> Pixels {
+        px((base_px * self.code_scale()).max(9.0))
+    }
+
+    /// Scaled pixel-grid Int UI SVG icon (`IconSize` scaled proportionally to `ui_scale`).
+    pub fn icon(&self, path: &'static str, size: IconSize, color: u32) -> Svg {
+        svg()
+            .path(path)
+            .size(self.s(size.px_f32()))
+            .text_color(rgb(color))
+            .flex_shrink_0()
     }
 
     /// Official Figma Int UI Kit `Popup` drop shadow (`offset (0, 6)`, `20px` blur).
@@ -110,4 +162,25 @@ pub fn icon_svg_sized(path: &'static str, size: IconSize, color: u32) -> Svg {
         .size(px(size.px_f32()))
         .text_color(rgb(color))
         .flex_shrink_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn ui_and_code_scales_are_independent() {
+        let mut p = IntUiPalette::from_mode(IntUiMode::Dark);
+        assert!((p.ui_scale() - 1.0).abs() < 1e-4);
+        assert!((p.code_scale() - 1.0).abs() < 1e-4);
+        assert_eq!(p.s_f32(24.0), 24.0);
+        assert_eq!(p.code_s_f32(20.0), 20.0);
+
+        p.base_font_size = 16.25; // 125% zoom
+        p.mono_font_size = 19.5; // 150% code scale
+        assert!((p.ui_scale() - 1.25).abs() < 1e-4);
+        assert!((p.code_scale() - 1.5).abs() < 1e-4);
+        assert_eq!(p.s_f32(24.0), 30.0);
+        assert_eq!(p.code_s_f32(20.0), 30.0);
+    }
 }

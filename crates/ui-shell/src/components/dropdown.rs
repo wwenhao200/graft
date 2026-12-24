@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::components::list_row::IntListRow;
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
-use crate::{BUTTON_HEIGHT_COMPACT_PX, CONTROL_RADIUS_PX, INPUT_HEIGHT_PX};
+use crate::components::palette::{IconSize, IntUiPalette};
+use crate::{
+    BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
+    CONTROL_RADIUS_PX, INPUT_HEIGHT_PX,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -99,22 +102,38 @@ impl IntDropdown {
         self
     }
 
-    /// Build a standardized `IntListRow` for a dropdown menu option with leading checkmark.
+    /// Build a standardized IntelliJ Islands ComboBox popup container (`8px` radius, `4px` pad,
+    /// `popup_bg` fill, `popup_border` stroke, soft elevation shadow).
+    pub fn menu_panel(
+        id: impl Into<ElementId>,
+        min_width_px: f32,
+        palette: &IntUiPalette,
+    ) -> Stateful<Div> {
+        let t = palette.tokens;
+        div()
+            .id(id)
+            .min_w(palette.s(min_width_px))
+            .p(palette.s(4.0))
+            .rounded(palette.s(crate::OVERLAY_RADIUS_PX as f32))
+            .bg(rgb(t.popover_surface))
+            .border_1()
+            .border_color(rgb(t.popup_border))
+            .shadow(palette.overlay_shadow())
+            .flex()
+            .flex_col()
+            .gap(palette.s(2.0))
+    }
+
+    /// Build a clean IntelliJ Islands ComboBox option row (`26px` height, `5px` radius,
+    /// blue `#2E436E` selection highlight with aligned text — 1:1 with IDEA Settings dropdowns).
     pub fn option_row(
         option: &IntDropdownOption,
         palette: &IntUiPalette,
         on_select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> IntListRow {
-        let t = palette.tokens;
-        let leading = if option.selected {
-            icon_svg_sized("icons/ui/check.svg", IconSize::Xs, t.accent).into_any_element()
-        } else {
-            div().w(px(12.0)).h(px(12.0)).into_any_element()
-        };
         IntListRow::new(option.id.clone(), palette)
-            .height(24)
+            .height(26)
             .selected(option.selected, true)
-            .leading(leading)
             .label(option.label.clone())
             .on_click(on_select)
     }
@@ -129,6 +148,16 @@ impl RenderOnce for IntDropdown {
             INPUT_HEIGHT_PX as f32
         };
         let text_px = if self.compact { 12.0 } else { 13.0 };
+        let h_pad = if self.compact {
+            CONTROL_PADDING_X_COMPACT_PX as f32
+        } else {
+            CONTROL_PADDING_X_PX as f32
+        };
+        let gap_px = if self.compact {
+            CONTROL_GAP_PX as f32
+        } else {
+            8.0
+        };
         let active_focus = (self.focused || self.open) && !self.disabled;
         let border_col = if self.disabled {
             t.hairline_border
@@ -150,16 +179,17 @@ impl RenderOnce for IntDropdown {
             inset: false,
         }];
 
+        let p = &self.palette;
         let mut el = div()
             .id(self.id)
-            .h(px(height_px))
-            .when_some(self.min_width_px, |d, w| d.min_w(px(w)))
-            .px(px(8.0))
-            .rounded(px(CONTROL_RADIUS_PX as f32))
+            .h(p.s(height_px))
+            .when_some(self.min_width_px, |d, w| d.min_w(p.s(w)))
+            .px(p.s(h_pad))
+            .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .bg(rgb(if self.disabled {
                 t.disabled_bg
             } else {
-                t.island_bg
+                t.panel_surface
             }))
             .border_1()
             .border_color(rgb(border_col))
@@ -172,24 +202,24 @@ impl RenderOnce for IntDropdown {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(p.s(gap_px))
             .flex_shrink_0()
             .child(
                 div()
-                    .text_size(px(text_px))
+                    .text_size(p.font(text_px))
                     .text_color(rgb(fg))
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
                     .child(self.selected_label),
             )
-            .child(icon_svg_sized(
+            .child(p.icon(
                 "icons/ui/chevron-down.svg",
                 IconSize::Xs,
                 if self.disabled {
                     t.disabled_fg
                 } else {
-                    t.text_muted
+                    t.text_secondary
                 },
             ));
 

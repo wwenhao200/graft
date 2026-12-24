@@ -21,9 +21,9 @@ pub const LOG_COL_AUTHOR_DEFAULT_PX: u32 = 96;
 pub const LOG_COL_AUTHOR_MIN_PX: u32 = 72;
 pub const LOG_COL_AUTHOR_MAX_PX: u32 = 240;
 
-pub const LOG_COL_DATE_DEFAULT_PX: u32 = 56;
-pub const LOG_COL_DATE_MIN_PX: u32 = 48;
-pub const LOG_COL_DATE_MAX_PX: u32 = 140;
+pub const LOG_COL_DATE_DEFAULT_PX: u32 = 128;
+pub const LOG_COL_DATE_MIN_PX: u32 = 112;
+pub const LOG_COL_DATE_MAX_PX: u32 = 200;
 
 pub const LOG_COL_HASH_DEFAULT_PX: u32 = 64;
 pub const LOG_COL_HASH_MIN_PX: u32 = 56;
@@ -41,6 +41,67 @@ fn default_log_col_hash() -> u32 {
     LOG_COL_HASH_DEFAULT_PX
 }
 
+pub const UI_ZOOM_DEFAULT_PERCENT: u32 = 100;
+pub const UI_ZOOM_MIN_PERCENT: u32 = 75;
+pub const UI_ZOOM_MAX_PERCENT: u32 = 200;
+#[cfg(feature = "gui")]
+pub const UI_ZOOM_PRESETS: &[u32] = &[85, 90, 100, 110, 125, 150];
+
+pub const UI_FONT_SIZE_DEFAULT_PX: u32 = 16;
+pub const UI_FONT_SIZE_MIN_PX: u32 = 10;
+pub const UI_FONT_SIZE_MAX_PX: u32 = 24;
+#[cfg(feature = "gui")]
+pub const UI_FONT_SIZE_PRESETS: &[u32] = &[11, 12, 13, 14, 15, 16, 18, 20, 22, 24];
+
+pub const UI_FONT_FAMILY_DEFAULT: &str = "Inter";
+#[cfg(feature = "gui")]
+pub const UI_FONT_FAMILY_PRESETS: &[&str] = &[
+    "Inter",
+    "Segoe UI",
+    "Microsoft YaHei UI",
+    "PingFang SC",
+    "SF Pro Text",
+    "Arial",
+];
+
+pub const EDITOR_FONT_SIZE_DEFAULT_PX: u32 = 13;
+pub const EDITOR_FONT_SIZE_MIN_PX: u32 = 10;
+pub const EDITOR_FONT_SIZE_MAX_PX: u32 = 28;
+#[cfg(feature = "gui")]
+pub const EDITOR_FONT_SIZE_PRESETS: &[u32] = &[11, 12, 13, 14, 15, 16, 18, 20, 22, 24];
+
+pub const EDITOR_FONT_FAMILY_DEFAULT: &str = "JetBrains Mono";
+#[cfg(feature = "gui")]
+pub const EDITOR_FONT_FAMILY_PRESETS: &[&str] = &[
+    "JetBrains Mono",
+    "Cascadia Mono",
+    "Consolas",
+    "Fira Code",
+    "SF Mono",
+    "Menlo",
+    "Courier New",
+];
+
+fn default_ui_zoom_percent() -> u32 {
+    UI_ZOOM_DEFAULT_PERCENT
+}
+
+fn default_ui_font_size_px() -> u32 {
+    UI_FONT_SIZE_DEFAULT_PX
+}
+
+fn default_ui_font_family() -> String {
+    UI_FONT_FAMILY_DEFAULT.to_string()
+}
+
+fn default_editor_font_size_px() -> u32 {
+    EDITOR_FONT_SIZE_DEFAULT_PX
+}
+
+fn default_editor_font_family() -> String {
+    EDITOR_FONT_FAMILY_DEFAULT.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     pub schema_version: u32,
@@ -53,6 +114,40 @@ pub struct AppSettings {
     pub git_log_placement_bottom: bool,
     #[serde(default = "default_true")]
     pub auto_refresh: bool,
+    #[serde(default = "default_ui_zoom_percent")]
+    pub ui_zoom_percent: u32,
+    #[serde(default = "default_ui_font_size_px")]
+    pub ui_font_size_px: u32,
+    #[serde(default = "default_ui_font_family")]
+    pub ui_font_family: String,
+    #[serde(default = "default_editor_font_size_px")]
+    pub editor_font_size_px: u32,
+    #[serde(default = "default_editor_font_family")]
+    pub editor_font_family: String,
+    #[serde(default = "default_true")]
+    pub display_balloon_notifications: bool,
+    #[serde(default = "default_true")]
+    pub enable_system_notifications: bool,
+}
+
+impl AppSettings {
+    pub fn clamp_typography(&mut self) {
+        self.ui_zoom_percent = self
+            .ui_zoom_percent
+            .clamp(UI_ZOOM_MIN_PERCENT, UI_ZOOM_MAX_PERCENT);
+        self.ui_font_size_px = self
+            .ui_font_size_px
+            .clamp(UI_FONT_SIZE_MIN_PX, UI_FONT_SIZE_MAX_PX);
+        self.editor_font_size_px = self
+            .editor_font_size_px
+            .clamp(EDITOR_FONT_SIZE_MIN_PX, EDITOR_FONT_SIZE_MAX_PX);
+        if self.ui_font_family.trim().is_empty() {
+            self.ui_font_family = UI_FONT_FAMILY_DEFAULT.to_string();
+        }
+        if self.editor_font_family.trim().is_empty() {
+            self.editor_font_family = EDITOR_FONT_FAMILY_DEFAULT.to_string();
+        }
+    }
 }
 
 impl Default for AppSettings {
@@ -65,6 +160,13 @@ impl Default for AppSettings {
             compact_density: false,
             git_log_placement_bottom: false,
             auto_refresh: true,
+            ui_zoom_percent: UI_ZOOM_DEFAULT_PERCENT,
+            ui_font_size_px: UI_FONT_SIZE_DEFAULT_PX,
+            ui_font_family: UI_FONT_FAMILY_DEFAULT.to_string(),
+            editor_font_size_px: EDITOR_FONT_SIZE_DEFAULT_PX,
+            editor_font_family: EDITOR_FONT_FAMILY_DEFAULT.to_string(),
+            display_balloon_notifications: true,
+            enable_system_notifications: true,
         }
     }
 }
@@ -142,6 +244,8 @@ pub struct AppState {
     pub log_col_date_px: u32,
     #[serde(default = "default_log_col_hash")]
     pub log_col_hash_px: u32,
+    #[serde(default)]
+    pub log_search_history: Vec<String>,
 }
 
 #[cfg(any(feature = "gui", test))]
@@ -194,6 +298,17 @@ impl AppState {
         self.set_log_col_date_px(self.log_col_date_px);
         self.set_log_col_hash_px(self.log_col_hash_px);
     }
+
+    /// Record a Commit Log search query at the front of `log_search_history` (deduplicated, capped at 12).
+    pub fn record_log_search_history(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.log_search_history.retain(|h| h != trimmed);
+        self.log_search_history.insert(0, trimmed.to_string());
+        self.log_search_history.truncate(12);
+    }
 }
 
 impl Default for AppState {
@@ -211,13 +326,18 @@ impl Default for AppState {
             log_col_author_px: LOG_COL_AUTHOR_DEFAULT_PX,
             log_col_date_px: LOG_COL_DATE_DEFAULT_PX,
             log_col_hash_px: LOG_COL_HASH_DEFAULT_PX,
+            log_search_history: Vec::new(),
         }
     }
 }
 
 pub fn load_or_default_settings(path: &Path) -> AppSettings {
     match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(bytes) => {
+            let mut settings: AppSettings = serde_json::from_slice(&bytes).unwrap_or_default();
+            settings.clamp_typography();
+            settings
+        }
         Err(_) => AppSettings::default(),
     }
 }
@@ -310,17 +430,35 @@ mod tests {
         assert!(!parsed.compact_density);
         assert!(!parsed.git_log_placement_bottom);
         assert!(parsed.auto_refresh);
+        assert_eq!(parsed.ui_zoom_percent, UI_ZOOM_DEFAULT_PERCENT);
+        assert_eq!(parsed.ui_font_size_px, UI_FONT_SIZE_DEFAULT_PX);
+        assert_eq!(parsed.editor_font_size_px, EDITOR_FONT_SIZE_DEFAULT_PX);
 
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("settings.json");
-        let custom = AppSettings {
+        let mut custom = AppSettings {
             compact_density: true,
             git_log_placement_bottom: true,
             auto_refresh: false,
+            ui_zoom_percent: 125,
+            ui_font_size_px: 15,
+            editor_font_size_px: 16,
             ..AppSettings::default()
         };
+        custom.clamp_typography();
         save_json_atomic(&path, &custom).expect("save custom");
         assert_eq!(load_or_default_settings(&path), custom);
+
+        let mut out_of_range = AppSettings {
+            ui_zoom_percent: 999,
+            ui_font_size_px: 2,
+            editor_font_size_px: 99,
+            ..AppSettings::default()
+        };
+        out_of_range.clamp_typography();
+        assert_eq!(out_of_range.ui_zoom_percent, UI_ZOOM_MAX_PERCENT);
+        assert_eq!(out_of_range.ui_font_size_px, UI_FONT_SIZE_MIN_PX);
+        assert_eq!(out_of_range.editor_font_size_px, EDITOR_FONT_SIZE_MAX_PX);
     }
 
     #[test]

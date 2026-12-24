@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::OVERLAY_RADIUS_PX;
-use crate::components::palette::{IconSize, IntUiPalette, icon_svg_sized};
+use crate::components::palette::{IconSize, IntUiPalette};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -142,14 +142,15 @@ impl RenderOnce for IntContextMenu {
             backdrop = backdrop.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
 
-        let mono_font = self.palette.mono_font.clone();
+        let p = &self.palette;
+        let mono_font = p.mono_font.clone();
         let rows: Vec<AnyElement> = self
             .items
             .into_iter()
             .map(|item| match item {
                 IntMenuItem::Separator => div()
-                    .mx(px(6.0))
-                    .my(px(4.0))
+                    .mx(p.s(6.0))
+                    .my(p.s(4.0))
                     .h(px(1.0))
                     .bg(rgb(t.hairline_border))
                     .into_any_element(),
@@ -178,14 +179,14 @@ impl RenderOnce for IntContextMenu {
                     };
                     let mut row = div()
                         .id(id)
-                        .h(px(24.0))
+                        .h(p.s(24.0))
                         .w_full()
-                        .px(px(8.0))
-                        .rounded(px(4.0))
+                        .px(p.s(8.0))
+                        .rounded(p.s(4.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .gap(p.s(12.0))
                         .when(!disabled, |el| {
                             el.cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.selected_active)))
@@ -194,23 +195,23 @@ impl RenderOnce for IntContextMenu {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(p.s(8.0))
                                 .min_w_0()
                                 .child(
                                     div()
-                                        .w(px(16.0))
-                                        .h(px(16.0))
+                                        .w(p.s(16.0))
+                                        .h(p.s(16.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .flex_shrink_0()
                                         .when_some(icon, |el, path| {
-                                            el.child(icon_svg_sized(path, IconSize::Sm, icon_col))
+                                            el.child(p.icon(path, IconSize::Sm, icon_col))
                                         }),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(p.font(13.0))
                                         .text_color(rgb(fg))
                                         .whitespace_nowrap()
                                         .child(label),
@@ -220,7 +221,7 @@ impl RenderOnce for IntContextMenu {
                             el.child(
                                 div()
                                     .font_family(mono_font.clone())
-                                    .text_size(px(11.0))
+                                    .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .whitespace_nowrap()
                                     .child(sc),
@@ -240,13 +241,13 @@ impl RenderOnce for IntContextMenu {
                 .absolute()
                 .top(px(self.top_px))
                 .left(px(self.left_px))
-                .min_w(px(self.min_width_px))
-                .p(px(4.0))
-                .rounded(px(OVERLAY_RADIUS_PX as f32))
+                .min_w(p.s(self.min_width_px))
+                .p(p.s(4.0))
+                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
                 .bg(rgb(t.popover_surface))
                 .border_1()
                 .border_color(rgb(t.popup_border))
-                .shadow(self.palette.overlay_shadow())
+                .shadow(p.overlay_shadow())
                 .flex()
                 .flex_col()
                 .on_click(|_, _, cx| cx.stop_propagation())

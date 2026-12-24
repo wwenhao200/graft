@@ -6,7 +6,7 @@ use crate::workbench::{DiffSource, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
-use graft_ui_shell::components::{IconSize, IntIconButton, IntUiPalette, icon_svg_sized};
+use graft_ui_shell::components::{IconSize, IntIconButton, IntUiPalette};
 use graft_ui_shell::{
     ActivePane, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ToolPanel,
 };
@@ -22,6 +22,14 @@ impl GraftWindow {
     ) -> AnyElement {
         let t = p.tokens;
         let top_items = [
+            (
+                ToolPanel::Project,
+                "proj",
+                "icons/ui/folder.svg",
+                translate("panel.project"),
+                false,
+                t.accent,
+            ),
             (
                 ToolPanel::Commit,
                 "cm",
@@ -69,12 +77,6 @@ impl GraftWindow {
                 "icons/ui/stripe/reflog_20x20.svg",
                 translate("panel.reflog"),
             ),
-            (
-                BottomPanel::GitLog,
-                "git",
-                "icons/ui/stripe/git_log_20x20.svg",
-                translate("panel.git_log"),
-            ),
         ];
 
         let build_left_btn = |(panel, short, icon_path, tip, has_dot, dot_col): (
@@ -94,6 +96,9 @@ impl GraftWindow {
                 .tooltip(tip)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.shell.toggle_left_panel(panel);
+                    if this.shell.active_left_panel == Some(ToolPanel::Project) {
+                        this.ensure_project_dir_loaded("");
+                    }
                     cx.notify();
                 }));
             if has_dot {
@@ -103,13 +108,13 @@ impl GraftWindow {
         };
 
         div()
-            .w(px(STRIPE_WIDTH_PX as f32))
+            .w(p.s(STRIPE_WIDTH_PX as f32))
             .h_full()
-            .py(px(6.0))
+            .py(p.s(6.0))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(5.0))
+            .gap(p.s(5.0))
             .bg(rgb(t.island_frame_bg))
             .flex_shrink_0()
             .children(top_items.into_iter().map(build_left_btn))
@@ -154,13 +159,13 @@ impl GraftWindow {
         let panels = self.shell.right_stripe_panels();
 
         div()
-            .w(px(STRIPE_WIDTH_PX as f32))
+            .w(p.s(STRIPE_WIDTH_PX as f32))
             .h_full()
-            .py(px(6.0))
+            .py(p.s(6.0))
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(5.0))
+            .gap(p.s(5.0))
             .bg(rgb(t.island_frame_bg))
             .flex_shrink_0()
             .children(panels.into_iter().map(|panel| {
@@ -233,14 +238,14 @@ impl GraftWindow {
         };
 
         div()
-            .h(px(STATUS_BAR_HEIGHT_PX as f32))
+            .h(p.s(STATUS_BAR_HEIGHT_PX as f32))
             .w_full()
-            .px(px(10.0))
+            .px(p.s(10.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
-            .text_size(px(12.0))
+            .gap(p.s(12.0))
+            .text_size(p.font(12.0))
             .bg(rgb(t.island_frame_bg))
             .text_color(rgb(t.text_secondary))
             .flex_shrink_0()
@@ -265,11 +270,7 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_project_picker(cx);
                             }))
-                            .child(icon_svg_sized(
-                                "icons/ui/worktree.svg",
-                                IconSize::Xs,
-                                t.text_muted,
-                            ))
+                            .child(p.icon("icons/ui/worktree.svg", IconSize::Xs, t.text_muted))
                             .child(
                                 div()
                                     .text_color(rgb(t.text_primary))
@@ -291,7 +292,7 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prompt_open_repository(cx);
                             }))
-                            .child(icon_svg_sized("icons/ui/plus.svg", IconSize::Xs, t.accent))
+                            .child(p.icon("icons/ui/plus.svg", IconSize::Xs, t.accent))
                             .child(
                                 div()
                                     .text_color(rgb(t.text_primary))
@@ -302,11 +303,7 @@ impl GraftWindow {
                     })
                     .when_some(active_file_crumb, |el, fname| {
                         el.child(div().text_color(rgb(t.text_muted)).child("›"))
-                            .child(icon_svg_sized(
-                                "icons/ui/file.svg",
-                                IconSize::Xs,
-                                t.git_modified,
-                            ))
+                            .child(p.icon("icons/ui/file.svg", IconSize::Xs, t.git_modified))
                             .child(
                                 div()
                                     .text_color(rgb(t.text_primary))
@@ -374,11 +371,7 @@ impl GraftWindow {
                                             ));
                                             cx.notify();
                                         }))
-                                        .child(icon_svg_sized(
-                                            "icons/ui/agent.svg",
-                                            IconSize::Xs,
-                                            t.icon_default,
-                                        ))
+                                        .child(p.icon("icons/ui/agent.svg", IconSize::Xs, t.icon_default))
                                         .child(
                                             div()
                                                 .w(px(6.0))
@@ -413,11 +406,7 @@ impl GraftWindow {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_branch_picker(window, cx);
                                 }))
-                                .child(icon_svg_sized(
-                                    "icons/ui/branch.svg",
-                                    IconSize::Xs,
-                                    t.ref_local_icon,
-                                ))
+                                .child(p.icon("icons/ui/branch.svg", IconSize::Xs, t.ref_local_icon))
                                 .child(div().text_color(rgb(t.text_primary)).child(branch)),
                         )
                         .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
