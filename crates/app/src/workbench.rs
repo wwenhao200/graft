@@ -7,7 +7,7 @@ use crate::config::{AppSettings, AppState, save_json_atomic};
 use gpui_kit::component::Root;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, TextareaState};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -21,7 +21,7 @@ use graft_diff_engine::{
     is_git_lfs_pointer,
 };
 use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken, ReflogEntry};
-use graft_git_core::pool::{ChangeKind, CommitDetails, GitReadPool};
+use graft_git_core::pool::{ChangeKind, CommitDetails, FileStatusEntry, GitReadPool};
 use graft_git_core::watch::should_ignore_watch_path;
 use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRemovalGuard};
 use graft_i18n::{AppLocale, translate};
@@ -41,8 +41,82 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::sync::oneshot;
 
 pub(crate) const MAX_CONSOLE_ENTRIES: usize = 200;
+const COMMIT_LOG_PAGE_SIZE: usize = 500;
+
+/// Build a bounded multi-thread Tokio runtime so Git I/O never blocks GPUI's foreground UI thread.
+pub(crate) fn build_bg_runtime() -> Arc<tokio::runtime::Runtime> {
+    Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("graft-git-io")
+            .enable_all()
+            .build()
+            .expect("failed to build background tokio runtime"),
+    )
+}
+
+/// Run an async Git/IO future on the background Tokio runtime and suspend GPUI's foreground task
+/// without ever calling `block_on` on the UI thread.
+pub(crate) async fn run_bg<T, F>(rt: &Arc<tokio::runtime::Runtime>, fut: F) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: Future<Output = T> + Send + 'static,
+{
+    let (tx, rx) = oneshot::channel();
+    rt.spawn(async move {
+        let val = fut.await;
+        let _ = tx.send(val);
+    });
+    rx.await
+        .map_err(|_| anyhow::anyhow!("background worker task canceled"))
+}
+
+/// Filter working-tree status entries down to paths safe to stage (never silently stage `UU` conflicts).
+pub(crate) fn stageable_paths(entries: &[FileStatusEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| {
+            e.staged != Some(ChangeKind::Conflicted) && e.unstaged != Some(ChangeKind::Conflicted)
+        })
+        .map(|e| e.path.clone())
+        .collect()
+}
+
+pub(crate) fn commit_log_pane_id_for(placement: GitLogPlacement) -> ActivePane {
+    match placement {
+        GitLogPlacement::MainCenter => ActivePane::CommitLog,
+        GitLogPlacement::BottomDock => ActivePane::BottomDock(BottomPanel::GitLog),
+    }
+}
+
+pub(crate) fn diff_pane_id_for(placement: GitLogPlacement) -> ActivePane {
+    match placement {
+        GitLogPlacement::MainCenter => ActivePane::RightDock(RightPanel::Diff),
+        GitLogPlacement::BottomDock => ActivePane::DiffOrMerge,
+    }
+}
+
+/// Resolve the set of directories to watch: common `.git` metadata plus active worktree root.
+pub(crate) fn watched_directories(repo_root: &Path, active_wt: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let git_dir = repo_root.join(".git");
+    if git_dir.is_dir() {
+        dirs.push(git_dir);
+    }
+    if active_wt.exists() && !dirs.iter().any(|d| d == active_wt) {
+        dirs.push(active_wt.to_path_buf());
+    } else if repo_root.exists() && !dirs.iter().any(|d| d == repo_root) {
+        dirs.push(repo_root.to_path_buf());
+    }
+    dirs
+}
+
+pub(crate) fn clamp_palette_index(idx: usize, count: usize) -> usize {
+    if count == 0 { 0 } else { idx.min(count - 1) }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffViewMode {
@@ -113,7 +187,14 @@ pub struct GraftWindow {
     pub(crate) shell: ShellState,
     pub(crate) workbench: WorkbenchState,
     pub(crate) pool: GitReadPool,
+    pub(crate) bg_rt: Arc<tokio::runtime::Runtime>,
     pub(crate) is_loading: bool,
+    pub(crate) reload_pending: bool,
+    pub(crate) diff_request_seq: u64,
+    pub(crate) has_more_commits: bool,
+    pub(crate) is_loading_more_commits: bool,
+    pub(crate) commit_log_current_branch_only: bool,
+    pub(crate) commit_log_filter_query: String,
     pub(crate) status_message: String,
 
     // Selection & Diff / Commit Inspection state
@@ -164,9 +245,11 @@ pub struct GraftWindow {
     pub(crate) worktree_branch_input: Entity<InputState>,
     pub(crate) worktree_template_input: Entity<InputState>,
     pub(crate) agent_input: Entity<InputState>,
+    pub(crate) commit_log_filter_input: Entity<InputState>,
 
     // Event-driven filesystem watcher (zero idle polling)
     pub(crate) auto_refresh_flag: Arc<AtomicBool>,
+    pub(crate) fs_tx: UnboundedSender<()>,
     pub(crate) _fs_watcher: Option<RecommendedWatcher>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -187,6 +270,7 @@ impl GraftWindow {
         let picker_placeholder = translate("toolbar.picker_search");
         let wt_placeholder = translate("worktree.branch_placeholder");
         let agent_placeholder = translate("agent.input_placeholder");
+        let log_filter_placeholder = translate("commit_log.filter_placeholder");
         let template_val = settings.worktree_path_template.clone();
 
         let commit_input = cx.new(|cx| {
@@ -206,6 +290,8 @@ impl GraftWindow {
             input
         });
         let agent_input = cx.new(|cx| InputState::new(window, cx).placeholder(agent_placeholder));
+        let commit_log_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(log_filter_placeholder));
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
 
         let palette_sub = cx.subscribe(
@@ -237,6 +323,15 @@ impl GraftWindow {
                 }
             },
         );
+        let log_filter_sub = cx.subscribe(
+            &commit_log_filter_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.commit_log_filter_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        );
         let merge_sub = cx.subscribe(
             &merge_editor,
             |this: &mut Self, editor, event: &InputEvent, cx| {
@@ -260,9 +355,15 @@ impl GraftWindow {
             shell.set_git_log_placement(GitLogPlacement::BottomDock);
         }
 
+        let bg_rt = build_bg_runtime();
         let auto_refresh_flag = Arc::new(AtomicBool::new(settings.auto_refresh));
         let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
-        let fs_watcher = Self::start_fs_watcher(&repo_root, fs_tx, Arc::clone(&auto_refresh_flag));
+        let fs_watcher = Self::start_fs_watcher(
+            &repo_root,
+            &repo_root,
+            fs_tx.clone(),
+            Arc::clone(&auto_refresh_flag),
+        );
 
         // Event-driven filesystem watcher consumer (parks at 0% CPU when idle).
         cx.spawn(async move |this, cx| {
@@ -312,7 +413,14 @@ impl GraftWindow {
             shell,
             workbench: WorkbenchState::default(),
             pool: GitReadPool::default(),
+            bg_rt,
             is_loading: false,
+            reload_pending: false,
+            diff_request_seq: 0,
+            has_more_commits: false,
+            is_loading_more_commits: false,
+            commit_log_current_branch_only: false,
+            commit_log_filter_query: String::new(),
             status_message: "Ready".to_string(),
             selected_commit_oid: None,
             selected_commit_details: None,
@@ -351,9 +459,17 @@ impl GraftWindow {
             worktree_branch_input,
             worktree_template_input,
             agent_input,
+            commit_log_filter_input,
             auto_refresh_flag,
+            fs_tx,
             _fs_watcher: fs_watcher,
-            _subscriptions: vec![palette_sub, picker_sub, template_sub, merge_sub],
+            _subscriptions: vec![
+                palette_sub,
+                picker_sub,
+                template_sub,
+                log_filter_sub,
+                merge_sub,
+            ],
         };
         view.reload_repo(cx);
         view
@@ -361,6 +477,7 @@ impl GraftWindow {
 
     fn start_fs_watcher(
         repo_root: &Path,
+        active_wt: &Path,
         tx: UnboundedSender<()>,
         enabled: Arc<AtomicBool>,
     ) -> Option<RecommendedWatcher> {
@@ -376,8 +493,31 @@ impl GraftWindow {
             }
         })
         .ok()?;
-        let _ = watcher.watch(repo_root, RecursiveMode::Recursive);
+        for dir in watched_directories(repo_root, active_wt) {
+            let _ = watcher.watch(&dir, RecursiveMode::Recursive);
+        }
         Some(watcher)
+    }
+
+    pub(crate) fn retarget_fs_watcher(&mut self) {
+        let active_wt = self.active_repo_path();
+        self._fs_watcher = Self::start_fs_watcher(
+            &self.repo_root,
+            &active_wt,
+            self.fs_tx.clone(),
+            Arc::clone(&self.auto_refresh_flag),
+        );
+    }
+
+    pub(crate) fn switch_worktree_index(&mut self, idx: usize, cx: &mut Context<Self>) -> bool {
+        if !self.workbench.switch_worktree(idx) {
+            return false;
+        }
+        self.retarget_fs_watcher();
+        self.sync_status_bar();
+        self.persist_state();
+        self.reload_active_worktree_status(cx);
+        true
     }
 
     pub(crate) fn active_repo_path(&self) -> PathBuf {
@@ -422,6 +562,11 @@ impl GraftWindow {
                 .is_focused(window)
             || self
                 .agent_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .commit_log_filter_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -482,38 +627,100 @@ impl GraftWindow {
 
     pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {
         if self.is_loading {
+            self.reload_pending = true;
             return;
         }
         self.is_loading = true;
+        self.reload_pending = false;
         let repo = self.repo_root.clone();
         let active_wt = self.active_repo_path();
         let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let active_diff_req = match &self.diff_source {
+            DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
+            _ => None,
+        };
 
         cx.spawn(async move |this, cx| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let result = match rt {
-                Ok(rt) => rt.block_on(async {
-                    let wts = pool.list_worktrees(&repo).await.unwrap_or_default();
-                    let branches = pool.list_branches(&repo).await.unwrap_or_default();
-                    let commits = pool
-                        .load_commit_log(&repo, 0, 500)
-                        .await
-                        .unwrap_or_default();
-                    let status = pool.read_status(&active_wt).await.unwrap_or_default();
-                    (wts, branches, commits, status)
-                }),
-                Err(_) => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
-            };
+            let result = run_bg(&bg_rt, async move {
+                let wts = pool.list_worktrees(&repo).await.unwrap_or_default();
+                let branches = pool.list_branches(&repo).await.unwrap_or_default();
+                let commits = pool
+                    .load_commit_log(&repo, 0, COMMIT_LOG_PAGE_SIZE)
+                    .await
+                    .unwrap_or_default();
+                let status = pool.read_status(&active_wt).await.unwrap_or_default();
+                let refreshed_diff = if let Some((diff_path, scope)) = active_diff_req {
+                    if let Some(entry) = status.iter().find(|e| e.path == diff_path) {
+                        let has_both = entry.staged.is_some() && entry.unstaged.is_some();
+                        let eff_scope = if entry.staged.is_some() && entry.unstaged.is_none() {
+                            DiffStagedScope::Staged
+                        } else if entry.staged.is_none() && entry.unstaged.is_some() {
+                            DiffStagedScope::Unstaged
+                        } else {
+                            scope
+                        };
+                        let pair = match eff_scope {
+                            DiffStagedScope::Unstaged => pool
+                                .read_index_working_pair(&active_wt, &diff_path)
+                                .await
+                                .unwrap_or_default(),
+                            DiffStagedScope::Staged => pool
+                                .read_head_index_pair(&active_wt, &diff_path)
+                                .await
+                                .unwrap_or_default(),
+                        };
+                        Some(Some((diff_path, eff_scope, has_both, pair.0, pair.1)))
+                    } else {
+                        Some(None)
+                    }
+                } else {
+                    None
+                };
+                (wts, branches, commits, status, refreshed_diff)
+            })
+            .await
+            .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None));
 
             let _ = this.update(cx, |view, cx| {
-                let (wts, branches, commits, status) = result;
+                let (wts, branches, commits, status, refreshed_diff) = result;
+                view.has_more_commits = commits.len() >= COMMIT_LOG_PAGE_SIZE;
                 view.workbench.worktrees = wts;
                 view.workbench.branches = branches;
                 view.workbench.load_shared_commits(commits);
                 if let Some(active) = view.workbench.active_worktree().map(|w| w.path.clone()) {
                     view.workbench.update_worktree_status(active, status);
+                }
+                if let Some(diff_update) = refreshed_diff {
+                    let still_same_working_file = match (&view.diff_source, &diff_update) {
+                        (
+                            DiffSource::WorkingFile { path: cur_path, .. },
+                            Some((upd_path, _, _, _, _)),
+                        ) => cur_path == upd_path && view.selected_commit_details.is_none(),
+                        (DiffSource::WorkingFile { .. }, None) => {
+                            view.selected_commit_details.is_none()
+                        }
+                        _ => false,
+                    };
+                    if still_same_working_file {
+                        match diff_update {
+                            Some((path, scope, has_both, old_bytes, new_bytes)) => {
+                                view.diff_source = DiffSource::WorkingFile {
+                                    path,
+                                    scope,
+                                    has_both_staged_and_unstaged: has_both,
+                                    old_bytes,
+                                    new_bytes,
+                                };
+                                view.recompute_diff();
+                            }
+                            None => {
+                                view.diff_source = DiffSource::None;
+                                view.diff_content = DiffContent::Empty;
+                                view.diff_syntax_cache = None;
+                            }
+                        }
+                    }
                 }
                 view.sync_status_bar();
                 view.is_loading = false;
@@ -524,6 +731,44 @@ impl GraftWindow {
                     view.workbench.worktrees.len(),
                     translate("status.worktrees_loaded"),
                 );
+                let run_again = view.reload_pending;
+                view.reload_pending = false;
+                cx.notify();
+                if run_again {
+                    view.reload_repo(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_more_commits(&mut self, cx: &mut Context<Self>) {
+        if self.is_loading_more_commits || !self.has_more_commits {
+            return;
+        }
+        self.is_loading_more_commits = true;
+        let repo = self.repo_root.clone();
+        let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let offset = self.workbench.commits.len();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let more = run_bg(&bg_rt, async move {
+                pool.load_commit_log(&repo, offset, COMMIT_LOG_PAGE_SIZE)
+                    .await
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                view.is_loading_more_commits = false;
+                view.has_more_commits = more.len() >= COMMIT_LOG_PAGE_SIZE;
+                if !more.is_empty() {
+                    let mut all = view.workbench.commits.clone();
+                    all.extend(more);
+                    view.workbench.load_shared_commits(all);
+                }
                 cx.notify();
             });
         })
@@ -533,15 +778,16 @@ impl GraftWindow {
     pub(crate) fn reload_active_worktree_status(&mut self, cx: &mut Context<Self>) {
         let active_wt = self.active_repo_path();
         let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
-            let status = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()
-                .and_then(|rt| rt.block_on(pool.read_status(&active_wt)).ok())
-                .unwrap_or_default();
+            let status = run_bg(&bg_rt, async move {
+                pool.read_status(&active_wt).await.unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
-                view.workbench.update_worktree_status(active_wt, status);
+                let wt = view.active_repo_path();
+                view.workbench.update_worktree_status(wt, status);
                 view.sync_status_bar();
                 cx.notify();
             });
@@ -551,13 +797,13 @@ impl GraftWindow {
 
     pub(crate) fn reload_reflog(&mut self, cx: &mut Context<Self>) {
         let repo = self.active_repo_path();
+        let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
-            let entries = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()
-                .and_then(|rt| rt.block_on(ops::read_reflog(&repo, 50)).ok())
-                .unwrap_or_default();
+            let entries = run_bg(&bg_rt, async move {
+                ops::read_reflog(&repo, 50).await.unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
                 view.reflog_entries = entries;
                 cx.notify();
@@ -567,34 +813,38 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+        let req_seq = self.diff_request_seq;
         self.selected_commit_oid = Some(oid.clone());
         self.selected_file_path = None;
-        self.shell.set_active_pane(ActivePane::CommitLog);
+        self.shell
+            .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
         if self.shell.git_log_placement == GitLogPlacement::MainCenter {
             self.shell.active_right_panel = Some(RightPanel::Diff);
         }
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
 
         cx.spawn(async move |this, cx| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let outcome = match rt {
-                Ok(rt) => rt.block_on(async {
-                    let details = pool.read_commit_details(&repo, &oid).await.ok()?;
-                    let first_file = details.files.first().map(|f| f.path.clone());
-                    let pair = if let Some(ref p) = first_file {
-                        pool.read_commit_file_pair(&repo, &oid, p).await.ok()
-                    } else {
-                        None
-                    };
-                    Some((details, first_file, pair))
-                }),
-                Err(_) => None,
-            };
+            let outcome = run_bg(&bg_rt, async move {
+                let details = pool.read_commit_details(&repo, &oid).await.ok()?;
+                let first_file = details.files.first().map(|f| f.path.clone());
+                let pair = if let Some(ref p) = first_file {
+                    pool.read_commit_file_pair(&repo, &oid, p).await.ok()
+                } else {
+                    None
+                };
+                Some((details, first_file, pair))
+            })
+            .await
+            .ok()
+            .flatten();
 
             let _ = this.update(cx, |view, cx| {
+                if view.diff_request_seq != req_seq {
+                    return;
+                }
                 if let Some((details, first_file, pair)) = outcome {
                     view.selected_commit_details = Some(details);
                     view.selected_commit_file = first_file.clone();
@@ -618,20 +868,25 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_commit_file(&mut self, oid: String, path: String, cx: &mut Context<Self>) {
+        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+        let req_seq = self.diff_request_seq;
         self.selected_commit_file = Some(path.clone());
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let path_bg = path.clone();
         cx.spawn(async move |this, cx| {
-            let pair = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .ok()
-                .and_then(|rt| {
-                    rt.block_on(pool.read_commit_file_pair(&repo, &oid, &path))
-                        .ok()
-                })
-                .unwrap_or_default();
+            let pair = run_bg(&bg_rt, async move {
+                pool.read_commit_file_pair(&repo, &oid, &path_bg)
+                    .await
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
+                if view.diff_request_seq != req_seq {
+                    return;
+                }
                 view.diff_source = DiffSource::CommitFile {
                     path,
                     old_bytes: pair.0,
@@ -651,6 +906,8 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+        let req_seq = self.diff_request_seq;
         self.selected_file_path = Some(path.clone());
         self.selected_commit_oid = None;
         self.selected_commit_details = None;
@@ -681,35 +938,36 @@ impl GraftWindow {
 
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
         let window_handle = window.window_handle();
+        let path_bg = path.clone();
 
         cx.spawn(async move |this, cx| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let result = match rt {
-                Ok(rt) => rt.block_on(async {
-                    let stages = if is_conflicted {
-                        pool.read_merge_stages(&repo, &path).await.ok().flatten()
-                    } else {
-                        None
-                    };
-                    let pair = match effective_scope {
-                        DiffStagedScope::Unstaged => pool
-                            .read_index_working_pair(&repo, &path)
-                            .await
-                            .unwrap_or_default(),
-                        DiffStagedScope::Staged => pool
-                            .read_head_index_pair(&repo, &path)
-                            .await
-                            .unwrap_or_default(),
-                    };
-                    (stages, pair)
-                }),
-                Err(_) => (None, (Vec::new(), Vec::new())),
-            };
+            let result = run_bg(&bg_rt, async move {
+                let stages = if is_conflicted {
+                    pool.read_merge_stages(&repo, &path_bg).await.ok().flatten()
+                } else {
+                    None
+                };
+                let pair = match effective_scope {
+                    DiffStagedScope::Unstaged => pool
+                        .read_index_working_pair(&repo, &path_bg)
+                        .await
+                        .unwrap_or_default(),
+                    DiffStagedScope::Staged => pool
+                        .read_head_index_pair(&repo, &path_bg)
+                        .await
+                        .unwrap_or_default(),
+                };
+                (stages, pair)
+            })
+            .await
+            .unwrap_or_else(|_| (None, (Vec::new(), Vec::new())));
 
             let _ = this.update(cx, |view, cx| {
+                if view.diff_request_seq != req_seq {
+                    return;
+                }
                 let (stages, (old_bytes, new_bytes)) = result;
                 if let Some((base, local, remote)) = stages {
                     let session = MergeSession::from_three_way(&base, &local, &remote);
@@ -1025,6 +1283,9 @@ impl GraftWindow {
         self.agent_input.update(cx, |input, cx| {
             input.set_placeholder(translate("agent.input_placeholder"), window, cx);
         });
+        self.commit_log_filter_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("commit_log.filter_placeholder"), window, cx);
+        });
         self.status_message = format!(
             "{} {} · {} {}",
             self.workbench.commits.len(),
@@ -1126,14 +1387,11 @@ impl GraftWindow {
         self.status_message = in_progress;
         cx.notify();
 
+        let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
-            let outcome = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt.block_on(op),
-                Err(e) => Err(anyhow::anyhow!(e)),
-            };
+            let outcome = run_bg(&bg_rt, op)
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             let _ = this.update(cx, |view, cx| match outcome {
                 Ok(msg) => {
                     view.record_console_log(cmd_label, msg.clone(), true);
@@ -1316,24 +1574,23 @@ impl GraftWindow {
             return;
         }
         let repo = self.repo_root.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
         self.status_message = format!("Checking worktree {}...", wt.path.display());
         cx.notify();
+        let wt_check = wt.clone();
         cx.spawn(async move |this, cx| {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build();
-            let outcome: anyhow::Result<Option<WorktreeRemovalGuard>> = match rt {
-                Ok(rt) => rt.block_on(async {
-                    let guard = worktree::check_worktree_dirty_guard(&wt).await?;
+            let outcome: anyhow::Result<Option<WorktreeRemovalGuard>> =
+                run_bg(&bg_rt, async move {
+                    let guard = worktree::check_worktree_dirty_guard(&wt_check).await?;
                     if guard.requires_confirmation {
                         Ok(Some(guard))
                     } else {
-                        worktree::remove_worktree(&repo, &wt.path, None).await?;
+                        worktree::remove_worktree(&repo, &wt_check.path, None).await?;
                         Ok(None)
                     }
-                }),
-                Err(e) => Err(e.into()),
-            };
+                })
+                .await
+                .unwrap_or_else(Err);
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(Some(guard)) => {
@@ -1530,11 +1787,8 @@ impl GraftWindow {
         match ops::resolve_branch_action(&self.workbench.worktrees, &branch) {
             BranchClickAction::SwitchToWorktree(path) => {
                 if let Some(idx) = self.workbench.worktrees.iter().position(|w| w.path == path)
-                    && self.workbench.switch_worktree(idx)
+                    && self.switch_worktree_index(idx, cx)
                 {
-                    self.sync_status_bar();
-                    self.persist_state();
-                    self.reload_active_worktree_status(cx);
                     self.status_message = format!("Switched to worktree holding '{branch}'");
                     cx.notify();
                 }
@@ -1586,7 +1840,7 @@ impl GraftWindow {
         let paths: Vec<String> = self
             .workbench
             .active_context()
-            .map(|c| c.status_entries.iter().map(|e| e.path.clone()).collect())
+            .map(|c| stageable_paths(&c.status_entries))
             .unwrap_or_default();
         if paths.is_empty() {
             return;
@@ -1817,25 +2071,39 @@ impl GraftWindow {
             return;
         }
 
-        // Double-Shift Search Everywhere
+        // Bare Shift presses are tracked solely by `handle_modifiers_changed` to avoid double-counting.
         if key == "shift" && !mods.control && !mods.platform && !mods.alt {
-            if self.double_shift.record_shift(Instant::now()) {
-                self.toggle_palette(window, cx);
-            }
             return;
         }
         self.double_shift.reset();
 
+        // Unified 3-Way Merge Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` or `Cmd+Z` / `Cmd+Shift+Z`)
+        if self.shell.workspace_mode == WorkspaceMode::ThreeWayMerge && primary && key == "z" {
+            let changed = if let Some((_, sess)) = self.active_merge.as_mut() {
+                if mods.shift { sess.redo() } else { sess.undo() }
+            } else {
+                false
+            };
+            if changed {
+                self.sync_merge_editor_from_session(window, cx);
+                cx.notify();
+            }
+            return;
+        }
+
         // Palette keyboard navigation
         if self.palette_open {
+            let count = self.build_palette_entries().len();
             match key {
                 "down" => {
-                    self.palette_selected_idx = self.palette_selected_idx.saturating_add(1);
+                    self.palette_selected_idx =
+                        clamp_palette_index(self.palette_selected_idx.saturating_add(1), count);
                     cx.notify();
                     return;
                 }
                 "up" => {
-                    self.palette_selected_idx = self.palette_selected_idx.saturating_sub(1);
+                    self.palette_selected_idx =
+                        clamp_palette_index(self.palette_selected_idx.saturating_sub(1), count);
                     cx.notify();
                     return;
                 }
@@ -1985,6 +2253,16 @@ impl GraftWindow {
         if self.shell.active_bottom_panel.is_some() {
             let bottom_view = self.render_bottom_dock_panel(p, cx);
             v_resizable("center-v-split")
+                .on_resize(cx.listener(|this, state: &Entity<ResizableState>, _, cx| {
+                    let sizes = state.read(cx).sizes();
+                    if let Some(&bottom_px) = sizes.get(1) {
+                        let h = f32::from(bottom_px).round() as u32;
+                        if h > 0 && h != this.shell.docks.bottom_height_px {
+                            this.shell.set_bottom_dock_height(h);
+                            this.persist_state();
+                        }
+                    }
+                }))
                 .child(resizable_panel().child(primary_view))
                 .child(
                     resizable_panel()
@@ -2007,8 +2285,32 @@ impl Render for GraftWindow {
         let main_area: AnyElement = match self.shell.workspace_mode {
             WorkspaceMode::ThreeWayMerge => self.render_merge_workspace(&p, cx),
             WorkspaceMode::Workbench => {
-                let mut row = h_resizable("workbench-h-split");
-                if self.shell.active_left_panel.is_some() {
+                let has_left = self.shell.active_left_panel.is_some();
+                let has_right = self.shell.active_right_panel.is_some();
+                let mut row = h_resizable("workbench-h-split").on_resize(cx.listener(
+                    move |this, state: &Entity<ResizableState>, _, cx| {
+                        let sizes = state.read(cx).sizes();
+                        let mut changed = false;
+                        if has_left && let Some(&left_px) = sizes.first() {
+                            let w = f32::from(left_px).round() as u32;
+                            if w > 0 && w != this.shell.docks.left_width_px {
+                                this.shell.set_left_dock_width(w);
+                                changed = true;
+                            }
+                        }
+                        if has_right && let Some(&right_px) = sizes.last() {
+                            let w = f32::from(right_px).round() as u32;
+                            if w > 0 && w != this.shell.docks.right_width_px {
+                                this.shell.set_right_dock_width(w);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            this.persist_state();
+                        }
+                    },
+                ));
+                if has_left {
                     row = row.child(
                         resizable_panel()
                             .size(px(self.shell.docks.left_width_px as f32))
@@ -2017,7 +2319,7 @@ impl Render for GraftWindow {
                     );
                 }
                 row = row.child(resizable_panel().child(self.render_center_column(&p, cx)));
-                if self.shell.active_right_panel.is_some() {
+                if has_right {
                     row = row.child(
                         resizable_panel()
                             .size(px(self.shell.docks.right_width_px as f32))
@@ -2113,4 +2415,81 @@ pub fn run_gui(
             })
             .detach_and_log_err(cx);
         });
+}
+
+#[cfg(test)]
+mod review_fix_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn run_bg_executes_future_off_caller_thread() {
+        let rt = build_bg_runtime();
+        let caller_tid = std::thread::current().id();
+        let worker_tid = rt.block_on(async {
+            run_bg(&rt, async { std::thread::current().id() })
+                .await
+                .expect("bg task")
+        });
+        assert_ne!(worker_tid, caller_tid);
+    }
+
+    #[core::prelude::v1::test]
+    fn stageable_paths_excludes_conflicted_files() {
+        let entries = vec![
+            FileStatusEntry {
+                path: "src/ok.rs".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Modified),
+            },
+            FileStatusEntry {
+                path: "src/conflict.rs".into(),
+                original_path: None,
+                staged: Some(ChangeKind::Conflicted),
+                unstaged: Some(ChangeKind::Conflicted),
+            },
+        ];
+        assert_eq!(stageable_paths(&entries), vec!["src/ok.rs".to_string()]);
+    }
+
+    #[core::prelude::v1::test]
+    fn placement_aware_pane_ids_match_main_center_and_bottom_dock() {
+        assert_eq!(
+            commit_log_pane_id_for(GitLogPlacement::MainCenter),
+            ActivePane::CommitLog
+        );
+        assert_eq!(
+            commit_log_pane_id_for(GitLogPlacement::BottomDock),
+            ActivePane::BottomDock(BottomPanel::GitLog)
+        );
+        assert_eq!(
+            diff_pane_id_for(GitLogPlacement::MainCenter),
+            ActivePane::RightDock(RightPanel::Diff)
+        );
+        assert_eq!(
+            diff_pane_id_for(GitLogPlacement::BottomDock),
+            ActivePane::DiffOrMerge
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn watched_directories_tracks_common_git_dir_and_linked_worktree() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = tmp.path().join("main-repo");
+        let git_dir = repo.join(".git");
+        let wt = tmp.path().join("linked-wt");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(&wt).unwrap();
+
+        let dirs = watched_directories(&repo, &wt);
+        assert!(dirs.contains(&git_dir));
+        assert!(dirs.contains(&wt));
+    }
+
+    #[core::prelude::v1::test]
+    fn clamp_palette_index_keeps_selection_within_bounds() {
+        assert_eq!(clamp_palette_index(10, 4), 3);
+        assert_eq!(clamp_palette_index(0, 0), 0);
+        assert_eq!(clamp_palette_index(2, 5), 2);
+    }
 }

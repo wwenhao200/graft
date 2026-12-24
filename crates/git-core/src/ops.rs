@@ -150,13 +150,31 @@ pub async fn discard_file(
     is_untracked: bool,
     _confirmation: ConfirmationToken,
 ) -> Result<()> {
+    let rel = Path::new(file_path);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        bail!("Refusing to discard path outside repository root: {file_path}");
+    }
     if is_untracked {
-        let full = repo.join(file_path);
+        let canonical_repo = std::fs::canonicalize(repo)?;
+        let full = repo.join(rel);
         if full.exists() {
-            if full.is_dir() {
-                std::fs::remove_dir_all(&full)?;
+            let canonical_target = std::fs::canonicalize(&full)?;
+            if !canonical_target.starts_with(&canonical_repo) {
+                bail!("Refusing to delete target outside repository root: {file_path}");
+            }
+            if canonical_target.is_dir() {
+                std::fs::remove_dir_all(&canonical_target)?;
             } else {
-                std::fs::remove_file(&full)?;
+                std::fs::remove_file(&canonical_target)?;
             }
         }
         return Ok(());
@@ -410,5 +428,27 @@ mod tests {
         .await
         .unwrap();
         assert!(!dir.path().join("untracked.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn discard_file_rejects_path_traversal_outside_repo() {
+        let parent = tempdir().expect("parent tempdir");
+        let repo = parent.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let outside = parent.path().join("outside.txt");
+        fs::write(&outside, "do not delete").unwrap();
+
+        let err = discard_file(
+            &repo,
+            "../outside.txt",
+            true,
+            ConfirmationToken::confirmed_by_user(),
+        )
+        .await;
+        assert!(err.is_err(), "expected path traversal error");
+        assert!(
+            outside.exists(),
+            "outside sentinel file must NEVER be deleted"
+        );
     }
 }

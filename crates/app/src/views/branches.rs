@@ -51,7 +51,11 @@ impl GraftWindow {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
-            .child(IntPanelHeader::new(translate("panel.branches"), p).count(total))
+            .child(
+                IntPanelHeader::new(translate("panel.branches"), p)
+                    .count(total)
+                    .active(pane_active),
+            )
             .child(
                 div()
                     .id("branches-list-scroll")

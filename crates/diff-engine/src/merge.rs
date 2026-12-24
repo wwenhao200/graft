@@ -103,12 +103,17 @@ pub struct MergeAnchor {
 }
 
 #[derive(Debug, Clone)]
-struct UndoEntry {
+struct ChunkDelta {
     chunk_id: usize,
     prev_res: Resolution,
     prev_manual: Option<String>,
     next_res: Resolution,
     next_manual: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    deltas: Vec<ChunkDelta>,
 }
 
 /// Interactive 3-way merge session with undo/redo, manual edits, and anchor positions.
@@ -268,13 +273,14 @@ impl MergeSession {
 
     pub fn apply_all_non_conflicting(&mut self) -> usize {
         let mut applied = 0;
+        let mut deltas = Vec::new();
         for idx in 0..self.chunks.len() {
             let prev_res = self.chunks[idx].resolution;
             let prev_manual = self.chunks[idx].manual_text.clone();
             if self.chunks[idx].try_auto_resolve() {
                 let next_res = self.chunks[idx].resolution;
                 let next_manual = self.chunks[idx].manual_text.clone();
-                self.undo_stack.push(UndoEntry {
+                deltas.push(ChunkDelta {
                     chunk_id: self.chunks[idx].id,
                     prev_res,
                     prev_manual,
@@ -284,7 +290,8 @@ impl MergeSession {
                 applied += 1;
             }
         }
-        if applied > 0 {
+        if !deltas.is_empty() {
+            self.undo_stack.push(UndoEntry { deltas });
             self.redo_stack.clear();
         }
         applied
@@ -304,11 +311,13 @@ impl MergeSession {
             chunk.manual_text = None;
         }
         self.undo_stack.push(UndoEntry {
-            chunk_id,
-            prev_res,
-            prev_manual,
-            next_res: chunk.resolution,
-            next_manual: chunk.manual_text.clone(),
+            deltas: vec![ChunkDelta {
+                chunk_id,
+                prev_res,
+                prev_manual,
+                next_res: chunk.resolution,
+                next_manual: chunk.manual_text.clone(),
+            }],
         });
         self.redo_stack.clear();
         true
@@ -327,11 +336,13 @@ impl MergeSession {
         chunk.resolution = Resolution::ManualEdit;
         chunk.manual_text = Some(text.clone());
         self.undo_stack.push(UndoEntry {
-            chunk_id,
-            prev_res,
-            prev_manual,
-            next_res: Resolution::ManualEdit,
-            next_manual: Some(text),
+            deltas: vec![ChunkDelta {
+                chunk_id,
+                prev_res,
+                prev_manual,
+                next_res: Resolution::ManualEdit,
+                next_manual: Some(text),
+            }],
         });
         self.redo_stack.clear();
         true
@@ -386,39 +397,83 @@ impl MergeSession {
         let edited_slice = full_text[byte_start..byte_end].to_string();
 
         // Apply edited slice to the primary changed chunk; if edit spanned multiple chunks,
-        // fold the extra overlapped chunks to empty manual text so document output stays exact.
-        let mut changed = self.apply_manual_edit(self.chunks[target_idx].id, edited_slice);
-        for extra_idx in (target_idx + 1)..end_idx {
-            let cid = self.chunks[extra_idx].id;
-            changed |= self.apply_manual_edit(cid, String::new());
+        // fold the extra overlapped chunks to empty manual text in ONE atomic UndoEntry batch.
+        let mut deltas = Vec::new();
+        {
+            let chunk = &mut self.chunks[target_idx];
+            let prev_res = chunk.resolution;
+            let prev_manual = chunk.manual_text.clone();
+            if prev_res != Resolution::ManualEdit
+                || prev_manual.as_deref() != Some(edited_slice.as_str())
+            {
+                chunk.resolution = Resolution::ManualEdit;
+                chunk.manual_text = Some(edited_slice.clone());
+                deltas.push(ChunkDelta {
+                    chunk_id: chunk.id,
+                    prev_res,
+                    prev_manual,
+                    next_res: Resolution::ManualEdit,
+                    next_manual: Some(edited_slice),
+                });
+            }
         }
-        changed
+        for chunk in self.chunks.iter_mut().take(end_idx).skip(target_idx + 1) {
+            let prev_res = chunk.resolution;
+            let prev_manual = chunk.manual_text.clone();
+            if prev_res != Resolution::ManualEdit || prev_manual.as_deref() != Some("") {
+                chunk.resolution = Resolution::ManualEdit;
+                chunk.manual_text = Some(String::new());
+                deltas.push(ChunkDelta {
+                    chunk_id: chunk.id,
+                    prev_res,
+                    prev_manual,
+                    next_res: Resolution::ManualEdit,
+                    next_manual: Some(String::new()),
+                });
+            }
+        }
+        if deltas.is_empty() {
+            return false;
+        }
+        self.undo_stack.push(UndoEntry { deltas });
+        self.redo_stack.clear();
+        true
     }
 
     pub fn undo(&mut self) -> bool {
         let Some(entry) = self.undo_stack.pop() else {
             return false;
         };
-        if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == entry.chunk_id) {
-            chunk.resolution = entry.prev_res;
-            chunk.manual_text = entry.prev_manual.clone();
-            self.redo_stack.push(entry);
-            return true;
+        let mut restored = false;
+        for delta in entry.deltas.iter().rev() {
+            if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == delta.chunk_id) {
+                chunk.resolution = delta.prev_res;
+                chunk.manual_text = delta.prev_manual.clone();
+                restored = true;
+            }
         }
-        false
+        if restored {
+            self.redo_stack.push(entry);
+        }
+        restored
     }
 
     pub fn redo(&mut self) -> bool {
         let Some(entry) = self.redo_stack.pop() else {
             return false;
         };
-        if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == entry.chunk_id) {
-            chunk.resolution = entry.next_res;
-            chunk.manual_text = entry.next_manual.clone();
-            self.undo_stack.push(entry);
-            return true;
+        let mut reapplied = false;
+        for delta in &entry.deltas {
+            if let Some(chunk) = self.chunks.iter_mut().find(|c| c.id == delta.chunk_id) {
+                chunk.resolution = delta.next_res;
+                chunk.manual_text = delta.next_manual.clone();
+                reapplied = true;
+            }
         }
-        false
+        if reapplied {
+            self.undo_stack.push(entry);
+        }
+        reapplied
     }
 
     pub fn can_undo(&self) -> bool {
@@ -437,12 +492,17 @@ impl MergeSession {
     }
 
     /// Return the 0-based line range each chunk currently occupies in the center `Result` column.
+    /// Empty chunks occupy an empty `line..line` range so subsequent ribbons never drift downward.
     pub fn chunk_result_line_ranges(&self) -> Vec<(usize, Range<usize>)> {
         let mut line = 0usize;
         let mut ranges = Vec::with_capacity(self.chunks.len());
         for chunk in &self.chunks {
             let text = chunk.preview_text();
-            let count = text.lines().count().max(1);
+            let count = if text.is_empty() {
+                0
+            } else {
+                text.lines().count()
+            };
             ranges.push((chunk.id, line..(line + count)));
             line += count;
         }
@@ -703,5 +763,45 @@ mod tests {
             session.render_merged_output().as_deref(),
             Some("line1_left\nline2\nline3_custom\nline4\nline5_right\n")
         );
+    }
+
+    #[test]
+    fn sync_manual_document_multi_chunk_edit_undoes_atomically_without_corrupting_text() {
+        let base = "a\nb\nc\nd\n";
+        let local = "a_l\nb\nc_l\nd\n";
+        let remote = "a_r\nb\nc_r\nd\n";
+        let mut session = MergeSession::from_three_way(base, local, remote);
+        let original = session.render_preview_text();
+
+        let edited = "merged_all_three\nd\n";
+        assert!(session.sync_manual_document(edited));
+        assert_eq!(session.render_preview_text(), edited);
+
+        // A single Undo must atomically restore the ENTIRE prior document without duplicating text.
+        assert!(session.undo());
+        assert_eq!(session.render_preview_text(), original);
+
+        // And a single Redo must cleanly re-apply the entire multi-chunk manual edit.
+        assert!(session.redo());
+        assert_eq!(session.render_preview_text(), edited);
+    }
+
+    #[test]
+    fn chunk_result_line_ranges_gives_zero_lines_for_empty_ignored_chunk() {
+        let base = "head\nmid\ntail\n";
+        let local = "head\nmid_l\ntail\n";
+        let remote = "head\nmid_r\ntail\n";
+        let mut session = MergeSession::from_three_way(base, local, remote);
+        let mid_id = session.chunks[1].id;
+        assert!(session.apply_manual_edit(mid_id, String::new()));
+
+        let ranges = session.chunk_result_line_ranges();
+        assert_eq!(ranges[0].1, 0..1);
+        assert_eq!(
+            ranges[1].1,
+            1..1,
+            "empty deleted/folded chunk must occupy 0 lines so following ribbons stay aligned"
+        );
+        assert_eq!(ranges[2].1, 1..2);
     }
 }

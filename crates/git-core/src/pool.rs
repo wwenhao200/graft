@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::cli::run_git;
+use crate::cli::{run_git, run_git_bytes};
 use crate::dag::CommitNode;
 use crate::worktree::{WorktreeInfo, parse_porcelain_worktrees};
 use anyhow::{Result, bail};
@@ -188,12 +188,12 @@ impl GitReadPool {
     ) -> Result<(Vec<u8>, Vec<u8>)> {
         let _permit = self.semaphore.acquire().await?;
         let idx_spec = format!(":0:{file_path}");
-        let old_bytes = match run_git(repo, &["show", &idx_spec]).await {
-            Ok(out) if out.success() => out.stdout.into_bytes(),
+        let old_bytes = match run_git_bytes(repo, &["show", &idx_spec]).await {
+            Ok(out) if out.success() => out.stdout,
             _ => {
                 let head_spec = format!("HEAD:{file_path}");
-                match run_git(repo, &["show", &head_spec]).await {
-                    Ok(out) if out.success() => out.stdout.into_bytes(),
+                match run_git_bytes(repo, &["show", &head_spec]).await {
+                    Ok(out) if out.success() => out.stdout,
                     _ => Vec::new(),
                 }
             }
@@ -215,13 +215,13 @@ impl GitReadPool {
     ) -> Result<(Vec<u8>, Vec<u8>)> {
         let _permit = self.semaphore.acquire().await?;
         let head_spec = format!("HEAD:{file_path}");
-        let old_bytes = match run_git(repo, &["show", &head_spec]).await {
-            Ok(out) if out.success() => out.stdout.into_bytes(),
+        let old_bytes = match run_git_bytes(repo, &["show", &head_spec]).await {
+            Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
         let idx_spec = format!(":0:{file_path}");
-        let new_bytes = match run_git(repo, &["show", &idx_spec]).await {
-            Ok(out) if out.success() => out.stdout.into_bytes(),
+        let new_bytes = match run_git_bytes(repo, &["show", &idx_spec]).await {
+            Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
         Ok((old_bytes, new_bytes))
@@ -298,13 +298,13 @@ impl GitReadPool {
     ) -> Result<(Vec<u8>, Vec<u8>)> {
         let _permit = self.semaphore.acquire().await?;
         let parent_spec = format!("{oid}^:{file_path}");
-        let old_bytes = match run_git(repo, &["show", &parent_spec]).await {
-            Ok(out) if out.success() => out.stdout.into_bytes(),
+        let old_bytes = match run_git_bytes(repo, &["show", &parent_spec]).await {
+            Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
         let cur_spec = format!("{oid}:{file_path}");
-        let new_bytes = match run_git(repo, &["show", &cur_spec]).await {
-            Ok(out) if out.success() => out.stdout.into_bytes(),
+        let new_bytes = match run_git_bytes(repo, &["show", &cur_spec]).await {
+            Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
         Ok((old_bytes, new_bytes))
@@ -721,5 +721,44 @@ mod tests {
         assert_eq!(stages.0, "base\n");
         assert_eq!(stages.1, "ours\n");
         assert_eq!(stages.2, "theirs\n");
+    }
+
+    #[tokio::test]
+    async fn read_head_index_and_commit_preserve_non_utf8_raw_bytes() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        let raw_latin1: Vec<u8> = vec![0xFF, 0xFE, 0x80, 0x81, b'A', b'\n'];
+        fs::write(dir.path().join("legacy.dat"), &raw_latin1).unwrap();
+        run_git(dir.path(), &["add", "legacy.dat"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "add raw non-utf8"])
+            .await
+            .unwrap();
+        let oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        let pool = GitReadPool::default();
+        let (head_b, idx_b) = pool
+            .read_head_index_pair(dir.path(), "legacy.dat")
+            .await
+            .unwrap();
+        assert_eq!(head_b, raw_latin1);
+        assert_eq!(idx_b, raw_latin1);
+
+        let (_, commit_b) = pool
+            .read_commit_file_pair(dir.path(), &oid, "legacy.dat")
+            .await
+            .unwrap();
+        assert_eq!(commit_b, raw_latin1);
     }
 }

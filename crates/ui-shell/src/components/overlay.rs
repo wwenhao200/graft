@@ -16,6 +16,7 @@ pub struct IntPopoverCard {
     top_px: f32,
     left_px: f32,
     width_px: f32,
+    advertiser: Option<SharedString>,
     palette: IntUiPalette,
     on_dismiss: Option<ClickHandler>,
     children: Vec<AnyElement>,
@@ -28,10 +29,16 @@ impl IntPopoverCard {
             top_px: 42.0,
             left_px: 10.0,
             width_px: 360.0,
+            advertiser: None,
             palette: palette.clone(),
             on_dismiss: None,
             children: Vec::new(),
         }
+    }
+
+    pub fn advertiser(mut self, hint: impl Into<SharedString>) -> Self {
+        self.advertiser = Some(hint.into());
+        self
     }
 
     pub fn position(mut self, left_px: f32, top_px: f32) -> Self {
@@ -77,16 +84,31 @@ impl RenderOnce for IntPopoverCard {
                 .top(px(self.top_px))
                 .left(px(self.left_px))
                 .w(px(self.width_px))
-                .rounded(px(OVERLAY_RADIUS_PX as f32))
+                .rounded(px((OVERLAY_RADIUS_PX + 2) as f32))
                 .bg(rgb(t.popover_surface))
                 .border_1()
-                .border_color(rgb(t.control_border))
+                .border_color(rgb(t.popup_border))
                 .shadow(self.palette.overlay_shadow())
                 .overflow_hidden()
                 .flex()
                 .flex_col()
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .children(self.children),
+                .children(self.children)
+                .when_some(self.advertiser, |el, hint| {
+                    el.child(
+                        div()
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .bg(rgb(t.popup_advertiser_bg))
+                            .border_t_1()
+                            .border_color(rgb(t.hairline_border))
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(hint),
+                    )
+                }),
         )
     }
 }
@@ -179,10 +201,10 @@ impl RenderOnce for IntModalDialog {
         let card = div()
             .id(self.id.clone())
             .w(px(self.width_px))
-            .rounded(px(OVERLAY_RADIUS_PX as f32))
+            .rounded(px((OVERLAY_RADIUS_PX + 2) as f32))
             .bg(rgb(t.popover_surface))
             .border_1()
-            .border_color(rgb(t.control_border))
+            .border_color(rgb(t.popup_border))
             .shadow(self.palette.overlay_shadow())
             .overflow_hidden()
             .flex()

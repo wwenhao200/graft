@@ -422,9 +422,13 @@ impl GraftWindow {
                 );
             }
 
-            left_y += l_h + 2.0;
-            right_y += r_h + 2.0;
+            left_y += l_h;
+            right_y += r_h;
         }
+
+        let center_total_lines = center_ranges.last().map(|(_, r)| r.end).unwrap_or(1) as f32;
+        let content_h =
+            (left_y.max(right_y).max(6.0 + center_total_lines * line_h) + 40.0).max(820.0);
 
         div()
             .id("merge-workspace-root")
@@ -610,76 +614,78 @@ impl GraftWindow {
                             .child(translate("merge.remote_header")),
                     ),
             )
-            // 5-track Aligned Body (Local | Left Gutter | Editable Center Editor | Right Gutter | Remote)
+            // 5-track Synchronized Scroll Body (Local | Left Gutter | Editable Center Editor | Right Gutter | Remote)
             .child(
                 div()
+                    .id("merge-unified-scroll")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .flex()
-                    .overflow_hidden()
-                    // Track 1: Local (Read-only)
+                    .overflow_y_scroll()
                     .child(
                         div()
-                            .id("merge-local-scroll")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .py(px(6.0))
+                            .w_full()
+                            .h(px(content_h))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .overflow_y_scroll()
-                            .children(left_chunk_cards),
-                    )
-                    // Track 2: Left Gutter Canvas + >> / × action overlays
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(44.0))
-                            .h_full()
-                            .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
-                            .border_x_1()
-                            .border_color(rgb(t.hairline_border))
-                            .child(render_bezier_gutter(left_bands, true))
-                            .children(left_controls),
-                    )
-                    // Track 3: Center Result (Live Editable gpui-component Editor)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .bg(rgb(t.editor_bg))
-                            .child(Editor::new(&self.merge_editor).bordered(false).h_full()),
-                    )
-                    // Track 4: Right Gutter Canvas + << / + action overlays
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(44.0))
-                            .h_full()
-                            .flex_shrink_0()
-                            .bg(rgb(t.panel_surface))
-                            .border_x_1()
-                            .border_color(rgb(t.hairline_border))
-                            .child(render_bezier_gutter(right_bands, false))
-                            .children(right_controls),
-                    )
-                    // Track 5: Remote (Read-only)
-                    .child(
-                        div()
-                            .id("merge-remote-scroll")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .py(px(6.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .overflow_y_scroll()
-                            .children(right_chunk_cards),
+                            // Track 1: Local (Read-only, aligned 1:1 with Left Gutter)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .py(px(6.0))
+                                    .flex()
+                                    .flex_col()
+                                    .children(left_chunk_cards),
+                            )
+                            // Track 2: Left Gutter Canvas + >> / × action overlays
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(44.0))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(t.panel_surface))
+                                    .border_x_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .child(render_bezier_gutter(left_bands, true))
+                                    .children(left_controls),
+                            )
+                            // Track 3: Center Result (Live Editable gpui-component Editor)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .bg(rgb(t.editor_bg))
+                                    .child(
+                                        Editor::new(&self.merge_editor).bordered(false).h_full(),
+                                    ),
+                            )
+                            // Track 4: Right Gutter Canvas + << / + action overlays
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(px(44.0))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(t.panel_surface))
+                                    .border_x_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .child(render_bezier_gutter(right_bands, false))
+                                    .children(right_controls),
+                            )
+                            // Track 5: Remote (Read-only, aligned 1:1 with Right Gutter)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .py(px(6.0))
+                                    .flex()
+                                    .flex_col()
+                                    .children(right_chunk_cards),
+                            ),
                     ),
             )
             .into_any_element()

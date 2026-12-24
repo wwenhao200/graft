@@ -42,6 +42,7 @@ impl GraftWindow {
             .child(
                 IntPanelHeader::new(translate("panel.console"), p)
                     .count(count)
+                    .active(self.shell.active_pane == ActivePane::BottomDock(BottomPanel::Console))
                     .action(
                         IntButton::new("btn-console-clear", translate("console.clear"), p)
                             .variant(IntButtonVariant::Ghost)

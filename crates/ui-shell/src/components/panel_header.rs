@@ -6,11 +6,12 @@ use crate::components::palette::IntUiPalette;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-/// Compact 30px IntelliJ tool-window header bar with bold title, optional count badge, and actions.
+/// Compact 32px IntelliJ New UI tool-window header bar with active blue tab underline, count, and actions.
 #[derive(IntoElement)]
 pub struct IntPanelHeader {
     title: SharedString,
     count: Option<usize>,
+    active: bool,
     palette: IntUiPalette,
     actions: Vec<AnyElement>,
 }
@@ -20,6 +21,7 @@ impl IntPanelHeader {
         Self {
             title: title.into(),
             count: None,
+            active: false,
             palette: palette.clone(),
             actions: Vec::new(),
         }
@@ -27,6 +29,11 @@ impl IntPanelHeader {
 
     pub fn count(mut self, count: usize) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
         self
     }
 
@@ -40,7 +47,7 @@ impl RenderOnce for IntPanelHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
         div()
-            .h(px(30.0))
+            .h(px(32.0))
             .w_full()
             .px(px(10.0))
             .flex()
@@ -53,22 +60,43 @@ impl RenderOnce for IntPanelHeader {
             .flex_shrink_0()
             .child(
                 div()
+                    .relative()
+                    .h_full()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .min_w_0()
-                    .overflow_hidden()
                     .child(
                         div()
                             .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_bright))
+                            .font_weight(if self.active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(rgb(if self.active {
+                                t.text_bright
+                            } else {
+                                t.text_secondary
+                            }))
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .child(self.title),
                     )
                     .when_some(self.count, |el, n| {
                         el.child(IntBadge::neutral(n.to_string(), &self.palette))
+                    })
+                    .when(self.active, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(2.5))
+                                .rounded_t(px(2.0))
+                                .bg(rgb(t.accent)),
+                        )
                     }),
             )
             .child(

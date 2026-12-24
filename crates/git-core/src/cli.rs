@@ -20,6 +20,45 @@ impl GitOutput {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct GitRawOutput {
+    pub status_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl GitRawOutput {
+    pub fn success(&self) -> bool {
+        self.status_code == 0
+    }
+}
+
+/// Execute system `git` CLI returning raw `stdout` bytes without UTF-8 lossy conversion
+/// so binary / non-UTF-8 blobs remain intact for accurate detection.
+pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    #[cfg(target_os = "windows")]
+    {
+        cmd.arg("-c").arg("core.longpaths=true");
+    }
+
+    cmd.args(args);
+    let output = cmd
+        .output()
+        .await
+        .with_context(|| format!("Failed to spawn git with args {:?}", args))?;
+
+    Ok(GitRawOutput {
+        status_code: output.status.code().unwrap_or(-1),
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
+}
+
 /// Execute system `git` CLI with `LC_ALL=C` enforced so parsing is independent of OS locale.
 pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
     let mut cmd = Command::new("git");

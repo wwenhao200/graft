@@ -9,7 +9,7 @@ use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     CheckState, IntButton, IntButtonVariant, IntCheckbox, IntIconButton, IntListRow,
-    IntPanelHeader, IntSpeedSearchBar, IntUiPalette,
+    IntPanelHeader, IntSpeedSearchBar, IntUiPalette, icon_svg,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
 
@@ -113,6 +113,7 @@ impl GraftWindow {
             .child(
                 IntPanelHeader::new(translate("panel.commit"), p)
                     .count(total)
+                    .active(pane_active)
                     .action(
                         IntIconButton::new("btn-changes-refresh", "icons/ui/refresh.svg", p)
                             .compact()
@@ -122,16 +123,16 @@ impl GraftWindow {
                             })),
                     ),
             )
-            // Unified IntelliJ Changes group header with tri-state Select/Stage All checkbox
+            // Unified IntelliJ Changes tree group header with chevron + tri-state checkbox
             .child(
                 div()
                     .h(px(26.0))
                     .px(px(8.0))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(rgb(t.hairline_border))
+                    .gap(px(4.0))
+                    .flex_shrink_0()
+                    .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted))
                     .child(
                         IntCheckbox::new("chk-changes-all", header_check, p)
                             .label(format!("{} ({total})", translate("changes.header")))
@@ -145,13 +146,15 @@ impl GraftWindow {
                             })),
                     ),
             )
-            // File list
+            // Indented Changes File Tree
             .child(
                 div()
                     .id("changes-list-scroll")
                     .flex_1()
                     .min_h_0()
-                    .p(px(4.0))
+                    .pl(px(16.0))
+                    .pr(px(4.0))
+                    .pb(px(4.0))
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -171,6 +174,8 @@ impl GraftWindow {
                         let stage_path = e.path.clone();
                         let rollback_path = e.path.clone();
                         let is_untracked = e.unstaged == Some(ChangeKind::Untracked);
+                        let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
+                            || e.unstaged == Some(ChangeKind::Conflicted);
                         let check = file_check_state(e);
                         let selected = self.selected_file_path.as_deref() == Some(e.path.as_str());
                         let (file_name, parent_dir) = split_file_dir_name(&e.path);
@@ -189,9 +194,16 @@ impl GraftWindow {
                             .selected(selected, pane_active)
                             .leading(
                                 IntCheckbox::new(format!("chk-file-{idx}"), check, p).on_click(
-                                    cx.listener(move |this, _, _, cx| {
+                                    cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
-                                        if check == CheckState::Checked {
+                                        if is_conflicted {
+                                            this.select_working_file(
+                                                stage_path.clone(),
+                                                DiffStagedScope::Unstaged,
+                                                window,
+                                                cx,
+                                            );
+                                        } else if check == CheckState::Checked {
                                             this.action_unstage_file(stage_path.clone(), cx);
                                         } else {
                                             this.action_stage_file(stage_path.clone(), cx);
@@ -265,28 +277,24 @@ impl GraftWindow {
                         row
                     })),
             )
-            // Bottom IntelliJ Commit Message Composer
+            // Bottom IntelliJ Commit Message Editor (full-bleed editor surface + clean 40px action bar)
             .child(
                 div()
-                    .p(px(8.0))
                     .border_t_1()
                     .border_color(rgb(t.hairline_border))
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
                     .flex_shrink_0()
                     .child(
                         div()
-                            .h(px(74.0))
-                            .w_full()
-                            .child(Textarea::new(&self.commit_input).h_full()),
-                    )
-                    .child(
-                        div()
+                            .h(px(26.0))
+                            .px(px(10.0))
+                            .bg(rgb(t.panel_surface))
+                            .border_b_1()
+                            .border_color(rgb(t.hairline_border))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
                             .child(
                                 IntCheckbox::new("chk-commit-amend", amend_state, p)
                                     .label(translate("changes.commit_amend"))
@@ -294,40 +302,50 @@ impl GraftWindow {
                                         this.amend_commit = !this.amend_commit;
                                         cx.notify();
                                     })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(80.0))
+                            .w_full()
+                            .bg(rgb(t.editor_bg))
+                            .child(Textarea::new(&self.commit_input).appearance(false).h_full()),
+                    )
+                    .child(
+                        div()
+                            .h(px(40.0))
+                            .px(px(10.0))
+                            .bg(rgb(t.panel_surface))
+                            .border_t_1()
+                            .border_color(rgb(t.hairline_border))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                IntButton::new(
+                                    "btn-commit-now",
+                                    translate("changes.commit_now"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Primary)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.action_commit(false, window, cx);
+                                    },
+                                )),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        IntButton::new(
-                                            "btn-commit-now",
-                                            translate("changes.commit_now"),
-                                            p,
-                                        )
-                                        .variant(IntButtonVariant::Primary)
-                                        .compact()
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.action_commit(false, window, cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        IntButton::new(
-                                            "btn-commit-push",
-                                            translate("changes.commit_and_push"),
-                                            p,
-                                        )
-                                        .variant(IntButtonVariant::Secondary)
-                                        .compact()
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.action_commit(true, window, cx);
-                                            }),
-                                        ),
-                                    ),
+                                IntButton::new(
+                                    "btn-commit-push",
+                                    translate("changes.commit_and_push"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Secondary)
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.action_commit(true, window, cx);
+                                    },
+                                )),
                             ),
                     ),
             )

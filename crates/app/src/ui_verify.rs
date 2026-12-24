@@ -4,7 +4,7 @@
 use crate::app_theme::{apply_intui_locale, init_intui_theme_and_fonts};
 use crate::assets::GraftAssets;
 use crate::config::{AppSettings, AppState, load_or_default_settings};
-use crate::workbench::{DiffStagedScope, DiffViewMode, GraftWindow};
+use crate::workbench::{DiffContent, DiffStagedScope, DiffViewMode, GraftWindow};
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{Root, TitleBar};
@@ -886,6 +886,65 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             capture_hwnd_png(native_hwnd, &dir.join("04-dark-en-bottom-diff.png"))?;
                         }
 
+                        // Verify BottomDock select_commit activates ActivePane::BottomDock(GitLog)
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.select_commit(head_oid.clone(), cx);
+                                if v.shell.active_pane
+                                    != ActivePane::BottomDock(BottomPanel::GitLog)
+                                {
+                                    return Err(anyhow!(
+                                        "BottomDock select_commit must activate BottomDock(GitLog)"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+
+                        // Verify staging a hunk on MM file automatically refreshes open Diff without re-clicking
+                        let initial_hunk_count = handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.select_working_file(
+                                    "src/engine.rs".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                            });
+                            Ok::<(), anyhow::Error>(())
+                        })?;
+                        let _ = initial_hunk_count;
+                        settle(350, cx).await;
+
+                        let hunks_before = handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                let (count, first_hunk) = match &v.diff_content {
+                                    DiffContent::Hunks(h) => (h.len(), h.first().cloned()),
+                                    _ => (0, None),
+                                };
+                                let hunk = first_hunk
+                                    .ok_or_else(|| anyhow!("expected unstaged hunk in src/engine.rs"))?;
+                                v.action_stage_hunk("src/engine.rs".to_string(), hunk, cx);
+                                Ok::<usize, anyhow::Error>(count)
+                            })
+                        })??;
+                        settle(450, cx).await;
+
+                        handle.update(cx, |_, _, cx| {
+                            view_task.read_with(cx, |v, _| {
+                                let hunks_after = match &v.diff_content {
+                                    DiffContent::Hunks(h) => h.len(),
+                                    _ => 0,
+                                };
+                                if hunks_after >= hunks_before {
+                                    return Err(anyhow!(
+                                        "Diff did not refresh after action_stage_hunk (before={hunks_before}, after={hunks_after})"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+
                         // Switch back to MainCenter and open Agents + Agent Logs + Git Console for Capture 08
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
@@ -1003,9 +1062,29 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 if v.branch_picker_open {
                                     return Err(anyhow!("Escape failed to close branch picker"));
                                 }
-                                // Double-Shift opens Search Everywhere
+                                // Single Shift tap (ModifiersChanged + KeyDown) must NOT open Search Everywhere
+                                let shift_down = ModifiersChangedEvent {
+                                    modifiers: Modifiers {
+                                        shift: true,
+                                        ..Modifiers::default()
+                                    },
+                                    capslock: Capslock::default(),
+                                };
+                                let shift_up = ModifiersChangedEvent {
+                                    modifiers: Modifiers::default(),
+                                    capslock: Capslock::default(),
+                                };
+                                v.handle_modifiers_changed(&shift_down, window, cx);
                                 v.handle_key_down(&synth_key("shift", None, true, false), window, cx);
-                                v.handle_key_down(&synth_key("shift", None, true, false), window, cx);
+                                v.handle_modifiers_changed(&shift_up, window, cx);
+                                if v.palette_open {
+                                    return Err(anyhow!(
+                                        "single Shift tap must NOT falsely open Search Everywhere"
+                                    ));
+                                }
+                                // Second bare Shift edge opens Search Everywhere
+                                v.handle_modifiers_changed(&shift_down, window, cx);
+                                v.handle_modifiers_changed(&shift_up, window, cx);
                                 if !v.palette_open {
                                     return Err(anyhow!("double-Shift failed to open Search Everywhere"));
                                 }

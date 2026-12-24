@@ -59,6 +59,7 @@ impl GraftWindow {
             .child(
                 IntPanelHeader::new(translate("panel.worktrees"), p)
                     .count(total)
+                    .active(pane_active)
                     .action(
                         IntButton::new("btn-wt-prune", translate("worktree.action.prune"), p)
                             .variant(IntButtonVariant::Ghost)
@@ -159,11 +160,7 @@ impl GraftWindow {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shell.set_active_pane(pane_id);
-                                if this.workbench.switch_worktree(idx) {
-                                    this.sync_status_bar();
-                                    this.persist_state();
-                                    this.reload_active_worktree_status(cx);
-                                }
+                                let _ = this.switch_worktree_index(idx, cx);
                                 cx.notify();
                             }));
                         let _ = &folder;

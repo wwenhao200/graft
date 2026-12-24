@@ -101,10 +101,12 @@ impl IntBranchPill {
 impl RenderOnce for IntBranchPill {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
-        let (bg, fg) = match self.kind {
-            BranchPillKind::Head => (t.badge_head_bg, t.badge_head_fg),
-            BranchPillKind::Local => (t.badge_local_bg, t.badge_local_fg),
-            BranchPillKind::Remote => (t.badge_remote_bg, t.badge_remote_fg),
+        // Official IntelliJ New UI (`expUI` / `LabelPainter.java`):
+        // neutral tinted chip with vibrant `VersionControl.GitLog.*IconColor` icon.
+        let (icon_color, bg, border) = match self.kind {
+            BranchPillKind::Head => (t.ref_head_icon, t.ref_pill_bg, t.ref_head_icon),
+            BranchPillKind::Local => (t.ref_local_icon, t.ref_pill_bg, t.ref_pill_border),
+            BranchPillKind::Remote => (t.ref_remote_icon, t.ref_pill_bg, t.ref_pill_border),
         };
         div()
             .h(px(18.0))
@@ -112,17 +114,21 @@ impl RenderOnce for IntBranchPill {
             .rounded(px(3.0))
             .bg(rgb(bg))
             .border_1()
-            .border_color(rgb(fg))
+            .border_color(rgb(border))
             .flex()
             .items_center()
-            .gap(px(3.0))
+            .gap(px(4.0))
             .flex_shrink_0()
-            .child(icon_svg("icons/ui/branch.svg", 11.0, fg))
+            .child(icon_svg("icons/ui/branch.svg", 11.0, icon_color))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(fg))
+                    .text_size(px(11.5))
+                    .font_weight(if self.kind == BranchPillKind::Head {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(t.text_primary))
                     .child(self.name),
             )
     }
@@ -152,8 +158,6 @@ impl RenderOnce for IntWorktreeBadge {
             .px(px(5.0))
             .rounded(px(3.0))
             .bg(rgb(t.badge_worktree_bg))
-            .border_1()
-            .border_color(rgb(t.badge_worktree_fg))
             .flex()
             .items_center()
             .gap(px(3.0))

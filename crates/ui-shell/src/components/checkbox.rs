@@ -115,7 +115,7 @@ impl RenderOnce for IntCheckbox {
         let indicator = div()
             .w(px(CHECKBOX_SIZE_PX as f32))
             .h(px(CHECKBOX_SIZE_PX as f32))
-            .rounded(px(CHECKBOX_RADIUS_PX as f32))
+            .rounded(px(CHECKBOX_RADIUS_PX.max(3) as f32))
             .bg(rgb(box_bg))
             .border_1()
             .border_color(rgb(box_border))
@@ -123,6 +123,9 @@ impl RenderOnce for IntCheckbox {
             .items_center()
             .justify_center()
             .flex_shrink_0()
+            .when(!self.disabled && !filled, |el| {
+                el.hover(move |s| s.border_color(rgb(hover_border)))
+            })
             .when(self.focused && !self.disabled, |el| {
                 el.border_2().border_color(rgb(t.focus_ring))
             })
@@ -139,15 +142,7 @@ impl RenderOnce for IntCheckbox {
             .items_center()
             .gap(px(6.0))
             .flex_shrink_0()
-            .when(!self.disabled, |el| {
-                el.cursor_pointer().hover(move |s| {
-                    if !filled {
-                        s.border_color(rgb(hover_border))
-                    } else {
-                        s
-                    }
-                })
-            })
+            .when(!self.disabled, |el| el.cursor_pointer())
             .child(indicator)
             .when_some(self.label, |el, text| {
                 el.child(

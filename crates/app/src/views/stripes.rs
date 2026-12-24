@@ -5,9 +5,7 @@ use crate::workbench::GraftWindow;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
-use graft_ui_shell::components::{
-    IntButton, IntButtonVariant, IntIconButton, IntUiPalette, icon_svg,
-};
+use graft_ui_shell::components::{IntIconButton, IntUiPalette, icon_svg};
 use graft_ui_shell::{
     ActivePane, BOTTOM_STRIPE_HEIGHT_PX, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX,
     STRIPE_WIDTH_PX, ToolPanel,
@@ -21,7 +19,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let items = [
+        let top_items = [
             (
                 ToolPanel::Commit,
                 "cm",
@@ -39,14 +37,6 @@ impl GraftWindow {
                 t.accent,
             ),
             (
-                ToolPanel::Agents,
-                "ag",
-                "icons/ui/agent.svg",
-                translate("panel.agents"),
-                self.shell.status.blocked_agents > 0,
-                t.agent_blocked,
-            ),
-            (
                 ToolPanel::Branches,
                 "br",
                 "icons/ui/branch.svg",
@@ -55,6 +45,39 @@ impl GraftWindow {
                 t.accent,
             ),
         ];
+        let bottom_items = [(
+            ToolPanel::Agents,
+            "ag",
+            "icons/ui/agent.svg",
+            translate("panel.agents"),
+            self.shell.status.blocked_agents > 0,
+            t.agent_blocked,
+        )];
+
+        let build_left_btn = |(panel, short, icon_path, tip, has_dot, dot_col): (
+            ToolPanel,
+            &'static str,
+            &'static str,
+            String,
+            bool,
+            u32,
+        )| {
+            let is_open = self.shell.active_left_panel == Some(panel);
+            let is_focused = self.shell.active_pane == ActivePane::LeftDock(panel);
+            let mut btn = IntIconButton::new(format!("stripe-left-{short}"), icon_path, p)
+                .stripe_style()
+                .active(is_open && is_focused)
+                .selected_inactive(is_open && !is_focused)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.shell.toggle_left_panel(panel);
+                    cx.notify();
+                }));
+            if has_dot {
+                btn = btn.badge_dot(dot_col);
+            }
+            btn
+        };
 
         div()
             .w(px(STRIPE_WIDTH_PX as f32))
@@ -63,31 +86,20 @@ impl GraftWindow {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .bg(rgb(t.panel_surface))
             .border_r_1()
             .border_color(rgb(t.hairline_border))
             .flex_shrink_0()
-            .children(
-                items
-                    .into_iter()
-                    .map(|(panel, short, icon_path, tip, has_dot, dot_col)| {
-                        let active = self.shell.active_left_panel == Some(panel);
-                        let mut btn =
-                            IntIconButton::new(format!("stripe-left-{short}"), icon_path, p)
-                                .stripe_style()
-                                .active(active)
-                                .tooltip(tip)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.shell.toggle_left_panel(panel);
-                                    cx.notify();
-                                }));
-                        if has_dot {
-                            btn = btn.badge_dot(dot_col);
-                        }
-                        btn
-                    }),
+            .children(top_items.into_iter().map(build_left_btn))
+            .child(
+                div()
+                    .w(px(16.0))
+                    .h(px(1.0))
+                    .my(px(4.0))
+                    .bg(rgb(t.stripe_separator)),
             )
+            .children(bottom_items.into_iter().map(build_left_btn))
             .into_any_element()
     }
 
@@ -107,7 +119,7 @@ impl GraftWindow {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(5.0))
             .bg(rgb(t.panel_surface))
             .border_l_1()
             .border_color(rgb(t.hairline_border))
@@ -129,10 +141,12 @@ impl GraftWindow {
                         t.agent_blocked,
                     ),
                 };
-                let active = self.shell.active_right_panel == Some(panel);
+                let is_open = self.shell.active_right_panel == Some(panel);
+                let is_focused = self.shell.active_pane == ActivePane::RightDock(panel);
                 let mut btn = IntIconButton::new(format!("stripe-right-{short}"), icon_path, p)
                     .stripe_style()
-                    .active(active)
+                    .active(is_open && is_focused)
+                    .selected_inactive(is_open && !is_focused)
                     .tooltip(tip)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shell.toggle_right_panel(panel);
@@ -146,7 +160,7 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Bottom 28px IntelliJ Tool Window Stripe (`Git Log`, `Git Console`, `Reflog`).
+    /// Bottom 26px IntelliJ Tool Window Tab Strip (`Git Log`, `Git Console`, `Reflog`) with blue active underline.
     pub(crate) fn render_bottom_stripe(
         &self,
         p: &IntUiPalette,
@@ -180,21 +194,24 @@ impl GraftWindow {
             .px(px(8.0))
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .bg(rgb(t.panel_surface))
             .border_t_1()
             .border_color(rgb(t.hairline_border))
             .flex_shrink_0()
             .children(items.into_iter().map(|(panel, short, icon_path, label)| {
-                let active = self.shell.active_bottom_panel == Some(panel);
-                IntButton::new(format!("stripe-bottom-{short}"), label, p)
-                    .variant(if active {
-                        IntButtonVariant::Toggle(true)
-                    } else {
-                        IntButtonVariant::Ghost
-                    })
-                    .compact()
-                    .icon(icon_path)
+                let is_open = self.shell.active_bottom_panel == Some(panel);
+                let is_focused = self.shell.active_pane == ActivePane::BottomDock(panel);
+                div()
+                    .id(SharedString::from(format!("stripe-bottom-{short}")))
+                    .relative()
+                    .h_full()
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.hover_surface)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shell.toggle_bottom_panel(panel);
                         if panel == BottomPanel::Reflog && this.reflog_entries.is_empty() {
@@ -202,6 +219,42 @@ impl GraftWindow {
                         }
                         cx.notify();
                     }))
+                    .child(icon_svg(
+                        icon_path,
+                        13.0,
+                        if is_open {
+                            t.text_bright
+                        } else {
+                            t.icon_default
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(if is_open {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if is_open {
+                                t.text_bright
+                            } else {
+                                t.text_secondary
+                            }))
+                            .child(label),
+                    )
+                    .when(is_open, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .left(px(4.0))
+                                .right(px(4.0))
+                                .bottom_0()
+                                .h(px(2.0))
+                                .rounded_t(px(2.0))
+                                .bg(rgb(if is_focused { t.accent } else { t.text_muted })),
+                        )
+                    })
             }))
             .into_any_element()
     }

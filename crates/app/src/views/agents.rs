@@ -53,7 +53,11 @@ impl GraftWindow {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
-            .child(IntPanelHeader::new(translate("panel.agents"), p).count(total))
+            .child(
+                IntPanelHeader::new(translate("panel.agents"), p)
+                    .count(total)
+                    .active(pane_active),
+            )
             .child(
                 div()
                     .id("agents-list-scroll")

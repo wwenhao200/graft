@@ -1,16 +1,17 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::workbench::GraftWindow;
+use crate::workbench::{GraftWindow, commit_log_pane_id_for};
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_git_core::dag::{DagRowLayout, EdgeKind};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    BranchPillKind, IntBranchPill, IntSpeedSearchBar, IntUiPalette, IntWorktreeBadge,
-    selection_background, split_highlight_segments,
+    BranchPillKind, IntBranchPill, IntButton, IntButtonVariant, IntIconButton, IntSpeedSearchBar,
+    IntUiPalette, IntWorktreeBadge, icon_svg, selection_background, split_highlight_segments,
 };
-use graft_ui_shell::{ActivePane, BottomPanel, GitLogPlacement};
+use graft_ui_shell::keymap::speed_search_matches;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,10 +48,7 @@ struct RefTag {
 impl GraftWindow {
     pub(crate) fn render_commit_log(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let t = p.tokens;
-        let pane_id = match self.shell.git_log_placement {
-            GitLogPlacement::MainCenter => ActivePane::CommitLog,
-            GitLogPlacement::BottomDock => ActivePane::BottomDock(BottomPanel::GitLog),
-        };
+        let pane_id = commit_log_pane_id_for(self.shell.git_log_placement);
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
         let speed_query = self.shell.speed_search.query.clone();
@@ -112,12 +110,27 @@ impl GraftWindow {
         }
 
         let total_commits = self.workbench.commits.len();
+        let filter_q = self.commit_log_filter_query.trim();
+        let current_only = self.commit_log_current_branch_only;
         let filtered_indices: Vec<usize> = (0..total_commits)
             .filter(|&i| {
+                let c = &self.workbench.commits[i];
+                if current_only
+                    && let Some(lay) = self.workbench.dag_layout.get(i)
+                    && lay.lane != 0
+                {
+                    return false;
+                }
+                if !filter_q.is_empty()
+                    && !(speed_search_matches(filter_q, &c.summary)
+                        || speed_search_matches(filter_q, &c.author)
+                        || speed_search_matches(filter_q, &c.oid))
+                {
+                    return false;
+                }
                 if !speed_active {
                     return true;
                 }
-                let c = &self.workbench.commits[i];
                 self.shell.speed_search.matches(&c.summary)
                     || self.shell.speed_search.matches(&c.author)
                     || self.shell.speed_search.matches(&c.oid)
@@ -158,6 +171,11 @@ impl GraftWindow {
                         let selected =
                             this.selected_commit_oid.as_deref() == Some(commit.oid.as_str());
                         let sel_bg = selection_background(selected, pane_active, &p_cloned);
+                        let is_head_commit = commit_idx == 0;
+                        let row_bg = sel_bg.or_else(|| {
+                            (is_head_commit && !selected)
+                                .then_some(p_cloned.tokens.current_branch_bg)
+                        });
                         let badges = refs_for_list
                             .get(short_oid.as_str())
                             .cloned()
@@ -210,8 +228,8 @@ impl GraftWindow {
                             .items_center()
                             .gap(px(8.0))
                             .cursor_pointer()
-                            .when_some(sel_bg, |el, bg| el.bg(rgb(bg)))
-                            .when(sel_bg.is_none(), |el| {
+                            .when_some(row_bg, |el, bg| el.bg(rgb(bg)))
+                            .when(row_bg.is_none(), |el| {
                                 el.hover(move |s| s.bg(rgb(tt.hover_surface)))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -293,15 +311,76 @@ impl GraftWindow {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
+            // Official IntelliJ / Rebased Git Log Filter Toolbar (`30px`)
             .child(
                 div()
-                    .h(px(26.0))
+                    .h(px(30.0))
+                    .w_full()
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .bg(rgb(t.panel_surface))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .w(px(210.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(icon_svg("icons/ui/search.svg", 13.0, t.text_muted))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.commit_log_filter_input)
+                                        .appearance(false)
+                                        .cleanable(true),
+                                ),
+                            ),
+                    )
+                    .child(div().w(px(1.0)).h(px(14.0)).bg(rgb(t.hairline_border)))
+                    .child(
+                        IntButton::new(
+                            "btn-log-branch-filter",
+                            if self.commit_log_current_branch_only {
+                                translate("commit_log.filter_branch_current")
+                            } else {
+                                translate("commit_log.filter_branch_all")
+                            },
+                            p,
+                        )
+                        .variant(if self.commit_log_current_branch_only {
+                            IntButtonVariant::Toggle(true)
+                        } else {
+                            IntButtonVariant::Ghost
+                        })
+                        .compact()
+                        .icon("icons/ui/branch.svg")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.commit_log_current_branch_only =
+                                !this.commit_log_current_branch_only;
+                            cx.notify();
+                        })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        IntIconButton::new("btn-log-refresh", "icons/ui/refresh.svg", p)
+                            .compact()
+                            .tooltip(translate("toolbar.refresh"))
+                            .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx))),
+                    ),
+            )
+            // Official IntelliJ `JBTableHeader` column row with delicate vertical dividers
+            .child(
+                div()
+                    .h(px(24.0))
                     .w_full()
                     .px(px(10.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .bg(rgb(t.panel_surface))
+                    .bg(rgb(t.editor_bg))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
                     .text_size(px(11.5))
@@ -312,23 +391,61 @@ impl GraftWindow {
                     .child(
                         div()
                             .w(px(108.0))
+                            .pl(px(6.0))
+                            .border_l_1()
+                            .border_color(rgb(t.hairline_border))
                             .flex_shrink_0()
                             .child(translate("commit_log.column.author")),
                     )
                     .child(
                         div()
-                            .w(px(44.0))
+                            .w(px(46.0))
+                            .pl(px(6.0))
+                            .border_l_1()
+                            .border_color(rgb(t.hairline_border))
                             .flex_shrink_0()
                             .child(translate("commit_log.column.date")),
                     )
                     .child(
                         div()
-                            .w(px(58.0))
+                            .w(px(62.0))
+                            .pl(px(6.0))
+                            .border_l_1()
+                            .border_color(rgb(t.hairline_border))
                             .flex_shrink_0()
                             .child(translate("commit_log.column.hash")),
                     ),
             )
             .child(div().flex_1().min_h_0().w_full().child(list_el))
+            .when(self.has_more_commits, |el| {
+                let loading = self.is_loading_more_commits;
+                el.child(
+                    div()
+                        .id("commit-log-load-more")
+                        .h(px(26.0))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(t.panel_surface))
+                        .border_t_1()
+                        .border_color(rgb(t.hairline_border))
+                        .text_size(px(12.0))
+                        .text_color(rgb(if loading { t.text_muted } else { t.accent }))
+                        .when(!loading, |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.load_more_commits(cx);
+                                }))
+                        })
+                        .child(if loading {
+                            translate("commit_log.loading_more")
+                        } else {
+                            translate("commit_log.load_more")
+                        }),
+                )
+            })
             .when(speed_active, |el| {
                 el.child(
                     IntSpeedSearchBar::new(speed_query, matched_count, total_commits, p).on_clear(

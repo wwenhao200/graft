@@ -73,8 +73,12 @@ fn normalize_line(line: &str, opts: DiffOptions) -> String {
     s
 }
 
-/// Compute unified diff hunks between `old_text` and `new_text` using LCS alignment.
-/// Pure Rust, Apache-2.0, zero external allocations beyond the input line slices.
+/// Maximum `mid_n * mid_m` DP cell count allocated by `build_unified_hunks` (~4 MB transient cap).
+const MAX_LCS_CELLS: usize = 500_000;
+
+/// Compute unified diff hunks between `old_text` and `new_text` using prefix/suffix-trimmed LCS
+/// alignment with an O(N + M) fallback when the differing band exceeds `MAX_LCS_CELLS`.
+/// Pure Rust, Apache-2.0, zero external allocations beyond bounded working buffers.
 pub fn build_unified_hunks(old_text: &str, new_text: &str, opts: DiffOptions) -> Vec<DiffHunk> {
     let old_lines: Vec<&str> = old_text.lines().collect();
     let new_lines: Vec<&str> = new_text.lines().collect();
@@ -83,51 +87,119 @@ pub fn build_unified_hunks(old_text: &str, new_text: &str, opts: DiffOptions) ->
 
     let n = old_norm.len();
     let m = new_norm.len();
-    let mut dp = vec![vec![0usize; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            dp[i][j] = if old_norm[i] == new_norm[j] {
-                dp[i + 1][j + 1] + 1
+
+    // Trim identical leading and trailing lines in O(N + M) before running LCS DP.
+    let mut prefix = 0usize;
+    while prefix < n && prefix < m && old_norm[prefix] == new_norm[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < n
+        && suffix + prefix < m
+        && old_norm[n - 1 - suffix] == new_norm[m - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let old_mid_end = n - suffix;
+    let new_mid_end = m - suffix;
+    let mid_n = old_mid_end - prefix;
+    let mid_m = new_mid_end - prefix;
+
+    if mid_n == 0 && mid_m == 0 {
+        return Vec::new();
+    }
+
+    let clean_line = |raw: &str| -> String {
+        if opts.ignore_crlf {
+            raw.strip_suffix('\r').unwrap_or(raw).to_string()
+        } else {
+            raw.to_string()
+        }
+    };
+
+    let mut ops: Vec<(DiffLineKind, String, Option<usize>, Option<usize>)> =
+        Vec::with_capacity(n.max(m) + 16);
+
+    for (idx, raw) in old_lines.iter().enumerate().take(prefix) {
+        ops.push((
+            DiffLineKind::Context,
+            clean_line(raw),
+            Some(idx + 1),
+            Some(idx + 1),
+        ));
+    }
+
+    if mid_n.saturating_mul(mid_m) <= MAX_LCS_CELLS {
+        let mut dp = vec![vec![0usize; mid_m + 1]; mid_n + 1];
+        for i in (0..mid_n).rev() {
+            for j in (0..mid_m).rev() {
+                dp[i][j] = if old_norm[prefix + i] == new_norm[prefix + j] {
+                    dp[i + 1][j + 1] + 1
+                } else {
+                    dp[i + 1][j].max(dp[i][j + 1])
+                };
+            }
+        }
+
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < mid_n || j < mid_m {
+            if i < mid_n && j < mid_m && old_norm[prefix + i] == new_norm[prefix + j] {
+                ops.push((
+                    DiffLineKind::Context,
+                    clean_line(old_lines[prefix + i]),
+                    Some(prefix + i + 1),
+                    Some(prefix + j + 1),
+                ));
+                i += 1;
+                j += 1;
+            } else if i < mid_n && (j == mid_m || dp[i + 1][j] >= dp[i][j + 1]) {
+                ops.push((
+                    DiffLineKind::Removed,
+                    clean_line(old_lines[prefix + i]),
+                    Some(prefix + i + 1),
+                    None,
+                ));
+                i += 1;
             } else {
-                dp[i + 1][j].max(dp[i][j + 1])
-            };
+                ops.push((
+                    DiffLineKind::Added,
+                    clean_line(new_lines[prefix + j]),
+                    None,
+                    Some(prefix + j + 1),
+                ));
+                j += 1;
+            }
+        }
+    } else {
+        // Bounded O(N + M) fallback for huge heavily-modified files: never allocate quadratic DP.
+        for (offset, raw) in old_lines[prefix..old_mid_end].iter().enumerate() {
+            ops.push((
+                DiffLineKind::Removed,
+                clean_line(raw),
+                Some(prefix + offset + 1),
+                None,
+            ));
+        }
+        for (offset, raw) in new_lines[prefix..new_mid_end].iter().enumerate() {
+            ops.push((
+                DiffLineKind::Added,
+                clean_line(raw),
+                None,
+                Some(prefix + offset + 1),
+            ));
         }
     }
 
-    let mut ops: Vec<(DiffLineKind, String, Option<usize>, Option<usize>)> = Vec::new();
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < n || j < m {
-        if i < n && j < m && old_norm[i] == new_norm[j] {
-            let line = if opts.ignore_crlf {
-                old_lines[i].strip_suffix('\r').unwrap_or(old_lines[i])
-            } else {
-                old_lines[i]
-            };
-            ops.push((
-                DiffLineKind::Context,
-                line.to_string(),
-                Some(i + 1),
-                Some(j + 1),
-            ));
-            i += 1;
-            j += 1;
-        } else if i < n && (j == m || dp[i + 1][j] >= dp[i][j + 1]) {
-            let line = if opts.ignore_crlf {
-                old_lines[i].strip_suffix('\r').unwrap_or(old_lines[i])
-            } else {
-                old_lines[i]
-            };
-            ops.push((DiffLineKind::Removed, line.to_string(), Some(i + 1), None));
-            i += 1;
-        } else {
-            let line = if opts.ignore_crlf {
-                new_lines[j].strip_suffix('\r').unwrap_or(new_lines[j])
-            } else {
-                new_lines[j]
-            };
-            ops.push((DiffLineKind::Added, line.to_string(), None, Some(j + 1)));
-            j += 1;
-        }
+    for k in 0..suffix {
+        let old_idx = old_mid_end + k;
+        let new_idx = new_mid_end + k;
+        ops.push((
+            DiffLineKind::Context,
+            clean_line(old_lines[old_idx]),
+            Some(old_idx + 1),
+            Some(new_idx + 1),
+        ));
     }
 
     // Collect changed indices and group into hunks with context padding.
@@ -628,5 +700,33 @@ mod tests {
         let rev = format_reverse_hunk_patch("src/lib.rs", &hunk);
         assert!(rev.contains("@@ -2,2 +2,1 @@\n"));
         assert!(rev.contains("-new_a\n-new_b\n+old\n"));
+    }
+
+    #[test]
+    fn build_unified_hunks_handles_large_files_without_quadratic_oom() {
+        let mut old_s = String::new();
+        let mut new_s = String::new();
+        for i in 0..4500usize {
+            old_s.push_str(&format!("line_{i}\n"));
+            if i == 2200 {
+                new_s.push_str("line_2200_changed\n");
+            } else {
+                new_s.push_str(&format!("line_{i}\n"));
+            }
+        }
+        let started = std::time::Instant::now();
+        let hunks = build_unified_hunks(&old_s, &new_s, DiffOptions::default());
+        assert!(
+            started.elapsed().as_millis() < 250,
+            "large-file diff exceeded O(N+M) fallback budget: {:?}",
+            started.elapsed()
+        );
+        assert!(!hunks.is_empty());
+        assert!(
+            hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .any(|(k, l)| *k == DiffLineKind::Added && l == "line_2200_changed")
+        );
     }
 }

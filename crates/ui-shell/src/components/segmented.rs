@@ -57,7 +57,7 @@ impl RenderOnce for IntSegmentedControl {
             .p(px(2.0))
             .gap(px(1.0))
             .rounded(px(CONTROL_RADIUS_PX as f32))
-            .bg(rgb(t.window_canvas))
+            .bg(rgb(t.segmented_track_bg))
             .border_1()
             .border_color(rgb(t.hairline_border))
             .children(self.items.into_iter().map(|item| {
@@ -70,16 +70,20 @@ impl RenderOnce for IntSegmentedControl {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .cursor_pointer()
                     .when(item.active, |el| {
-                        el.bg(rgb(t.selected_active))
+                        el.bg(rgb(t.segmented_selected_bg))
+                            .border_1()
+                            .border_color(rgb(t.segmented_selected_border))
                             .text_color(rgb(t.text_bright))
                             .font_weight(FontWeight::MEDIUM)
                     })
                     .when(!item.active, |el| {
                         el.text_color(rgb(t.text_secondary))
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .hover(move |s| {
+                                s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
+                            })
                             .active(move |s| s.bg(rgb(t.pressed_surface)))
                     })
                     .on_click(move |ev, window, cx| on_click(ev, window, cx))

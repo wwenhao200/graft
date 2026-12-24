@@ -45,15 +45,19 @@ impl GraftWindow {
                 .w(px(1.0))
                 .h(px(16.0))
                 .mx(px(4.0))
-                .bg(rgb(t.hairline_border))
+                .bg(rgb(t.stripe_separator))
         };
         let picker_active = self.branch_picker_open;
         let bottom_dock_active = self.shell.git_log_placement == GitLogPlacement::BottomDock;
-        let search_shortcut = if cfg!(target_os = "macos") {
-            "⇧⇧"
-        } else {
-            "Ctrl+Shift+A"
-        };
+        let search_tip = format!(
+            "{} ({})",
+            translate("toolbar.palette"),
+            if cfg!(target_os = "macos") {
+                "⇧⇧ / ⌘⇧A"
+            } else {
+                "Shift+Shift / Ctrl+Shift+A"
+            }
+        );
 
         TitleBar::new()
             .h(px(TOOLBAR_HEIGHT_PX as f32))
@@ -71,83 +75,96 @@ impl GraftWindow {
                     .justify_between()
                     .gap(px(8.0))
                     .child(
-                        // Left: Brand icon + unified Repo / Worktree & Branch Picker trigger
-                        div().flex().items_center().gap(px(4.0)).child(
-                            div()
-                                .id("toolbar-repo-picker")
-                                .h(px(28.0))
-                                .px(px(8.0))
-                                .rounded(px(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .cursor_pointer()
-                                .when(picker_active, |el| {
-                                    el.bg(rgb(t.selected_active))
-                                        .border_1()
-                                        .border_color(rgb(t.focus_ring))
-                                })
-                                .when(!picker_active, |el| {
-                                    el.hover(move |s| s.bg(rgb(t.hover_surface)))
-                                        .active(move |s| s.bg(rgb(t.pressed_surface)))
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_branch_picker(window, cx);
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/app-icon.svg")
-                                        .size(px(17.0))
-                                        .flex_shrink_0(),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_bright))
-                                        .child(repo_name),
-                                )
-                                .child(div().text_color(rgb(t.text_muted)).child("/"))
-                                .child(icon_svg("icons/ui/branch.svg", 14.0, t.accent))
-                                .child(
-                                    div()
-                                        .text_size(px(13.0))
-                                        .text_color(rgb(t.text_bright))
-                                        .child(branch_label),
-                                )
-                                .when(wt_count > 1, |el| {
-                                    el.child(IntBadge::accent(format!("{wt_count} WT"), p))
-                                })
-                                .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted)),
-                        ),
-                    )
-                    .child(
-                        // Right: Git VCS actions, layout controls, Search Everywhere, Theme/Locale/Settings
+                        // Left: Official IntelliJ New UI Project Widget + Branch/Worktree Widget + Compact VCS Icon Group
                         div()
                             .flex()
                             .items_center()
                             .gap(px(2.0))
+                            // Project Widget
                             .child(
-                                IntButton::new("btn-pull", translate("toolbar.pull"), p)
-                                    .variant(IntButtonVariant::Ghost)
-                                    .compact()
-                                    .icon_colored("icons/ui/pull.svg", t.accent)
+                                div()
+                                    .id("toolbar-project-widget")
+                                    .h(px(28.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .active(move |s| s.bg(rgb(t.pressed_surface)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_branch_picker(window, cx);
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/app-icon.svg")
+                                            .size(px(18.0))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(t.text_bright))
+                                            .child(repo_name),
+                                    ),
+                            )
+                            // VCS Branch & Worktree Widget
+                            .child(
+                                div()
+                                    .id("toolbar-repo-picker")
+                                    .h(px(28.0))
+                                    .px(px(7.0))
+                                    .rounded(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .cursor_pointer()
+                                    .when(picker_active, |el| {
+                                        el.bg(rgb(t.selected_active))
+                                            .border_1()
+                                            .border_color(rgb(t.focus_ring))
+                                    })
+                                    .when(!picker_active, |el| {
+                                        el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .active(move |s| s.bg(rgb(t.pressed_surface)))
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_branch_picker(window, cx);
+                                    }))
+                                    .child(icon_svg("icons/ui/branch.svg", 14.0, t.ref_local_icon))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(t.text_primary))
+                                            .child(branch_label),
+                                    )
+                                    .when(wt_count > 1, |el| {
+                                        el.child(IntBadge::colored(
+                                            format!("{wt_count} WT"),
+                                            t.badge_worktree_bg,
+                                            t.badge_worktree_fg,
+                                        ))
+                                    })
+                                    .child(icon_svg(
+                                        "icons/ui/chevron-down.svg",
+                                        12.0,
+                                        t.text_muted,
+                                    )),
+                            )
+                            .child(sep())
+                            // Official IntelliJ New UI compact VCS icon actions (Update / Commit / Push / Fetch / Stash / Refresh)
+                            .child(
+                                IntIconButton::new("btn-pull", "icons/ui/pull.svg", p)
+                                    .icon_color(t.accent)
                                     .tooltip(translate("toolbar.update_project"))
                                     .on_click(cx.listener(|this, _, _, cx| this.action_pull(cx))),
                             )
                             .child(
-                                IntButton::new("btn-fetch", translate("toolbar.fetch"), p)
-                                    .variant(IntButtonVariant::Ghost)
-                                    .compact()
-                                    .icon("icons/ui/fetch.svg")
-                                    .tooltip(translate("toolbar.fetch"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.action_fetch(cx))),
-                            )
-                            .child(
-                                IntButton::new("btn-commit-focus", translate("toolbar.commit"), p)
-                                    .variant(IntButtonVariant::Ghost)
-                                    .compact()
-                                    .icon("icons/ui/commit.svg")
+                                IntIconButton::new("btn-commit-focus", "icons/ui/commit.svg", p)
+                                    .icon_color(t.git_added)
                                     .tooltip(translate("toolbar.commit"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.shell.active_left_panel = Some(ToolPanel::Commit);
@@ -158,12 +175,15 @@ impl GraftWindow {
                                     })),
                             )
                             .child(
-                                IntButton::new("btn-push", translate("toolbar.push"), p)
-                                    .variant(IntButtonVariant::Ghost)
-                                    .compact()
-                                    .icon_colored("icons/ui/push.svg", t.git_added)
+                                IntIconButton::new("btn-push", "icons/ui/push.svg", p)
+                                    .icon_color(t.git_added)
                                     .tooltip(translate("toolbar.push"))
                                     .on_click(cx.listener(|this, _, _, cx| this.action_push(cx))),
+                            )
+                            .child(
+                                IntIconButton::new("btn-fetch", "icons/ui/fetch.svg", p)
+                                    .tooltip(translate("toolbar.fetch"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.action_fetch(cx))),
                             )
                             .child(
                                 IntIconButton::new("btn-stash", "icons/ui/stash.svg", p)
@@ -174,16 +194,14 @@ impl GraftWindow {
                                 IntIconButton::new("btn-refresh", "icons/ui/refresh.svg", p)
                                     .tooltip(translate("toolbar.refresh"))
                                     .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx))),
-                            )
-                            .child(sep())
-                            .child(
-                                IntIconButton::new("btn-auto-refresh", "icons/ui/auto.svg", p)
-                                    .active(self.settings.auto_refresh)
-                                    .tooltip(translate("toolbar.auto_refresh"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_auto_refresh(cx);
-                                    })),
-                            )
+                            ),
+                    )
+                    .child(
+                        // Right: Calm IntelliJ New UI utility cluster (Layout, Search Everywhere, Theme, Locale, Settings)
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
                             .child(
                                 IntIconButton::new("btn-dock", "icons/ui/dock.svg", p)
                                     .active(bottom_dock_active)
@@ -193,43 +211,12 @@ impl GraftWindow {
                                     })),
                             )
                             .child(
-                                div()
-                                    .id("btn-palette")
-                                    .h(px(24.0))
-                                    .px(px(8.0))
-                                    .mx(px(2.0))
-                                    .rounded(px(4.0))
-                                    .bg(rgb(t.editor_bg))
-                                    .border_1()
-                                    .border_color(rgb(if self.palette_open {
-                                        t.focus_ring
-                                    } else {
-                                        t.control_border
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.border_color(rgb(t.focus_ring)))
+                                IntIconButton::new("btn-palette", "icons/ui/search.svg", p)
+                                    .active(self.palette_open)
+                                    .tooltip(search_tip)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_palette(window, cx);
-                                    }))
-                                    .child(icon_svg("icons/ui/search.svg", 13.0, t.text_muted))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(translate("toolbar.palette")),
-                                    )
-                                    .child(
-                                        div()
-                                            .px(px(4.0))
-                                            .rounded(px(3.0))
-                                            .bg(rgb(t.panel_surface))
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(search_shortcut),
-                                    ),
+                                    })),
                             )
                             .child(sep())
                             .child(
@@ -312,8 +299,9 @@ impl GraftWindow {
         };
 
         IntPopoverCard::new("branch-picker-popover", p)
-            .position(12.0, (TOOLBAR_HEIGHT_PX + 4) as f32)
+            .position(112.0, (TOOLBAR_HEIGHT_PX + 4) as f32)
             .width(380.0)
+            .advertiser(translate("popup.hint_nav"))
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.branch_picker_open = false;
                 cx.notify();
@@ -353,10 +341,7 @@ impl GraftWindow {
                             .secondary(folder)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.branch_picker_open = false;
-                                if this.workbench.switch_worktree(idx) {
-                                    this.sync_status_bar();
-                                    this.reload_active_worktree_status(cx);
-                                }
+                                let _ = this.switch_worktree_index(idx, cx);
                                 cx.notify();
                             }));
                         if wt.is_main {

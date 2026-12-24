@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::views::changes::split_file_dir_name;
-use crate::workbench::{DiffContent, DiffSource, DiffStagedScope, DiffViewMode, GraftWindow};
+use crate::workbench::{
+    DiffContent, DiffSource, DiffStagedScope, DiffViewMode, GraftWindow, diff_pane_id_for,
+};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -16,7 +18,6 @@ use graft_ui_shell::components::{
     IntBadge, IntButton, IntButtonVariant, IntListRow, IntSegmentItem, IntSegmentedControl,
     IntUiPalette, icon_svg,
 };
-use graft_ui_shell::{ActivePane, RightPanel};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -309,7 +310,7 @@ fn commit_change_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
 impl GraftWindow {
     pub(crate) fn render_diff_pane(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
         let t = p.tokens;
-        let pane_id = ActivePane::RightDock(RightPanel::Diff);
+        let pane_id = diff_pane_id_for(self.shell.git_log_placement);
 
         let (subtitle, lang_badge, mm_scope_toggle) = match &self.diff_source {
             DiffSource::None => (String::new(), None, None),
@@ -338,6 +339,7 @@ impl GraftWindow {
             }
         };
 
+        let has_mm_toggle = mm_scope_toggle.is_some();
         let unified_active = self.diff_view_mode == DiffViewMode::Unified;
         let ws_active = self.diff_options.ignore_whitespace;
 
@@ -478,15 +480,24 @@ impl GraftWindow {
                         p,
                     ))
                     .child(
-                        IntButton::new("btn-diff-ws", translate("diff.ignore_ws"), p)
-                            .variant(IntButtonVariant::Toggle(ws_active))
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.diff_options.ignore_whitespace =
-                                    !this.diff_options.ignore_whitespace;
-                                this.recompute_diff();
-                                cx.notify();
-                            })),
+                        IntButton::new(
+                            "btn-diff-ws",
+                            if has_mm_toggle {
+                                "WS".to_string()
+                            } else {
+                                translate("diff.ignore_ws")
+                            },
+                            p,
+                        )
+                        .variant(IntButtonVariant::Toggle(ws_active))
+                        .compact()
+                        .tooltip(translate("diff.ignore_ws"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.diff_options.ignore_whitespace =
+                                !this.diff_options.ignore_whitespace;
+                            this.recompute_diff();
+                            cx.notify();
+                        })),
                     ),
             );
 
@@ -523,7 +534,7 @@ impl GraftWindow {
         let t = p.tokens;
         let short_oid: String = details.oid.chars().take(10).collect();
         let commit_oid = details.oid.clone();
-        let pane_active = self.shell.active_pane == ActivePane::RightDock(RightPanel::Diff);
+        let pane_active = self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement);
 
         div()
             .w_full()
@@ -575,7 +586,15 @@ impl GraftWindow {
                                 details.files.len(),
                                 translate("commit_log.details_files")
                             )),
-                    ),
+                    )
+                    .when(!details.body.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(t.text_primary))
+                                .child(details.body.clone()),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -628,9 +647,9 @@ impl GraftWindow {
         let hunk_for_revert = hunk.clone();
 
         div()
-            .h(px(26.0))
+            .h(px(24.0))
             .px(px(8.0))
-            .bg(rgb(t.panel_surface))
+            .bg(rgb(t.diff_hunk_bg))
             .border_y_1()
             .border_color(rgb(t.hairline_border))
             .flex()
@@ -686,7 +705,7 @@ impl GraftWindow {
                                 },
                                 p,
                             )
-                            .variant(IntButtonVariant::Primary)
+                            .variant(IntButtonVariant::Secondary)
                             .compact()
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -816,7 +835,7 @@ impl GraftWindow {
                                 .items_center()
                                 .justify_end()
                                 .flex_shrink_0()
-                                .bg(rgb(t.panel_surface))
+                                .bg(rgb(t.editor_bg))
                                 .border_r_1()
                                 .border_color(rgb(t.hairline_border))
                                 .text_size(px(11.5))
@@ -922,7 +941,7 @@ impl GraftWindow {
                                         .items_center()
                                         .justify_end()
                                         .flex_shrink_0()
-                                        .bg(rgb(t.panel_surface))
+                                        .bg(rgb(t.editor_bg))
                                         .border_r_1()
                                         .border_color(rgb(t.hairline_border))
                                         .text_size(px(11.0))
@@ -962,7 +981,7 @@ impl GraftWindow {
                                         .items_center()
                                         .justify_end()
                                         .flex_shrink_0()
-                                        .bg(rgb(t.panel_surface))
+                                        .bg(rgb(t.editor_bg))
                                         .border_r_1()
                                         .border_color(rgb(t.hairline_border))
                                         .text_size(px(11.0))

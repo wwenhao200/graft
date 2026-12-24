@@ -233,6 +233,7 @@ pub struct IntIconButton {
     icon_size_px: f32,
     radius_px: f32,
     active: bool,
+    selected_inactive: bool,
     stripe_style: bool,
     disabled: bool,
     focused: bool,
@@ -252,6 +253,7 @@ impl IntIconButton {
             icon_size_px: 16.0,
             radius_px: CONTROL_RADIUS_PX as f32,
             active: false,
+            selected_inactive: false,
             stripe_style: false,
             disabled: false,
             focused: false,
@@ -283,6 +285,12 @@ impl IntIconButton {
 
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Official Jewel `IconButtonColors.backgroundSelected` (panel open, another pane focused).
+    pub fn selected_inactive(mut self, selected_inactive: bool) -> Self {
+        self.selected_inactive = selected_inactive;
         self
     }
 
@@ -326,6 +334,12 @@ impl RenderOnce for IntIconButton {
             } else {
                 t.selected_active
             })
+        } else if self.selected_inactive {
+            Some(if self.stripe_style {
+                t.stripe_selected_inactive
+            } else {
+                t.selected_inactive
+            })
         } else {
             None
         };
@@ -333,6 +347,8 @@ impl RenderOnce for IntIconButton {
             t.disabled_fg
         } else if self.active && self.stripe_style {
             t.accent_fg
+        } else if self.selected_inactive && self.stripe_style {
+            t.text_primary
         } else {
             self.icon_color.unwrap_or(if self.active {
                 t.accent

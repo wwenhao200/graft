@@ -14,7 +14,7 @@ use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_sea
 use graft_ui_shell::{GitLogPlacement, RightPanel, ToolPanel};
 
 #[derive(Clone)]
-enum PaletteEntry {
+pub(crate) enum PaletteEntry {
     Command {
         cmd: CommandId,
         label: String,
@@ -36,7 +36,7 @@ enum PaletteEntry {
 }
 
 impl GraftWindow {
-    fn build_palette_entries(&self) -> Vec<PaletteEntry> {
+    pub(crate) fn build_palette_entries(&self) -> Vec<PaletteEntry> {
         let platform = Self::current_platform();
         let q = self.palette_query.trim();
         let mut items = Vec::new();
@@ -92,10 +92,7 @@ impl GraftWindow {
         match entry {
             PaletteEntry::Command { cmd, .. } => self.execute_palette_command(cmd, window, cx),
             PaletteEntry::Worktree { idx, .. } => {
-                if self.workbench.switch_worktree(idx) {
-                    self.sync_status_bar();
-                    self.reload_active_worktree_status(cx);
-                }
+                let _ = self.switch_worktree_index(idx, cx);
                 cx.notify();
             }
             PaletteEntry::Branch { name } => self.action_click_branch(name, cx),
@@ -229,6 +226,13 @@ impl GraftWindow {
                             }
                         }
                     })),
+            )
+            .footer(
+                div()
+                    .w_full()
+                    .text_size(px(11.0))
+                    .text_color(rgb(t.text_muted))
+                    .child(translate("popup.hint_nav")),
             )
             .into_any_element()
     }
@@ -430,23 +434,28 @@ impl GraftWindow {
                     .unwrap_or_else(|| path.display().to_string());
                 (
                     format!(
-                        "{name}: {} uncommitted file(s), locked: {}. Force remove this worktree?",
-                        guard.dirty_files, guard.is_locked
+                        "{} '{name}'? ({} {} {})",
+                        translate("confirm.force_remove_worktree"),
+                        guard.dirty_files,
+                        translate("confirm.dirty_details"),
+                        guard.is_locked
                     ),
                     translate("worktree.confirm_force"),
                 )
             }
             PendingConfirm::DiscardFile { path, is_untracked } => (
                 if *is_untracked {
-                    format!("Permanently delete untracked file '{path}'?")
+                    format!("{} '{path}'?", translate("confirm.delete_untracked"))
                 } else {
-                    format!("Discard all uncommitted changes in '{path}'?")
+                    format!("{} '{path}'?", translate("confirm.discard_changes"))
                 },
                 translate("changes.rollback"),
             ),
             PendingConfirm::ResetHard { target_ref } => (
                 format!(
-                    "Hard reset current worktree HEAD to '{target_ref}'? All uncommitted changes will be lost."
+                    "{} '{target_ref}'? {}",
+                    translate("confirm.reset_hard"),
+                    translate("confirm.reset_hard_warn")
                 ),
                 translate("reflog.reset_hard"),
             ),
