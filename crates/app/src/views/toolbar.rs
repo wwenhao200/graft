@@ -348,36 +348,74 @@ impl GraftWindow {
 
         let section_header = |label: String| {
             div()
-                .px(px(10.0))
+                .px(px(8.0))
                 .pt(px(8.0))
                 .pb(px(3.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(t.text_muted))
-                .child(label)
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(icon_svg("icons/ui/chevron-down.svg", 13.0, t.text_muted))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_secondary))
+                        .child(label),
+                )
         };
 
         IntPopoverCard::new("branch-picker-popover", p)
             .position(158.0, (TOOLBAR_HEIGHT_PX + 4) as f32)
-            .width(380.0)
+            .width(400.0)
             .advertiser(translate("popup.hint_nav"))
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.branch_picker_open = false;
                 cx.notify();
             }))
+            // Official Figma `Popup / Branches` borderless top search bar + Fetch & Settings icons
             .child(
                 div()
-                    .p(px(8.0))
+                    .h(px(37.0))
+                    .px(px(14.0))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
-                    .child(Input::new(&self.branch_picker_input).cleanable(true)),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(icon_svg("icons/ui/search.svg", 15.0, t.text_muted))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.branch_picker_input)
+                                .appearance(false)
+                                .cleanable(true),
+                        ),
+                    )
+                    .child(
+                        IntIconButton::new("btn-picker-fetch", "icons/ui/fetch.svg", p)
+                            .toolbar()
+                            .tooltip(translate("toolbar.fetch"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.branch_picker_open = false;
+                                this.action_fetch(cx);
+                            })),
+                    )
+                    .child(
+                        IntIconButton::new("btn-picker-settings", "icons/ui/settings.svg", p)
+                            .toolbar()
+                            .tooltip(translate("settings.title"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.branch_picker_open = false;
+                                this.settings_open = true;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()
                     .id("branch-picker-scroll")
                     .max_h(px(420.0))
-                    .px(px(6.0))
-                    .pb(px(6.0))
+                    .px(px(8.0))
+                    .pb(px(8.0))
                     .overflow_y_scroll()
                     .child(section_header(translate("panel.worktrees")))
                     .children(filtered_wts.into_iter().map(|(idx, wt)| {
@@ -395,7 +433,7 @@ impl GraftWindow {
                         let mut row = IntListRow::new(format!("picker-wt-{idx}"), p)
                             .height(self.shell.row_height_px)
                             .selected(active, true)
-                            .leading(icon_svg("icons/ui/worktree.svg", 14.0, t.badge_worktree_fg))
+                            .leading(icon_svg("icons/ui/worktree.svg", 15.0, t.badge_worktree_fg))
                             .label(label)
                             .secondary(folder)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -416,6 +454,13 @@ impl GraftWindow {
                         }
                         row
                     }))
+                    .child(
+                        div()
+                            .mx(px(4.0))
+                            .my(px(4.0))
+                            .h(px(1.0))
+                            .bg(rgb(t.hairline_border)),
+                    )
                     .child(section_header(translate("branches.local")))
                     .children(filtered_local.into_iter().enumerate().map(|(idx, b)| {
                         let is_head = active_branch == Some(b.name.as_str());
@@ -437,12 +482,16 @@ impl GraftWindow {
                             .height(self.shell.row_height_px)
                             .selected(is_head, true)
                             .leading(icon_svg(
-                                "icons/ui/branch.svg",
-                                14.0,
                                 if is_head {
-                                    t.badge_head_fg
+                                    "icons/ui/tag.svg"
                                 } else {
-                                    t.badge_local_fg
+                                    "icons/ui/branch.svg"
+                                },
+                                15.0,
+                                if is_head {
+                                    t.ref_head_icon
+                                } else {
+                                    t.icon_default
                                 },
                             ))
                             .label(b.name.clone())
@@ -455,7 +504,7 @@ impl GraftWindow {
                         } else if is_head {
                             row = row.trailing(IntBranchPill::new("HEAD", BranchPillKind::Head, p));
                         }
-                        row
+                        row.trailing(icon_svg("icons/ui/chevron-right.svg", 13.0, t.text_muted))
                     }))
                     .when(!filtered_remote.is_empty(), |el| {
                         el.child(section_header(translate("branches.remote")))
@@ -463,9 +512,14 @@ impl GraftWindow {
                                 let branch_name = b.name.clone();
                                 IntListRow::new(format!("picker-remote-{idx}"), p)
                                     .height(self.shell.row_height_px)
-                                    .leading(icon_svg("icons/ui/branch.svg", 14.0, t.text_muted))
+                                    .leading(icon_svg("icons/ui/branch.svg", 15.0, t.text_muted))
                                     .label(b.name.clone())
                                     .secondary(b.short_oid.clone())
+                                    .trailing(icon_svg(
+                                        "icons/ui/chevron-right.svg",
+                                        13.0,
+                                        t.text_muted,
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.branch_picker_open = false;
                                         this.action_click_branch(branch_name.clone(), cx);

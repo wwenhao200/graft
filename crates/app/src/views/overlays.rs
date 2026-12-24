@@ -270,10 +270,11 @@ impl GraftWindow {
                 .child(control)
         };
 
-        let section_sep = |title: String| {
+        let section_sep = |title: String, top_gap: f32| {
             div()
                 .w_full()
-                .pt(px(2.0))
+                .h(px(28.0))
+                .mt(px(top_gap))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -294,7 +295,7 @@ impl GraftWindow {
                 this.settings_open = false;
                 cx.notify();
             }))
-            .body(section_sep(translate("settings.appearance")))
+            .body(section_sep(translate("settings.appearance"), 0.0))
             .body(row(
                 translate("settings.theme"),
                 IntSegmentedControl::new(
@@ -370,7 +371,7 @@ impl GraftWindow {
                 )
                 .into_any_element(),
             ))
-            .body(section_sep(translate("settings.git_section")))
+            .body(section_sep(translate("settings.git_section"), 12.0))
             .body(row(
                 translate("settings.git_log_placement"),
                 IntSegmentedControl::new(

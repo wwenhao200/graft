@@ -352,20 +352,21 @@ impl GraftWindow {
                             })),
                     ),
             )
-            // IntelliJ Commit Mini-Action Strip (`Refresh`, `Stage All`, `Unstage All`, `Preview Diff`)
+            // Official Figma Int UI Commit Toolbar (`34px` height, `26x26px` `Toolbar / Icon` buttons)
             .child(
                 div()
-                    .h(px(28.0))
+                    .h(px(34.0))
                     .w_full()
-                    .px(px(8.0))
+                    .px(px(7.0))
+                    .py(px(4.0))
                     .bg(rgb(t.island_bg))
                     .flex()
                     .items_center()
-                    .gap(px(3.0))
+                    .gap(px(1.0))
                     .flex_shrink_0()
                     .child(
                         IntIconButton::new("btn-changes-refresh", "icons/ui/refresh.svg", p)
-                            .compact()
+                            .toolbar()
                             .tooltip(translate("toolbar.refresh"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reload_active_worktree_status(cx);
@@ -373,7 +374,7 @@ impl GraftWindow {
                     )
                     .child(
                         IntIconButton::new("btn-changes-stage-all", "icons/ui/check.svg", p)
-                            .compact()
+                            .toolbar()
                             .tooltip(translate("changes.stage_all"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.action_stage_all(cx);
@@ -381,15 +382,23 @@ impl GraftWindow {
                     )
                     .child(
                         IntIconButton::new("btn-changes-unstage-all", "icons/ui/rollback.svg", p)
-                            .compact()
+                            .toolbar()
                             .tooltip(translate("changes.unstage_all"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.action_unstage_all(cx);
                             })),
                     )
                     .child(
+                        IntIconButton::new("btn-changes-stash", "icons/ui/stash.svg", p)
+                            .toolbar()
+                            .tooltip(translate("toolbar.stash"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.action_stash(cx);
+                            })),
+                    )
+                    .child(
                         IntIconButton::new("btn-changes-diff-preview", "icons/ui/diff.svg", p)
-                            .compact()
+                            .toolbar()
                             .tooltip(translate("diff.title"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.shell.active_right_panel = Some(RightPanel::Diff);
@@ -522,8 +531,9 @@ impl GraftWindow {
                                     .when(staged_any_count > 0, |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(t.text_muted))
+                                                .text_size(px(12.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(t.git_modified))
                                                 .whitespace_nowrap()
                                                 .child(format!(
                                                     "{staged_any_count} {}",
@@ -558,6 +568,7 @@ impl GraftWindow {
                             .bg(rgb(t.island_bg))
                             .border_1()
                             .border_color(rgb(t.island_border))
+                            .font_family(p.mono_font.clone())
                             .overflow_hidden()
                             .child(Textarea::new(&self.commit_input).appearance(false).h_full()),
                     )
@@ -566,12 +577,12 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(8.0))
                                     .child(
                                         IntButton::new(
                                             "btn-commit-now",

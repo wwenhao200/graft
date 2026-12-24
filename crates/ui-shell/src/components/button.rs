@@ -304,6 +304,14 @@ impl IntIconButton {
         self
     }
 
+    /// Official Figma Int UI Kit `Toolbar / Icon` (`26x26px` target with `16x16px` icon, `5px` inset).
+    pub fn toolbar(mut self) -> Self {
+        self.size_px = 26.0;
+        self.icon_size_px = 16.0;
+        self.radius_px = 4.0;
+        self
+    }
+
     pub fn stripe_style(mut self) -> Self {
         self.stripe_style = true;
         self.size_px = 30.0;

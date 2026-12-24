@@ -213,13 +213,11 @@ impl RenderOnce for IntModalDialog {
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .h(px(38.0))
-                    .px(px(16.0))
+                    .h(px(36.0))
+                    .px(px(20.0))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .border_b_1()
-                    .border_color(rgb(t.hairline_border))
                     .child(
                         div()
                             .text_size(px(13.0))
@@ -231,24 +229,24 @@ impl RenderOnce for IntModalDialog {
             )
             .child(
                 div()
-                    .px(px(16.0))
-                    .py(px(14.0))
+                    .px(px(20.0))
+                    .pt(px(6.0))
+                    .pb(px(12.0))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .children(self.body),
             )
             .when(!self.footer.is_empty(), |el| {
                 el.child(
                     div()
-                        .px(px(16.0))
-                        .py(px(10.0))
-                        .border_t_1()
-                        .border_color(rgb(t.hairline_border))
+                        .px(px(20.0))
+                        .pt(px(8.0))
+                        .pb(px(14.0))
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(px(8.0))
+                        .gap(px(12.0))
                         .children(self.footer),
                 )
             });

@@ -6,6 +6,6 @@ This product is licensed under the Apache License, Version 2.0.
 Third-Party Attributions & References:
 - gpui-kit (https://github.com/longbridge/gpui-kit) — Apache License 2.0
 - GPUI (https://github.com/zed-industries/gpui) — Apache License 2.0
-- JetBrains Jewel / IntelliJ Community platform/diff-impl (https://github.com/JetBrains/intellij-community) — Apache License 2.0
+- JetBrains Jewel / IntelliJ Community `platform/diff-impl` & `platform/icons/src/expui` (https://github.com/JetBrains/intellij-community) — Apache License 2.0
 - Inter Font (https://rsms.me/inter/) — SIL Open Font License 1.1
 - JetBrains Mono Font (https://github.com/JetBrains/JetBrainsMono) — SIL Open Font License 1.1

@@ -103,10 +103,25 @@ impl RenderOnce for IntBranchPill {
         let t = self.palette.tokens;
         // Official IntelliJ New UI (`expUI` / `LabelPainter.java`):
         // neutral tinted chip with vibrant `VersionControl.GitLog.*IconColor` icon.
-        let (icon_color, bg, border) = match self.kind {
-            BranchPillKind::Head => (t.ref_head_icon, t.ref_pill_bg, t.ref_head_icon),
-            BranchPillKind::Local => (t.ref_local_icon, t.ref_pill_bg, t.ref_pill_border),
-            BranchPillKind::Remote => (t.ref_remote_icon, t.ref_pill_bg, t.ref_pill_border),
+        let (icon_path, icon_color, bg, border) = match self.kind {
+            BranchPillKind::Head => (
+                "icons/ui/tag.svg",
+                t.ref_head_icon,
+                t.ref_pill_bg,
+                t.ref_pill_border,
+            ),
+            BranchPillKind::Local => (
+                "icons/ui/branch.svg",
+                t.ref_local_icon,
+                t.ref_pill_bg,
+                t.ref_pill_border,
+            ),
+            BranchPillKind::Remote => (
+                "icons/ui/branch.svg",
+                t.ref_remote_icon,
+                t.ref_pill_bg,
+                t.ref_pill_border,
+            ),
         };
         div()
             .h(px(18.0))
@@ -119,7 +134,7 @@ impl RenderOnce for IntBranchPill {
             .items_center()
             .gap(px(4.0))
             .flex_shrink_0()
-            .child(icon_svg("icons/ui/branch.svg", 11.0, icon_color))
+            .child(icon_svg(icon_path, 12.5, icon_color))
             .child(
                 div()
                     .text_size(px(11.5))

@@ -190,6 +190,14 @@ impl GraftWindow {
                         let summary_segs = split_highlight_segments(&commit.summary, &ranges);
                         let rel_date = format_relative_time(commit.timestamp, now_ts);
                         let tt = p_cloned.tokens;
+                        let is_merge_commit = layout.as_ref().is_some_and(|l| l.is_merge);
+                        let summary_fg = if selected {
+                            tt.text_primary
+                        } else if is_merge_commit {
+                            tt.text_secondary
+                        } else {
+                            tt.text_primary
+                        };
 
                         let summary_el = if ranges.is_empty() {
                             div()
@@ -199,11 +207,7 @@ impl GraftWindow {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(13.0))
-                                .text_color(rgb(if selected {
-                                    tt.text_bright
-                                } else {
-                                    tt.text_primary
-                                }))
+                                .text_color(rgb(summary_fg))
                                 .child(commit.summary.clone())
                         } else {
                             let mut s = div()
@@ -214,11 +218,7 @@ impl GraftWindow {
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_size(px(13.0))
-                                .text_color(rgb(if selected {
-                                    tt.text_bright
-                                } else {
-                                    tt.text_primary
-                                }));
+                                .text_color(rgb(summary_fg));
                             for (seg, is_match) in summary_segs {
                                 s = s.child(
                                     div()
@@ -247,7 +247,7 @@ impl GraftWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .px(px(6.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(4.0))
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
@@ -374,8 +374,12 @@ impl GraftWindow {
                                 .height(22)
                                 .selected(is_head, pane_active)
                                 .leading(icon_svg(
-                                    "icons/ui/branch.svg",
-                                    13.0,
+                                    if is_head {
+                                        "icons/ui/tag.svg"
+                                    } else {
+                                        "icons/ui/branch.svg"
+                                    },
+                                    14.0,
                                     if is_head {
                                         t.ref_head_icon
                                     } else {
@@ -508,7 +512,7 @@ impl GraftWindow {
                     )
                     .child(
                         IntIconButton::new("btn-log-refresh", "icons/ui/refresh.svg", p)
-                            .compact()
+                            .toolbar()
                             .tooltip(translate("toolbar.refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx))),
                     ),
