@@ -4,7 +4,7 @@
 use crate::app_theme::{apply_intui_locale, init_intui_theme_and_fonts};
 use crate::assets::GraftAssets;
 use crate::config::{AppSettings, AppState, load_or_default_settings};
-use crate::workbench::{DiffContent, DiffStagedScope, DiffViewMode, GraftWindow};
+use crate::workbench::{DiffContent, DiffStagedScope, DiffViewMode, GraftWindow, LogColumn};
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{Root, TitleBar};
@@ -1046,6 +1046,68 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     ));
                                 }
                                 v.focus_handle.focus(window, cx);
+
+                                // Pointer-drag Git Log column resize + reset verification
+                                let default_author_w = AppState::default().log_col_author_px;
+                                let before_author_w = v.state.log_col_author_px;
+                                v.start_log_column_drag(LogColumn::Author, 900.0, cx);
+                                v.update_log_column_drag(860.0, cx);
+                                v.finish_log_column_drag(cx);
+                                if v.state.log_col_author_px != before_author_w + 40 {
+                                    return Err(anyhow!(
+                                        "expected Author column width {}, got {}",
+                                        before_author_w + 40,
+                                        v.state.log_col_author_px
+                                    ));
+                                }
+                                v.reset_log_column_width(LogColumn::Author, cx);
+                                if v.state.log_col_author_px != default_author_w {
+                                    return Err(anyhow!(
+                                        "expected Author column reset to {}, got {}",
+                                        default_author_w,
+                                        v.state.log_col_author_px
+                                    ));
+                                }
+
+                                // Open +N ref-overflow popover on multi-ref commit for Capture 12
+                                let multi_ref_oid = v
+                                    .workbench
+                                    .commits
+                                    .iter()
+                                    .find(|c| {
+                                        let short: String = c.oid.chars().take(7).collect();
+                                        v.workbench
+                                            .branches
+                                            .iter()
+                                            .filter(|b| b.short_oid == short)
+                                            .count()
+                                            > 1
+                                    })
+                                    .map(|c| c.oid.clone())
+                                    .ok_or_else(|| {
+                                        anyhow!("expected a multi-ref commit in fixture")
+                                    })?;
+                                v.log_ref_overflow_oid = Some(multi_ref_oid);
+                                cx.notify();
+                                Ok(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        // Capture 12: Git Log +N Ref Overflow Popover
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("12-dark-en-ref-overflow.png"),
+                            )?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.log_ref_overflow_oid.is_some() {
+                                    return Err(anyhow!("Escape failed to close ref-overflow popover"));
+                                }
                                 Ok(())
                             })
                         })??;

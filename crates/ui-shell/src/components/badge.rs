@@ -105,7 +105,7 @@ impl RenderOnce for IntBranchPill {
         // neutral tinted chip with vibrant `VersionControl.GitLog.*IconColor` icon.
         let (icon_path, icon_color, bg, border) = match self.kind {
             BranchPillKind::Head => (
-                "icons/ui/tag.svg",
+                "icons/ui/head.svg",
                 t.ref_head_icon,
                 t.ref_pill_bg,
                 t.ref_pill_border,
@@ -117,7 +117,7 @@ impl RenderOnce for IntBranchPill {
                 t.ref_pill_border,
             ),
             BranchPillKind::Remote => (
-                "icons/ui/branch.svg",
+                "icons/ui/remote-branch.svg",
                 t.ref_remote_icon,
                 t.ref_pill_bg,
                 t.ref_pill_border,

@@ -123,12 +123,16 @@ impl GraftWindow {
                                 .height(self.shell.row_height_px)
                                 .selected(is_head, pane_active)
                                 .leading(icon_svg_sized(
-                                    "icons/ui/branch.svg",
+                                    if is_head {
+                                        "icons/ui/head.svg"
+                                    } else {
+                                        "icons/ui/branch.svg"
+                                    },
                                     IconSize::Sm,
                                     if is_head {
-                                        t.badge_head_fg
+                                        t.ref_head_icon
                                     } else {
-                                        t.badge_local_fg
+                                        t.ref_local_icon
                                     },
                                 ))
                                 .label(b.name.clone())
@@ -207,9 +211,9 @@ impl GraftWindow {
                             IntListRow::new(format!("branch-remote-{idx}"), p)
                                 .height(self.shell.row_height_px)
                                 .leading(icon_svg_sized(
-                                    "icons/ui/branch.svg",
+                                    "icons/ui/remote-branch.svg",
                                     IconSize::Sm,
-                                    t.text_muted,
+                                    t.ref_remote_icon,
                                 ))
                                 .label(b.name.clone())
                                 .highlight_ranges(hl)

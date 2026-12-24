@@ -550,7 +550,7 @@ impl GraftWindow {
                                     .selected(is_head, pane_active)
                                     .leading(icon_svg_sized(
                                         if is_head {
-                                            "icons/ui/tag.svg"
+                                            "icons/ui/head.svg"
                                         } else {
                                             "icons/ui/branch.svg"
                                         },
@@ -592,7 +592,7 @@ impl GraftWindow {
                                             IntListRow::new(format!("bot-br-rem-{idx}"), p)
                                                 .height(22)
                                                 .leading(icon_svg_sized(
-                                                    "icons/ui/branch.svg",
+                                                    "icons/ui/remote-branch.svg",
                                                     IconSize::Sm,
                                                     t.ref_remote_icon,
                                                 ))

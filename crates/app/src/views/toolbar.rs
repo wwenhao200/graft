@@ -194,6 +194,10 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
+                                            .max_w(px(180.0))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(t.text_bright))
@@ -244,6 +248,10 @@ impl GraftWindow {
                                         ))
                                         .child(
                                             div()
+                                                .max_w(px(200.0))
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
                                                 .text_size(px(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(t.text_primary))
@@ -804,7 +812,7 @@ impl GraftWindow {
                             .selected(is_head, true)
                             .leading(icon_svg_sized(
                                 if is_head {
-                                    "icons/ui/tag.svg"
+                                    "icons/ui/head.svg"
                                 } else {
                                     "icons/ui/branch.svg"
                                 },
@@ -838,9 +846,9 @@ impl GraftWindow {
                                 IntListRow::new(format!("picker-remote-{idx}"), p)
                                     .height(self.shell.row_height_px)
                                     .leading(icon_svg_sized(
-                                        "icons/ui/branch.svg",
+                                        "icons/ui/remote-branch.svg",
                                         IconSize::Md,
-                                        t.text_muted,
+                                        t.ref_remote_icon,
                                     ))
                                     .label(b.name.clone())
                                     .secondary(b.short_oid.clone())
