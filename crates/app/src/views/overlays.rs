@@ -1601,12 +1601,19 @@ impl GraftWindow {
             ),
         };
 
+        let alert_width = match pending {
+            PendingConfirm::DiscardFile { .. } => graft_ui_shell::ALERT_WIDTH_DEFAULT_PX as f32,
+            PendingConfirm::ForceRemoveWorktree { .. } | PendingConfirm::ResetHard { .. } => {
+                graft_ui_shell::ALERT_WIDTH_WIDE_PX as f32
+            }
+        };
+
         IntModalDialog::new(
             "destructive-confirm-dialog",
             translate("dialog.destructive_title"),
             p,
         )
-        .width(440.0)
+        .width(alert_width)
         .on_close(cx.listener(|this, _, _, cx| {
             this.pending_confirm = None;
             cx.notify();

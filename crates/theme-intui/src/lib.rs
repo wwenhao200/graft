@@ -197,6 +197,8 @@ pub struct IntUiTokens {
     pub island_tab_border: u32,
     pub island_tab_active_bg: u32,
     pub island_tab_active_border: u32,
+    pub island_tab_inactive_bg: u32,
+    pub island_tab_inactive_border: u32,
     pub project_badge_bg: u32,
     pub project_badge_fg: u32,
     pub popover_surface: u32,
@@ -300,10 +302,12 @@ impl IntUiTokens {
                 island_bg: r.gray1,
                 island_border: 0x323438,
                 island_border_focused: 0x454A54,
-                island_tab_bg: 0x26282E,
-                island_tab_border: 0x3D4047,
-                island_tab_active_bg: 0x24334C,
-                island_tab_active_border: 0x3E5E94,
+                island_tab_bg: 0x27282E,
+                island_tab_border: r.gray4,
+                island_tab_active_bg: 0x25324D,
+                island_tab_active_border: r.blue4,
+                island_tab_inactive_bg: r.gray4,
+                island_tab_inactive_border: r.gray5,
                 project_badge_bg: 0xC78A18,
                 project_badge_fg: 0xFFFFFF,
                 popover_surface: r.gray3,
@@ -400,18 +404,20 @@ impl IntUiTokens {
                 toolbar_bg: r.gray3,
                 island_frame_bg: r.gray3,
                 island_bg: r.gray1,
-                island_border: 0xD5D8E0,
+                island_border: 0xD3D5DB,
                 island_border_focused: 0xAEB9CE,
-                island_tab_bg: 0xF2F4F8,
-                island_tab_border: 0xD0D4DE,
-                island_tab_active_bg: 0xE5EEFF,
+                island_tab_bg: r.gray2,
+                island_tab_border: 0xD3D5DB,
+                island_tab_active_bg: 0xEDF3FF,
                 island_tab_active_border: 0x8CB3F6,
+                island_tab_inactive_bg: r.gray4,
+                island_tab_inactive_border: 0xD3D5DB,
                 project_badge_bg: 0xD4921A,
                 project_badge_fg: 0xFFFFFF,
                 popover_surface: r.gray1,
                 popup_border: r.gray6,
                 popup_advertiser_bg: 0xF2F2F2,
-                hairline_border: r.gray4,
+                hairline_border: 0xD3D5DB,
                 stripe_separator: r.gray6,
                 control_border: r.gray6,
                 hover_surface: r.gray4,
@@ -682,6 +688,9 @@ mod tests {
         assert_eq!(dark.window_canvas, 0x1E1F22);
         assert_eq!(dark.panel_surface, 0x2B2D30);
         assert_eq!(dark.toolbar_bg, dark.island_frame_bg);
+        assert_eq!(dark.island_tab_bg, 0x27282E);
+        assert_eq!(dark.island_tab_active_bg, 0x25324D);
+        assert_eq!(dark.island_tab_inactive_bg, 0x393B40);
         assert_eq!(dark.selected_active, 0x2E436E);
         assert_eq!(dark.selected_inactive, 0x43454A);
         assert_eq!(dark.focus_ring, 0x3574F0);
@@ -692,6 +701,9 @@ mod tests {
         assert_eq!(light.window_canvas, 0xF7F8FA);
         assert_eq!(light.editor_bg, 0xFFFFFF);
         assert_eq!(light.toolbar_bg, light.island_frame_bg);
+        assert_eq!(light.hairline_border, 0xD3D5DB);
+        assert_eq!(light.island_tab_active_bg, 0xEDF3FF);
+        assert_eq!(light.island_tab_inactive_bg, 0xEBECF0);
         assert_eq!(light.selected_active, 0xD4E2FF);
         assert_eq!(light.selected_inactive, 0xDFE1E5);
         assert_eq!(light.focus_ring, 0x3574F0);

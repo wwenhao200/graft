@@ -28,12 +28,15 @@ pub const CONTROL_PADDING_X_COMPACT_PX: u32 = 8;
 pub const CONTROL_PADDING_X_PX: u32 = 10;
 pub const DIALOG_PADDING_X_PX: u32 = 20;
 pub const DIALOG_PADDING_Y_PX: u32 = 16;
+pub const ALERT_WIDTH_DEFAULT_PX: u32 = 370;
+pub const ALERT_WIDTH_WIDE_PX: u32 = 440;
 pub const FORM_ROW_GAP_PX: u32 = 12;
 pub const CHECKBOX_SIZE_PX: u32 = 16;
 pub const CHECKBOX_RADIUS_PX: u32 = 3;
 pub const CONTROL_RADIUS_PX: u32 = 4;
 pub const OVERLAY_RADIUS_PX: u32 = 8;
 pub const ISLAND_RADIUS_PX: u32 = 10;
+pub const ISLAND_INACTIVE_ALPHA: f32 = 0.44;
 pub const ICON_SIZE_PX: u32 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -17,7 +17,7 @@
       "colors": {
         "background": "#EEF0F4",
         "foreground": "#000000",
-        "border": "#EBECF0",
+        "border": "#D3D5DB",
         "ring": "#3574F0",
         "caret": "#000000",
         "selection.background": "#D4E2FF",
@@ -41,7 +41,7 @@
         "popover.foreground": "#000000",
         "sidebar.background": "#EEF0F4",
         "sidebar.foreground": "#000000",
-        "sidebar.border": "#EBECF0",
+        "sidebar.border": "#D3D5DB",
         "sidebar.accent.background": "#EBECF0",
         "sidebar.accent.foreground": "#000000",
         "sidebar.primary.background": "#3574F0",

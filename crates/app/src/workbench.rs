@@ -3715,8 +3715,14 @@ impl GraftWindow {
     }
 
     /// Wrap any docked panel inside an authentic JetBrains Islands floating rounded card
-    /// (`10px` radius, `1px` perimeter border, `3px` outer gutter pad -> `6px` frame breathing gap).
-    fn wrap_island(child: AnyElement, focused: bool, p: &IntUiPalette) -> AnyElement {
+    /// (`10px` radius, borderless contrast against `island_frame_bg` per official Islands spec,
+    /// `3px` outer gutter pad -> `6px` frame breathing gap, subtle inactive window dim).
+    fn wrap_island(
+        child: AnyElement,
+        _focused: bool,
+        window_active: bool,
+        p: &IntUiPalette,
+    ) -> AnyElement {
         let t = p.tokens;
         div()
             .size_full()
@@ -3725,14 +3731,9 @@ impl GraftWindow {
             .child(
                 div()
                     .size_full()
-                    .rounded(px(10.0))
+                    .rounded(px(graft_ui_shell::ISLAND_RADIUS_PX as f32))
                     .bg(rgb(t.island_bg))
-                    .border_1()
-                    .border_color(rgb(if focused {
-                        t.island_border_focused
-                    } else {
-                        t.island_border
-                    }))
+                    .when(!window_active, |el| el.opacity(0.92))
                     .overflow_hidden()
                     .child(child),
             )
@@ -3757,7 +3758,7 @@ impl GraftWindow {
             ToolPanel::Branches => self.render_branches_panel(p, cx),
             _ => div().into_any_element(),
         };
-        Self::wrap_island(inner, focused, p)
+        Self::wrap_island(inner, focused, window.is_window_active(), p)
     }
 
     fn render_right_dock_panel(
@@ -3781,7 +3782,7 @@ impl GraftWindow {
             RightPanel::Diff => self.render_diff_pane(p, cx),
             RightPanel::AgentLogs => self.render_agent_log_pane(p, window, cx),
         };
-        Self::wrap_island(inner, focused, p)
+        Self::wrap_island(inner, focused, window.is_window_active(), p)
     }
 
     /// Official JetBrains Islands Bottom Git Tool Window:
@@ -3857,11 +3858,26 @@ impl GraftWindow {
             .child(div().flex_1().min_h_0().w_full().child(body))
             .into_any_element();
 
-        Self::wrap_island(container, focused, p)
+        Self::wrap_island(container, focused, window.is_window_active(), p)
     }
 
-    fn render_center_tab_bar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_center_tab_bar(
+        &self,
+        p: &IntUiPalette,
+        window_active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = p.tokens;
+        let active_tab_bg = if window_active {
+            t.island_tab_active_bg
+        } else {
+            t.island_tab_inactive_bg
+        };
+        let active_tab_border = if window_active {
+            t.island_tab_active_border
+        } else {
+            t.island_tab_inactive_border
+        };
         let git_log_active = self.active_center_tab == CenterTab::GitLog;
 
         // Count duplicate file titles so we only append a short qualifier when needed.
@@ -3883,8 +3899,8 @@ impl GraftWindow {
             .flex_shrink_0()
             .cursor_pointer()
             .when(git_log_active, |el| {
-                el.bg(rgb(t.island_tab_active_bg))
-                    .border_color(rgb(t.island_tab_active_border))
+                el.bg(rgb(active_tab_bg))
+                    .border_color(rgb(active_tab_border))
             })
             .when(!git_log_active, |el| {
                 el.border_color(transparent_black())
@@ -3958,8 +3974,8 @@ impl GraftWindow {
                 .flex_shrink_0()
                 .cursor_pointer()
                 .when(is_active, |el| {
-                    el.bg(rgb(t.island_tab_active_bg))
-                        .border_color(rgb(t.island_tab_active_border))
+                    el.bg(rgb(active_tab_bg))
+                        .border_color(rgb(active_tab_border))
                 })
                 .when(!is_active, |el| {
                     el.border_color(transparent_black())
@@ -4068,8 +4084,8 @@ impl GraftWindow {
                 .flex_shrink_0()
                 .cursor_pointer()
                 .when(is_active, |el| {
-                    el.bg(rgb(t.island_tab_active_bg))
-                        .border_color(rgb(t.island_tab_active_border))
+                    el.bg(rgb(active_tab_bg))
+                        .border_color(rgb(active_tab_border))
                 })
                 .when(!is_active, |el| {
                     el.border_color(transparent_black())
@@ -4194,7 +4210,7 @@ impl GraftWindow {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(self.render_center_tab_bar(p, cx))
+                    .child(self.render_center_tab_bar(p, window.is_window_active(), cx))
                     .child(div().flex_1().min_h_0().w_full().child(body))
                     .into_any_element();
                 (focused, tabbed)
@@ -4204,7 +4220,7 @@ impl GraftWindow {
                 self.render_diff_pane(p, cx),
             ),
         };
-        Self::wrap_island(inner, focused, p)
+        Self::wrap_island(inner, focused, window.is_window_active(), p)
     }
 }
 
@@ -4228,13 +4244,22 @@ impl Render for GraftWindow {
             self.last_window_title = desired_title;
         }
 
+        let window_active = window.is_window_active();
         let main_area: AnyElement = if !has_repo {
-            Self::wrap_island(self.render_welcome_screen(&p, window, cx), true, &p)
+            Self::wrap_island(
+                self.render_welcome_screen(&p, window, cx),
+                true,
+                window_active,
+                &p,
+            )
         } else {
             match self.shell.workspace_mode {
-                WorkspaceMode::ThreeWayMerge => {
-                    Self::wrap_island(self.render_merge_workspace(&p, cx), true, &p)
-                }
+                WorkspaceMode::ThreeWayMerge => Self::wrap_island(
+                    self.render_merge_workspace(&p, cx),
+                    true,
+                    window_active,
+                    &p,
+                ),
                 WorkspaceMode::Workbench => {
                     let has_left = self.shell.active_left_panel.is_some();
                     let has_right = self.shell.active_right_panel.is_some();
