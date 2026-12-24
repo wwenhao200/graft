@@ -261,6 +261,41 @@ pub(crate) struct MergeSyntaxCache {
     pub right_lines: Vec<crate::views::diff::LineCaptures>,
 }
 
+/// Active bottom-right Int UI notification balloon.
+#[derive(Debug, Clone)]
+pub(crate) struct ToastNotification {
+    pub id: u64,
+    pub kind: graft_ui_shell::components::IntBannerKind,
+    pub title: String,
+    pub body: Option<String>,
+}
+
+/// Target entity for the floating Int UI right-click context menu.
+#[derive(Debug, Clone)]
+pub(crate) enum ContextMenuTarget {
+    Commit {
+        oid: String,
+        short_oid: String,
+        summary: String,
+    },
+    Branch {
+        name: String,
+    },
+    ChangeFile {
+        path: String,
+        is_staged: bool,
+        is_untracked: bool,
+    },
+}
+
+/// Active floating Int UI context menu state.
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveContextMenu {
+    pub left_px: f32,
+    pub top_px: f32,
+    pub target: ContextMenuTarget,
+}
+
 pub struct GraftWindow {
     pub(crate) repo_root: PathBuf,
     pub(crate) has_valid_repo: bool,
@@ -286,6 +321,9 @@ pub struct GraftWindow {
     pub(crate) log_author_menu_open: bool,
     pub(crate) log_ref_overflow_oid: Option<String>,
     pub(crate) log_col_drag: Option<(LogColumn, f32, u32)>,
+    pub(crate) active_toast: Option<ToastNotification>,
+    pub(crate) toast_seq: u64,
+    pub(crate) context_menu: Option<ActiveContextMenu>,
     pub(crate) status_message: String,
 
     // Selection & Diff / Commit Inspection state
@@ -577,6 +615,9 @@ impl GraftWindow {
             log_author_menu_open: false,
             log_ref_overflow_oid: None,
             log_col_drag: None,
+            active_toast: None,
+            toast_seq: 0,
+            context_menu: None,
             status_message: if has_valid_repo {
                 "Ready".to_string()
             } else {
@@ -1788,13 +1829,75 @@ impl GraftWindow {
             || self.commit_split_menu_open
             || self.log_branch_menu_open
             || self.log_author_menu_open
-            || self.log_ref_overflow_oid.is_some();
+            || self.log_ref_overflow_oid.is_some()
+            || self.context_menu.is_some();
         self.commit_history_open = false;
         self.commit_split_menu_open = false;
         self.log_branch_menu_open = false;
         self.log_author_menu_open = false;
         self.log_ref_overflow_oid = None;
+        self.context_menu = None;
         had_any
+    }
+
+    pub(crate) fn show_toast(
+        &mut self,
+        kind: graft_ui_shell::components::IntBannerKind,
+        title: impl Into<String>,
+        body: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        let seq = self.toast_seq;
+        self.active_toast = Some(ToastNotification {
+            id: seq,
+            kind,
+            title: title.into(),
+            body,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.active_toast.as_ref().is_some_and(|t| t.id == seq) {
+                    view.active_toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn dismiss_toast(&mut self, cx: &mut Context<Self>) {
+        if self.active_toast.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_context_menu(
+        &mut self,
+        left_px: f32,
+        top_px: f32,
+        target: ContextMenuTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_transient_popovers();
+        self.context_menu = Some(ActiveContextMenu {
+            left_px: left_px.clamp(8.0, 1180.0),
+            top_px: top_px.clamp(44.0, 660.0),
+            target,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn copy_to_clipboard(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.show_toast(
+            graft_ui_shell::components::IntBannerKind::Info,
+            translate("toast.copied"),
+            Some(text),
+            cx,
+        );
     }
 
     pub(crate) fn toggle_changes_tree_view(&mut self, cx: &mut Context<Self>) {
@@ -2040,13 +2143,25 @@ impl GraftWindow {
                 match outcome {
                     Ok(msg) => {
                         view.record_console_log(cmd_label, msg.clone(), true);
-                        view.status_message = msg;
+                        view.status_message = msg.clone();
+                        view.show_toast(
+                            graft_ui_shell::components::IntBannerKind::Success,
+                            translate("toast.git_success"),
+                            Some(msg),
+                            cx,
+                        );
                         view.reload_repo(cx);
                     }
                     Err(err) => {
                         let err_text = format!("{err}");
                         view.record_console_log(cmd_label, err_text.clone(), false);
                         view.status_message = format!("Error: {err_text}");
+                        view.show_toast(
+                            graft_ui_shell::components::IntBannerKind::Error,
+                            translate("toast.git_error"),
+                            Some(err_text),
+                            cx,
+                        );
                         cx.notify();
                     }
                 }
@@ -2758,6 +2873,11 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
+            if self.active_toast.is_some() {
+                self.active_toast = None;
+                cx.notify();
+                return;
+            }
             return;
         }
 
@@ -3244,6 +3364,12 @@ impl Render for GraftWindow {
             })
             .when(self.pending_confirm.is_some(), |el| {
                 el.child(self.render_confirm_modal(&p, cx))
+            })
+            .when(self.context_menu.is_some(), |el| {
+                el.child(self.render_context_menu(&p, cx))
+            })
+            .when(self.active_toast.is_some(), |el| {
+                el.child(self.render_toast_overlay(&p, cx))
             })
     }
 }

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::config::AppSettings;
-use crate::workbench::{GraftWindow, PendingConfirm, SearchEverywhereScope, SettingsCategory};
+use crate::workbench::{
+    ContextMenuTarget, DiffStagedScope, GraftWindow, PendingConfirm, SearchEverywhereScope,
+    SettingsCategory,
+};
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -10,9 +13,9 @@ use graft_git_core::worktree::resolve_worktree_path;
 use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
-    CheckState, IconSize, IntBadge, IntButton, IntButtonVariant, IntCheckbox, IntIconButton,
-    IntLink, IntListRow, IntModalDialog, IntSegmentItem, IntSegmentedControl, IntTextField,
-    IntUiPalette, icon_svg_sized,
+    CheckState, IconSize, IntBadge, IntButton, IntButtonVariant, IntCheckbox, IntContextMenu,
+    IntIconButton, IntLink, IntListRow, IntMenuItem, IntModalDialog, IntSegmentItem,
+    IntSegmentedControl, IntTextField, IntToast, IntUiPalette, icon_svg_sized,
 };
 use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_search_matches};
 use graft_ui_shell::{OVERLAY_RADIUS_PX, RightPanel, ToolPanel};
@@ -1228,5 +1231,174 @@ impl GraftWindow {
                 })),
         )
         .into_any_element()
+    }
+
+    /// Floating 8px-radius IntelliJ Islands right-click Context Menu.
+    pub(crate) fn render_context_menu(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(menu) = self.context_menu.as_ref() else {
+            return div().into_any_element();
+        };
+
+        let items: Vec<IntMenuItem> = match &menu.target {
+            ContextMenuTarget::Commit {
+                oid,
+                short_oid,
+                summary,
+            } => {
+                let view_oid = oid.clone();
+                let copy_hash = short_oid.clone();
+                let copy_msg = summary.clone();
+                vec![
+                    IntMenuItem::action("ctx-commit-view", translate("context.view_commit"))
+                        .with_icon("icons/ui/diff.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.select_commit(view_oid.clone(), cx);
+                        })),
+                    IntMenuItem::Separator,
+                    IntMenuItem::action("ctx-commit-hash", translate("context.copy_hash"))
+                        .with_icon("icons/ui/commit.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.copy_to_clipboard(copy_hash.clone(), cx);
+                        })),
+                    IntMenuItem::action("ctx-commit-msg", translate("context.copy_message"))
+                        .with_icon("icons/ui/file.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.copy_to_clipboard(copy_msg.clone(), cx);
+                        })),
+                ]
+            }
+            ContextMenuTarget::Branch { name } => {
+                let checkout_name = name.clone();
+                let copy_name = name.clone();
+                vec![
+                    IntMenuItem::action(
+                        "ctx-branch-checkout",
+                        translate("context.checkout_branch"),
+                    )
+                    .with_icon("icons/ui/branch.svg")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.action_click_branch(checkout_name.clone(), cx);
+                    })),
+                    IntMenuItem::Separator,
+                    IntMenuItem::action("ctx-branch-copy", translate("context.copy_branch"))
+                        .with_icon("icons/ui/file.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.copy_to_clipboard(copy_name.clone(), cx);
+                        })),
+                ]
+            }
+            ContextMenuTarget::ChangeFile {
+                path,
+                is_staged,
+                is_untracked,
+            } => {
+                let diff_path = path.clone();
+                let stage_path = path.clone();
+                let copy_path = path.clone();
+                let rollback_path = path.clone();
+                let staged = *is_staged;
+                let untracked = *is_untracked;
+                vec![
+                    IntMenuItem::action("ctx-file-diff", translate("context.open_diff"))
+                        .with_icon("icons/ui/diff.svg")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.select_working_file(
+                                diff_path.clone(),
+                                DiffStagedScope::Unstaged,
+                                window,
+                                cx,
+                            );
+                        })),
+                    IntMenuItem::action(
+                        "ctx-file-stage",
+                        if staged {
+                            translate("context.unstage_file")
+                        } else {
+                            translate("context.stage_file")
+                        },
+                    )
+                    .with_icon(if staged {
+                        "icons/ui/minus.svg"
+                    } else {
+                        "icons/ui/plus.svg"
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        if staged {
+                            this.action_unstage_file(stage_path.clone(), cx);
+                        } else {
+                            this.action_stage_file(stage_path.clone(), cx);
+                        }
+                    })),
+                    IntMenuItem::action("ctx-file-copy", translate("context.copy_path"))
+                        .with_icon("icons/ui/file.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.copy_to_clipboard(copy_path.clone(), cx);
+                        })),
+                    IntMenuItem::Separator,
+                    IntMenuItem::action("ctx-file-rollback", translate("context.rollback_file"))
+                        .with_icon("icons/ui/rollback.svg")
+                        .danger()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.pending_confirm = Some(PendingConfirm::DiscardFile {
+                                path: rollback_path.clone(),
+                                is_untracked: untracked,
+                            });
+                            cx.notify();
+                        })),
+                ]
+            }
+        };
+
+        IntContextMenu::new("graft-context-menu", p)
+            .position(menu.left_px, menu.top_px)
+            .min_width(210.0)
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.context_menu = None;
+                cx.notify();
+            }))
+            .items(items)
+            .into_any_element()
+    }
+
+    /// Bottom-right floating IntelliJ Islands notification balloon (`IntToast`).
+    pub(crate) fn render_toast_overlay(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(toast) = self.active_toast.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut el = IntToast::new(
+            format!("graft-toast-{}", toast.id),
+            toast.kind,
+            toast.title.clone(),
+            p,
+        )
+        .on_dismiss(cx.listener(|this, _, _, cx| {
+            this.dismiss_toast(cx);
+        }));
+        if let Some(body) = toast.body.as_ref() {
+            el = el.body(body.clone());
+        }
+        div()
+            .absolute()
+            .bottom(px(34.0))
+            .right(px(52.0))
+            .child(el)
+            .into_any_element()
     }
 }

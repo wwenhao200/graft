@@ -366,8 +366,29 @@ impl GraftWindow {
                                         this.log_branch_menu_open = false;
                                         this.log_author_menu_open = false;
                                         this.log_ref_overflow_oid = None;
+                                        this.context_menu = None;
                                         this.select_commit(oid.clone(), cx);
                                     }))
+                                    .on_mouse_down(MouseButton::Right, {
+                                        let ctx_oid = commit.oid.clone();
+                                        let ctx_short = short_oid.clone();
+                                        let ctx_summary = commit.summary.clone();
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.shell.set_active_pane(pane_id);
+                                            this.select_commit(ctx_oid.clone(), cx);
+                                            this.open_context_menu(
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                crate::workbench::ContextMenuTarget::Commit {
+                                                    oid: ctx_oid.clone(),
+                                                    short_oid: ctx_short.clone(),
+                                                    summary: ctx_summary.clone(),
+                                                },
+                                                cx,
+                                            );
+                                        })
+                                    })
                                     .when_some(layout, |el, lay| {
                                         el.child(Self::render_dag_graph_cell(
                                             lay, commit_idx, halo_bg, &p_cloned,

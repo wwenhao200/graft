@@ -159,7 +159,25 @@ impl GraftWindow {
                                         .child(b.short_oid.clone()),
                                 );
                             }
-                            row
+                            let ctx_branch = b.name.clone();
+                            div()
+                                .w_full()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.shell.set_active_pane(pane_id);
+                                        this.open_context_menu(
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                            crate::workbench::ContextMenuTarget::Branch {
+                                                name: ctx_branch.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(row)
                         }))
                     })
                     // Remote collapsible section
@@ -208,7 +226,7 @@ impl GraftWindow {
                             } else {
                                 Vec::new()
                             };
-                            IntListRow::new(format!("branch-remote-{idx}"), p)
+                            let row = IntListRow::new(format!("branch-remote-{idx}"), p)
                                 .height(self.shell.row_height_px)
                                 .leading(icon_svg_sized(
                                     "icons/ui/remote-branch.svg",
@@ -227,7 +245,26 @@ impl GraftWindow {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.shell.set_active_pane(pane_id);
                                     this.action_click_branch(branch_name.clone(), cx);
-                                }))
+                                }));
+                            let ctx_branch = b.name.clone();
+                            div()
+                                .w_full()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.shell.set_active_pane(pane_id);
+                                        this.open_context_menu(
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                            crate::workbench::ContextMenuTarget::Branch {
+                                                name: ctx_branch.clone(),
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(row)
                         }))
                     }),
             )

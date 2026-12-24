@@ -433,7 +433,29 @@ impl GraftWindow {
             if show_parent_dir && let Some(dir) = parent_dir {
                 row = row.secondary(dir.to_string());
             }
-            row.into_any_element()
+            let ctx_path = e.path.clone();
+            let ctx_staged = check == CheckState::Checked;
+            div()
+                .w_full()
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.shell.set_active_pane(pane_id);
+                        this.open_context_menu(
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            crate::workbench::ContextMenuTarget::ChangeFile {
+                                path: ctx_path.clone(),
+                                is_staged: ctx_staged,
+                                is_untracked,
+                            },
+                            cx,
+                        );
+                    }),
+                )
+                .child(row)
+                .into_any_element()
         };
 
         let mut all_tree_dir_keys: Vec<String> = Vec::new();

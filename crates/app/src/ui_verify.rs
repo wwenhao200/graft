@@ -1207,6 +1207,93 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 if v.settings_open {
                                     return Err(anyhow!("Escape failed to close Settings modal"));
                                 }
+                                // === Light-mode Overlay Parity Captures (Settings + Search Everywhere) ===
+                                v.set_theme_mode(IntUiMode::Light, cx);
+                                v.toggle_settings(cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        // Capture 13: Light Settings Modal
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(native_hwnd, &dir.join("13-light-en-settings.png"))?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                v.toggle_palette(window, cx);
+                                Ok::<(), anyhow::Error>(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        // Capture 14: Light Frameless Search Everywhere
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("14-light-en-search-everywhere.png"),
+                            )?;
+                        }
+
+                        // === Dark-mode IntContextMenu + IntToast verification & Capture 15 ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                v.set_theme_mode(IntUiMode::Dark, cx);
+                                let first_commit = v
+                                    .workbench
+                                    .commits
+                                    .first()
+                                    .cloned()
+                                    .ok_or_else(|| anyhow!("expected head commit for context menu"))?;
+                                let short: String = first_commit.oid.chars().take(7).collect();
+                                v.open_context_menu(
+                                    480.0,
+                                    180.0,
+                                    crate::workbench::ContextMenuTarget::Commit {
+                                        oid: first_commit.oid,
+                                        short_oid: short,
+                                        summary: first_commit.summary,
+                                    },
+                                    cx,
+                                );
+                                v.show_toast(
+                                    graft_ui_shell::components::IntBannerKind::Success,
+                                    "Git Operation Completed",
+                                    Some("Fetched origin (--prune)".to_string()),
+                                    cx,
+                                );
+                                Ok::<(), anyhow::Error>(())
+                            })
+                        })??;
+                        settle(220, cx).await;
+
+                        // Capture 15: Dark MainCenter with IntContextMenu + bottom-right IntToast
+                        if let Some(ref dir) = capture_dir {
+                            capture_hwnd_png(
+                                native_hwnd,
+                                &dir.join("15-dark-en-context-menu-toast.png"),
+                            )?;
+                        }
+
+                        // Verify Escape closes context menu first, then toast
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.context_menu.is_some() {
+                                    return Err(anyhow!("Escape failed to close IntContextMenu"));
+                                }
+                                if v.active_toast.is_none() {
+                                    return Err(anyhow!(
+                                        "first Escape should close context menu before toast"
+                                    ));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.active_toast.is_some() {
+                                    return Err(anyhow!("second Escape failed to dismiss IntToast"));
+                                }
                                 Ok(())
                             })
                         })??;
