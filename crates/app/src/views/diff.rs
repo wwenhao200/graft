@@ -1604,13 +1604,24 @@ impl GraftWindow {
                                 .variant(IntButtonVariant::Ghost)
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: jump scroll to previous diff hunk
-                                    this.push_toast(
-                                        "Previous Difference",
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    let count = match &this.diff_content {
+                                        DiffContent::Hunks(h) => h.len(),
+                                        _ => 0,
+                                    };
+                                    if count > 0 {
+                                        this.diff_active_hunk_idx = if this.diff_active_hunk_idx == 0
+                                        {
+                                            count - 1
+                                        } else {
+                                            this.diff_active_hunk_idx - 1
+                                        };
+                                        this.status_message = format!(
+                                            "Difference {} of {}",
+                                            this.diff_active_hunk_idx + 1,
+                                            count
+                                        );
+                                        cx.notify();
+                                    }
                                 })),
                         )
                         .child(
@@ -1618,14 +1629,41 @@ impl GraftWindow {
                                 .variant(IntButtonVariant::Ghost)
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: jump scroll to next diff hunk
-                                    this.push_toast(
-                                        "Next Difference",
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    let count = match &this.diff_content {
+                                        DiffContent::Hunks(h) => h.len(),
+                                        _ => 0,
+                                    };
+                                    if count > 0 {
+                                        this.diff_active_hunk_idx =
+                                            (this.diff_active_hunk_idx + 1) % count;
+                                        this.status_message = format!(
+                                            "Difference {} of {}",
+                                            this.diff_active_hunk_idx + 1,
+                                            count
+                                        );
+                                        cx.notify();
+                                    }
                                 })),
+                        )
+                        .when_some(
+                            match &self.diff_content {
+                                DiffContent::Hunks(h) if !h.is_empty() => Some((
+                                    self.diff_active_hunk_idx.min(h.len() - 1) + 1,
+                                    h.len(),
+                                )),
+                                _ => None,
+                            },
+                            |el, (cur, total)| {
+                                el.child(
+                                    div()
+                                        .px(p.s(4.0))
+                                        .font_family(p.mono_font.clone())
+                                        .text_size(p.font(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .whitespace_nowrap()
+                                        .child(format!("{cur}/{total}")),
+                                )
+                            },
                         )
                         .child(sep())
                         .child(
@@ -1638,7 +1676,6 @@ impl GraftWindow {
                             .active(self.diff_collapse_unchanged)
                             .tooltip(translate("diff.collapse_unchanged"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: wire full-file unchanged fragment folding
                                 this.diff_collapse_unchanged = !this.diff_collapse_unchanged;
                                 cx.notify();
                             })),

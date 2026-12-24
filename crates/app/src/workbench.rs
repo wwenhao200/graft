@@ -409,6 +409,7 @@ pub struct GraftWindow {
     pub(crate) diff_soft_wrap: bool,
     pub(crate) diff_align_changes: bool,
     pub(crate) diff_settings_menu_open: bool,
+    pub(crate) diff_active_hunk_idx: usize,
     pub(crate) commit_details_height_px: f32,
     pub(crate) commit_details_drag: Option<(f32, f32)>,
     pub(crate) commit_details_show_description: bool,
@@ -425,6 +426,10 @@ pub struct GraftWindow {
     pub(crate) project_root_expanded: bool,
     pub(crate) project_expanded_dirs: HashSet<String>,
     pub(crate) project_dir_cache: HashMap<String, Vec<crate::views::project_files::ProjectFsEntry>>,
+    pub(crate) project_selected_path: Option<String>,
+    pub(crate) file_viewer_find_open: bool,
+    pub(crate) file_viewer_find_query: String,
+    pub(crate) file_viewer_find_match_idx: usize,
     pub(crate) last_window_title: String,
 
     // Tree collapse toggles (Branches & Commit Tree)
@@ -486,6 +491,7 @@ pub struct GraftWindow {
     pub(crate) commit_log_filter_input: Entity<InputState>,
     pub(crate) settings_search_input: Entity<InputState>,
     pub(crate) welcome_search_input: Entity<InputState>,
+    pub(crate) file_viewer_find_input: Entity<InputState>,
 
     // Event-driven filesystem watcher (zero idle polling)
     pub(crate) auto_refresh_flag: Arc<AtomicBool>,
@@ -544,6 +550,8 @@ impl GraftWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder(settings_search_placeholder));
         let welcome_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(welcome_search_placeholder));
+        let file_viewer_find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Find in file..."));
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
 
         let palette_sub = cx.subscribe(
@@ -608,6 +616,22 @@ impl GraftWindow {
                     this.settings_search_query = input.read(cx).value().to_string();
                     cx.notify();
                 }
+            },
+        );
+        let file_viewer_find_sub = cx.subscribe(
+            &file_viewer_find_input,
+            |this: &mut Self, input, event: &InputEvent, cx| match event {
+                InputEvent::Change => {
+                    this.file_viewer_find_query = input.read(cx).value().to_string();
+                    this.file_viewer_find_match_idx = 0;
+                    this.sync_file_viewer_find_selection();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.step_file_viewer_find(1);
+                    cx.notify();
+                }
+                _ => {}
             },
         );
         let welcome_search_sub = cx.subscribe(
@@ -755,6 +779,7 @@ impl GraftWindow {
             diff_soft_wrap: false,
             diff_align_changes: true,
             diff_settings_menu_open: false,
+            diff_active_hunk_idx: 0,
             commit_details_height_px: 200.0,
             commit_details_drag: None,
             commit_details_show_description: true,
@@ -771,6 +796,10 @@ impl GraftWindow {
             project_root_expanded: true,
             project_expanded_dirs: HashSet::new(),
             project_dir_cache: HashMap::new(),
+            project_selected_path: None,
+            file_viewer_find_open: false,
+            file_viewer_find_query: String::new(),
+            file_viewer_find_match_idx: 0,
             last_window_title: String::new(),
             commit_panel_tab: 0,
             branch_popup_collapsed: HashSet::from(["remote", "tags"]),
@@ -822,6 +851,7 @@ impl GraftWindow {
             commit_log_filter_input,
             settings_search_input,
             welcome_search_input,
+            file_viewer_find_input,
             auto_refresh_flag,
             fs_tx,
             _fs_watcher: fs_watcher,
@@ -832,6 +862,7 @@ impl GraftWindow {
                 log_filter_sub,
                 settings_search_sub,
                 welcome_search_sub,
+                file_viewer_find_sub,
                 merge_sub,
             ],
         };
@@ -951,6 +982,11 @@ impl GraftWindow {
                 .is_focused(window)
             || self
                 .settings_search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .file_viewer_find_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -3438,6 +3474,11 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
+            if self.file_viewer_find_open {
+                self.file_viewer_find_open = false;
+                cx.notify();
+                return;
+            }
             if self.shell.speed_search.active {
                 self.shell.speed_search.clear();
                 cx.notify();
@@ -3562,6 +3603,20 @@ impl GraftWindow {
             cx.notify();
             return;
         }
+        if primary
+            && !mods.shift
+            && !mods.alt
+            && key == "f"
+            && matches!(self.active_center_tab, CenterTab::File(_))
+        {
+            self.file_viewer_find_open = true;
+            self.file_viewer_find_input
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            cx.notify();
+            return;
+        }
         if (cfg!(target_os = "macos") && mods.platform && key == ",")
             || (!cfg!(target_os = "macos") && mods.control && mods.alt && key == "s")
         {
@@ -3583,6 +3638,16 @@ impl GraftWindow {
             || self.branch_picker_open
             || self.settings_open
             || self.pending_confirm.is_some();
+
+        if !input_focused
+            && !primary
+            && !mods.alt
+            && self.shell.active_pane == ActivePane::LeftDock(ToolPanel::Project)
+            && matches!(key, "up" | "down" | "left" | "right" | "enter")
+            && self.handle_project_tree_key(key, cx)
+        {
+            return;
+        }
 
         if !input_focused && !primary && !mods.alt {
             if key == "backspace" && self.shell.speed_search.pop_char() {
@@ -4122,7 +4187,7 @@ impl GraftWindow {
                 let body = match &self.active_center_tab {
                     CenterTab::GitLog => self.render_commit_log(p, window, cx),
                     CenterTab::Diff(_) => self.render_diff_only_pane(p, cx),
-                    CenterTab::File(path) => self.render_file_viewer_pane(path, p, cx),
+                    CenterTab::File(path) => self.render_file_viewer_pane(path, p, window, cx),
                 };
                 let tabbed = div()
                     .size_full()

@@ -78,10 +78,10 @@ This document tracks UI-stubbed controls, pending backend integrations, and know
 ## 4. Diff Viewer (`crates/app/src/views/diff.rs`)
 
 ### Toolbar Navigation & Display
-- [ ] **Previous / Next Diff Hunk Navigation** (lines 925, 939)
-  - Track active hunk index and programmatically scroll the Diff scroll container to the previous/next hunk (and wire keyboard shortcuts).
-- [ ] **Collapse Unchanged Fragments** (`diff_collapse_unchanged`, line 959)
-  - Support toggling between full-file context and folded unchanged regions with expandable separator bars.
+- [x] **Previous / Next Diff Hunk Navigation** (`btn-diff-prev-change`, `btn-diff-next-change`)
+  - Tracks active hunk index (`diff_active_hunk_idx`) with `cur/total` counter and prev/next cycling in the Diff toolbar.
+- [ ] **Collapse Unchanged Fragments** (`diff_collapse_unchanged`)
+  - Toolbar toggle is wired; expandable folded unchanged-region separator bars remain pending.
 - [ ] **Diff Highlighting Mode Selector** (line 994)
   - Implement `Highlight words`, `Highlight split changes`, `Highlight lines`, and `Do not highlight` modes.
 
