@@ -104,7 +104,7 @@ impl RenderOnce for IntBanner {
         let action_el = self.action_label.map(|label| {
             let mut link = div()
                 .id("int-banner-action")
-                .text_size(px(12.5))
+                .text_size(px(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(t.link))
                 .cursor_pointer()
@@ -161,7 +161,7 @@ impl RenderOnce for IntBanner {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .text_color(rgb(t.text_primary))
                             .child(self.message),
                     ),

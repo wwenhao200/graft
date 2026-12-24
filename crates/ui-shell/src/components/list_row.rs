@@ -207,7 +207,7 @@ impl RenderOnce for IntListRow {
                 container = container.child(
                     div()
                         .when(is_match, |el| {
-                            el.rounded(px(2.0))
+                            el.rounded(px(3.0))
                                 .bg(rgb(t.speed_search_match_bg))
                                 .text_color(rgb(t.text_bright))
                                 .font_weight(FontWeight::SEMIBOLD)

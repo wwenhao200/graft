@@ -414,7 +414,7 @@ impl GraftWindow {
                                         .flex()
                                         .items_center()
                                         .cursor_pointer()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.0))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
                                         } else {
@@ -787,7 +787,7 @@ impl GraftWindow {
                 .gap(px(10.0))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.text_primary))
                         .child(translate("settings.worktree_template")),
@@ -813,7 +813,7 @@ impl GraftWindow {
                         .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(t.text_secondary))
                                 .child(translate("settings.worktree_preview")),
@@ -872,7 +872,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .font_family(p.mono_font.clone())
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(bin),
                             )
@@ -904,7 +904,7 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_muted))
                             .child(translate("settings.keymap_action"))
@@ -922,7 +922,7 @@ impl GraftWindow {
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
+                                    .text_size(px(13.0))
                                     .text_color(rgb(t.text_primary))
                                     .child(kb.label),
                             )

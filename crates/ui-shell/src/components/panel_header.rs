@@ -151,7 +151,7 @@ impl RenderOnce for IntPanelHeader {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(if pane_focused {
                                 t.text_bright
@@ -178,7 +178,7 @@ impl RenderOnce for IntPanelHeader {
                     el.child(
                         div()
                             .pr(px(4.0))
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_primary))
                             .whitespace_nowrap()
@@ -205,7 +205,7 @@ impl RenderOnce for IntPanelHeader {
                         })
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(if tab.selected {
                                     FontWeight::SEMIBOLD
                                 } else {

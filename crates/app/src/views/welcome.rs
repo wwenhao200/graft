@@ -295,7 +295,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .max_w(px(380.0))
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(if self.state.recent_repos.is_empty() {
                                             translate("project.welcome_subtitle")
@@ -387,7 +387,7 @@ impl GraftWindow {
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_size(px(11.5))
+                                                                .text_size(px(12.0))
                                                                 .text_color(rgb(t.text_muted))
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()

@@ -135,7 +135,7 @@ impl GraftWindow {
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(10.5))
+                                                    .text_size(px(11.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(if entry.ok {
                                                         t.git_added
@@ -237,7 +237,7 @@ impl GraftWindow {
                         el.child(
                             div()
                                 .p(px(10.0))
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .text_color(rgb(t.text_muted))
                                 .child(translate("reflog.empty")),
                         )
@@ -298,14 +298,14 @@ impl GraftWindow {
                                     .gap(px(8.0))
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
+                                            .text_size(px(12.0))
                                             .text_color(rgb(t.text_muted))
                                             .child(rel),
                                     )
                                     .child(
                                         div()
                                             .font_family(p.mono_font.clone())
-                                            .text_size(px(11.5))
+                                            .text_size(px(12.0))
                                             .text_color(rgb(t.text_muted))
                                             .child(short),
                                     ),

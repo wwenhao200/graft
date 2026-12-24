@@ -648,7 +648,7 @@ impl GraftWindow {
                         el.child(
                             div()
                                 .p(px(10.0))
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .text_color(rgb(t.text_muted))
                                 .child(translate("changes.empty")),
                         )
@@ -737,7 +737,7 @@ impl GraftWindow {
                                 ))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_secondary))
                                         .child(format!(

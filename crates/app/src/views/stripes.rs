@@ -240,7 +240,7 @@ impl GraftWindow {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .bg(rgb(t.island_frame_bg))
             .text_color(rgb(t.text_secondary))
             .flex_shrink_0()

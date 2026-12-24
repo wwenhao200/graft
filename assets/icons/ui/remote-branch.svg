@@ -1,6 +1,6 @@
 <!-- Copyright 2026 Graft Contributors -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <path d="M4.25 11.5H11.5C13.1569 11.5 14.5 10.1569 14.5 8.5C14.5 6.9936 13.39 5.7469 11.943 5.5322C11.505 3.7905 9.928 2.5 8.05 2.5C5.93 2.5 4.19 4.14 4.06 6.23C2.61 6.45 1.5 7.7 1.5 9.2C1.5 10.47 2.73 11.5 4.25 11.5Z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round"/>
-  <path d="M8 11.5V14.25" stroke="currentColor" stroke-width="1.15" stroke-linecap="round"/>
+  <path d="M4.25 11.5H11.5C13.1569 11.5 14.5 10.1569 14.5 8.5C14.5 6.9936 13.39 5.7469 11.943 5.5322C11.505 3.7905 9.928 2.5 8.05 2.5C5.93 2.5 4.19 4.14 4.06 6.23C2.61 6.45 1.5 7.7 1.5 9.2C1.5 10.47 2.73 11.5 4.25 11.5Z" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M8 11.5V14.25" stroke="currentColor" stroke-width="1" stroke-linecap="round"/>
 </svg>

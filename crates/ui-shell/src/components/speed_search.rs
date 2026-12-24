@@ -89,7 +89,7 @@ impl RenderOnce for IntSpeedSearchBar {
             ))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(13.0))
                     .text_color(rgb(if has_matches {
                         t.text_primary
                     } else {

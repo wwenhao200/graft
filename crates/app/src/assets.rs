@@ -291,10 +291,18 @@ mod tests {
                     text.contains(r#"viewBox="0 0 20 20""#),
                     "stripe icon {key} must use 20x20 viewBox"
                 );
+                assert!(
+                    text.contains(r#"stroke-width="1.5""#),
+                    "stripe icon {key} must use official 1.5px Int UI Icons stroke width"
+                );
             } else {
                 assert!(
                     text.contains(r#"viewBox="0 0 16 16""#),
                     "UI icon {key} must use 16x16 viewBox"
+                );
+                assert!(
+                    !text.contains(r#"stroke-width="1."#),
+                    "16x16 UI icon {key} must use uniform 1px stroke width"
                 );
             }
             assert!(

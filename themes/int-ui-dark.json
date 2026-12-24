@@ -47,7 +47,7 @@
         "sidebar.primary.background": "#3574F0",
         "sidebar.primary.foreground": "#FFFFFF",
         "title_bar.background": "#2B2D30",
-        "title_bar.border": "#393B40",
+        "title_bar.border": "#2B2D30",
         "list.background": "#191A1C",
         "list.active.background": "#2E436E",
         "list.active.border": "#3574F0",

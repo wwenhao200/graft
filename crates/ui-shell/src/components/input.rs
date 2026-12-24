@@ -189,7 +189,7 @@ impl RenderOnce for IntTextField {
                 .child(field)
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(rgb(t.danger))
                         .child(err_msg),
                 )

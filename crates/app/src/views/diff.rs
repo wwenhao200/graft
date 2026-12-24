@@ -709,7 +709,7 @@ impl GraftWindow {
                         el.child(
                             div()
                                 .px(px(4.0))
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(t.text_primary))
                                 .whitespace_nowrap()
@@ -741,7 +741,7 @@ impl GraftWindow {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_bright))
                                         .child(file_title),
@@ -1102,7 +1102,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(9.5))
+                                    .text_size(px(10.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(t.badge_local_fg))
                                     .flex_shrink_0()
@@ -1117,7 +1117,7 @@ impl GraftWindow {
                             .child(div().text_color(rgb(t.text_muted)).child("·"))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(format!(
                                         "{} {}",
@@ -1700,7 +1700,7 @@ impl GraftWindow {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.5))
+                                .text_size(px(11.0))
                                 .text_color(rgb(t.text_muted))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.danger)).text_color(rgb(t.danger_fg)))

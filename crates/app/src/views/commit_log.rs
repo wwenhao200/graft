@@ -328,7 +328,7 @@ impl GraftWindow {
                                 s = s.child(
                                     div()
                                         .when(is_match, |el| {
-                                            el.rounded(px(2.0))
+                                            el.rounded(px(3.0))
                                                 .bg(rgb(tt.speed_search_match_bg))
                                                 .text_color(rgb(tt.text_bright))
                                                 .font_weight(FontWeight::SEMIBOLD)
@@ -531,7 +531,7 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .text_size(px(11.5))
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(t.text_secondary))
                                     .child(icon_svg_sized(
@@ -575,7 +575,7 @@ impl GraftWindow {
                                         .flex()
                                         .items_center()
                                         .gap(px(4.0))
-                                        .text_size(px(11.5))
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(t.text_secondary))
                                         .child(icon_svg_sized(
@@ -772,7 +772,7 @@ impl GraftWindow {
                         .bg(rgb(t.island_bg))
                         .border_b_1()
                         .border_color(rgb(t.diff_gutter_border))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(t.text_muted))
                         .flex_shrink_0()
@@ -979,7 +979,7 @@ impl GraftWindow {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_secondary))
                                         .child(format!(

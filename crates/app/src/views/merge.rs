@@ -314,7 +314,7 @@ impl GraftWindow {
                                     .pr(px(6.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(12.5))
+                                    .text_size(px(13.0))
                                     .text_color(rgb(t.text_primary))
                                     .child(styled_code_line(line, &syn_runs, &[], transparent_bg)),
                             ),
@@ -409,7 +409,7 @@ impl GraftWindow {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.5))
+                                .text_size(px(11.0))
                                 .text_color(rgb(t.text_muted))
                                 .cursor_pointer()
                                 .hover(move |s| {
@@ -666,7 +666,7 @@ impl GraftWindow {
                     .bg(rgb(t.island_bg))
                     .border_b_1()
                     .border_color(rgb(t.diff_gutter_border))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(t.text_secondary))
                     .flex_shrink_0()

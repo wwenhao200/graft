@@ -143,7 +143,7 @@ impl RenderOnce for IntBranchPill {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .font_weight(if self.kind == BranchPillKind::Head {
                         FontWeight::SEMIBOLD
                     } else {

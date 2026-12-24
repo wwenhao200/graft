@@ -72,7 +72,7 @@ impl GraftWindow {
                         el.child(
                             div()
                                 .p(px(10.0))
-                                .text_size(px(12.5))
+                                .text_size(px(13.0))
                                 .text_color(rgb(t.text_muted))
                                 .child(translate("agents.no_sessions")),
                         )
@@ -133,7 +133,7 @@ impl GraftWindow {
                     .flex_shrink_0()
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_muted))
                             .child(translate("agents.presets")),
