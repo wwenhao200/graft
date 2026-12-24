@@ -13,7 +13,25 @@ use graft_ui_shell::components::{
     IntListRow, IntPopoverCard, IntUiPalette, IntWorktreeBadge, icon_svg,
 };
 use graft_ui_shell::keymap::speed_search_matches;
-use graft_ui_shell::{ActivePane, GitLogPlacement, TOOLBAR_HEIGHT_PX, ToolPanel};
+use graft_ui_shell::{ActivePane, GitLogPlacement, STRIPE_WIDTH_PX, TOOLBAR_HEIGHT_PX, ToolPanel};
+
+/// Compute IntelliJ New UI 2-letter project monogram (e.g. `graft-demo` -> `GD`, `graft` -> `GR`).
+pub(crate) fn project_monogram(repo_name: &str) -> String {
+    let parts: Vec<&str> = repo_name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        let a = parts[0].chars().next().unwrap_or('G');
+        let b = parts[1].chars().next().unwrap_or('R');
+        format!("{a}{b}").to_uppercase()
+    } else {
+        let mut chars = repo_name.chars().filter(|c| c.is_alphanumeric());
+        let a = chars.next().unwrap_or('G');
+        let b = chars.next().unwrap_or('R');
+        format!("{a}{b}").to_uppercase()
+    }
+}
 
 impl GraftWindow {
     /// Merged IntelliJ New UI client-side TitleBar + 38px Main Toolbar.
@@ -59,8 +77,11 @@ impl GraftWindow {
             }
         );
 
+        let monogram = project_monogram(&repo_name);
+
         TitleBar::new()
             .h(px(TOOLBAR_HEIGHT_PX as f32))
+            .when(!cfg!(target_os = "macos"), |el| el.pl(px(0.0)))
             .bg(rgb(t.toolbar_bg))
             .border_b_1()
             .border_color(rgb(t.hairline_border))
@@ -69,27 +90,54 @@ impl GraftWindow {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .px(px(6.0))
+                    .pr(px(6.0))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
                     .child(
-                        // Left: Official IntelliJ New UI Project Widget + Branch/Worktree Widget + Compact VCS Icon Group
+                        // Left: Graft Brand Mark aligned directly over 38px Left Stripe + JetBrains Project Widget + Branch Widget + VCS Icons
                         div()
                             .flex()
                             .items_center()
                             .gap(px(2.0))
-                            // Project Widget
+                            // Brand squircle centered over the 38px Left Tool Window Stripe
+                            .when(!cfg!(target_os = "macos"), |el| {
+                                el.child(
+                                    div()
+                                        .w(px(STRIPE_WIDTH_PX as f32))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .w(px(22.0))
+                                                .h(px(22.0))
+                                                .rounded(px(5.0))
+                                                .bg(rgb(t.accent))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(icon_svg(
+                                                    "icons/ui/graft-mark.svg",
+                                                    14.0,
+                                                    t.accent_fg,
+                                                )),
+                                        ),
+                                )
+                            })
+                            // JetBrains Project Widget with signature 2-letter project monogram badge
                             .child(
                                 div()
                                     .id("toolbar-project-widget")
                                     .h(px(28.0))
-                                    .px(px(7.0))
+                                    .px(px(6.0))
                                     .rounded(px(6.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
+                                    .gap(px(6.0))
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .active(move |s| s.bg(rgb(t.pressed_surface)))
@@ -97,10 +145,20 @@ impl GraftWindow {
                                         this.toggle_branch_picker(window, cx);
                                     }))
                                     .child(
-                                        svg()
-                                            .path("icons/app-icon.svg")
-                                            .size(px(18.0))
-                                            .flex_shrink_0(),
+                                        div()
+                                            .w(px(20.0))
+                                            .h(px(20.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgb(t.badge_worktree_bg))
+                                            .border_1()
+                                            .border_color(rgb(t.badge_worktree_fg))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(t.badge_worktree_fg))
+                                            .child(monogram),
                                     )
                                     .child(
                                         div()
@@ -108,7 +166,12 @@ impl GraftWindow {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(t.text_bright))
                                             .child(repo_name),
-                                    ),
+                                    )
+                                    .child(icon_svg(
+                                        "icons/ui/chevron-down.svg",
+                                        11.0,
+                                        t.text_muted,
+                                    )),
                             )
                             // VCS Branch & Worktree Widget
                             .child(
@@ -299,7 +362,7 @@ impl GraftWindow {
         };
 
         IntPopoverCard::new("branch-picker-popover", p)
-            .position(112.0, (TOOLBAR_HEIGHT_PX + 4) as f32)
+            .position(158.0, (TOOLBAR_HEIGHT_PX + 4) as f32)
             .width(380.0)
             .advertiser(translate("popup.hint_nav"))
             .on_dismiss(cx.listener(|this, _, _, cx| {
@@ -417,5 +480,19 @@ impl GraftWindow {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_monogram;
+
+    #[core::prelude::v1::test]
+    fn project_monogram_uses_word_initials_or_first_two_chars() {
+        assert_eq!(project_monogram("graft-demo"), "GD");
+        assert_eq!(project_monogram("my_repo_name"), "MR");
+        assert_eq!(project_monogram("graft"), "GR");
+        assert_eq!(project_monogram("x"), "XR");
+        assert_eq!(project_monogram("---"), "GR");
     }
 }

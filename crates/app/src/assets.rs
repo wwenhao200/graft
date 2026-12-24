@@ -34,6 +34,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/app-icon.svg"),
     ),
     (
+        "icons/ui/graft-mark.svg",
+        include_bytes!("../../../assets/icons/ui/graft-mark.svg"),
+    ),
+    (
         "icons/ui/worktree.svg",
         include_bytes!("../../../assets/icons/ui/worktree.svg"),
     ),
