@@ -288,26 +288,48 @@ impl GraftWindow {
             let entry_click = entry.clone();
             let row = match entry {
                 PaletteEntry::Command {
-                    label, shortcut, ..
-                } => IntListRow::new(format!("pal-item-{idx}"), p)
-                    .height(26)
-                    .selected(selected, true)
-                    .leading(icon_svg_sized(
-                        "icons/ui/search.svg",
-                        IconSize::Sm,
-                        t.accent,
-                    ))
-                    .label(label.clone())
-                    .trailing(
-                        div()
-                            .font_family(p.mono_font.clone())
-                            .text_size(px(11.0))
-                            .text_color(rgb(t.text_muted))
-                            .child(*shortcut),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.execute_palette_entry(entry_click.clone(), window, cx);
-                    })),
+                    cmd,
+                    label,
+                    shortcut,
+                } => {
+                    let (icon_path, icon_col) = match cmd {
+                        CommandId::SearchEverywhere => ("icons/ui/search.svg", t.accent),
+                        CommandId::OpenRepository => ("icons/ui/folder.svg", t.icon_default),
+                        CommandId::Commit | CommandId::AmendCommit => {
+                            ("icons/ui/commit.svg", t.accent)
+                        }
+                        CommandId::Push => ("icons/ui/push.svg", t.git_added),
+                        CommandId::Pull => ("icons/ui/pull.svg", t.accent),
+                        CommandId::Fetch => ("icons/ui/fetch.svg", t.icon_default),
+                        CommandId::BranchesPopup => ("icons/ui/branch.svg", t.ref_local_icon),
+                        CommandId::WorktreeSwitcher => {
+                            ("icons/ui/worktree.svg", t.badge_worktree_fg)
+                        }
+                        CommandId::ToggleAgentsPanel => ("icons/ui/agent.svg", t.accent),
+                        CommandId::ToggleGitLogPlacement => ("icons/ui/dock.svg", t.icon_default),
+                        CommandId::ToggleDiff
+                        | CommandId::NextDiffChange
+                        | CommandId::PrevDiffChange => ("icons/ui/diff.svg", t.icon_default),
+                        CommandId::ToggleConsole => ("icons/ui/console.svg", t.icon_default),
+                        CommandId::ToggleReflog => ("icons/ui/history.svg", t.icon_default),
+                        CommandId::OpenSettings => ("icons/ui/settings.svg", t.icon_default),
+                    };
+                    IntListRow::new(format!("pal-item-{idx}"), p)
+                        .height(26)
+                        .selected(selected, true)
+                        .leading(icon_svg_sized(icon_path, IconSize::Sm, icon_col))
+                        .label(label.clone())
+                        .trailing(
+                            div()
+                                .font_family(p.mono_font.clone())
+                                .text_size(px(11.0))
+                                .text_color(rgb(t.text_muted))
+                                .child(*shortcut),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.execute_palette_entry(entry_click.clone(), window, cx);
+                        }))
+                }
                 PaletteEntry::Worktree { label, folder, .. } => {
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)

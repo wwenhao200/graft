@@ -1617,7 +1617,6 @@ impl GraftWindow {
                         .flex()
                         .items_center()
                         .bg(rgb(l_bg))
-                        .overflow_hidden()
                         .child(
                             div()
                                 .w(px(37.0))
@@ -1646,10 +1645,8 @@ impl GraftWindow {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
                                 .pl(px(8.0))
-                                .pr(px(6.0))
-                                .overflow_hidden()
+                                .pr(px(12.0))
                                 .whitespace_nowrap()
                                 .text_color(rgb(t.text_primary))
                                 .child(styled_code_line(
@@ -1668,7 +1665,6 @@ impl GraftWindow {
                         .flex()
                         .items_center()
                         .bg(rgb(r_bg))
-                        .overflow_hidden()
                         .child(
                             div()
                                 .w(px(37.0))
@@ -1697,10 +1693,8 @@ impl GraftWindow {
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
                                 .pl(px(8.0))
-                                .pr(px(6.0))
-                                .overflow_hidden()
+                                .pr(px(12.0))
                                 .whitespace_nowrap()
                                 .text_color(rgb(t.text_primary))
                                 .child(styled_code_line(
@@ -1791,12 +1785,12 @@ impl GraftWindow {
                     .text_size(px(12.0))
                     .child(
                         div()
+                            .id(SharedString::from(format!("sbs-left-scroll-{hunk_idx}")))
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .flex()
-                            .flex_col()
-                            .children(left_rows),
+                            .overflow_x_scroll()
+                            .child(div().min_w_full().flex().flex_col().children(left_rows)),
                     )
                     .child(
                         div()
@@ -1812,12 +1806,12 @@ impl GraftWindow {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .flex()
-                            .flex_col()
-                            .children(right_rows),
+                            .overflow_x_scroll()
+                            .child(div().min_w_full().flex().flex_col().children(right_rows)),
                     )
                     .into_any_element(),
             );

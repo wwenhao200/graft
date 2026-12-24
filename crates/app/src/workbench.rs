@@ -3354,6 +3354,9 @@ impl Render for GraftWindow {
                     .when(has_repo, |el| el.child(self.render_right_stripe(&p, cx))),
             )
             .child(self.render_status_bar(&p, cx))
+            .when(self.active_toast.is_some(), |el| {
+                el.child(self.render_toast_overlay(&p, cx))
+            })
             .when(self.project_picker_open, |el| {
                 el.child(self.render_project_picker_popover(&p, cx))
             })
@@ -3371,9 +3374,6 @@ impl Render for GraftWindow {
             })
             .when(self.context_menu.is_some(), |el| {
                 el.child(self.render_context_menu(&p, cx))
-            })
-            .when(self.active_toast.is_some(), |el| {
-                el.child(self.render_toast_overlay(&p, cx))
             })
     }
 }
