@@ -174,7 +174,9 @@ impl AppState {
             self.last_repo_path = None;
         }
     }
+}
 
+impl AppState {
     pub fn set_log_col_author_px(&mut self, width_px: u32) {
         self.log_col_author_px = width_px.clamp(LOG_COL_AUTHOR_MIN_PX, LOG_COL_AUTHOR_MAX_PX);
     }
@@ -224,7 +226,6 @@ pub fn load_or_default_state(path: &Path) -> AppState {
     match fs::read(path) {
         Ok(bytes) => {
             let mut state: AppState = serde_json::from_slice(&bytes).unwrap_or_default();
-            #[cfg(any(feature = "gui", test))]
             state.clamp_log_columns();
             state
         }
