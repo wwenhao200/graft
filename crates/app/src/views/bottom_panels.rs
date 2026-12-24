@@ -58,16 +58,16 @@ impl GraftWindow {
                     .id("git-console-scroll")
                     .flex_1()
                     .min_h_0()
-                    .p(px(8.0))
+                    .py(px(4.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
                     .overflow_y_scroll()
                     .font_family(p.mono_font.clone())
                     .text_size(px(12.0))
                     .when(self.console_logs.is_empty(), |el| {
                         el.child(
                             div()
+                                .p(px(10.0))
                                 .font_family(p.ui_font.clone())
                                 .text_color(rgb(t.text_muted))
                                 .child(translate("console.empty")),
@@ -76,59 +76,77 @@ impl GraftWindow {
                     .children(self.console_logs.iter().rev().map(|entry| {
                         let age = format_relative_time(entry.timestamp_secs as i64, now);
                         div()
-                            .p(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(t.panel_surface))
-                            .border_1()
-                            .border_color(rgb(if entry.ok {
-                                t.hairline_border
+                            .w_full()
+                            .border_b_1()
+                            .border_color(rgb(t.diff_gutter_border))
+                            .flex()
+                            .child(div().w(px(2.0)).flex_shrink_0().bg(rgb(if entry.ok {
+                                t.diff_add_gutter
                             } else {
                                 t.danger
-                            }))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
+                            })))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px(px(9.0))
+                                    .py(px(5.0))
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .text_color(rgb(t.accent))
-                                            .child(format!("$ {}", entry.command)),
-                                    )
+                                    .flex_col()
+                                    .gap(px(2.0))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(6.0))
-                                            .child(IntBadge::colored(
-                                                if entry.ok { "OK" } else { "ERR" },
-                                                if entry.ok {
-                                                    t.diff_add_bg
-                                                } else {
-                                                    t.diff_del_bg
-                                                },
-                                                if entry.ok { t.git_added } else { t.danger },
-                                            ))
+                                            .justify_between()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
-                                                    .text_color(rgb(t.text_muted))
-                                                    .child(age),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(8.0))
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(11.0))
+                                                            .text_color(rgb(t.text_muted))
+                                                            .flex_shrink_0()
+                                                            .child(age),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .overflow_hidden()
+                                                            .text_ellipsis()
+                                                            .whitespace_nowrap()
+                                                            .text_color(rgb(t.git_modified))
+                                                            .child(format!("$ {}", entry.command)),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(if entry.ok {
+                                                        t.git_added
+                                                    } else {
+                                                        t.danger
+                                                    }))
+                                                    .flex_shrink_0()
+                                                    .child(if entry.ok { "OK" } else { "ERR" }),
                                             ),
+                                    )
+                                    .child(
+                                        div()
+                                            .pl(px(30.0))
+                                            .text_color(rgb(if entry.ok {
+                                                t.text_secondary
+                                            } else {
+                                                t.danger
+                                            }))
+                                            .child(entry.output.clone()),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(if entry.ok {
-                                        t.text_secondary
-                                    } else {
-                                        t.danger
-                                    }))
-                                    .child(entry.output.clone()),
                             )
                     })),
             )

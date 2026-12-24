@@ -73,30 +73,174 @@ impl GraftWindow {
             .unwrap_or(&[]);
 
         let total = entries.len();
-        let staged_full = entries
+        let staged_any_count = entries
             .iter()
-            .filter(|e| e.staged.is_some() && e.unstaged.is_none())
+            .filter(|e| e.staged.is_some() && e.staged != Some(ChangeKind::Conflicted))
             .count();
-        let any_staged = entries.iter().any(|e| e.staged.is_some());
-        let header_check = if total == 0 || !any_staged {
+        let tracked_entries: Vec<(usize, &FileStatusEntry)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                !(e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked))
+                    && (!speed_active || self.shell.speed_search.matches(&e.path))
+            })
+            .collect();
+        let untracked_entries: Vec<(usize, &FileStatusEntry)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.staged.is_none()
+                    && e.unstaged == Some(ChangeKind::Untracked)
+                    && (!speed_active || self.shell.speed_search.matches(&e.path))
+            })
+            .collect();
+
+        let tracked_total = entries
+            .iter()
+            .filter(|e| !(e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked)))
+            .count();
+        let tracked_staged_full = entries
+            .iter()
+            .filter(|e| {
+                !(e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked))
+                    && e.staged.is_some()
+                    && e.unstaged.is_none()
+            })
+            .count();
+        let tracked_any_staged = entries.iter().any(|e| {
+            !(e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked)) && e.staged.is_some()
+        });
+        let header_check = if tracked_total == 0 || !tracked_any_staged {
             CheckState::Unchecked
-        } else if staged_full == total {
+        } else if tracked_staged_full == tracked_total {
             CheckState::Checked
         } else {
             CheckState::Indeterminate
         };
 
-        let filtered: Vec<(usize, &FileStatusEntry)> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !speed_active || self.shell.speed_search.matches(&e.path))
-            .collect();
-        let matched = filtered.len();
+        let matched = tracked_entries.len() + untracked_entries.len();
         let amend_state = if self.amend_commit {
             CheckState::Checked
         } else {
             CheckState::Unchecked
         };
+        let subject_len = self
+            .commit_input
+            .read(cx)
+            .value()
+            .lines()
+            .next()
+            .map(|l| l.chars().count())
+            .unwrap_or(0);
+
+        let build_file_row = |(idx, e): (usize, &FileStatusEntry), cx: &mut Context<Self>| {
+            let path = e.path.clone();
+            let diff_path = e.path.clone();
+            let stage_path = e.path.clone();
+            let rollback_path = e.path.clone();
+            let is_untracked = e.unstaged == Some(ChangeKind::Untracked);
+            let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
+                || e.unstaged == Some(ChangeKind::Conflicted);
+            let check = file_check_state(e);
+            let selected = self.selected_file_path.as_deref() == Some(e.path.as_str());
+            let (file_name, parent_dir) = split_file_dir_name(&e.path);
+            let status_col = git_status_color(e, p);
+            let badge = format!("{}{}", change_code(e.staged), change_code(e.unstaged))
+                .trim()
+                .to_string();
+            let hl = if speed_active {
+                self.shell.speed_search.match_ranges(file_name)
+            } else {
+                Vec::new()
+            };
+
+            let mut row = IntListRow::new(format!("change-row-{idx}"), p)
+                .height(self.shell.row_height_px)
+                .selected(selected, pane_active)
+                .leading(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            IntCheckbox::new(format!("chk-file-{idx}"), check, p).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if is_conflicted {
+                                        this.select_working_file(
+                                            stage_path.clone(),
+                                            DiffStagedScope::Unstaged,
+                                            window,
+                                            cx,
+                                        );
+                                    } else if check == CheckState::Checked {
+                                        this.action_unstage_file(stage_path.clone(), cx);
+                                    } else {
+                                        this.action_stage_file(stage_path.clone(), cx);
+                                    }
+                                }),
+                            ),
+                        )
+                        .child(icon_svg("icons/ui/file.svg", 13.0, status_col)),
+                )
+                .label(file_name.to_string())
+                .label_color(status_col)
+                .highlight_ranges(hl)
+                .hover_action(
+                    IntIconButton::new(format!("act-diff-{idx}"), "icons/ui/diff.svg", p)
+                        .compact()
+                        .tooltip(translate("diff.title"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.select_working_file(
+                                diff_path.clone(),
+                                DiffStagedScope::Unstaged,
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .hover_action(
+                    IntIconButton::new(format!("act-rollback-{idx}"), "icons/ui/rollback.svg", p)
+                        .compact()
+                        .icon_color(t.danger)
+                        .tooltip(translate("changes.rollback"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.pending_confirm = Some(PendingConfirm::DiscardFile {
+                                path: rollback_path.clone(),
+                                is_untracked,
+                            });
+                            cx.notify();
+                        })),
+                )
+                .trailing(
+                    div()
+                        .font_family(p.mono_font.clone())
+                        .text_size(px(11.0))
+                        .text_color(rgb(status_col))
+                        .child(badge),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.shell.set_active_pane(pane_id);
+                    this.select_working_file(path.clone(), DiffStagedScope::Unstaged, window, cx);
+                }));
+
+            if let Some(dir) = parent_dir {
+                row = row.secondary(dir.to_string());
+            }
+            row
+        };
+
+        let tracked_rows: Vec<_> = tracked_entries
+            .into_iter()
+            .map(|item| build_file_row(item, cx))
+            .collect();
+        let untracked_count = untracked_entries.len();
+        let untracked_rows: Vec<_> = untracked_entries
+            .into_iter()
+            .map(|item| build_file_row(item, cx))
+            .collect();
 
         div()
             .id("changes-tool-window")
@@ -123,43 +267,19 @@ impl GraftWindow {
                             })),
                     ),
             )
-            // Unified IntelliJ Changes tree group header with chevron + tri-state checkbox
-            .child(
-                div()
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .flex_shrink_0()
-                    .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted))
-                    .child(
-                        IntCheckbox::new("chk-changes-all", header_check, p)
-                            .label(format!("{} ({total})", translate("changes.header")))
-                            .disabled(total == 0)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if header_check == CheckState::Checked {
-                                    this.action_unstage_all(cx);
-                                } else {
-                                    this.action_stage_all(cx);
-                                }
-                            })),
-                    ),
-            )
-            // Indented Changes File Tree
+            // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node)
             .child(
                 div()
                     .id("changes-list-scroll")
                     .flex_1()
                     .min_h_0()
-                    .pl(px(16.0))
-                    .pr(px(4.0))
-                    .pb(px(4.0))
+                    .px(px(4.0))
+                    .py(px(4.0))
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
                     .overflow_y_scroll()
-                    .when(filtered.is_empty(), |el| {
+                    .when(total == 0, |el| {
                         el.child(
                             div()
                                 .p(px(10.0))
@@ -168,114 +288,72 @@ impl GraftWindow {
                                 .child(translate("changes.empty")),
                         )
                     })
-                    .children(filtered.into_iter().map(|(idx, e)| {
-                        let path = e.path.clone();
-                        let diff_path = e.path.clone();
-                        let stage_path = e.path.clone();
-                        let rollback_path = e.path.clone();
-                        let is_untracked = e.unstaged == Some(ChangeKind::Untracked);
-                        let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
-                            || e.unstaged == Some(ChangeKind::Conflicted);
-                        let check = file_check_state(e);
-                        let selected = self.selected_file_path.as_deref() == Some(e.path.as_str());
-                        let (file_name, parent_dir) = split_file_dir_name(&e.path);
-                        let status_col = git_status_color(e, p);
-                        let badge = format!("{}{}", change_code(e.staged), change_code(e.unstaged))
-                            .trim()
-                            .to_string();
-                        let hl = if speed_active {
-                            self.shell.speed_search.match_ranges(file_name)
-                        } else {
-                            Vec::new()
-                        };
-
-                        let mut row = IntListRow::new(format!("change-row-{idx}"), p)
-                            .height(self.shell.row_height_px)
-                            .selected(selected, pane_active)
-                            .leading(
-                                IntCheckbox::new(format!("chk-file-{idx}"), check, p).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        if is_conflicted {
-                                            this.select_working_file(
-                                                stage_path.clone(),
-                                                DiffStagedScope::Unstaged,
-                                                window,
-                                                cx,
-                                            );
-                                        } else if check == CheckState::Checked {
-                                            this.action_unstage_file(stage_path.clone(), cx);
-                                        } else {
-                                            this.action_stage_file(stage_path.clone(), cx);
-                                        }
-                                    }),
+                    .when(total > 0, |el| {
+                        el.child(
+                            div()
+                                .h(px(24.0))
+                                .px(px(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .flex_shrink_0()
+                                .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted))
+                                .child(
+                                    IntCheckbox::new("chk-changes-all", header_check, p)
+                                        .label(format!(
+                                            "{} ({tracked_total})",
+                                            translate("changes.header")
+                                        ))
+                                        .disabled(tracked_total == 0)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if header_check == CheckState::Checked {
+                                                this.action_unstage_all(cx);
+                                            } else {
+                                                this.action_stage_all(cx);
+                                            }
+                                        })),
                                 ),
-                            )
-                            .label(file_name.to_string())
-                            .label_color(status_col)
-                            .highlight_ranges(hl)
-                            .hover_action(
-                                IntIconButton::new(
-                                    format!("act-diff-{idx}"),
-                                    "icons/ui/diff.svg",
-                                    p,
-                                )
-                                .compact()
-                                .tooltip(translate("diff.title"))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.select_working_file(
-                                            diff_path.clone(),
-                                            DiffStagedScope::Unstaged,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            )
-                            .hover_action(
-                                IntIconButton::new(
-                                    format!("act-rollback-{idx}"),
-                                    "icons/ui/rollback.svg",
-                                    p,
-                                )
-                                .compact()
-                                .icon_color(t.danger)
-                                .tooltip(translate("changes.rollback"))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.pending_confirm = Some(PendingConfirm::DiscardFile {
-                                            path: rollback_path.clone(),
-                                            is_untracked,
-                                        });
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .trailing(
-                                div()
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(status_col))
-                                    .child(badge),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.shell.set_active_pane(pane_id);
-                                this.select_working_file(
-                                    path.clone(),
-                                    DiffStagedScope::Unstaged,
-                                    window,
-                                    cx,
-                                );
-                            }));
-
-                        if let Some(dir) = parent_dir {
-                            row = row.secondary(dir.to_string());
-                        }
-                        row
-                    })),
+                        )
+                        .child(
+                            div()
+                                .pl(px(10.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .children(tracked_rows),
+                        )
+                    })
+                    .when(untracked_count > 0, |el| {
+                        el.child(
+                            div()
+                                .h(px(24.0))
+                                .mt(px(4.0))
+                                .px(px(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .flex_shrink_0()
+                                .child(icon_svg("icons/ui/chevron-down.svg", 12.0, t.text_muted))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(format!(
+                                            "{} ({untracked_count})",
+                                            translate("changes.unversioned")
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pl(px(10.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .children(untracked_rows),
+                        )
+                    }),
             )
             // Bottom IntelliJ Commit Message Editor (full-bleed editor surface + clean 40px action bar)
             .child(
@@ -302,6 +380,17 @@ impl GraftWindow {
                                         this.amend_commit = !this.amend_commit;
                                         cx.notify();
                                     })),
+                            )
+                            .child(
+                                div()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(if subject_len > 72 {
+                                        t.warning
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .child(format!("{subject_len}/72")),
                             ),
                     )
                     .child(
@@ -320,33 +409,52 @@ impl GraftWindow {
                             .border_color(rgb(t.hairline_border))
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap(px(6.0))
                             .child(
-                                IntButton::new(
-                                    "btn-commit-now",
-                                    translate("changes.commit_now"),
-                                    p,
-                                )
-                                .variant(IntButtonVariant::Primary)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.action_commit(false, window, cx);
-                                    },
-                                )),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        IntButton::new(
+                                            "btn-commit-now",
+                                            translate("changes.commit_now"),
+                                            p,
+                                        )
+                                        .variant(IntButtonVariant::Primary)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.action_commit(false, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        IntButton::new(
+                                            "btn-commit-push",
+                                            translate("changes.commit_and_push"),
+                                            p,
+                                        )
+                                        .variant(IntButtonVariant::Secondary)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.action_commit(true, window, cx);
+                                            }),
+                                        ),
+                                    ),
                             )
-                            .child(
-                                IntButton::new(
-                                    "btn-commit-push",
-                                    translate("changes.commit_and_push"),
-                                    p,
+                            .when(staged_any_count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .whitespace_nowrap()
+                                        .child(format!(
+                                            "{staged_any_count} {}",
+                                            translate("changes.staged_count")
+                                        )),
                                 )
-                                .variant(IntButtonVariant::Secondary)
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.action_commit(true, window, cx);
-                                    },
-                                )),
-                            ),
+                            }),
                     ),
             )
             .when(speed_active, |el| {

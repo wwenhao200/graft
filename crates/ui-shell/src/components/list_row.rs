@@ -262,11 +262,10 @@ impl RenderOnce for IntListRow {
                     .when(has_hover_actions, |el| {
                         el.child(
                             div()
-                                .flex()
+                                .hidden()
                                 .items_center()
                                 .gap(px(2.0))
-                                .opacity(0.0)
-                                .group_hover(group_name, |s| s.opacity(1.0))
+                                .group_hover(group_name, |s| s.flex())
                                 .children(self.hover_actions),
                         )
                     })

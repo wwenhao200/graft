@@ -270,19 +270,31 @@ impl GraftWindow {
                 .child(control)
         };
 
+        let section_sep = |title: String| {
+            div()
+                .w_full()
+                .pt(px(2.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.text_muted))
+                        .whitespace_nowrap()
+                        .child(title),
+                )
+                .child(div().flex_1().h(px(1.0)).bg(rgb(t.hairline_border)))
+        };
+
         IntModalDialog::new("settings-dialog", translate("settings.title"), p)
             .width(500.0)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.settings_open = false;
                 cx.notify();
             }))
-            .body(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(t.text_muted))
-                    .child(translate("settings.appearance")),
-            )
+            .body(section_sep(translate("settings.appearance")))
             .body(row(
                 translate("settings.theme"),
                 IntSegmentedControl::new(
@@ -358,6 +370,7 @@ impl GraftWindow {
                 )
                 .into_any_element(),
             ))
+            .body(section_sep(translate("settings.git_section")))
             .body(row(
                 translate("settings.git_log_placement"),
                 IntSegmentedControl::new(

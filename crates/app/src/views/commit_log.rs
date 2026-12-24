@@ -189,14 +189,27 @@ impl GraftWindow {
                         let rel_date = format_relative_time(commit.timestamp, now_ts);
                         let tt = p_cloned.tokens;
 
-                        let summary_el = {
+                        let summary_el = if ranges.is_empty() {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(px(13.0))
+                                .text_color(rgb(if selected {
+                                    tt.text_bright
+                                } else {
+                                    tt.text_primary
+                                }))
+                                .child(commit.summary.clone())
+                        } else {
                             let mut s = div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .items_center()
                                 .overflow_hidden()
-                                .text_ellipsis()
                                 .whitespace_nowrap()
                                 .text_size(px(13.0))
                                 .text_color(rgb(if selected {
@@ -264,9 +277,10 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .w(px(108.0))
+                                    .w(px(92.0))
                                     .flex_shrink_0()
                                     .overflow_hidden()
+                                    .text_ellipsis()
                                     .whitespace_nowrap()
                                     .text_size(px(12.0))
                                     .text_color(rgb(tt.text_secondary))
@@ -274,7 +288,7 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .w(px(44.0))
+                                    .w(px(40.0))
                                     .flex_shrink_0()
                                     .whitespace_nowrap()
                                     .text_size(px(12.0))
@@ -365,22 +379,31 @@ impl GraftWindow {
                     )
                     .child(div().flex_1())
                     .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(format!(
+                                "{matched_count} {}",
+                                translate("status.commits_loaded")
+                            )),
+                    )
+                    .child(
                         IntIconButton::new("btn-log-refresh", "icons/ui/refresh.svg", p)
                             .compact()
                             .tooltip(translate("toolbar.refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.reload_repo(cx))),
                     ),
             )
-            // Official IntelliJ `JBTableHeader` column row with delicate vertical dividers
+            // Official IntelliJ `JBTableHeader` column row on panel surface with delicate vertical dividers
             .child(
                 div()
-                    .h(px(24.0))
+                    .h(px(23.0))
                     .w_full()
-                    .px(px(10.0))
+                    .px(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .bg(rgb(t.editor_bg))
+                    .bg(rgb(t.panel_surface))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
                     .text_size(px(11.5))
@@ -390,7 +413,7 @@ impl GraftWindow {
                     .child(div().flex_1().child(translate("commit_log.column.message")))
                     .child(
                         div()
-                            .w(px(108.0))
+                            .w(px(92.0))
                             .pl(px(6.0))
                             .border_l_1()
                             .border_color(rgb(t.hairline_border))
@@ -399,7 +422,7 @@ impl GraftWindow {
                     )
                     .child(
                         div()
-                            .w(px(46.0))
+                            .w(px(40.0))
                             .pl(px(6.0))
                             .border_l_1()
                             .border_color(rgb(t.hairline_border))
@@ -408,7 +431,7 @@ impl GraftWindow {
                     )
                     .child(
                         div()
-                            .w(px(62.0))
+                            .w(px(58.0))
                             .pl(px(6.0))
                             .border_l_1()
                             .border_color(rgb(t.hairline_border))

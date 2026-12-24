@@ -144,10 +144,17 @@ pub struct IntUiTokens {
     pub git_conflict: u32,
     pub git_untracked: u32,
     pub diff_hunk_bg: u32,
+    pub diff_gutter_bg: u32,
+    pub diff_gutter_border: u32,
     pub diff_add_bg: u32,
     pub diff_add_word_bg: u32,
+    pub diff_add_gutter: u32,
+    pub diff_mod_bg: u32,
+    pub diff_mod_word_bg: u32,
+    pub diff_mod_gutter: u32,
     pub diff_del_bg: u32,
     pub diff_del_word_bg: u32,
+    pub diff_del_gutter: u32,
     pub diff_conflict_bg: u32,
     pub diff_conflict_border: u32,
     pub ref_pill_bg: u32,
@@ -219,12 +226,19 @@ impl IntUiTokens {
                 git_deleted: 0x6F737A,
                 git_conflict: 0xDB5C5C,
                 git_untracked: 0xD16969,
-                diff_hunk_bg: 0x25272B,
-                diff_add_bg: 0x223325,
-                diff_add_word_bg: 0x315237,
-                diff_del_bg: 0x3A2527,
-                diff_del_word_bg: 0x5E3135,
-                diff_conflict_bg: 0x3D2628,
+                diff_hunk_bg: 0x26282E,
+                diff_gutter_bg: 0x1E1F22,
+                diff_gutter_border: 0x2F3136,
+                diff_add_bg: 0x294436,
+                diff_add_word_bg: 0x3A634D,
+                diff_add_gutter: 0x447152,
+                diff_mod_bg: 0x25374B,
+                diff_mod_word_bg: 0x385570,
+                diff_mod_gutter: 0x43698D,
+                diff_del_bg: 0x393B40,
+                diff_del_word_bg: 0x52565E,
+                diff_del_gutter: 0x656E76,
+                diff_conflict_bg: 0x45302B,
                 diff_conflict_border: 0xDB5C5C,
                 ref_pill_bg: 0x393B40,
                 ref_pill_border: 0x4E5157,
@@ -292,11 +306,18 @@ impl IntUiTokens {
                 git_conflict: 0xCC3636,
                 git_untracked: 0x9E2927,
                 diff_hunk_bg: 0xF2F4F8,
-                diff_add_bg: 0xE6F4EA,
-                diff_add_word_bg: 0xBCE3C7,
-                diff_del_bg: 0xFCE8E6,
-                diff_del_word_bg: 0xF5C2BE,
-                diff_conflict_bg: 0xFDECEE,
+                diff_gutter_bg: 0xFFFFFF,
+                diff_gutter_border: 0xEBECF0,
+                diff_add_bg: 0xD8F2D8,
+                diff_add_word_bg: 0xACE0AC,
+                diff_add_gutter: 0x54B36A,
+                diff_mod_bg: 0xD6E7FA,
+                diff_mod_word_bg: 0xA8CDF8,
+                diff_mod_gutter: 0x6B9EE8,
+                diff_del_bg: 0xE6E8ED,
+                diff_del_word_bg: 0xCFD3DC,
+                diff_del_gutter: 0xA8ADBD,
+                diff_conflict_bg: 0xFFD5CC,
                 diff_conflict_border: 0xCC3636,
                 ref_pill_bg: 0xEBECF0,
                 ref_pill_border: 0xD3D5DB,
@@ -438,6 +459,13 @@ mod tests {
         assert_eq!(light.selected_active, 0xD4E2FF);
         assert_eq!(light.selected_inactive, 0xDFE1E5);
         assert_eq!(light.focus_ring, 0x3574F0);
+
+        // JetBrains Diff grammar: Modified = Blue, Inserted = Green, Deleted = Slate Gray, Conflict = Coral Red
+        assert_ne!(dark.diff_mod_bg, dark.diff_add_bg);
+        assert_ne!(dark.diff_mod_bg, dark.diff_del_bg);
+        assert_ne!(dark.diff_del_bg, dark.diff_conflict_bg);
+        assert_ne!(light.diff_mod_bg, light.diff_add_bg);
+        assert_ne!(light.diff_mod_bg, light.diff_del_bg);
     }
 
     #[test]

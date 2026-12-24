@@ -318,7 +318,7 @@ impl GraftWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(6.0))
                     .flex_shrink_0()
                     .when(
                         self.shell.status.blocked_agents > 0 || self.shell.status.done_agents > 0,
@@ -331,7 +331,7 @@ impl GraftWindow {
                                     .rounded(px(3.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(5.0))
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -342,29 +342,31 @@ impl GraftWindow {
                                         ));
                                         cx.notify();
                                     }))
+                                    .child(icon_svg("icons/ui/agent.svg", 12.0, t.icon_default))
                                     .child(
                                         div()
-                                            .w(px(7.0))
-                                            .h(px(7.0))
+                                            .w(px(6.0))
+                                            .h(px(6.0))
                                             .rounded_full()
                                             .bg(rgb(t.agent_blocked)),
                                     )
                                     .child(format!("{}", self.shell.status.blocked_agents))
                                     .child(
                                         div()
-                                            .w(px(7.0))
-                                            .h(px(7.0))
+                                            .w(px(6.0))
+                                            .h(px(6.0))
                                             .rounded_full()
                                             .bg(rgb(t.agent_done)),
                                     )
                                     .child(format!("{}", self.shell.status.done_agents)),
                             )
+                            .child(div().w(px(1.0)).h(px(12.0)).bg(rgb(t.hairline_border)))
                         },
                     )
                     .child(
                         div()
                             .id("status-branch-trigger")
-                            .px(px(5.0))
+                            .px(px(6.0))
                             .py(px(1.0))
                             .rounded(px(3.0))
                             .flex()
@@ -375,20 +377,37 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_branch_picker(window, cx);
                             }))
-                            .child(icon_svg("icons/ui/branch.svg", 12.0, t.text_muted))
-                            .child(branch),
+                            .child(icon_svg("icons/ui/branch.svg", 12.0, t.ref_local_icon))
+                            .child(div().text_color(rgb(t.text_primary)).child(branch)),
                     )
-                    .child(format!(
+                    .child(div().w(px(1.0)).h(px(12.0)).bg(rgb(t.hairline_border)))
+                    .child(div().px(px(4.0)).child(format!(
                         "{} {}",
                         translate("status.worktrees_short"),
                         self.shell.status.worktree_count
-                    ))
-                    .child(format!(
-                        "{} {}",
-                        translate("status.dirty_short"),
-                        self.shell.status.dirty_files
-                    ))
-                    .child(div().text_color(rgb(t.text_muted)).child("UTF-8 · LF")),
+                    )))
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .text_color(rgb(if self.shell.status.dirty_files > 0 {
+                                t.git_modified
+                            } else {
+                                t.text_muted
+                            }))
+                            .child(format!(
+                                "{} {}",
+                                translate("status.dirty_short"),
+                                self.shell.status.dirty_files
+                            )),
+                    )
+                    .child(div().w(px(1.0)).h(px(12.0)).bg(rgb(t.hairline_border)))
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .text_color(rgb(t.text_muted))
+                            .child("UTF-8"),
+                    )
+                    .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF")),
             )
             .into_any_element()
     }

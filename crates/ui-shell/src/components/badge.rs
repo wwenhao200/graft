@@ -158,6 +158,8 @@ impl RenderOnce for IntWorktreeBadge {
             .px(px(5.0))
             .rounded(px(3.0))
             .bg(rgb(t.badge_worktree_bg))
+            .border_1()
+            .border_color(rgb(t.hairline_border))
             .flex()
             .items_center()
             .gap(px(3.0))

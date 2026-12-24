@@ -1,14 +1,18 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::views::diff::{highlight_text_lines, resolve_captures_style, styled_code_line};
 use crate::workbench::GraftWindow;
 use gpui_kit::component::input::Editor;
+use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_diff_engine::merge::{ConflictType, MergeChunk, Resolution};
 use graft_i18n::translate;
+use graft_syntax::detect_language;
 use graft_ui_shell::WorkspaceMode;
 use graft_ui_shell::components::{IntBadge, IntButton, IntButtonVariant, IntUiPalette, icon_svg};
+use std::path::Path;
 
 #[derive(Clone)]
 struct RibbonBand {
@@ -17,9 +21,10 @@ struct RibbonBand {
     dst_y0: f32,
     dst_y1: f32,
     color: u32,
+    resolved: bool,
 }
 
-fn chunk_ribbon_color(chunk: &MergeChunk, p: &IntUiPalette) -> Option<u32> {
+fn chunk_ribbon_color(chunk: &MergeChunk, p: &IntUiPalette) -> Option<(u32, bool)> {
     let t = p.tokens;
     if chunk.conflict_type == ConflictType::BothIdentical
         && chunk.left == chunk.base
@@ -28,14 +33,15 @@ fn chunk_ribbon_color(chunk: &MergeChunk, p: &IntUiPalette) -> Option<u32> {
         return None;
     }
     if chunk.resolution == Resolution::Unresolved {
-        match chunk.conflict_type {
-            ConflictType::TrueConflict => Some(t.diff_conflict_border),
-            ConflictType::LeftOnly => Some(t.git_modified),
-            ConflictType::RightOnly => Some(t.git_added),
-            ConflictType::BothIdentical => Some(t.git_added),
-        }
+        let col = match chunk.conflict_type {
+            ConflictType::TrueConflict => t.diff_conflict_border,
+            ConflictType::LeftOnly => t.diff_mod_gutter,
+            ConflictType::RightOnly => t.diff_add_gutter,
+            ConflictType::BothIdentical => t.diff_add_gutter,
+        };
+        Some((col, false))
     } else {
-        Some(t.hairline_border)
+        Some((t.text_muted, true))
     }
 }
 
@@ -65,18 +71,18 @@ fn render_bezier_gutter(bands: Vec<RibbonBand>, is_left_gutter: bool) -> AnyElem
                 fill_path.close();
                 if let Ok(path) = fill_path.build() {
                     let mut col: Hsla = rgb(band.color).into();
-                    col.a = 0.24;
+                    col.a = if band.resolved { 0.10 } else { 0.28 };
                     window.paint_path(path, col);
                 }
 
-                // Crisp top/bottom edge curves
+                // Crisp top/bottom JetBrains curve edges
                 for (sy, ey) in [(y_l0, y_r0), (y_l1, y_r1)] {
                     let mut stroke = PathBuilder::stroke(px(1.2));
                     stroke.move_to(point(x0, sy));
                     stroke.cubic_bezier_to(point(x1, ey), point(mid_x, sy), point(mid_x, ey));
                     if let Ok(path) = stroke.build() {
                         let mut col: Hsla = rgb(band.color).into();
-                        col.a = 0.72;
+                        col.a = if band.resolved { 0.35 } else { 0.80 };
                         window.paint_path(path, col);
                     }
                 }
@@ -112,6 +118,33 @@ impl GraftWindow {
         let can_redo = session.can_redo();
         let file_label = file_path.clone();
         let line_h = 20.0f32;
+
+        // Build full Left & Right texts for authentic JetBrains syntax highlighting on all 3 panes.
+        let mut full_left = String::new();
+        let mut full_right = String::new();
+        for ch in &session.chunks {
+            if !ch.left.is_empty() {
+                full_left.push_str(&ch.left);
+                if !full_left.ends_with('\n') {
+                    full_left.push('\n');
+                }
+            }
+            if !ch.right.is_empty() {
+                full_right.push_str(&ch.right);
+                if !full_right.ends_with('\n') {
+                    full_right.push('\n');
+                }
+            }
+        }
+        let first_line = full_left
+            .lines()
+            .next()
+            .or_else(|| full_right.lines().next());
+        let lang = detect_language(Path::new(file_path), first_line);
+        let left_syntax = highlight_text_lines(&full_left, lang);
+        let right_syntax = highlight_text_lines(&full_right, lang);
+        let theme = Theme::global(cx);
+        let transparent_bg: Hsla = Hsla::transparent_black();
 
         // Compute aligned vertical bands for Left/Right Gutter Bezier ribbons.
         let center_ranges = session.chunk_result_line_ranges();
@@ -155,13 +188,14 @@ impl GraftWindow {
                 || chunk.right != chunk.base;
             let is_unresolved = chunk.resolution == Resolution::Unresolved && is_actionable;
 
-            if let Some(col) = chunk_ribbon_color(chunk, p) {
+            if let Some((col, resolved)) = chunk_ribbon_color(chunk, p) {
                 left_bands.push(RibbonBand {
                     src_y0: left_y,
                     src_y1: left_y + l_h,
                     dst_y0,
                     dst_y1,
                     color: col,
+                    resolved,
                 });
                 right_bands.push(RibbonBand {
                     src_y0: right_y,
@@ -169,37 +203,54 @@ impl GraftWindow {
                     dst_y0,
                     dst_y1,
                     color: col,
+                    resolved,
                 });
             }
 
-            let l_bg = if is_unresolved {
-                if chunk.conflict_type == ConflictType::TrueConflict {
-                    t.diff_conflict_bg
-                } else {
-                    t.diff_del_bg
+            // Official JetBrains 3-Way Merge color grammar:
+            // TrueConflict -> Conflict Coral-Red, LeftOnly -> Modified Blue, RightOnly -> Inserted Green
+            let (l_bg, l_gutter_bar) = if is_unresolved {
+                match chunk.conflict_type {
+                    ConflictType::TrueConflict => {
+                        (t.diff_conflict_bg, Some(t.diff_conflict_border))
+                    }
+                    ConflictType::LeftOnly => (t.diff_mod_bg, Some(t.diff_mod_gutter)),
+                    _ => (t.editor_bg, None),
                 }
             } else {
-                t.editor_bg
+                (t.editor_bg, None)
             };
-            let r_bg = if is_unresolved {
-                if chunk.conflict_type == ConflictType::TrueConflict {
-                    t.diff_conflict_bg
-                } else {
-                    t.diff_add_bg
+            let (r_bg, r_gutter_bar) = if is_unresolved {
+                match chunk.conflict_type {
+                    ConflictType::TrueConflict => {
+                        (t.diff_conflict_bg, Some(t.diff_conflict_border))
+                    }
+                    ConflictType::RightOnly | ConflictType::BothIdentical => {
+                        (t.diff_add_bg, Some(t.diff_add_gutter))
+                    }
+                    ConflictType::LeftOnly => (t.editor_bg, None),
                 }
             } else {
-                t.editor_bg
+                (t.editor_bg, None)
             };
 
-            let render_side_lines = |lines: Vec<&str>, start_ln: &mut usize, is_empty: bool| {
+            let render_side_lines = |lines: Vec<&str>,
+                                     start_ln: &mut usize,
+                                     is_empty: bool,
+                                     syn_lines: &[crate::views::diff::LineCaptures],
+                                     bar_col: Option<u32>| {
                 let mut rows = Vec::with_capacity(lines.len());
                 for line in lines {
-                    let ln_label = if is_empty {
-                        String::new()
+                    let (ln_label, syn_runs) = if is_empty {
+                        (String::new(), Vec::new())
                     } else {
                         let cur = *start_ln;
                         *start_ln += 1;
-                        format!("{cur:>3}")
+                        let runs = syn_lines
+                            .get(cur.saturating_sub(1))
+                            .map(|caps| resolve_captures_style(caps, theme))
+                            .unwrap_or_default();
+                        (format!("{cur:>3}"), runs)
                     };
                     rows.push(
                         div()
@@ -210,28 +261,41 @@ impl GraftWindow {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .w(px(30.0))
-                                    .pr(px(6.0))
-                                    .flex_shrink_0()
+                                    .w(px(38.0))
+                                    .h_full()
                                     .flex()
-                                    .justify_end()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .child(ln_label),
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .bg(rgb(t.diff_gutter_bg))
+                                    .child(
+                                        div()
+                                            .w(px(34.0))
+                                            .pr(px(6.0))
+                                            .flex()
+                                            .justify_end()
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(ln_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(3.0))
+                                            .h_full()
+                                            .when_some(bar_col, |el, col| el.bg(rgb(col))),
+                                    )
+                                    .child(div().w(px(1.0)).h_full().bg(rgb(t.diff_gutter_border))),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .pl(px(8.0))
+                                    .pr(px(6.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_size(px(12.5))
                                     .text_color(rgb(t.text_primary))
-                                    .child(if line.is_empty() {
-                                        " ".to_string()
-                                    } else {
-                                        line.to_string()
-                                    }),
+                                    .child(styled_code_line(line, &syn_runs, &[], transparent_bg)),
                             ),
                     );
                 }
@@ -242,18 +306,16 @@ impl GraftWindow {
                 div()
                     .w_full()
                     .h(px(l_h))
-                    .pr(px(8.0))
                     .flex()
                     .flex_col()
                     .bg(rgb(l_bg))
-                    .when(is_unresolved, |el| {
-                        el.border_l_2().border_color(rgb(t.git_modified))
-                    })
                     .font_family(p.mono_font.clone())
                     .children(render_side_lines(
                         l_split,
                         &mut left_line_no,
                         chunk.left.is_empty(),
+                        &left_syntax,
+                        l_gutter_bar,
                     )),
             );
 
@@ -261,49 +323,46 @@ impl GraftWindow {
                 div()
                     .w_full()
                     .h(px(r_h))
-                    .pr(px(8.0))
                     .flex()
                     .flex_col()
                     .bg(rgb(r_bg))
-                    .when(is_unresolved, |el| {
-                        el.border_l_2().border_color(rgb(t.git_added))
-                    })
                     .font_family(p.mono_font.clone())
                     .children(render_side_lines(
                         r_split,
                         &mut right_line_no,
                         chunk.right.is_empty(),
+                        &right_syntax,
+                        r_gutter_bar,
                     )),
             );
 
             if is_actionable {
-                let top_l = left_y + 2.0;
-                let top_r = right_y + 2.0;
+                let top_l = left_y + 1.0;
+                let top_r = right_y + 1.0;
                 left_controls.push(
                     div()
                         .absolute()
                         .top(px(top_l))
-                        .left(px(4.0))
+                        .left(px(3.0))
+                        .right(px(3.0))
                         .flex()
                         .items_center()
+                        .justify_center()
                         .gap(px(2.0))
                         .child(
                             div()
                                 .id(SharedString::from(format!("m-accept-left-{cid}")))
-                                .w(px(18.0))
+                                .w(px(17.0))
                                 .h(px(18.0))
                                 .rounded(px(3.0))
-                                .bg(rgb(if chunk.resolution == Resolution::AcceptLeft {
-                                    t.accent
-                                } else {
-                                    t.panel_surface
-                                }))
-                                .border_1()
-                                .border_color(rgb(t.control_border))
+                                .when(chunk.resolution == Resolution::AcceptLeft, |el| {
+                                    el.bg(rgb(t.accent))
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.0))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(if chunk.resolution == Resolution::AcceptLeft {
                                     t.accent_fg
                                 } else {
@@ -323,19 +382,18 @@ impl GraftWindow {
                         .child(
                             div()
                                 .id(SharedString::from(format!("m-ignore-left-{cid}")))
-                                .w(px(16.0))
+                                .w(px(15.0))
                                 .h(px(18.0))
                                 .rounded(px(3.0))
-                                .bg(rgb(t.panel_surface))
-                                .border_1()
-                                .border_color(rgb(t.control_border))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.0))
+                                .text_size(px(10.5))
                                 .text_color(rgb(t.text_muted))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .hover(move |s| {
+                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                                })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some((_, sess)) = this.active_merge.as_mut() {
                                         sess.resolve_chunk(cid, Resolution::Ignored);
@@ -351,27 +409,26 @@ impl GraftWindow {
                     div()
                         .absolute()
                         .top(px(top_r))
-                        .left(px(4.0))
+                        .left(px(3.0))
+                        .right(px(3.0))
                         .flex()
                         .items_center()
+                        .justify_center()
                         .gap(px(2.0))
                         .child(
                             div()
                                 .id(SharedString::from(format!("m-accept-right-{cid}")))
-                                .w(px(18.0))
+                                .w(px(17.0))
                                 .h(px(18.0))
                                 .rounded(px(3.0))
-                                .bg(rgb(if chunk.resolution == Resolution::AcceptRight {
-                                    t.accent
-                                } else {
-                                    t.panel_surface
-                                }))
-                                .border_1()
-                                .border_color(rgb(t.control_border))
+                                .when(chunk.resolution == Resolution::AcceptRight, |el| {
+                                    el.bg(rgb(t.accent))
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.0))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(if chunk.resolution == Resolution::AcceptRight {
                                     t.accent_fg
                                 } else {
@@ -391,25 +448,27 @@ impl GraftWindow {
                         .child(
                             div()
                                 .id(SharedString::from(format!("m-accept-both-{cid}")))
-                                .w(px(16.0))
+                                .w(px(15.0))
                                 .h(px(18.0))
                                 .rounded(px(3.0))
-                                .bg(rgb(
-                                    if chunk.resolution == Resolution::AcceptBothLeftFirst {
-                                        t.accent
-                                    } else {
-                                        t.panel_surface
-                                    },
-                                ))
-                                .border_1()
-                                .border_color(rgb(t.control_border))
+                                .when(chunk.resolution == Resolution::AcceptBothLeftFirst, |el| {
+                                    el.bg(rgb(t.accent))
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.0))
-                                .text_color(rgb(t.text_secondary))
+                                .text_size(px(11.0))
+                                .text_color(rgb(
+                                    if chunk.resolution == Resolution::AcceptBothLeftFirst {
+                                        t.accent_fg
+                                    } else {
+                                        t.text_secondary
+                                    },
+                                ))
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .hover(move |s| {
+                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                                })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some((_, sess)) = this.active_merge.as_mut() {
                                         sess.resolve_chunk(cid, Resolution::AcceptBothLeftFirst);
@@ -576,16 +635,16 @@ impl GraftWindow {
                             ),
                     ),
             )
-            // 5-track Column Headers
+            // 5-track Column Headers (aligned to IntelliJ MergeDialog revision bars)
             .child(
                 div()
-                    .h(px(24.0))
+                    .h(px(25.0))
                     .w_full()
                     .flex()
                     .items_center()
-                    .bg(rgb(t.panel_surface))
+                    .bg(rgb(t.diff_hunk_bg))
                     .border_b_1()
-                    .border_color(rgb(t.hairline_border))
+                    .border_color(rgb(t.diff_gutter_border))
                     .text_size(px(11.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(t.text_secondary))
@@ -593,24 +652,62 @@ impl GraftWindow {
                     .child(
                         div()
                             .flex_1()
-                            .px(px(8.0))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(t.diff_mod_gutter)),
+                            )
                             .child(translate("merge.local_header")),
                     )
-                    .child(div().w(px(44.0)).flex_shrink_0())
+                    .child(
+                        div()
+                            .w(px(40.0))
+                            .h_full()
+                            .flex_shrink_0()
+                            .bg(rgb(t.panel_surface))
+                            .border_x_1()
+                            .border_color(rgb(t.diff_gutter_border)),
+                    )
                     .child(
                         div()
                             .flex_1()
-                            .px(px(8.0))
-                            .border_x_1()
-                            .border_color(rgb(t.hairline_border))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
                             .text_color(rgb(t.text_bright))
+                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(t.accent)))
                             .child(translate("merge.result_header")),
                     )
-                    .child(div().w(px(44.0)).flex_shrink_0())
+                    .child(
+                        div()
+                            .w(px(40.0))
+                            .h_full()
+                            .flex_shrink_0()
+                            .bg(rgb(t.panel_surface))
+                            .border_x_1()
+                            .border_color(rgb(t.diff_gutter_border)),
+                    )
                     .child(
                         div()
                             .flex_1()
-                            .px(px(8.0))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(t.diff_add_gutter)),
+                            )
                             .child(translate("merge.remote_header")),
                     ),
             )
@@ -627,7 +724,7 @@ impl GraftWindow {
                             .w_full()
                             .h(px(content_h))
                             .flex()
-                            // Track 1: Local (Read-only, aligned 1:1 with Left Gutter)
+                            // Track 1: Local (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Left Gutter)
                             .child(
                                 div()
                                     .flex_1()
@@ -642,12 +739,12 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .relative()
-                                    .w(px(44.0))
+                                    .w(px(40.0))
                                     .h_full()
                                     .flex_shrink_0()
                                     .bg(rgb(t.panel_surface))
                                     .border_x_1()
-                                    .border_color(rgb(t.hairline_border))
+                                    .border_color(rgb(t.diff_gutter_border))
                                     .child(render_bezier_gutter(left_bands, true))
                                     .children(left_controls),
                             )
@@ -666,16 +763,16 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .relative()
-                                    .w(px(44.0))
+                                    .w(px(40.0))
                                     .h_full()
                                     .flex_shrink_0()
                                     .bg(rgb(t.panel_surface))
                                     .border_x_1()
-                                    .border_color(rgb(t.hairline_border))
+                                    .border_color(rgb(t.diff_gutter_border))
                                     .child(render_bezier_gutter(right_bands, false))
                                     .children(right_controls),
                             )
-                            // Track 5: Remote (Read-only, aligned 1:1 with Right Gutter)
+                            // Track 5: Remote (Read-only, JetBrains syntax-highlighted, aligned 1:1 with Right Gutter)
                             .child(
                                 div()
                                     .flex_1()
