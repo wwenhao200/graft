@@ -2135,5 +2135,38 @@ mod tests {
                 );
             }
         }
+
+        // 3. Verify every `"icons/...svg"` literal referenced in any crate resolves via GraftAssets.
+        let assets = crate::assets::GraftAssets;
+        for file in &all_rs {
+            let src = fs::read_to_string(file).expect("read rs");
+            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            let mut rest = code_before_tests;
+            while let Some(idx) = rest.find("\"icons/") {
+                let after_quote = &rest[idx + 1..];
+                if let Some(end_quote) = after_quote.find('"') {
+                    let candidate = &after_quote[..end_quote];
+                    if candidate.ends_with(".svg")
+                        && !candidate.contains('{')
+                        && !candidate.contains('*')
+                    {
+                        let found = <crate::assets::GraftAssets as gpui::AssetSource>::load(
+                            &assets, candidate,
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some();
+                        assert!(
+                            found,
+                            "Missing SVG icon asset referenced in {}: `{candidate}` is not registered in crates/app/src/assets.rs",
+                            file.display()
+                        );
+                    }
+                    rest = &after_quote[end_quote + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
     }
 }
