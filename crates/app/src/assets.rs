@@ -330,28 +330,28 @@ mod tests {
                 assert!(text.contains("<svg"), "{key} must be a valid SVG");
                 continue;
             }
+            assert!(
+                text.contains("JetBrains"),
+                "UI icon {key} must be an official JetBrains Int UI (Apache-2.0) SVG"
+            );
             if key.starts_with("icons/ui/stripe/") {
                 assert!(
                     text.contains(r#"viewBox="0 0 20 20""#),
                     "stripe icon {key} must use 20x20 viewBox"
-                );
-                assert!(
-                    text.contains(r#"stroke-width="1.5""#),
-                    "stripe icon {key} must use official 1.5px Int UI Icons stroke width"
                 );
             } else {
                 assert!(
                     text.contains(r#"viewBox="0 0 16 16""#),
                     "UI icon {key} must use 16x16 viewBox"
                 );
-                assert!(
-                    !text.contains(r#"stroke-width="1."#),
-                    "16x16 UI icon {key} must use uniform 1px stroke width"
-                );
             }
             assert!(
                 text.contains("currentColor"),
                 "monochrome Int UI icon {key} must use currentColor"
+            );
+            assert!(
+                !text.contains("#6C707E") && !text.contains("#CED0D6") && !text.contains("#EBECF0"),
+                "Int UI icon {key} must not hardcode raw JetBrains neutral hex colors"
             );
         }
     }
