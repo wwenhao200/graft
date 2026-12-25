@@ -2760,6 +2760,7 @@ impl GraftWindow {
     pub(crate) fn toggle_project_picker(&mut self, cx: &mut Context<Self>) {
         self.project_picker_open = !self.project_picker_open;
         if self.project_picker_open {
+            self.close_transient_popovers();
             self.refresh_recent_repo_meta();
             self.branch_picker_open = false;
             self.palette_open = false;
@@ -2849,13 +2850,11 @@ impl GraftWindow {
         cx.notify();
     }
 
-    pub(crate) fn open_repository(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        crate::logging::record_breadcrumb(format!("open_repository root={}", root.display()));
+    /// Reset all per-repository session state, caches, active drags, filters, and transient overlays.
+    fn reset_repo_session_state(&mut self) {
         for (_, mut handle) in self.agent_handles.drain() {
             let _ = handle.send_interrupt_or_stop();
         }
-        self.repo_root = root.clone();
-        self.has_valid_repo = true;
         self.repo_generation = self.repo_generation.wrapping_add(1);
         self.open_repo_error = None;
         self.workbench = WorkbenchState::default();
@@ -2874,6 +2873,7 @@ impl GraftWindow {
         self.diff_source = DiffSource::None;
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
+        self.diff_active_hunk_idx = 0;
         self.diff_blame_lines.clear();
         self.diff_blame_loaded_for = None;
         self.stashes.clear();
@@ -2893,12 +2893,15 @@ impl GraftWindow {
         self.file_editor_loaded_path = None;
         self.file_editor_dirty = false;
         self.file_editor_crlf = false;
+        self.file_viewer_find_open = false;
+        self.file_viewer_find_query.clear();
+        self.file_viewer_find_match_idx = 0;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
         self.project_flat_rows.clear();
         self.project_git_tint_files.clear();
         self.project_git_tint_dirs.clear();
-        self.ensure_project_dir_loaded("");
+        self.project_selected_path = None;
         self.active_center_tab = CenterTab::GitLog;
         self.active_merge = None;
         self.merge_syntax_cache = None;
@@ -2906,6 +2909,11 @@ impl GraftWindow {
         self.reflog_entries.clear();
         self.pending_confirm = None;
         self.amend_commit = false;
+        self.commit_signoff = false;
+        self.commit_no_verify = false;
+        self.commit_log_current_branch_only = false;
+        self.commit_log_branch_filter = None;
+        self.commit_log_filter_query.clear();
         self.commit_log_author_filter = None;
         self.commit_log_date_filter = CommitDateFilter::All;
         self.commit_log_path_filter = None;
@@ -2915,11 +2923,22 @@ impl GraftWindow {
         self.collapsed_branch_dirs.clear();
         self.collapsed_commit_file_dirs.clear();
         self.commit_trailers_expanded = false;
+        self.log_col_drag = None;
+        self.commit_details_drag = None;
+        self.diff_split_drag = None;
         self.close_transient_popovers();
         self.project_picker_open = false;
         self.branch_picker_open = false;
         self.palette_open = false;
         self.shell.workspace_mode = WorkspaceMode::Workbench;
+    }
+
+    pub(crate) fn open_repository(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        crate::logging::record_breadcrumb(format!("open_repository root={}", root.display()));
+        self.repo_root = root.clone();
+        self.has_valid_repo = true;
+        self.reset_repo_session_state();
+        self.ensure_project_dir_loaded("");
         self.state.record_recent_repo(&root);
         self.refresh_recent_repo_meta();
         self.sync_status_bar();
@@ -2930,72 +2949,10 @@ impl GraftWindow {
     }
 
     pub(crate) fn close_repository(&mut self, cx: &mut Context<Self>) {
-        for (_, mut handle) in self.agent_handles.drain() {
-            let _ = handle.send_interrupt_or_stop();
-        }
         self.repo_root = PathBuf::new();
         self.has_valid_repo = false;
-        self.repo_generation = self.repo_generation.wrapping_add(1);
-        self.open_repo_error = None;
         self._fs_watcher = None;
-        self.workbench = WorkbenchState::default();
-        self.is_loading = false;
-        self.reload_pending = false;
-        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
-        self.has_more_commits = false;
-        self.is_loading_more_commits = false;
-        self.selected_commit_oid = None;
-        self.selected_commit_details = None;
-        self.selected_commit_file = None;
-        self.commit_details_cache.clear();
-        self.commit_file_pair_cache.clear();
-        self.selected_file_path = None;
-        self.selected_agent_id = None;
-        self.diff_source = DiffSource::None;
-        self.diff_content = DiffContent::Empty;
-        self.diff_syntax_cache = None;
-        self.diff_blame_lines.clear();
-        self.diff_blame_loaded_for = None;
-        self.stashes.clear();
-        self.shelves.clear();
-        self.tags.clear();
-        self.pending_prompt = None;
-        self.pending_reset = None;
-        self.pending_push = None;
-        self.pending_rebase = None;
-        self.patch_preview = None;
-        self.repo_op_state = None;
-        self.remotes.clear();
-        self.revision_browser = None;
-        self.open_diff_tabs.clear();
-        self.open_file_tabs.clear();
-        self.file_editor_path = None;
-        self.file_editor_loaded_path = None;
-        self.file_editor_dirty = false;
-        self.file_editor_crlf = false;
-        self.project_expanded_dirs.clear();
-        self.project_dir_cache.clear();
-        self.active_center_tab = CenterTab::GitLog;
-        self.active_merge = None;
-        self.merge_syntax_cache = None;
-        self.console_logs.clear();
-        self.reflog_entries.clear();
-        self.pending_confirm = None;
-        self.amend_commit = false;
-        self.commit_log_author_filter = None;
-        self.commit_log_date_filter = CommitDateFilter::All;
-        self.commit_log_path_filter = None;
-        self.commit_log_path_filter_oids = None;
-        self.commit_log_multi_branch_filter.clear();
-        self.collapsed_change_dirs.clear();
-        self.collapsed_branch_dirs.clear();
-        self.collapsed_commit_file_dirs.clear();
-        self.commit_trailers_expanded = false;
-        self.close_transient_popovers();
-        self.project_picker_open = false;
-        self.branch_picker_open = false;
-        self.palette_open = false;
-        self.shell.workspace_mode = WorkspaceMode::Workbench;
+        self.reset_repo_session_state();
         self.state.last_repo_path = None;
         self.status_message = translate("project.no_repo");
         self.sync_status_bar();
@@ -3010,6 +2967,7 @@ impl GraftWindow {
         }
         self.branch_picker_open = !self.branch_picker_open;
         if self.branch_picker_open {
+            self.close_transient_popovers();
             self.project_picker_open = false;
             self.palette_open = false;
             if self.settings_open {
@@ -3028,6 +2986,7 @@ impl GraftWindow {
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = !self.palette_open;
         if self.palette_open {
+            self.close_transient_popovers();
             self.project_picker_open = false;
             self.branch_picker_open = false;
             if self.settings_open {
@@ -5740,11 +5699,29 @@ impl GraftWindow {
             CommandId::ResetZoom => self.reset_ui_zoom(window, cx),
             CommandId::OpenSettings => self.toggle_settings(cx),
             CommandId::SearchEverywhere => self.toggle_palette(window, cx),
-            CommandId::NextDiffChange | CommandId::PrevDiffChange => {
-                self.status_message = format!("Command: {cmd:?}");
-                cx.notify();
-            }
+            CommandId::NextDiffChange => self.navigate_diff_hunk(1, cx),
+            CommandId::PrevDiffChange => self.navigate_diff_hunk(-1, cx),
         }
+    }
+
+    pub(crate) fn navigate_diff_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let total = match &self.diff_content {
+            DiffContent::Hunks(hunks) => hunks.len(),
+            _ => 0,
+        };
+        if total == 0 {
+            return;
+        }
+        let next_idx = if delta >= 0 {
+            (self.diff_active_hunk_idx + delta as usize).min(total - 1)
+        } else {
+            self.diff_active_hunk_idx
+                .saturating_sub(delta.unsigned_abs())
+        };
+        self.diff_active_hunk_idx = next_idx;
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        self.scroll_to_diff_hunk(next_idx, &p);
+        cx.notify();
     }
 
     pub(crate) fn handle_modifiers_changed(
@@ -5807,6 +5784,11 @@ impl GraftWindow {
             }
             if self.revision_browser.is_some() {
                 self.revision_browser = None;
+                cx.notify();
+                return;
+            }
+            if self.patch_preview.is_some() {
+                self.patch_preview = None;
                 cx.notify();
                 return;
             }
@@ -6012,7 +5994,8 @@ impl GraftWindow {
             || self.pending_reset.is_some()
             || self.pending_push.is_some()
             || self.pending_rebase.is_some()
-            || self.revision_browser.is_some();
+            || self.revision_browser.is_some()
+            || self.patch_preview.is_some();
 
         if !input_focused
             && !primary
