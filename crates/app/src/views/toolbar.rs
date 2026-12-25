@@ -221,9 +221,9 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .text_size(p.font(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child("Graft")
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_secondary))
+                                    .child("Welcome to Graft")
                                     .into_any_element()
                             })
                             // VCS Branch & Worktree Widget + VCS actions (visible when a repository is open)
@@ -343,16 +343,16 @@ impl GraftWindow {
                                 )
                             }),
                     )
-                    .child(
-                        // Right: Uniform 28×28px IntelliJ Islands utility cluster
-                        div()
-                            .id("toolbar-right-cluster")
-                            .occlude()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.0))
-                            .when(has_repo, |el| {
-                                el.child(
+                    .when(has_repo, |bar| {
+                        bar.child(
+                            // Right: Uniform 28×28px IntelliJ Islands utility cluster (workbench only)
+                            div()
+                                .id("toolbar-right-cluster")
+                                .occlude()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .child(
                                     IntIconButton::new("btn-dock", "icons/ui/dock.svg", p)
                                         .main_toolbar()
                                         .active(bottom_dock_active)
@@ -361,44 +361,46 @@ impl GraftWindow {
                                             this.toggle_git_log_placement(cx);
                                         })),
                                 )
-                            })
-                            .child(
-                                IntIconButton::new("btn-palette", "icons/ui/search.svg", p)
-                                    .main_toolbar()
-                                    .active(self.palette_open)
-                                    .tooltip(search_tip)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_palette(window, cx);
-                                    })),
-                            )
-                            .child(sep())
-                            .child(
-                                IntIconButton::new("btn-theme", theme_icon, p)
-                                    .main_toolbar()
-                                    .tooltip(translate("toolbar.theme_toggle"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-                            )
-                            .child(
-                                IntIconButton::new("btn-locale", "icons/ui/globe.svg", p)
-                                    .main_toolbar()
-                                    .tooltip(format!(
-                                        "{} ({locale_label})",
-                                        translate("toolbar.locale_toggle")
-                                    ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_locale(window, cx);
-                                    })),
-                            )
-                            .child(
-                                IntIconButton::new("btn-settings", "icons/ui/settings.svg", p)
-                                    .main_toolbar()
-                                    .active(self.settings_open)
-                                    .tooltip(translate("toolbar.settings"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_settings(cx);
-                                    })),
-                            ),
-                    ),
+                                .child(
+                                    IntIconButton::new("btn-palette", "icons/ui/search.svg", p)
+                                        .main_toolbar()
+                                        .active(self.palette_open)
+                                        .tooltip(search_tip)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_palette(window, cx);
+                                        })),
+                                )
+                                .child(sep())
+                                .child(
+                                    IntIconButton::new("btn-theme", theme_icon, p)
+                                        .main_toolbar()
+                                        .tooltip(translate("toolbar.theme_toggle"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_theme(cx)),
+                                        ),
+                                )
+                                .child(
+                                    IntIconButton::new("btn-locale", "icons/ui/globe.svg", p)
+                                        .main_toolbar()
+                                        .tooltip(format!(
+                                            "{} ({locale_label})",
+                                            translate("toolbar.locale_toggle")
+                                        ))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_locale(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    IntIconButton::new("btn-settings", "icons/ui/settings.svg", p)
+                                        .main_toolbar()
+                                        .active(self.settings_open)
+                                        .tooltip(translate("toolbar.settings"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_settings(cx);
+                                        })),
+                                ),
+                        )
+                    }),
             )
             .into_any_element()
     }

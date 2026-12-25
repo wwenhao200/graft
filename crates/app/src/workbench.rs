@@ -6431,12 +6431,12 @@ impl Render for GraftWindow {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .px(px(if has_repo { 1.0 } else { 5.0 }))
+                            .px(px(if has_repo { 1.0 } else { 0.0 }))
                             .child(main_area),
                     )
                     .when(has_repo, |el| el.child(self.render_right_stripe(&p, cx))),
             )
-            .child(self.render_status_bar(&p, cx))
+            .when(has_repo, |el| el.child(self.render_status_bar(&p, cx)))
             .when(self.active_toast.is_some(), |el| {
                 el.child(self.render_toast_overlay(&p, cx))
             })

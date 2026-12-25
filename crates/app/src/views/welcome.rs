@@ -10,7 +10,7 @@ use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::GitLogPlacement;
 use graft_ui_shell::components::{
-    IconSize, IntBanner, IntButton, IntButtonVariant, IntIconButton, IntLink, IntListRow,
+    IconSize, IntBadge, IntBanner, IntButton, IntButtonVariant, IntIconButton, IntLink, IntListRow,
     IntSegmentItem, IntSegmentedControl, IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::keymap::speed_search_matches;
@@ -26,11 +26,6 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let open_shortcut = if cfg!(target_os = "macos") {
-            "⌘O"
-        } else {
-            "Ctrl+O"
-        };
         let error_notice = self.open_repo_error.clone();
         let search_q = self.welcome_search_query.trim();
         let matches_search = |repo_str: &str| -> bool {
@@ -131,25 +126,16 @@ impl GraftWindow {
                                     ),
                             ),
                     )
-                    // Primary Navigation (`Projects` / `Customize`)
+                    // Primary Navigation (`Projects` / `Customize`) — IntelliJ Welcome pill style
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(px(4.0))
                             .child(
                                 IntListRow::new("welcome-nav-projects", p)
-                                    .height(30)
+                                    .height(32)
                                     .selected(self.welcome_nav == WelcomeNav::Projects, true)
-                                    .leading(p.icon(
-                                        "icons/ui/folder.svg",
-                                        IconSize::Md,
-                                        if self.welcome_nav == WelcomeNav::Projects {
-                                            t.accent
-                                        } else {
-                                            t.icon_default
-                                        },
-                                    ))
                                     .label(translate("welcome.nav.projects"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.welcome_nav = WelcomeNav::Projects;
@@ -158,17 +144,8 @@ impl GraftWindow {
                             )
                             .child(
                                 IntListRow::new("welcome-nav-customize", p)
-                                    .height(30)
+                                    .height(32)
                                     .selected(self.welcome_nav == WelcomeNav::Customize, true)
-                                    .leading(p.icon(
-                                        "icons/ui/settings.svg",
-                                        IconSize::Md,
-                                        if self.welcome_nav == WelcomeNav::Customize {
-                                            t.accent
-                                        } else {
-                                            t.icon_default
-                                        },
-                                    ))
                                     .label(translate("welcome.nav.customize"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.welcome_nav = WelcomeNav::Customize;
@@ -178,15 +155,13 @@ impl GraftWindow {
                     ),
             )
             .child(
-                div().px(px(6.0)).child(
-                    IntLink::new(
-                        "btn-welcome-all-settings",
-                        translate("welcome.all_settings"),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_settings(cx);
-                    })),
+                div().px(px(2.0)).child(
+                    IntIconButton::new("btn-welcome-all-settings", "icons/ui/settings.svg", p)
+                        .main_toolbar()
+                        .tooltip(translate("welcome.all_settings"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_settings(cx);
+                        })),
                 ),
             );
 
@@ -259,8 +234,7 @@ impl GraftWindow {
                                         translate("project.open_repo"),
                                         p,
                                     )
-                                    .variant(IntButtonVariant::Primary)
-                                    .icon("icons/ui/folder.svg")
+                                    .variant(IntButtonVariant::Secondary)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             this.prompt_open_repository(cx);
@@ -283,36 +257,6 @@ impl GraftWindow {
                                             );
                                         },
                                     )),
-                                )
-                                .child(
-                                    IntButton::new(
-                                        "btn-welcome-new-group",
-                                        translate("project.new_group"),
-                                        p,
-                                    )
-                                    .variant(IntButtonVariant::Secondary)
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.open_text_prompt(
-                                                PendingTextPrompt::NewProjectGroup,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(6.0))
-                                        .py(px(3.0))
-                                        .rounded(px(4.0))
-                                        .bg(rgb(t.island_tab_bg))
-                                        .border_1()
-                                        .border_color(rgb(t.hairline_border))
-                                        .font_family(p.mono_font.clone())
-                                        .text_size(p.font(11.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(open_shortcut),
                                 ),
                         ),
                 )
@@ -336,10 +280,32 @@ impl GraftWindow {
                         })
                         .child(
                             div()
-                                .text_size(p.font(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(t.text_secondary))
-                                .child(translate("project.recent")),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(translate("project.recent")),
+                                )
+                                .child(
+                                    IntLink::new(
+                                        "btn-welcome-new-group",
+                                        translate("project.new_group"),
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.open_text_prompt(
+                                                PendingTextPrompt::NewProjectGroup,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                ),
                         )
                         .child(if !has_any_visible {
                             div()
@@ -487,25 +453,13 @@ impl GraftWindow {
                                                                     .child(folder_name),
                                                             )
                                                             .when(is_missing, |el| {
-                                                                el.child(
-                                                                    div()
-                                                                        .px(px(5.0))
-                                                                        .py(px(1.0))
-                                                                        .rounded(px(4.0))
-                                                                        .bg(rgb(t.hover_surface))
-                                                                        .border_1()
-                                                                        .border_color(rgb(
-                                                                            t.hairline_border
-                                                                        ))
-                                                                        .text_size(p.font(10.0))
-                                                                        .text_color(rgb(
-                                                                            t.text_muted
-                                                                        ))
-                                                                        .flex_shrink_0()
-                                                                        .child(translate(
-                                                                            "project.missing_badge",
-                                                                        )),
-                                                                )
+                                                                el.child(IntBadge::colored(
+                                                                    translate(
+                                                                        "project.missing_badge",
+                                                                    ),
+                                                                    t.hover_surface,
+                                                                    t.text_muted,
+                                                                ))
                                                             }),
                                                     )
                                                     .child(
@@ -665,12 +619,11 @@ impl GraftWindow {
                                                         .text_color(rgb(t.text_primary))
                                                         .child(grp_name.clone()),
                                                 )
-                                                .child(
-                                                    div()
-                                                        .text_size(p.font(11.0))
-                                                        .text_color(rgb(t.text_muted))
-                                                        .child(format!("({})", members.len())),
-                                                ),
+                                                .child(IntBadge::colored(
+                                                    members.len().to_string(),
+                                                    t.hover_surface,
+                                                    t.text_muted,
+                                                )),
                                         )
                                         .child(
                                             div()
