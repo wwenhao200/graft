@@ -1409,6 +1409,116 @@ pub async fn run_interactive_rebase(
     Ok(())
 }
 
+/// Fast filesystem-only repository probe used by the Welcome Dashboard and Project Switcher
+/// to display branch names and gray out missing directories without spawning `git` subprocesses.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectProbeInfo {
+    pub exists: bool,
+    pub is_git_repo: bool,
+    pub branch: Option<String>,
+}
+
+/// Probe whether `path` exists on disk, is a Git repository (normal or linked worktree),
+/// and resolve its current branch or detached short OID directly from `.git/HEAD`.
+pub fn probe_repo_fast(path: &Path) -> ProjectProbeInfo {
+    if !path.is_dir() {
+        return ProjectProbeInfo::default();
+    }
+    let dot_git = path.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        Some(dot_git)
+    } else if dot_git.is_file() {
+        std::fs::read_to_string(&dot_git)
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.trim().strip_prefix("gitdir:"))
+                    .map(|raw| {
+                        let p = Path::new(raw.trim());
+                        if p.is_absolute() {
+                            p.to_path_buf()
+                        } else {
+                            path.join(p)
+                        }
+                    })
+            })
+            .filter(|p| p.is_dir())
+    } else {
+        None
+    };
+
+    let Some(git_dir) = git_dir else {
+        return ProjectProbeInfo {
+            exists: true,
+            is_git_repo: false,
+            branch: None,
+        };
+    };
+
+    let branch = std::fs::read_to_string(git_dir.join("HEAD"))
+        .ok()
+        .and_then(|head| {
+            let trimmed = head.trim();
+            if let Some(sym) = trimmed.strip_prefix("ref: refs/heads/") {
+                Some(sym.to_string())
+            } else if let Some(sym) = trimmed.strip_prefix("ref: ") {
+                Some(sym.rsplit('/').next().unwrap_or(sym).to_string())
+            } else if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+                Some(trimmed.chars().take(7).collect())
+            } else {
+                None
+            }
+        });
+
+    ProjectProbeInfo {
+        exists: true,
+        is_git_repo: true,
+        branch,
+    }
+}
+
+/// Initialize a new Git repository at `target_dir` (creating the directory if needed).
+pub async fn init_repository(target_dir: &Path) -> Result<std::path::PathBuf> {
+    std::fs::create_dir_all(target_dir)?;
+    let out = run_git(target_dir, &["init", "-b", "main"]).await?;
+    if !out.success() {
+        // Fallback for older Git versions without `-b`.
+        let fallback = run_git(target_dir, &["init"]).await?;
+        if !fallback.success() {
+            bail!("git init failed: {}", fallback.stderr.trim());
+        }
+    }
+    Ok(target_dir.to_path_buf())
+}
+
+/// Clone a Git repository from `url` into `target_dir`.
+pub async fn clone_repository(url: &str, target_dir: &Path) -> Result<std::path::PathBuf> {
+    let trimmed_url = url.trim();
+    if trimmed_url.is_empty() {
+        bail!("Repository URL cannot be empty");
+    }
+    if trimmed_url.starts_with('-') {
+        bail!("Invalid repository URL: {trimmed_url}");
+    }
+    if target_dir.exists() && std::fs::read_dir(target_dir)?.next().is_some() {
+        bail!(
+            "Target directory already exists and is not empty: {}",
+            target_dir.display()
+        );
+    }
+    let parent = target_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let target_str = target_dir.to_string_lossy().to_string();
+    let out = run_git(parent, &["clone", "--", trimmed_url, &target_str]).await?;
+    if !out.success() {
+        bail!("git clone failed: {}", out.stderr.trim());
+    }
+    Ok(target_dir.to_path_buf())
+}
+
 pub async fn read_reflog(repo: &Path, limit: usize) -> Result<Vec<ReflogEntry>> {
     let n = format!("-n{limit}");
     let out = run_git(repo, &["reflog", &n, "--format=%H%x1f%gd%x1f%gs%x1f%ct"]).await?;
@@ -1941,5 +2051,38 @@ filename main.rs
             .await
             .unwrap();
         assert!(!dir.path().join("r2.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn probe_repo_fast_init_and_clone_work_on_real_repos() {
+        let root = tempdir().unwrap();
+        let missing = root.path().join("does-not-exist");
+        let missing_info = probe_repo_fast(&missing);
+        assert!(!missing_info.exists);
+        assert!(!missing_info.is_git_repo);
+        assert!(missing_info.branch.is_none());
+
+        let src = root.path().join("origin-repo");
+        init_repository(&src).await.unwrap();
+        run_git(&src, &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(&src, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(src.join("README.md"), "hello\n").unwrap();
+        stage_files(&src, &["README.md"]).await.unwrap();
+        commit(&src, "chore: init").await.unwrap();
+
+        let src_info = probe_repo_fast(&src);
+        assert!(src_info.exists && src_info.is_git_repo);
+        assert!(src_info.branch.is_some());
+
+        let cloned = root.path().join("cloned-repo");
+        let src_url = src.to_string_lossy().to_string();
+        clone_repository(&src_url, &cloned).await.unwrap();
+        let cloned_info = probe_repo_fast(&cloned);
+        assert!(cloned_info.exists && cloned_info.is_git_repo);
+        assert_eq!(cloned_info.branch, src_info.branch);
     }
 }

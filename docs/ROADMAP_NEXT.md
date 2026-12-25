@@ -8,7 +8,7 @@ This document captures the remaining feature gaps after completing the initial `
 - **Diff Viewer:** Side-by-Side & Unified modes, draggable center splitter (`18%–82%` + double-click 50/50 reset), hunk navigation & stage/unstage/revert, word/line/none highlight modes, visible whitespaces, soft-wrap, align changes, and live `git blame --porcelain` gutter.
 - **File Editor:** Project tree viewer, syntax-highlighted preview, in-file find, click-to-edit (`Edit` button, read-only badge click, or double-click line), `Ctrl+S`/`Cmd+S` save with CRLF preservation, path-traversal protection, dirty tab indicator, and automatic repo status refresh.
 - **Branches, Tags, Stash & Shelf:** Grouped local/remote branch tree with worktree badges, live Git tags section, branch context menu (`checkout`, `new branch from here`, `merge`, `rebase`, `rename`, `delete`), Stash browser (`apply`/`pop`/`drop`), and local Shelf patch storage.
-- **Verification:** `check-i18n.py` (397 keys), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 133 workspace unit/integration tests, 10 L3 live GPUI `--verify-ui` scenarios, and clean Windows GUI release build passing.
+- **Verification:** `check-i18n.py` (416 keys), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 135 workspace unit/integration tests, 11 L3 live GPUI `--verify-ui` scenarios, and clean Windows GUI release build passing.
 
 ## 2. Prioritized Feature Gaps
 
@@ -37,3 +37,4 @@ This document captures the remaining feature gaps after completing the initial `
 2. **M2 (Completed):** P1-1 (Dirty-tab guard & Project CRUD) + P1-2 (`diff_split_ratio` persistence) + P1-3 (Stash/Shelf preview & partial shelve).
 3. **M3 (Completed):** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
 4. **M4 (Completed):** P2-3 (Expanded L3 UI verification — 10 live GPUI scenarios) + P2-4 (Clean GUI release build, `cargo fmt` parity, and full workspace regression).
+5. **M5 (Completed):** IntelliJ IDEA-style Welcome/Projects Dashboard (`docs/PROJECT_DASHBOARD_PLAN.md`) with collapsible `ProjectGroup` grouping, live `.git/HEAD` branch display per project, Clone/Init repository flows, proactive missing-project redirect to Welcome Dashboard with grayed-out UI state, upgraded Toolbar Project Switcher (`Open Projects` + grouped `Recent Projects`), and L3 `--verify-ui` Scenario 11.

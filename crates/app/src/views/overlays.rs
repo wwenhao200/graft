@@ -2504,6 +2504,21 @@ impl GraftWindow {
                 Some(format!("Current path: {old_rel}")),
                 translate("dialog.prompt.rename"),
             ),
+            crate::workbench::PendingTextPrompt::NewProjectGroup => (
+                translate("project.new_group"),
+                None,
+                translate("dialog.prompt.create"),
+            ),
+            crate::workbench::PendingTextPrompt::RenameProjectGroup { old_name } => (
+                translate("project.rename_group"),
+                Some(old_name.clone()),
+                translate("dialog.prompt.rename"),
+            ),
+            crate::workbench::PendingTextPrompt::CloneRepository => (
+                translate("project.clone_title"),
+                Some(translate("project.clone_dir_label")),
+                translate("project.clone_action"),
+            ),
         };
 
         div()
@@ -3292,6 +3307,111 @@ impl GraftWindow {
                     );
                 }
                 out
+            }
+            ContextMenuTarget::WelcomeProject { repo_path } => {
+                let mut out: Vec<IntMenuItem> = Vec::new();
+                let open_path = std::path::PathBuf::from(&repo_path);
+                let current_group = self.state.group_for_repo(repo_path).map(str::to_string);
+                out.push(
+                    IntMenuItem::action("ctx-welcome-open", translate("project.open_repo"))
+                        .with_icon("icons/ui/folder.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.open_recent_repository(open_path.clone(), cx);
+                        })),
+                );
+                if !self.state.project_groups.is_empty() {
+                    out.push(IntMenuItem::Separator);
+                    for (g_idx, grp) in self.state.project_groups.iter().enumerate() {
+                        let g_name = grp.name.clone();
+                        let target_repo = repo_path.clone();
+                        let is_assigned = current_group
+                            .as_deref()
+                            .is_some_and(|c| c.eq_ignore_ascii_case(&g_name));
+                        let label = if is_assigned {
+                            format!("✓ {}: {}", translate("project.move_to_group"), g_name)
+                        } else {
+                            format!("{}: {}", translate("project.move_to_group"), g_name)
+                        };
+                        out.push(
+                            IntMenuItem::action(format!("ctx-welcome-grp-{g_idx}"), label)
+                                .with_icon("icons/ui/folder.svg")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.assign_repo_to_group(&target_repo, Some(&g_name), cx);
+                                })),
+                        );
+                    }
+                    if current_group.is_some() {
+                        let target_repo = repo_path.clone();
+                        out.push(
+                            IntMenuItem::action(
+                                "ctx-welcome-ungroup",
+                                format!(
+                                    "{}: {}",
+                                    translate("project.move_to_group"),
+                                    translate("project.ungrouped")
+                                ),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.assign_repo_to_group(&target_repo, None, cx);
+                                },
+                            )),
+                        );
+                    }
+                }
+                out.push(IntMenuItem::Separator);
+                out.push(
+                    IntMenuItem::action("ctx-welcome-new-grp", translate("project.new_group"))
+                        .with_icon("icons/ui/plus.svg")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_text_prompt(
+                                crate::workbench::PendingTextPrompt::NewProjectGroup,
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+                let rm_repo = repo_path.clone();
+                out.push(
+                    IntMenuItem::action("ctx-welcome-rm", translate("project.remove_recent"))
+                        .with_icon("icons/ui/trash.svg")
+                        .danger()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.remove_recent_repository(&rm_repo, cx);
+                        })),
+                );
+                out
+            }
+            ContextMenuTarget::WelcomeGroup { group_name } => {
+                let rename_name = group_name.clone();
+                let delete_name = group_name.clone();
+                vec![
+                    IntMenuItem::action("ctx-grp-rename", translate("project.rename_group"))
+                        .with_icon("icons/ui/edit.svg")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_text_prompt(
+                                crate::workbench::PendingTextPrompt::RenameProjectGroup {
+                                    old_name: rename_name.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                    IntMenuItem::Separator,
+                    IntMenuItem::action("ctx-grp-delete", translate("project.delete_group"))
+                        .with_icon("icons/ui/trash.svg")
+                        .danger()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.delete_project_group(&delete_name, cx);
+                        })),
+                ]
             }
         };
 

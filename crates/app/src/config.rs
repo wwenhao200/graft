@@ -209,10 +209,10 @@ impl Default for WindowBounds {
 }
 
 #[cfg(any(feature = "gui", test))]
-pub const MAX_RECENT_REPOS: usize = 12;
+pub const MAX_RECENT_REPOS: usize = 50;
 
 #[cfg(any(feature = "gui", test))]
-fn normalize_repo_key(path: &str) -> String {
+pub(crate) fn normalize_repo_key(path: &str) -> String {
     let trimmed = path.trim().trim_end_matches(['/', '\\']);
     #[cfg(target_os = "windows")]
     {
@@ -222,6 +222,16 @@ fn normalize_repo_key(path: &str) -> String {
     {
         trimmed.to_string()
     }
+}
+
+/// Named collapsible group of repositories on the Welcome Dashboard and Project Switcher.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectGroup {
+    pub name: String,
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub repos: Vec<String>,
 }
 
 /// Ephemeral workspace UI state persisted separately from user preferences (`settings.json`).
@@ -248,6 +258,8 @@ pub struct AppState {
     pub log_search_history: Vec<String>,
     #[serde(default = "default_diff_split_ratio_permille")]
     pub diff_split_ratio_permille: u32,
+    #[serde(default)]
+    pub project_groups: Vec<ProjectGroup>,
 }
 
 fn default_diff_split_ratio_permille() -> u32 {
@@ -271,11 +283,16 @@ impl AppState {
         self.last_repo_path = Some(display);
     }
 
-    /// Remove a repository entry from `recent_repos` and clear `last_repo_path` if it matches.
+    /// Remove a repository entry from `recent_repos`, any project groups, and clear `last_repo_path` if it matches.
     pub fn remove_recent_repo(&mut self, path: &str) {
         let target_key = normalize_repo_key(path);
         self.recent_repos
             .retain(|existing| normalize_repo_key(existing) != target_key);
+        for group in &mut self.project_groups {
+            group
+                .repos
+                .retain(|existing| normalize_repo_key(existing) != target_key);
+        }
         if self
             .last_repo_path
             .as_deref()
@@ -283,6 +300,102 @@ impl AppState {
         {
             self.last_repo_path = None;
         }
+    }
+
+    /// Create a new project group (case-insensitively deduplicated). Returns `true` if added.
+    pub fn create_project_group(&mut self, name: String) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if self
+            .project_groups
+            .iter()
+            .any(|g| g.name.eq_ignore_ascii_case(trimmed))
+        {
+            return false;
+        }
+        self.project_groups.push(ProjectGroup {
+            name: trimmed.to_string(),
+            collapsed: false,
+            repos: Vec::new(),
+        });
+        true
+    }
+
+    /// Rename an existing project group. Returns `true` if renamed.
+    pub fn rename_project_group(&mut self, old_name: &str, new_name: String) -> bool {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if self
+            .project_groups
+            .iter()
+            .any(|g| !g.name.eq_ignore_ascii_case(old_name) && g.name.eq_ignore_ascii_case(trimmed))
+        {
+            return false;
+        }
+        if let Some(group) = self
+            .project_groups
+            .iter_mut()
+            .find(|g| g.name.eq_ignore_ascii_case(old_name))
+        {
+            group.name = trimmed.to_string();
+            return true;
+        }
+        false
+    }
+
+    /// Delete a project group; member repos remain in `recent_repos` as ungrouped.
+    pub fn delete_project_group(&mut self, name: &str) -> bool {
+        let before = self.project_groups.len();
+        self.project_groups
+            .retain(|g| !g.name.eq_ignore_ascii_case(name));
+        self.project_groups.len() != before
+    }
+
+    /// Toggle collapsed state of a project group.
+    pub fn toggle_project_group_collapsed(&mut self, name: &str) {
+        if let Some(group) = self
+            .project_groups
+            .iter_mut()
+            .find(|g| g.name.eq_ignore_ascii_case(name))
+        {
+            group.collapsed = !group.collapsed;
+        }
+    }
+
+    /// Assign a repository to at most one group (`None` moves it back to ungrouped).
+    pub fn assign_repo_to_group(&mut self, repo_path: &str, group_name: Option<&str>) {
+        let target_key = normalize_repo_key(repo_path);
+        for group in &mut self.project_groups {
+            group
+                .repos
+                .retain(|existing| normalize_repo_key(existing) != target_key);
+        }
+        if let Some(name) = group_name
+            && let Some(group) = self
+                .project_groups
+                .iter_mut()
+                .find(|g| g.name.eq_ignore_ascii_case(name))
+        {
+            group.repos.push(repo_path.to_string());
+            group.collapsed = false;
+        }
+    }
+
+    /// Return the name of the group containing `repo_path`, if any.
+    pub fn group_for_repo(&self, repo_path: &str) -> Option<&str> {
+        let target_key = normalize_repo_key(repo_path);
+        self.project_groups
+            .iter()
+            .find(|g| {
+                g.repos
+                    .iter()
+                    .any(|existing| normalize_repo_key(existing) == target_key)
+            })
+            .map(|g| g.name.as_str())
     }
 }
 
@@ -348,6 +461,7 @@ impl Default for AppState {
             log_col_hash_px: LOG_COL_HASH_DEFAULT_PX,
             log_search_history: Vec::new(),
             diff_split_ratio_permille: 500,
+            project_groups: Vec::new(),
         }
     }
 }
@@ -498,28 +612,70 @@ mod tests {
     #[test]
     fn records_deduplicates_caps_and_removes_recent_repos() {
         let mut state = AppState::default();
-        for i in 0..15 {
+        let total = MAX_RECENT_REPOS + 5;
+        for i in 0..total {
             state.record_recent_repo(Path::new(&format!("E:/repos/project-{i}")));
         }
+        let newest = format!("E:/repos/project-{}", total - 1);
         assert_eq!(state.recent_repos.len(), MAX_RECENT_REPOS);
-        assert_eq!(state.recent_repos[0], "E:/repos/project-14");
-        assert_eq!(state.last_repo_path.as_deref(), Some("E:/repos/project-14"));
+        assert_eq!(state.recent_repos[0], newest);
+        assert_eq!(state.last_repo_path.as_deref(), Some(newest.as_str()));
 
         // Re-recording an existing entry promotes it to front without duplicates.
-        state.record_recent_repo(Path::new("E:/repos/project-10"));
+        let existing = format!("E:/repos/project-{}", total - 5);
+        state.record_recent_repo(Path::new(&existing));
         assert_eq!(state.recent_repos.len(), MAX_RECENT_REPOS);
-        assert_eq!(state.recent_repos[0], "E:/repos/project-10");
+        assert_eq!(state.recent_repos[0], existing);
         assert_eq!(
             state
                 .recent_repos
                 .iter()
-                .filter(|p| p.ends_with("project-10"))
+                .filter(|p| p.as_str() == existing)
                 .count(),
             1
         );
 
-        state.remove_recent_repo("E:/repos/project-10");
-        assert!(!state.recent_repos.iter().any(|p| p.ends_with("project-10")));
+        state.remove_recent_repo(&existing);
+        assert!(!state.recent_repos.iter().any(|p| p.as_str() == existing));
         assert!(state.last_repo_path.is_none());
+    }
+
+    #[test]
+    fn manages_project_groups_assignment_collapse_and_pruning() {
+        let mut state = AppState::default();
+        let p1 = "D:/code/product-center/commodity";
+        let p2 = "D:/code/product-center/search";
+        state.record_recent_repo(Path::new(p1));
+        state.record_recent_repo(Path::new(p2));
+
+        assert!(state.create_project_group("Product Center".to_string()));
+        assert!(!state.create_project_group("product center".to_string()));
+        assert!(!state.create_project_group("   ".to_string()));
+        assert!(state.create_project_group("Infra".to_string()));
+
+        state.assign_repo_to_group(p1, Some("Product Center"));
+        state.assign_repo_to_group(p2, Some("Product Center"));
+        assert_eq!(state.group_for_repo(p1), Some("Product Center"));
+
+        // Moving p1 to Infra removes it from Product Center.
+        state.assign_repo_to_group(p1, Some("Infra"));
+        assert_eq!(state.group_for_repo(p1), Some("Infra"));
+        assert_eq!(state.project_groups[0].repos.len(), 1);
+        assert_eq!(state.project_groups[1].repos.len(), 1);
+
+        // Collapse toggle & rename
+        state.toggle_project_group_collapsed("Infra");
+        assert!(state.project_groups[1].collapsed);
+        assert!(state.rename_project_group("Infra", "Platform".to_string()));
+        assert_eq!(state.group_for_repo(p1), Some("Platform"));
+
+        // Removing recent repo prunes it from its group
+        state.remove_recent_repo(p1);
+        assert_eq!(state.group_for_repo(p1), None);
+
+        // Deleting a group leaves member repos in recent_repos as ungrouped
+        assert!(state.delete_project_group("Product Center"));
+        assert_eq!(state.group_for_repo(p2), None);
+        assert!(state.recent_repos.iter().any(|p| p == p2));
     }
 }

@@ -140,23 +140,18 @@ fn main() -> anyhow::Result<()> {
 
     #[cfg(feature = "gui")]
     if let CliMode::Normal(cli_repo_arg) = mode {
-        let initial_repo = cli_repo_arg
-            .as_deref()
-            .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
-            .or_else(|| {
-                state
-                    .last_repo_path
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .as_deref()
-                    .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
-            })
-            .or_else(|| {
-                std::env::current_dir()
-                    .ok()
-                    .as_deref()
-                    .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
-            });
+        let initial_repo = if let Some(arg_path) = cli_repo_arg.as_deref() {
+            graft_git_core::cli::resolve_git_toplevel_sync(arg_path)
+        } else if let Some(last_path) = state.last_repo_path.as_deref() {
+            // If the last opened project disappeared on disk, stay on the Welcome Dashboard
+            // so the user sees it grayed out with a missing-directory banner.
+            graft_git_core::cli::resolve_git_toplevel_sync(&PathBuf::from(last_path))
+        } else {
+            std::env::current_dir()
+                .ok()
+                .as_deref()
+                .and_then(graft_git_core::cli::resolve_git_toplevel_sync)
+        };
         workbench::run_gui(initial_repo, settings_path, state_path, settings, state);
     }
 

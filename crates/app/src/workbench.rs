@@ -269,6 +269,9 @@ pub(crate) enum PendingTextPrompt {
     NewProjectFile { parent_dir: String },
     NewProjectFolder { parent_dir: String },
     RenameProjectEntry { old_rel: String, is_dir: bool },
+    NewProjectGroup,
+    RenameProjectGroup { old_name: String },
+    CloneRepository,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -445,6 +448,12 @@ pub(crate) enum ContextMenuTarget {
     ProjectFs {
         rel_path: String,
         is_dir: bool,
+    },
+    WelcomeProject {
+        repo_path: String,
+    },
+    WelcomeGroup {
+        group_name: String,
     },
 }
 
@@ -639,6 +648,7 @@ pub struct GraftWindow {
 
     // Overlays, modals & welcome navigation
     pub(crate) project_picker_open: bool,
+    pub(crate) recent_repo_meta: HashMap<String, ops::ProjectProbeInfo>,
     pub(crate) branch_picker_open: bool,
     pub(crate) branch_picker_query: String,
     pub(crate) palette_open: bool,
@@ -1062,6 +1072,7 @@ impl GraftWindow {
             file_editor_dirty: false,
             file_editor_crlf: false,
             project_picker_open: false,
+            recent_repo_meta: HashMap::new(),
             branch_picker_open: false,
             branch_picker_query: String::new(),
             palette_open: false,
@@ -1117,6 +1128,14 @@ impl GraftWindow {
             Some(window),
             cx,
         );
+        view.refresh_recent_repo_meta();
+        if !has_valid_repo
+            && let Some(last) = view.state.last_repo_path.clone()
+            && !ops::probe_repo_fast(Path::new(&last)).is_git_repo
+        {
+            view.open_repo_error =
+                Some(format!("{}: {last}", translate("project.missing_redirect")));
+        }
         if has_valid_repo {
             view.reload_repo(cx);
         }
@@ -1315,6 +1334,17 @@ impl GraftWindow {
 
     pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {
         if !self.has_valid_repo {
+            return;
+        }
+        if !ops::probe_repo_fast(&self.repo_root).is_git_repo {
+            let missing = self.repo_root.display().to_string();
+            self.close_repository(cx);
+            self.open_repo_error = Some(format!(
+                "{}: {missing}",
+                translate("project.missing_redirect")
+            ));
+            self.refresh_recent_repo_meta();
+            cx.notify();
             return;
         }
         if self.is_loading {
@@ -2329,9 +2359,155 @@ impl GraftWindow {
         cx.notify();
     }
 
+    pub(crate) fn refresh_recent_repo_meta(&mut self) {
+        self.recent_repo_meta.clear();
+        for repo_str in &self.state.recent_repos {
+            let key = crate::config::normalize_repo_key(repo_str);
+            self.recent_repo_meta
+                .insert(key, ops::probe_repo_fast(Path::new(repo_str)));
+        }
+        if self.has_valid_repo {
+            let cur = self.repo_root.to_string_lossy().to_string();
+            let key = crate::config::normalize_repo_key(&cur);
+            self.recent_repo_meta
+                .insert(key, ops::probe_repo_fast(&self.repo_root));
+        }
+    }
+
+    pub(crate) fn probe_meta_for(&self, repo_path: &str) -> ops::ProjectProbeInfo {
+        let key = crate::config::normalize_repo_key(repo_path);
+        self.recent_repo_meta
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| ops::probe_repo_fast(Path::new(repo_path)))
+    }
+
+    pub(crate) fn create_project_group(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.state.create_project_group(name) {
+            self.persist_state();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn rename_project_group(
+        &mut self,
+        old_name: &str,
+        new_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.rename_project_group(old_name, new_name) {
+            self.persist_state();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn delete_project_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.state.delete_project_group(name) {
+            self.persist_state();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_project_group_collapsed(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.state.toggle_project_group_collapsed(name);
+        self.persist_state();
+        cx.notify();
+    }
+
+    pub(crate) fn assign_repo_to_group(
+        &mut self,
+        repo_path: &str,
+        group_name: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.assign_repo_to_group(repo_path, group_name);
+        self.persist_state();
+        cx.notify();
+    }
+
+    pub(crate) fn prompt_init_repository(&mut self, cx: &mut Context<Self>) {
+        self.project_picker_open = false;
+        self.branch_picker_open = false;
+        self.palette_open = false;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(SharedString::from(translate("project.init_dialog_title"))),
+        });
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let chosen = match rx.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(chosen) = chosen else {
+                return;
+            };
+            let chosen_bg = chosen.clone();
+            let res = run_bg(
+                &bg_rt,
+                async move { ops::init_repository(&chosen_bg).await },
+            )
+            .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(Ok(root)) => view.open_repository(root, cx),
+                Ok(Err(err)) => {
+                    let msg = err.to_string();
+                    view.open_repo_error = Some(msg.clone());
+                    view.status_message = msg;
+                    cx.notify();
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    view.open_repo_error = Some(msg.clone());
+                    view.status_message = msg;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_clone_repository(
+        &mut self,
+        url: String,
+        target_dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let bg_rt = Arc::clone(&self.bg_rt);
+        self.status_message = format!("Cloning {url}...");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let url_bg = url.clone();
+            let target_bg = target_dir.clone();
+            let res = run_bg(&bg_rt, async move {
+                ops::clone_repository(&url_bg, &target_bg).await
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(Ok(root)) => view.open_repository(root, cx),
+                Ok(Err(err)) => {
+                    let msg = err.to_string();
+                    view.open_repo_error = Some(msg.clone());
+                    view.status_message = msg;
+                    cx.notify();
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    view.open_repo_error = Some(msg.clone());
+                    view.status_message = msg;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn toggle_project_picker(&mut self, cx: &mut Context<Self>) {
         self.project_picker_open = !self.project_picker_open;
         if self.project_picker_open {
+            self.refresh_recent_repo_meta();
             self.branch_picker_open = false;
             self.palette_open = false;
             if self.settings_open {
@@ -2406,6 +2582,7 @@ impl GraftWindow {
                     let msg = format!("{}: {}", translate("project.not_git_repo"), path.display());
                     view.open_repo_error = Some(msg.clone());
                     view.status_message = msg;
+                    view.refresh_recent_repo_meta();
                     cx.notify();
                 }
             });
@@ -2485,6 +2662,7 @@ impl GraftWindow {
         self.palette_open = false;
         self.shell.workspace_mode = WorkspaceMode::Workbench;
         self.state.record_recent_repo(&root);
+        self.refresh_recent_repo_meta();
         self.sync_status_bar();
         self.persist_state();
         self.retarget_fs_watcher();
@@ -4175,6 +4353,10 @@ impl GraftWindow {
             PendingTextPrompt::RenameProjectEntry { .. } => {
                 translate("dialog.prompt.rename_entry_placeholder")
             }
+            PendingTextPrompt::NewProjectGroup | PendingTextPrompt::RenameProjectGroup { .. } => {
+                translate("project.group_name_placeholder")
+            }
+            PendingTextPrompt::CloneRepository => translate("project.clone_url_placeholder"),
         };
         let initial_value = match &prompt {
             PendingTextPrompt::FilterByPath => {
@@ -4184,6 +4366,7 @@ impl GraftWindow {
             PendingTextPrompt::EditCommitMessage { current_summary } => current_summary.clone(),
             PendingTextPrompt::RenameBranch { old_name } => old_name.clone(),
             PendingTextPrompt::RenameProjectEntry { old_rel, .. } => old_rel.clone(),
+            PendingTextPrompt::RenameProjectGroup { old_name } => old_name.clone(),
             _ => String::new(),
         };
         self.pending_prompt = Some(prompt);
@@ -4400,6 +4583,49 @@ impl GraftWindow {
                         }
                     }
                 }
+            }
+            PendingTextPrompt::NewProjectGroup => {
+                self.create_project_group(value, cx);
+            }
+            PendingTextPrompt::RenameProjectGroup { old_name } => {
+                self.rename_project_group(&old_name, value, cx);
+            }
+            PendingTextPrompt::CloneRepository => {
+                let url = value.trim().to_string();
+                if url.is_empty() {
+                    return;
+                }
+                let derived_name = url
+                    .trim_end_matches('/')
+                    .rsplit(['/', ':'])
+                    .next()
+                    .unwrap_or("repository")
+                    .trim_end_matches(".git");
+                let folder_name = if derived_name.is_empty() {
+                    "repository".to_string()
+                } else {
+                    derived_name.to_string()
+                };
+                let rx = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some(SharedString::from(translate("project.clone_dir_label"))),
+                });
+                cx.spawn(async move |this, cx| {
+                    let chosen = match rx.await {
+                        Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                        _ => None,
+                    };
+                    let Some(parent) = chosen else {
+                        return;
+                    };
+                    let target = parent.join(folder_name);
+                    let _ = this.update(cx, |view, cx| {
+                        view.action_clone_repository(url, target, cx);
+                    });
+                })
+                .detach();
             }
         }
     }

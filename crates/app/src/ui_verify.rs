@@ -713,7 +713,7 @@ fn synth_key(key: &str, key_char: Option<&str>, shift: bool, ctrl: bool) -> KeyD
     }
 }
 
-/// Runs all 10 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
+/// Runs all 11 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
 /// and optionally captures 8 pixel-accurate 1440x900 PNGs into `capture_dir`.
 pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
     let fixture = build_capture_fixture_repo()?;
@@ -1695,6 +1695,72 @@ pub fn max_workers() -> usize {
                                 Ok(())
                             })
                         })??;
+
+                        // === L3 Scenario 11: Project Groups, Branch Probe, Grayed Missing Project & Proactive Welcome Redirect ===
+                        let ephemeral_repo = main_repo_check
+                            .parent()
+                            .unwrap_or(main_repo_check.as_path())
+                            .join("ephemeral-missing-demo");
+                        fs::create_dir_all(&ephemeral_repo)?;
+                        run_git(&ephemeral_repo, &["init", "-b", "main"])?;
+                        let main_repo_str = main_repo_check.to_string_lossy().to_string();
+
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.create_project_group("Product Center".to_string(), cx);
+                                v.assign_repo_to_group(&main_repo_str, Some("Product Center"), cx);
+                                let probe = v.probe_meta_for(&main_repo_str);
+                                if !probe.exists || !probe.is_git_repo || probe.branch.is_none() {
+                                    return Err(anyhow!(
+                                        "expected healthy repo probe with branch, got {probe:?}"
+                                    ));
+                                }
+                                let persisted = load_or_default_state(&state_path_check);
+                                if persisted.group_for_repo(&main_repo_str) != Some("Product Center")
+                                {
+                                    return Err(anyhow!("project group assignment not persisted"));
+                                }
+                                // Open ephemeral repo, delete it on disk, and verify reload_repo redirects to Welcome Dashboard
+                                v.open_repository(ephemeral_repo.clone(), cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(180, cx).await;
+
+                        // Release OS file-watcher handle so Windows allows deleting the temp repo dir
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, _| {
+                                v._fs_watcher = None;
+                            });
+                        })?;
+                        settle(80, cx).await;
+
+                        fs::remove_dir_all(&ephemeral_repo)?;
+                        let ephemeral_str = ephemeral_repo.to_string_lossy().to_string();
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.reload_repo(cx);
+                                if v.has_valid_repo {
+                                    return Err(anyhow!(
+                                        "deleted active repo must proactively return to Welcome Dashboard"
+                                    ));
+                                }
+                                if v.open_repo_error.is_none() {
+                                    return Err(anyhow!(
+                                        "expected missing-repo warning banner on Welcome Dashboard"
+                                    ));
+                                }
+                                let missing_probe = v.probe_meta_for(&ephemeral_str);
+                                if missing_probe.exists || missing_probe.is_git_repo {
+                                    return Err(anyhow!(
+                                        "expected missing probe for deleted repo, got {missing_probe:?}"
+                                    ));
+                                }
+                                v.open_repository(main_repo_check.clone(), cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(150, cx).await;
 
                         Ok(())
                     }

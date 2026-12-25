@@ -411,9 +411,296 @@ impl GraftWindow {
             p.s_f32(STRIPE_WIDTH_PX as f32)
         };
 
+        let render_picker_repo_row = |row_id: String,
+                                      repo_str: String,
+                                      is_current: bool,
+                                      indented: bool,
+                                      cx: &mut Context<Self>|
+         -> AnyElement {
+            let path_buf = PathBuf::from(&repo_str);
+            let meta = self.probe_meta_for(&repo_str);
+            let is_missing = !is_current && (!meta.exists || !meta.is_git_repo);
+            let branch_label = if is_current {
+                self.shell
+                    .status
+                    .active_branch
+                    .clone()
+                    .or_else(|| meta.branch.clone())
+            } else if is_missing {
+                None
+            } else {
+                meta.branch.clone()
+            };
+            let folder_name = Path::new(&repo_str)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(repo_str.as_str())
+                .to_string();
+            let monogram = project_monogram(&folder_name);
+            let monogram_bg = if is_missing {
+                t.hover_surface
+            } else {
+                project_monogram_bg(&folder_name, p)
+            };
+            let monogram_fg = if is_missing {
+                t.text_muted
+            } else {
+                t.accent_fg
+            };
+            let open_target = path_buf.clone();
+            let remove_target = repo_str.clone();
+            let group_name = SharedString::from(format!("proj-recent-row-{row_id}"));
+
+            div()
+                .id(SharedString::from(format!("proj-recent-{row_id}")))
+                .group(group_name.clone())
+                .h(p.s(54.0))
+                .w_full()
+                .pl(if indented { p.s(20.0) } else { p.s(6.0) })
+                .pr(p.s(6.0))
+                .rounded(p.s(6.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .when(is_current, |el| el.bg(rgb(t.selected_active)))
+                .when(!is_current, |el| {
+                    el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .active(move |s| s.bg(rgb(t.pressed_surface)))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if is_current {
+                        this.project_picker_open = false;
+                        cx.notify();
+                    } else {
+                        this.open_recent_repository(open_target.clone(), cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .overflow_hidden()
+                        .when(is_missing, |el| el.opacity(0.58))
+                        .child(
+                            div()
+                                .w(p.s(24.0))
+                                .h(p.s(24.0))
+                                .rounded(p.s(6.0))
+                                .bg(rgb(monogram_bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .flex_shrink_0()
+                                .text_size(p.font(10.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(monogram_fg))
+                                .child(monogram),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(1.0))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .text_size(p.font(13.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(if is_missing {
+                                                    t.text_muted
+                                                } else {
+                                                    t.text_bright
+                                                }))
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .child(folder_name),
+                                        )
+                                        .when(is_missing, |el| {
+                                            el.child(
+                                                div()
+                                                    .px(px(4.0))
+                                                    .py(px(1.0))
+                                                    .rounded(px(3.0))
+                                                    .bg(rgb(t.hover_surface))
+                                                    .border_1()
+                                                    .border_color(rgb(t.hairline_border))
+                                                    .text_size(p.font(10.0))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .flex_shrink_0()
+                                                    .child(translate("project.missing_badge")),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(repo_str.clone()),
+                                )
+                                .when_some(branch_label, |el, br| {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(p.icon(
+                                                "icons/ui/branch.svg",
+                                                IconSize::Xs,
+                                                t.text_muted,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(p.font(11.0))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .whitespace_nowrap()
+                                                    .child(br),
+                                            ),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .when(!is_current, |el| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .when(!is_missing, |d| {
+                                        d.opacity(0.0).group_hover(group_name, |s| s.opacity(1.0))
+                                    })
+                                    .child(
+                                        IntIconButton::new(
+                                            format!("proj-recent-rm-{row_id}"),
+                                            "icons/ui/close.svg",
+                                            p,
+                                        )
+                                        .compact()
+                                        .tooltip(translate("project.remove_recent"))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.remove_recent_repository(&remove_target, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        })
+                        .when(is_current, |el| {
+                            el.child(p.icon("icons/ui/check.svg", IconSize::Sm, t.accent))
+                        }),
+                )
+                .into_any_element()
+        };
+
+        let current_repo_str = if self.has_valid_repo {
+            Some(self.repo_root.to_string_lossy().to_string())
+        } else {
+            None
+        };
+
+        let mut grouped_keys = std::collections::HashSet::new();
+        let mut recent_items: Vec<AnyElement> = Vec::new();
+        for (g_idx, grp) in self.state.project_groups.iter().enumerate() {
+            let mut members = Vec::new();
+            for r in &grp.repos {
+                let key = crate::config::normalize_repo_key(r);
+                grouped_keys.insert(key);
+                if !(self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(r))) {
+                    members.push(r.clone());
+                }
+            }
+            if members.is_empty() {
+                continue;
+            }
+            let toggle_name = grp.name.clone();
+            recent_items.push(
+                div()
+                    .id(SharedString::from(format!("proj-picker-grp-{g_idx}")))
+                    .h(p.s(26.0))
+                    .px(p.s(6.0))
+                    .rounded(p.s(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_project_group_collapsed(&toggle_name, cx);
+                    }))
+                    .child(p.icon(
+                        if grp.collapsed {
+                            "icons/ui/chevron-right.svg"
+                        } else {
+                            "icons/ui/chevron-down.svg"
+                        },
+                        IconSize::Xs,
+                        t.text_muted,
+                    ))
+                    .child(
+                        div()
+                            .text_size(p.font(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_secondary))
+                            .child(grp.name.clone()),
+                    )
+                    .into_any_element(),
+            );
+            if !grp.collapsed {
+                for (m_idx, repo_str) in members.into_iter().enumerate() {
+                    recent_items.push(render_picker_repo_row(
+                        format!("g{g_idx}-m{m_idx}"),
+                        repo_str,
+                        false,
+                        true,
+                        cx,
+                    ));
+                }
+            }
+        }
+        for (idx, repo_str) in self.state.recent_repos.iter().enumerate() {
+            let key = crate::config::normalize_repo_key(repo_str);
+            if grouped_keys.contains(&key) {
+                continue;
+            }
+            if self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(repo_str)) {
+                continue;
+            }
+            recent_items.push(render_picker_repo_row(
+                format!("u{idx}"),
+                repo_str.clone(),
+                false,
+                false,
+                cx,
+            ));
+        }
+
         IntPopoverCard::new("project-picker-popover", p)
             .position(left_x, p.s_f32((TOOLBAR_HEIGHT_PX + 4) as f32))
-            .width(380.0)
+            .width(390.0)
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.project_picker_open = false;
                 cx.notify();
@@ -425,9 +712,18 @@ impl GraftWindow {
                     .flex_col()
                     .gap(px(2.0))
                     .child(
+                        IntListRow::new("project-picker-new", p)
+                            .height(28)
+                            .leading(p.icon("icons/ui/plus.svg", IconSize::Sm, t.icon_default))
+                            .label(translate("project.new_repo"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prompt_init_repository(cx);
+                            })),
+                    )
+                    .child(
                         IntListRow::new("project-picker-open", p)
                             .height(28)
-                            .leading(p.icon("icons/ui/plus.svg", IconSize::Sm, t.accent))
+                            .leading(p.icon("icons/ui/folder.svg", IconSize::Sm, t.accent))
                             .label(translate("project.open_repo"))
                             .trailing(
                                 div()
@@ -440,16 +736,55 @@ impl GraftWindow {
                                 this.prompt_open_repository(cx);
                             })),
                     )
+                    .child(
+                        IntListRow::new("project-picker-clone", p)
+                            .height(28)
+                            .leading(p.icon("icons/ui/branch.svg", IconSize::Sm, t.icon_default))
+                            .label(translate("project.clone_repo"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.project_picker_open = false;
+                                this.open_text_prompt(
+                                    crate::workbench::PendingTextPrompt::CloneRepository,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
                     .when(self.has_valid_repo, |el| {
                         el.child(
-                            IntListRow::new("project-picker-close", p)
+                            IntListRow::new("project-picker-all-projects", p)
                                 .height(26)
                                 .leading(p.icon("icons/ui/close.svg", IconSize::Sm, t.text_muted))
-                                .label(translate("project.close_repo"))
+                                .label(translate("project.all_projects"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_repository(cx);
                                 })),
                         )
+                    })
+                    .when_some(current_repo_str, |el, cur_path| {
+                        el.child(
+                            div()
+                                .mx(px(4.0))
+                                .my(px(4.0))
+                                .h(px(1.0))
+                                .bg(rgb(t.hairline_border)),
+                        )
+                        .child(
+                            div()
+                                .px(p.s(6.0))
+                                .py(p.s(3.0))
+                                .text_size(p.font(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_secondary))
+                                .child(translate("project.open_projects")),
+                        )
+                        .child(render_picker_repo_row(
+                            "current".to_string(),
+                            cur_path,
+                            true,
+                            false,
+                            cx,
+                        ))
                     })
                     .child(
                         div()
@@ -465,9 +800,9 @@ impl GraftWindow {
                             .text_size(p.font(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(t.text_secondary))
-                            .child(translate("project.recent")),
+                            .child(translate("project.recent_projects")),
                     )
-                    .child(if self.state.recent_repos.is_empty() {
+                    .child(if recent_items.is_empty() {
                         div()
                             .px(p.s(8.0))
                             .py(p.s(10.0))
@@ -478,142 +813,12 @@ impl GraftWindow {
                     } else {
                         div()
                             .id("project-picker-recent-scroll")
-                            .max_h(px(300.0))
+                            .max_h(px(320.0))
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
                             .overflow_scrollbar()
-                            .children(self.state.recent_repos.iter().enumerate().map(
-                                |(idx, repo_str)| {
-                                    let path_buf = PathBuf::from(repo_str);
-                                    let is_current = self.has_valid_repo
-                                        && same_repo_path(&self.repo_root, &path_buf);
-                                    let folder_name = Path::new(repo_str)
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .unwrap_or(repo_str.as_str())
-                                        .to_string();
-                                    let monogram = project_monogram(&folder_name);
-                                    let open_target = path_buf.clone();
-                                    let remove_target = repo_str.clone();
-                                    let group_name =
-                                        SharedString::from(format!("proj-recent-row-{idx}"));
-
-                                    div()
-                                        .id(format!("proj-recent-{idx}"))
-                                        .group(group_name.clone())
-                                        .h(p.s(42.0))
-                                        .w_full()
-                                        .px(p.s(6.0))
-                                        .rounded(p.s(6.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(px(8.0))
-                                        .cursor_pointer()
-                                        .when(is_current, |el| el.bg(rgb(t.selected_active)))
-                                        .when(!is_current, |el| {
-                                            el.hover(move |s| s.bg(rgb(t.hover_surface)))
-                                                .active(move |s| s.bg(rgb(t.pressed_surface)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.open_recent_repository(open_target.clone(), cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .overflow_hidden()
-                                                .child(
-                                                    div()
-                                                        .w(p.s(22.0))
-                                                        .h(p.s(22.0))
-                                                        .rounded(p.s(6.0))
-                                                        .bg(rgb(t.project_badge_bg))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .flex_shrink_0()
-                                                        .text_size(p.font(10.0))
-                                                        .font_weight(FontWeight::BOLD)
-                                                        .text_color(rgb(t.project_badge_fg))
-                                                        .child(monogram),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .gap(px(1.0))
-                                                        .overflow_hidden()
-                                                        .child(
-                                                            div()
-                                                                .text_size(p.font(13.0))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(rgb(t.text_bright))
-                                                                .overflow_hidden()
-                                                                .text_ellipsis()
-                                                                .whitespace_nowrap()
-                                                                .child(folder_name),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_size(p.font(11.0))
-                                                                .text_color(rgb(t.text_muted))
-                                                                .overflow_hidden()
-                                                                .text_ellipsis()
-                                                                .whitespace_nowrap()
-                                                                .child(repo_str.clone()),
-                                                        ),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(4.0))
-                                                .flex_shrink_0()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .opacity(0.0)
-                                                        .group_hover(group_name, |s| s.opacity(1.0))
-                                                        .child(
-                                                            IntIconButton::new(
-                                                                format!("proj-recent-rm-{idx}"),
-                                                                "icons/ui/close.svg",
-                                                                p,
-                                                            )
-                                                            .compact()
-                                                            .tooltip(translate(
-                                                                "project.remove_recent",
-                                                            ))
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    this.remove_recent_repository(
-                                                                        &remove_target,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        ),
-                                                )
-                                                .when(is_current, |el| {
-                                                    el.child(p.icon(
-                                                        "icons/ui/check.svg",
-                                                        IconSize::Sm,
-                                                        t.accent,
-                                                    ))
-                                                }),
-                                        )
-                                },
-                            ))
+                            .children(recent_items)
                             .into_any_element()
                     }),
             )
