@@ -210,29 +210,70 @@ pub async fn discard_file(
     Ok(())
 }
 
-pub async fn commit(repo: &Path, message: &str) -> Result<String> {
-    let trimmed = message.trim();
-    if trimmed.is_empty() {
+/// Extra flags for `git commit`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommitOptions {
+    pub amend: bool,
+    pub signoff: bool,
+    pub no_verify: bool,
+}
+
+/// Read the full commit message (`%B`) of `HEAD` for Amend autofill.
+pub async fn read_head_commit_message(repo: &Path) -> Result<String> {
+    let out = run_git(repo, &["log", "-1", "--pretty=%B"]).await?;
+    if !out.success() {
+        bail!("git log -1 failed: {}", out.stderr.trim());
+    }
+    Ok(out.stdout.trim_end().to_string())
+}
+
+/// Create or amend a commit with optional `--signoff` (`-s`) and `--no-verify`.
+pub async fn commit_with_options(
+    repo: &Path,
+    message: Option<&str>,
+    opts: CommitOptions,
+) -> Result<String> {
+    let trimmed = message.map(str::trim).filter(|s| !s.is_empty());
+    if !opts.amend && trimmed.is_none() {
         bail!("Commit message cannot be empty");
     }
-    let out = run_git(repo, &["commit", "-m", trimmed]).await?;
+    let mut args = vec!["commit"];
+    if opts.amend {
+        args.push("--amend");
+    }
+    if opts.signoff {
+        args.push("--signoff");
+    }
+    if opts.no_verify {
+        args.push("--no-verify");
+    }
+    if let Some(msg) = trimmed {
+        args.push("-m");
+        args.push(msg);
+    } else {
+        args.push("--no-edit");
+    }
+    let out = run_git(repo, &args).await?;
     if !out.success() {
         bail!("git commit failed: {}", out.stderr.trim());
     }
     Ok(out.stdout)
 }
 
+pub async fn commit(repo: &Path, message: &str) -> Result<String> {
+    commit_with_options(repo, Some(message), CommitOptions::default()).await
+}
+
 pub async fn commit_amend(repo: &Path, message: Option<&str>) -> Result<String> {
-    let out = match message {
-        Some(msg) if !msg.trim().is_empty() => {
-            run_git(repo, &["commit", "--amend", "-m", msg.trim()]).await?
-        }
-        _ => run_git(repo, &["commit", "--amend", "--no-edit"]).await?,
-    };
-    if !out.success() {
-        bail!("git commit --amend failed: {}", out.stderr.trim());
-    }
-    Ok(out.stdout)
+    commit_with_options(
+        repo,
+        message,
+        CommitOptions {
+            amend: true,
+            ..CommitOptions::default()
+        },
+    )
+    .await
 }
 
 pub async fn fetch(repo: &Path, remote: &str) -> Result<()> {
@@ -1212,6 +1253,147 @@ pub async fn rebase_autosquash(repo: &Path, base_oid: &str) -> Result<()> {
     Ok(())
 }
 
+/// Action for a commit row in the Visual Interactive Rebase editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RebaseAction {
+    Pick,
+    Squash,
+    Fixup,
+    Drop,
+}
+
+impl RebaseAction {
+    pub fn as_keyword(self) -> &'static str {
+        match self {
+            Self::Pick => "pick",
+            Self::Squash => "squash",
+            Self::Fixup => "fixup",
+            Self::Drop => "drop",
+        }
+    }
+
+    pub fn next_cycle(self) -> Self {
+        match self {
+            Self::Pick => Self::Squash,
+            Self::Squash => Self::Fixup,
+            Self::Fixup => Self::Drop,
+            Self::Drop => Self::Pick,
+        }
+    }
+}
+
+/// Single commit row inside an interactive rebase plan (ordered oldest -> newest).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebasePlanEntry {
+    pub oid: String,
+    pub short_oid: String,
+    pub summary: String,
+    pub action: RebaseAction,
+}
+
+/// Serialize a visual rebase plan into Git's `git-rebase-todo` format.
+pub fn format_rebase_todo(entries: &[RebasePlanEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        out.push_str(entry.action.as_keyword());
+        out.push(' ');
+        out.push_str(&entry.oid);
+        out.push(' ');
+        out.push_str(entry.summary.trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// List commits from `base_oid` (inclusive) to `HEAD` in oldest-first order for interactive rebase.
+pub async fn list_rebase_plan(repo: &Path, base_oid: &str) -> Result<Vec<RebasePlanEntry>> {
+    let base_oid = validate_git_ref_arg("base commit", base_oid)?;
+    let parent = format!("{base_oid}^");
+    let has_parent = run_git(repo, &["rev-parse", "--verify", &parent])
+        .await
+        .is_ok_and(|o| o.success());
+    let range = if has_parent {
+        format!("{parent}..HEAD")
+    } else {
+        "HEAD".to_string()
+    };
+    let out = run_git(
+        repo,
+        &["log", "--reverse", "--pretty=format:%H%x1f%h%x1f%s", &range],
+    )
+    .await?;
+    if !out.success() {
+        bail!("git log for rebase plan failed: {}", out.stderr.trim());
+    }
+    let mut entries = Vec::new();
+    for line in out.stdout.lines() {
+        let mut parts = line.splitn(3, '\x1f');
+        let (Some(oid), Some(short_oid), Some(summary)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        entries.push(RebasePlanEntry {
+            oid: oid.to_string(),
+            short_oid: short_oid.to_string(),
+            summary: summary.to_string(),
+            action: RebaseAction::Pick,
+        });
+    }
+    Ok(entries)
+}
+
+/// Execute an interactive rebase non-interactively using a pre-built visual `entries` plan.
+pub async fn run_interactive_rebase(
+    repo: &Path,
+    base_oid: &str,
+    entries: &[RebasePlanEntry],
+) -> Result<()> {
+    let base_oid = validate_git_ref_arg("base commit", base_oid)?;
+    if entries.is_empty() {
+        bail!("Rebase plan is empty");
+    }
+    let parent = format!("{base_oid}^");
+    let has_parent = run_git(repo, &["rev-parse", "--verify", &parent])
+        .await
+        .is_ok_and(|o| o.success());
+
+    let todo_text = format_rebase_todo(entries);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let plan_path = std::env::temp_dir().join(format!(
+        "graft-rebase-todo-{}-{ts}.txt",
+        std::process::id()
+    ));
+    std::fs::write(&plan_path, todo_text.as_bytes())?;
+
+    // Git executes `sequence.editor` via POSIX `sh` on both Windows (Git Bash) and macOS/Linux.
+    let plan_posix = plan_path.to_string_lossy().replace('\\', "/");
+    let escaped = plan_posix.replace('\'', "'\\''");
+    let seq_editor = format!("sequence.editor=cp '{escaped}'");
+    let out = if has_parent {
+        run_git(
+            repo,
+            &["-c", &seq_editor, "-c", "core.editor=true", "rebase", "-i", &parent],
+        )
+        .await
+    } else {
+        run_git(
+            repo,
+            &["-c", &seq_editor, "-c", "core.editor=true", "rebase", "-i", "--root"],
+        )
+        .await
+    };
+    let _ = std::fs::remove_file(&plan_path);
+    let out = out?;
+    if !out.success() {
+        bail!("git rebase -i failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
 pub async fn read_reflog(repo: &Path, limit: usize) -> Result<Vec<ReflogEntry>> {
     let n = format!("-n{limit}");
     let out = run_git(repo, &["reflog", &n, "--format=%H%x1f%gd%x1f%gs%x1f%ct"]).await?;
@@ -1670,5 +1852,43 @@ filename main.rs
         let st_patch = stash_show_patch(dir.path(), "stash@{0}").await.unwrap();
         assert_eq!(parse_patch_file_paths(&st_patch), vec!["code.rs".to_string()]);
         stash_drop(dir.path(), "stash@{0}").await.unwrap();
+
+        // Commit options (signoff + no-verify) & HEAD message read + visual interactive rebase
+        fs::write(dir.path().join("r1.txt"), "one\n").unwrap();
+        stage_files(dir.path(), &["r1.txt"]).await.unwrap();
+        commit_with_options(
+            dir.path(),
+            Some("feat: rebase base"),
+            CommitOptions {
+                amend: false,
+                signoff: true,
+                no_verify: true,
+            },
+        )
+        .await
+        .unwrap();
+        let head_msg = read_head_commit_message(dir.path()).await.unwrap();
+        assert!(head_msg.contains("feat: rebase base"));
+        assert!(head_msg.contains("Signed-off-by:"));
+        let base_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        fs::write(dir.path().join("r2.txt"), "two\n").unwrap();
+        stage_files(dir.path(), &["r2.txt"]).await.unwrap();
+        commit(dir.path(), "chore: drop me").await.unwrap();
+
+        let mut plan = list_rebase_plan(dir.path(), &base_oid).await.unwrap();
+        assert_eq!(plan.len(), 2);
+        plan[1].action = RebaseAction::Drop;
+        let todo = format_rebase_todo(&plan);
+        assert!(todo.contains("pick ") && todo.contains("drop "));
+        run_interactive_rebase(dir.path(), &base_oid, &plan)
+            .await
+            .unwrap();
+        assert!(!dir.path().join("r2.txt").exists());
     }
 }

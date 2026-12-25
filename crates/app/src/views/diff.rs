@@ -1802,8 +1802,7 @@ impl GraftWindow {
                             .active(self.diff_collapse_unchanged)
                             .tooltip(translate("diff.collapse_unchanged"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.diff_collapse_unchanged = !this.diff_collapse_unchanged;
-                                cx.notify();
+                                this.toggle_diff_collapse_unchanged(cx);
                             })),
                         )
                         .child(
@@ -2770,8 +2769,27 @@ impl GraftWindow {
                     .child(div().flex_1().h(px(1.0)).bg(rgb(t.diff_gutter_border)))
                     .child(
                         div()
+                            .id(SharedString::from(format!(
+                                "diff-fold-expand-{mode_tag}-{hunk_idx}"
+                            )))
+                            .px(p.s(6.0))
+                            .py(p.s(1.0))
+                            .rounded(p.s(4.0))
+                            .when(skipped_lines > 0, |s| {
+                                s.cursor_pointer()
+                                    .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.diff_collapse_unchanged {
+                                            this.toggle_diff_collapse_unchanged(cx);
+                                        }
+                                    }))
+                            })
                             .text_size(p.code_font(11.0))
-                            .text_color(rgb(t.text_muted))
+                            .text_color(rgb(if skipped_lines > 0 {
+                                t.text_secondary
+                            } else {
+                                t.text_muted
+                            }))
                             .whitespace_nowrap()
                             .child(fold_label),
                     )

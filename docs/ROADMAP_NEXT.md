@@ -8,7 +8,7 @@ This document captures the remaining feature gaps after completing the initial `
 - **Diff Viewer:** Side-by-Side & Unified modes, draggable center splitter (`18%–82%` + double-click 50/50 reset), hunk navigation & stage/unstage/revert, word/line/none highlight modes, visible whitespaces, soft-wrap, align changes, and live `git blame --porcelain` gutter.
 - **File Editor:** Project tree viewer, syntax-highlighted preview, in-file find, click-to-edit (`Edit` button, read-only badge click, or double-click line), `Ctrl+S`/`Cmd+S` save with CRLF preservation, path-traversal protection, dirty tab indicator, and automatic repo status refresh.
 - **Branches, Tags, Stash & Shelf:** Grouped local/remote branch tree with worktree badges, live Git tags section, branch context menu (`checkout`, `new branch from here`, `merge`, `rebase`, `rename`, `delete`), Stash browser (`apply`/`pop`/`drop`), and local Shelf patch storage.
-- **Verification:** `check-i18n.py` (390 keys), `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 100 unit/integration tests, and L3 live GPUI `--verify-ui` passing.
+- **Verification:** `check-i18n.py` (397 keys), `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 100 unit/integration tests, and L3 live GPUI `--verify-ui` passing.
 
 ## 2. Prioritized Feature Gaps
 
@@ -16,14 +16,14 @@ This document captures the remaining feature gaps after completing the initial `
 - [x] **P0-1: 4-Mode Reset Dialog (`Soft` / `Mixed` / `Hard` / `Keep`)** — Upgrade `Reset Current Branch to Here...` from hard-only confirmation to an IntelliJ-style mode selector (default `Mixed`, warning badge on `Hard`).
 - [x] **P0-2: In-Progress Operation / Conflict Recovery Banner** — Detect active `MERGE_HEAD`, `rebase-merge`/`rebase-apply`, `CHERRY_PICK_HEAD`, and `REVERT_HEAD` states and display a top banner with one-click `Continue`, `Abort`, and `Skip` (where applicable) actions.
 - [x] **P0-3: Push Options & Remote Selection** — Support `--force-with-lease`, `Push Tags`, target remote selection (`git remote -v`), and unified Push dialog across toolbar, branch popup, command palette, and `Ctrl+Shift+K`. (Follow-up: remote add/remove UI in Settings/Remotes if needed.)
-- [ ] **P0-4: Visual Interactive Rebase Editor** — Modal commit list allowing per-commit action selection (`pick`, `reword`, `edit`, `squash`, `fixup`, `drop`) and reordering.
+- [x] **P0-4: Visual Interactive Rebase Editor** — Modal commit list (`ctx-commit-irebase`) allowing per-commit action selection (`pick`, `squash`, `fixup`, `drop` with first-commit guard) and up/down reordering. (Follow-up: `reword`/`edit` pause support if needed.)
 - [ ] **P0-5: Line-Level Staging & Editable Right Pane in Diff** — Fine-grained line staging patches and direct editing on the working-tree side of Side-by-Side Diff.
 
 ### P1 — Editor, Diff & Tool Window Polish
 - [x] **P1-1: File Editor Dirty-Tab Guard & Project Tree CRUD** — Unsaved-changes confirmation on dirty tab close (`CloseDirtyFileTab`), and right-click Create File / Create Folder / Rename / Delete in Project Explorer with `.git` & path-traversal protection. (Follow-up: in-editor Find/Replace & live soft-wrap toggle in edit mode.)
-- [x] **P1-2: Diff Split Ratio Persistence** — Persist `diff_split_ratio` in `AppState` (`diff_split_ratio_permille`, clamped `0.18..=0.82`). (Follow-up: clickable expandable folded unchanged regions & stacked multi-file continuous diff scroll in M3.)
+- [x] **P1-2: Diff Split Ratio Persistence & Expandable Folded Unchanged Regions** — Persist `diff_split_ratio` in `AppState` (`diff_split_ratio_permille`, clamped `0.18..=0.82`) and expand/collapse folded unchanged regions via `··· N unchanged lines ···` click or toolbar toggle (`diff_options.context_lines` `3` vs `100_000`). (Follow-up: stacked multi-file continuous diff scroll.)
 - [x] **P1-3: Stash & Shelf File-Level Preview + Partial Shelve** — Inspect files and unified patch previews inside any Stash (`git stash show -p`) or Shelf entry before applying/unshelving, and shelve only staged/checked files (`Shelve Staged`).
-- [ ] **P1-4: Commit Panel Enhancements** — Auto-populate `HEAD` commit message on Amend toggle; add `Sign-off`, `GPG Sign`, and `Bypass Hooks (--no-verify)` options.
+- [x] **P1-4: Commit Panel Enhancements** — Auto-populate `HEAD` commit message on Amend toggle when empty; add `Sign-off (-s)` and `Bypass Hooks (--no-verify)` options. (Follow-up: `GPG Sign (-S)` option if needed.)
 
 ### P2 — Advanced Git, UI Regression & Release Engineering
 - [ ] **P2-1: Submodules & Git LFS Awareness** — Surface submodule status/update actions and LFS pointer badges.
@@ -35,5 +35,5 @@ This document captures the remaining feature gaps after completing the initial `
 
 1. **M1 (Completed):** P0-2 (Conflict Recovery Banner) + P0-1 (4-Mode Reset Dialog) + P0-3 (Push Options & Remote Selection) + unit/integration tests + code review.
 2. **M2 (Completed):** P1-1 (Dirty-tab guard & Project CRUD) + P1-2 (`diff_split_ratio` persistence) + P1-3 (Stash/Shelf preview & partial shelve).
-3. **M3 (Next):** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
-4. **M4:** P2-3 (Expanded L3 UI verification) + P2-4 (Clean release build & final regression).
+3. **M3 (Completed):** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
+4. **M4 (Next):** P2-3 (Expanded L3 UI verification) + P2-4 (Clean release build & final regression).

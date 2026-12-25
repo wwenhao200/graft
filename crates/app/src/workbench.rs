@@ -242,6 +242,12 @@ pub(crate) struct PendingPushModal {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct PendingInteractiveRebaseModal {
+    pub(crate) base_oid: String,
+    pub(crate) entries: Vec<ops::RebasePlanEntry>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct RevisionBrowserState {
     pub(crate) oid: String,
     pub(crate) short_oid: String,
@@ -555,6 +561,7 @@ pub struct GraftWindow {
     pub(crate) pending_prompt: Option<PendingTextPrompt>,
     pub(crate) pending_reset: Option<PendingResetModal>,
     pub(crate) pending_push: Option<PendingPushModal>,
+    pub(crate) pending_rebase: Option<PendingInteractiveRebaseModal>,
     pub(crate) repo_op_state: Option<ops::RepoOperationState>,
     pub(crate) remotes: Vec<(String, String)>,
     pub(crate) revision_browser: Option<RevisionBrowserState>,
@@ -609,6 +616,8 @@ pub struct GraftWindow {
 
     // Commit / Agents / Console / Reflog state
     pub(crate) amend_commit: bool,
+    pub(crate) commit_signoff: bool,
+    pub(crate) commit_no_verify: bool,
     pub(crate) next_agent_seq: usize,
     pub(crate) agent_handles: HashMap<String, AgentProcessHandle>,
     pub(crate) agent_wake_tx: UnboundedSender<String>,
@@ -989,6 +998,7 @@ impl GraftWindow {
             pending_prompt: None,
             pending_reset: None,
             pending_push: None,
+            pending_rebase: None,
             repo_op_state: None,
             remotes: Vec::new(),
             revision_browser: None,
@@ -1037,6 +1047,8 @@ impl GraftWindow {
             commit_history_open: false,
             commit_split_menu_open: false,
             amend_commit: false,
+            commit_signoff: false,
+            commit_no_verify: false,
             next_agent_seq: 1,
             agent_handles: HashMap::new(),
             agent_wake_tx,
@@ -2436,6 +2448,8 @@ impl GraftWindow {
         self.pending_prompt = None;
         self.pending_reset = None;
         self.pending_push = None;
+        self.pending_rebase = None;
+        self.patch_preview = None;
         self.repo_op_state = None;
         self.remotes.clear();
         self.revision_browser = None;
@@ -2507,6 +2521,8 @@ impl GraftWindow {
         self.pending_prompt = None;
         self.pending_reset = None;
         self.pending_push = None;
+        self.pending_rebase = None;
+        self.patch_preview = None;
         self.repo_op_state = None;
         self.remotes.clear();
         self.revision_browser = None;
@@ -4888,6 +4904,121 @@ impl GraftWindow {
         );
     }
 
+    pub(crate) fn toggle_diff_collapse_unchanged(&mut self, cx: &mut Context<Self>) {
+        self.diff_collapse_unchanged = !self.diff_collapse_unchanged;
+        self.diff_options.context_lines = if self.diff_collapse_unchanged {
+            3
+        } else {
+            100_000
+        };
+        self.recompute_diff();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_amend_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.amend_commit = !self.amend_commit;
+        if self.amend_commit
+            && self.has_valid_repo
+            && self.commit_input.read(cx).value().trim().is_empty()
+        {
+            let repo = self.active_repo_path();
+            let req_gen = self.repo_generation;
+            let bg_rt = Arc::clone(&self.bg_rt);
+            let commit_input = self.commit_input.clone();
+            let win_handle = window.window_handle();
+            cx.spawn(async move |this, cx| {
+                let res = run_bg(&bg_rt, async move { ops::read_head_commit_message(&repo).await })
+                    .await
+                    .and_then(|r| r);
+                if let Ok(msg) = res
+                    && !msg.trim().is_empty()
+                {
+                    let _ = this.update(cx, |view, cx| {
+                        if view.repo_generation != req_gen || !view.amend_commit {
+                            return;
+                        }
+                        if view.commit_input.read(cx).value().trim().is_empty() {
+                            let _ = cx.update_window(win_handle, |_, win, cx| {
+                                commit_input.update(cx, |inp, cx| {
+                                    inp.set_value(msg.clone(), win, cx);
+                                });
+                            });
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_interactive_rebase_modal(
+        &mut self,
+        base_oid: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo {
+            return;
+        }
+        self.close_transient_popovers();
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let base_clone = base_oid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::list_rebase_plan(&repo, &base_clone).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(entries) if !entries.is_empty() => {
+                        view.pending_rebase = Some(PendingInteractiveRebaseModal {
+                            base_oid,
+                            entries,
+                        });
+                        cx.notify();
+                    }
+                    Ok(_) => {
+                        view.push_toast(
+                            translate("rebase_modal.title"),
+                            translate("rebase_modal.empty"),
+                            true,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        view.push_toast(translate("rebase_modal.title"), err.to_string(), true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_run_interactive_rebase(&mut self, cx: &mut Context<Self>) {
+        let Some(modal) = self.pending_rebase.take() else {
+            return;
+        };
+        let repo = self.active_repo_path();
+        let short: String = modal.base_oid.chars().take(7).collect();
+        let count = modal.entries.len();
+        self.run_git_write_action(
+            format!("git rebase -i {short}^ ({count} commit(s))"),
+            format!("Running interactive rebase from {short}..."),
+            async move {
+                ops::run_interactive_rebase(&repo, &modal.base_oid, &modal.entries).await?;
+                Ok(format!("Interactive rebase completed ({count} commit(s))"))
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn action_commit(
         &mut self,
         also_push: bool,
@@ -4896,6 +5027,8 @@ impl GraftWindow {
     ) {
         let repo = self.active_repo_path();
         let amend = self.amend_commit;
+        let signoff = self.commit_signoff;
+        let no_verify = self.commit_no_verify;
         let msg = self.commit_input.read(cx).value().to_string();
         if !amend && msg.trim().is_empty() {
             self.status_message = "Enter a commit message before committing".to_string();
@@ -4932,12 +5065,17 @@ impl GraftWindow {
             cmd_label,
             progress,
             async move {
-                let out = if amend {
-                    let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
-                    ops::commit_amend(&repo, msg_opt).await?
-                } else {
-                    ops::commit(&repo, &msg).await?
-                };
+                let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
+                let out = ops::commit_with_options(
+                    &repo,
+                    msg_opt,
+                    ops::CommitOptions {
+                        amend,
+                        signoff,
+                        no_verify,
+                    },
+                )
+                .await?;
                 if also_push {
                     ops::push(&repo, "origin", &branch, false).await?;
                     Ok(format!("Committed & pushed to origin/{branch}"))
@@ -5067,6 +5205,11 @@ impl GraftWindow {
             }
             if self.pending_push.is_some() {
                 self.pending_push = None;
+                cx.notify();
+                return;
+            }
+            if self.pending_rebase.is_some() {
+                self.pending_rebase = None;
                 cx.notify();
                 return;
             }
@@ -5276,6 +5419,7 @@ impl GraftWindow {
             || self.pending_prompt.is_some()
             || self.pending_reset.is_some()
             || self.pending_push.is_some()
+            || self.pending_rebase.is_some()
             || self.revision_browser.is_some();
 
         if !input_focused
@@ -6097,6 +6241,9 @@ impl Render for GraftWindow {
             })
             .when(self.pending_push.is_some(), |el| {
                 el.child(self.render_push_options_modal(&p, cx))
+            })
+            .when(self.pending_rebase.is_some(), |el| {
+                el.child(self.render_interactive_rebase_modal(&p, cx))
             })
             .when(self.revision_browser.is_some(), |el| {
                 el.child(self.render_revision_browser_modal(&p, cx))

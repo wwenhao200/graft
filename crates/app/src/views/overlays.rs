@@ -16,7 +16,8 @@ use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntBadge, IntButton, IntButtonVariant, IntCheckbox, IntContextMenu,
-    IntAlertDialog, IntAlertKind, IntDropdown, IntDropdownOption, IntLink, IntListRow, IntMenuItem,
+    IntAlertDialog, IntAlertKind, IntDropdown, IntDropdownOption, IntIconButton, IntLink,
+    IntListRow, IntMenuItem,
     IntModalDialog, IntTextField,
     IntToast, IntUiPalette, ScrollableElement,
 };
@@ -2171,6 +2172,239 @@ impl GraftWindow {
             .into_any_element()
     }
 
+    /// Visual Interactive Rebase editor modal (`pick` / `squash` / `fixup` / `drop` + reorder).
+    pub(crate) fn render_interactive_rebase_modal(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(modal) = self.pending_rebase.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let entries = modal.entries.clone();
+        let total = entries.len();
+        div()
+            .id("interactive-rebase-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000088))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pending_rebase = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("interactive-rebase-dialog")
+                    .w(p.s(560.0))
+                    .max_h(p.s(460.0))
+                    .rounded(p.s(10.0))
+                    .bg(rgb(t.panel_surface))
+                    .border_1()
+                    .border_color(rgb(t.popup_border))
+                    .p(p.s(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(10.0))
+                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(2.0))
+                            .child(
+                                div()
+                                    .text_size(p.font(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_bright))
+                                    .child(translate("rebase_modal.title")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font(11.5))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(translate("rebase_modal.subtitle")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("interactive-rebase-list")
+                            .flex_1()
+                            .min_h(p.s(120.0))
+                            .max_h(p.s(300.0))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(4.0))
+                            .overflow_scrollbar()
+                            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                                let badge_color = match entry.action {
+                                    graft_git_core::ops::RebaseAction::Pick => t.accent,
+                                    graft_git_core::ops::RebaseAction::Squash => t.git_added,
+                                    graft_git_core::ops::RebaseAction::Fixup => t.warning,
+                                    graft_git_core::ops::RebaseAction::Drop => t.danger,
+                                };
+                                let is_dropped =
+                                    entry.action == graft_git_core::ops::RebaseAction::Drop;
+                                div()
+                                    .id(SharedString::from(format!("rebase-plan-row-{idx}")))
+                                    .w_full()
+                                    .px(p.s(8.0))
+                                    .py(p.s(5.0))
+                                    .rounded(p.s(5.0))
+                                    .border_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .bg(rgb(t.editor_bg))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "rebase-action-pill-{idx}"
+                                            )))
+                                            .w(p.s(56.0))
+                                            .py(p.s(2.0))
+                                            .rounded(p.s(4.0))
+                                            .border_1()
+                                            .border_color(rgb(badge_color))
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .font_family(p.mono_font.clone())
+                                            .text_size(p.font(11.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(badge_color))
+                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(m) = this.pending_rebase.as_mut()
+                                                    && let Some(item) = m.entries.get_mut(idx)
+                                                {
+                                                    let mut next = item.action.next_cycle();
+                                                    if idx == 0
+                                                        && matches!(
+                                                            next,
+                                                            graft_git_core::ops::RebaseAction::Squash
+                                                                | graft_git_core::ops::RebaseAction::Fixup
+                                                        )
+                                                    {
+                                                        next = graft_git_core::ops::RebaseAction::Drop;
+                                                    }
+                                                    item.action = next;
+                                                    cx.notify();
+                                                }
+                                            }))
+                                            .child(entry.action.as_keyword()),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(p.mono_font.clone())
+                                            .text_size(p.font(11.5))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(entry.short_oid),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(if is_dropped {
+                                                t.text_muted
+                                            } else {
+                                                t.text_primary
+                                            }))
+                                            .truncate()
+                                            .child(entry.summary),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(2.0))
+                                            .flex_shrink_0()
+                                            .child(
+                                                IntIconButton::new(
+                                                    SharedString::from(format!(
+                                                        "rebase-move-up-{idx}"
+                                                    )),
+                                                    "icons/ui/chevron-up.svg",
+                                                    p,
+                                                )
+                                                .compact()
+                                                .disabled(idx == 0)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(m) = this.pending_rebase.as_mut()
+                                                        && idx > 0
+                                                        && idx < m.entries.len()
+                                                    {
+                                                        m.entries.swap(idx - 1, idx);
+                                                        if matches!(
+                                                            m.entries[0].action,
+                                                            graft_git_core::ops::RebaseAction::Squash
+                                                                | graft_git_core::ops::RebaseAction::Fixup
+                                                        ) {
+                                                            m.entries[0].action =
+                                                                graft_git_core::ops::RebaseAction::Pick;
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                            )
+                                            .child(
+                                                IntIconButton::new(
+                                                    SharedString::from(format!(
+                                                        "rebase-move-down-{idx}"
+                                                    )),
+                                                    "icons/ui/chevron-down.svg",
+                                                    p,
+                                                )
+                                                .compact()
+                                                .disabled(idx + 1 >= total)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(m) = this.pending_rebase.as_mut()
+                                                        && idx + 1 < m.entries.len()
+                                                    {
+                                                        m.entries.swap(idx, idx + 1);
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                            ),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(p.s(8.0))
+                            .child(
+                                IntButton::new("btn-rebase-cancel", translate("dialog.cancel"), p)
+                                    .variant(IntButtonVariant::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_rebase = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IntButton::new(
+                                    "btn-rebase-start",
+                                    translate("rebase_modal.start"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.action_run_interactive_rebase(cx);
+                                })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// Reusable IntelliJ Islands single-input dialog for New Branch / New Tag / Checkout Revision.
     pub(crate) fn render_text_prompt_modal(
         &self,
@@ -2673,7 +2907,7 @@ impl GraftWindow {
                     .disabled(!has_parent)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.action_rebase_autosquash(oid_irebase.clone(), cx);
+                        this.open_interactive_rebase_modal(oid_irebase.clone(), cx);
                     })),
                     IntMenuItem::action(
                         "ctx-commit-push-up-to",

@@ -1237,9 +1237,8 @@ impl GraftWindow {
                                     .child(
                                         IntCheckbox::new("chk-commit-amend", amend_state, p)
                                             .label(translate("changes.commit_amend"))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.amend_commit = !this.amend_commit;
-                                                cx.notify();
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_amend_commit(window, cx);
                                             })),
                                     )
                                     .child(
@@ -1341,6 +1340,44 @@ impl GraftWindow {
                             .focused(self.commit_input.focus_handle(cx).is_focused(window))
                             .column_guide(72)
                             .textarea(&self.commit_input),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(10.0))
+                            .child(
+                                IntCheckbox::new(
+                                    "chk-commit-signoff",
+                                    if self.commit_signoff {
+                                        CheckState::Checked
+                                    } else {
+                                        CheckState::Unchecked
+                                    },
+                                    p,
+                                )
+                                .label(translate("changes.commit_signoff"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.commit_signoff = !this.commit_signoff;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                IntCheckbox::new(
+                                    "chk-commit-no-verify",
+                                    if self.commit_no_verify {
+                                        CheckState::Checked
+                                    } else {
+                                        CheckState::Unchecked
+                                    },
+                                    p,
+                                )
+                                .label(translate("changes.commit_no_verify"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.commit_no_verify = !this.commit_no_verify;
+                                    cx.notify();
+                                })),
+                            ),
                     )
                     .when(self.commit_split_menu_open, |el| {
                         el.child(
