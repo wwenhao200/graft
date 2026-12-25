@@ -16,9 +16,9 @@ use graft_git_core::pool::{ChangeKind, CommitFileChange};
 use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language, should_highlight};
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown,
-    IntDropdownOption, IntIconButton, IntListRow, IntSegmentItem, IntSegmentedControl,
-    IntUiPalette, ScrollableElement,
+    IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
+    IntIconButton, IntListRow, IntSegmentItem, IntSegmentedControl, IntUiPalette,
+    ScrollableElement,
 };
 use graft_ui_shell::{
     CONTROL_GAP_PX, OVERLAY_RADIUS_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX,
@@ -773,11 +773,7 @@ impl GraftWindow {
                                         path.clone(),
                                         cx,
                                     );
-                                    this.open_commit_diff_tab(
-                                        oid_for_show_diff.clone(),
-                                        path,
-                                        cx,
-                                    );
+                                    this.open_commit_diff_tab(oid_for_show_diff.clone(), path, cx);
                                 }
                             })),
                     )
@@ -860,7 +856,8 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.collapsed_commit_file_dirs = all_dir_keys.iter().cloned().collect();
+                            this.collapsed_commit_file_dirs =
+                                all_dir_keys.iter().cloned().collect();
                             cx.notify();
                         })),
                     ),
@@ -972,7 +969,13 @@ impl GraftWindow {
                             .gap(p.s(6.0))
                             .cursor_pointer()
                             .when(selected, |s| s.bg(sel_bg))
-                            .hover(move |s| if selected { s } else { s.bg(rgb(t.hover_surface)) })
+                            .hover(move |s| {
+                                if selected {
+                                    s
+                                } else {
+                                    s.bg(rgb(t.hover_surface))
+                                }
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shell.set_active_pane(pane_id);
                                 this.select_commit_file(oid_click.clone(), fpath.clone(), cx);
@@ -1632,12 +1635,14 @@ impl GraftWindow {
                                     )
                                     .compact()
                                     .icon_color(t.text_muted)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.diff_content = DiffContent::Empty;
-                                        this.diff_source = DiffSource::None;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.diff_content = DiffContent::Empty;
+                                            this.diff_source = DiffSource::None;
+                                            this.diff_settings_menu_open = false;
+                                            cx.notify();
+                                        },
+                                    )),
                                 ),
                         )
                     })
@@ -1773,10 +1778,9 @@ impl GraftWindow {
                         )
                         .when_some(
                             match &self.diff_content {
-                                DiffContent::Hunks(h) if !h.is_empty() => Some((
-                                    self.diff_active_hunk_idx.min(h.len() - 1) + 1,
-                                    h.len(),
-                                )),
+                                DiffContent::Hunks(h) if !h.is_empty() => {
+                                    Some((self.diff_active_hunk_idx.min(h.len() - 1) + 1, h.len()))
+                                }
                                 _ => None,
                             },
                             |el, (cur, total)| {
@@ -2097,11 +2101,7 @@ impl GraftWindow {
                             ),
                     )
                     .when(has_submenu, |el| {
-                        el.child(p.icon(
-                            "icons/ui/chevron-right.svg",
-                            IconSize::Xs,
-                            t.text_muted,
-                        ))
+                        el.child(p.icon("icons/ui/chevron-right.svg", IconSize::Xs, t.text_muted))
                     })
             };
 
@@ -2140,12 +2140,14 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_show_blame = !this.diff_show_blame;
-                                    this.diff_settings_menu_open = false;
-                                    this.load_diff_blame_if_needed(cx);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_show_blame = !this.diff_show_blame;
+                                        this.diff_settings_menu_open = false;
+                                        this.load_diff_blame_if_needed(cx);
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2155,10 +2157,12 @@ impl GraftWindow {
                                     Some("icons/ui/external.svg"),
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_settings_menu_open = false;
-                                    this.open_diff_in_separate_window(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_settings_menu_open = false;
+                                        this.open_diff_in_separate_window(cx);
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2168,11 +2172,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_all_files_mode = !this.diff_all_files_mode;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_all_files_mode = !this.diff_all_files_mode;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 div()
@@ -2189,11 +2195,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_show_whitespaces = !this.diff_show_whitespaces;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_show_whitespaces = !this.diff_show_whitespaces;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2203,11 +2211,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_show_line_numbers = !this.diff_show_line_numbers;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_show_line_numbers = !this.diff_show_line_numbers;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2217,11 +2227,14 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_show_indent_guides = !this.diff_show_indent_guides;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_show_indent_guides =
+                                            !this.diff_show_indent_guides;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2231,11 +2244,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_soft_wrap = !this.diff_soft_wrap;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2245,11 +2260,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_show_syntax = !this.diff_show_syntax;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_show_syntax = !this.diff_show_syntax;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2259,11 +2276,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 menu_row(
@@ -2273,11 +2292,13 @@ impl GraftWindow {
                                     None,
                                     false,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_align_changes = !this.diff_align_changes;
-                                    this.diff_settings_menu_open = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.diff_align_changes = !this.diff_align_changes;
+                                        this.diff_settings_menu_open = false;
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -2438,11 +2459,7 @@ impl GraftWindow {
                                         t.text_secondary
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_commit_file(
-                                            oid_c.clone(),
-                                            fpath_c.clone(),
-                                            cx,
-                                        );
+                                        this.select_commit_file(oid_c.clone(), fpath_c.clone(), cx);
                                     }))
                                     .child(fname)
                             })),
@@ -2474,46 +2491,48 @@ impl GraftWindow {
                             .bg(rgb(t.panel_surface))
                             .flex_shrink_0()
                             .overflow_x_scroll()
-                            .children(files.into_iter().enumerate().map(|(i, (fpath, staged_only))| {
-                                let is_cur = active_path == Some(fpath.as_str());
-                                let fpath_c = fpath.clone();
-                                let fname = fpath
-                                    .rsplit('/')
-                                    .next()
-                                    .unwrap_or(fpath.as_str())
-                                    .to_string();
-                                div()
-                                    .id(SharedString::from(format!("diff-all-wt-{i}")))
-                                    .px(p.s(8.0))
-                                    .h(p.s(20.0))
-                                    .rounded(p.s(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .flex_shrink_0()
-                                    .cursor_pointer()
-                                    .when(is_cur, |d| d.bg(rgb(t.selected_active)))
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .text_size(p.font(11.5))
-                                    .text_color(rgb(if is_cur {
-                                        t.text_bright
-                                    } else {
-                                        t.text_secondary
-                                    }))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let scope = if staged_only {
-                                            DiffStagedScope::Staged
+                            .children(files.into_iter().enumerate().map(
+                                |(i, (fpath, staged_only))| {
+                                    let is_cur = active_path == Some(fpath.as_str());
+                                    let fpath_c = fpath.clone();
+                                    let fname = fpath
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(fpath.as_str())
+                                        .to_string();
+                                    div()
+                                        .id(SharedString::from(format!("diff-all-wt-{i}")))
+                                        .px(p.s(8.0))
+                                        .h(p.s(20.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .when(is_cur, |d| d.bg(rgb(t.selected_active)))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .text_size(p.font(11.5))
+                                        .text_color(rgb(if is_cur {
+                                            t.text_bright
                                         } else {
-                                            DiffStagedScope::Unstaged
-                                        };
-                                        this.select_working_file(
-                                            fpath_c.clone(),
-                                            scope,
-                                            window,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(fname)
-                            })),
+                                            t.text_secondary
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let scope = if staged_only {
+                                                DiffStagedScope::Staged
+                                            } else {
+                                                DiffStagedScope::Unstaged
+                                            };
+                                            this.select_working_file(
+                                                fpath_c.clone(),
+                                                scope,
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(fname)
+                                },
+                            )),
                     )
                 } else {
                     None
@@ -2644,11 +2663,13 @@ impl GraftWindow {
                                 )
                                 .compact()
                                 .icon_color(t.text_muted)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.commit_details_show_diff_preview = false;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.commit_details_show_diff_preview = false;
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -3459,13 +3480,18 @@ impl GraftWindow {
                             .when_some(divider_actions, |el, acts| el.child(acts)),
                     )
                     .child(
-                        with_split_flex(div(), right_ratio).min_w_0().h_full().child(
-                            div()
-                                .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
-                                .size_full()
-                                .child(div().min_w_full().flex().flex_col().children(right_rows))
-                                .overflow_x_scrollbar(),
-                        ),
+                        with_split_flex(div(), right_ratio)
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
+                                    .size_full()
+                                    .child(
+                                        div().min_w_full().flex().flex_col().children(right_rows),
+                                    )
+                                    .overflow_x_scrollbar(),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -3842,7 +3868,10 @@ mod tests {
                 timestamp: 1_705_278_600,
             },
         );
-        assert_eq!(super::format_blame_gutter(&blame, Some(1)), "2024/01/15  Ada");
+        assert_eq!(
+            super::format_blame_gutter(&blame, Some(1)),
+            "2024/01/15  Ada"
+        );
         assert_eq!(super::format_blame_gutter(&blame, None), "");
     }
 }

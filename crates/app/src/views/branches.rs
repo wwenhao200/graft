@@ -390,63 +390,69 @@ impl GraftWindow {
                                         ),
                                 )
                             } else {
-                                el.children(tags_filtered.into_iter().enumerate().map(|(idx, tag)| {
-                                    let tag_click = tag.clone();
-                                    let tag_ctx = tag.clone();
-                                    let tag_label = tag.clone();
-                                    div()
-                                        .w_full()
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                                cx.stop_propagation();
-                                                this.shell.set_active_pane(pane_id);
-                                                this.open_context_menu(
-                                                    f32::from(ev.position.x),
-                                                    f32::from(ev.position.y),
-                                                    ContextMenuTarget::Tag {
-                                                        name: tag_ctx.clone(),
+                                el.children(tags_filtered.into_iter().enumerate().map(
+                                    |(idx, tag)| {
+                                        let tag_click = tag.clone();
+                                        let tag_ctx = tag.clone();
+                                        let tag_label = tag.clone();
+                                        div()
+                                            .w_full()
+                                            .on_mouse_down(
+                                                MouseButton::Right,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.shell.set_active_pane(pane_id);
+                                                        this.open_context_menu(
+                                                            f32::from(ev.position.x),
+                                                            f32::from(ev.position.y),
+                                                            ContextMenuTarget::Tag {
+                                                                name: tag_ctx.clone(),
+                                                            },
+                                                            cx,
+                                                        );
                                                     },
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(SharedString::from(format!("branch-tag-{idx}")))
-                                                .w_full()
-                                                .h(row_h)
-                                                .pl(p.s(28.0))
-                                                .pr(p.s(8.0))
-                                                .rounded(p.s(4.0))
-                                                .flex()
-                                                .items_center()
-                                                .gap(p.s(6.0))
-                                                .cursor_pointer()
-                                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.shell.set_active_pane(pane_id);
-                                                    this.action_checkout_revision(
-                                                        tag_click.clone(),
-                                                        cx,
-                                                    );
-                                                }))
-                                                .child(p.icon(
-                                                    "icons/ui/tag.svg",
-                                                    IconSize::Sm,
-                                                    t.text_muted,
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_size(p.font(12.5))
-                                                        .text_color(rgb(t.text_primary))
-                                                        .truncate()
-                                                        .child(tag_label),
                                                 ),
-                                        )
-                                }))
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "branch-tag-{idx}"
+                                                    )))
+                                                    .w_full()
+                                                    .h(row_h)
+                                                    .pl(p.s(28.0))
+                                                    .pr(p.s(8.0))
+                                                    .rounded(p.s(4.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(p.s(6.0))
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.shell.set_active_pane(pane_id);
+                                                        this.action_checkout_revision(
+                                                            tag_click.clone(),
+                                                            cx,
+                                                        );
+                                                    }))
+                                                    .child(p.icon(
+                                                        "icons/ui/tag.svg",
+                                                        IconSize::Sm,
+                                                        t.text_muted,
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(p.font(12.5))
+                                                            .text_color(rgb(t.text_primary))
+                                                            .truncate()
+                                                            .child(tag_label),
+                                                    ),
+                                            )
+                                    },
+                                ))
                             }
                         })
                         .overflow_scrollbar(),

@@ -661,41 +661,42 @@ impl GraftWindow {
             .take(30)
             .collect();
 
-        let section_header = |key: &'static str, label: String, collapsed: bool, cx: &mut Context<Self>| {
-            div()
-                .id(SharedString::from(format!("branch-popup-sec-{key}")))
-                .px(p.s(8.0))
-                .pt(p.s(7.0))
-                .pb(p.s(3.0))
-                .rounded(p.s(4.0))
-                .flex()
-                .items_center()
-                .gap(p.s(4.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.branch_popup_collapsed.remove(key) {
-                        this.branch_popup_collapsed.insert(key);
-                    }
-                    cx.notify();
-                }))
-                .child(p.icon(
-                    if collapsed {
-                        "icons/ui/chevron-right.svg"
-                    } else {
-                        "icons/ui/chevron-down.svg"
-                    },
-                    IconSize::Xs,
-                    t.text_muted,
-                ))
-                .child(
-                    div()
-                        .text_size(p.font(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(t.text_secondary))
-                        .child(label),
-                )
-        };
+        let section_header =
+            |key: &'static str, label: String, collapsed: bool, cx: &mut Context<Self>| {
+                div()
+                    .id(SharedString::from(format!("branch-popup-sec-{key}")))
+                    .px(p.s(8.0))
+                    .pt(p.s(7.0))
+                    .pb(p.s(3.0))
+                    .rounded(p.s(4.0))
+                    .flex()
+                    .items_center()
+                    .gap(p.s(4.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.branch_popup_collapsed.remove(key) {
+                            this.branch_popup_collapsed.insert(key);
+                        }
+                        cx.notify();
+                    }))
+                    .child(p.icon(
+                        if collapsed {
+                            "icons/ui/chevron-right.svg"
+                        } else {
+                            "icons/ui/chevron-down.svg"
+                        },
+                        IconSize::Xs,
+                        t.text_muted,
+                    ))
+                    .child(
+                        div()
+                            .text_size(p.font(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_secondary))
+                            .child(label),
+                    )
+            };
 
         let is_mac = cfg!(target_os = "macos");
         let sc_pull = if is_mac { "⌘T" } else { "Ctrl+T" };
@@ -827,7 +828,8 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker_open = false;
                                 this.shell.active_left_panel = Some(ToolPanel::Commit);
-                                this.shell.set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                                this.shell
+                                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
                                 cx.notify();
                             })),
                         )
@@ -851,15 +853,17 @@ impl GraftWindow {
                                 translate("popup.new_branch"),
                                 Some(sc_new_branch),
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_text_prompt(
-                                    crate::workbench::PendingTextPrompt::NewBranch {
-                                        start_point: None,
-                                    },
-                                    window,
-                                    cx,
-                                );
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_text_prompt(
+                                        crate::workbench::PendingTextPrompt::NewBranch {
+                                            start_point: None,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
                         )
                         .child(
                             action_row(
@@ -868,13 +872,15 @@ impl GraftWindow {
                                 translate("popup.checkout_tag_rev"),
                                 None,
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_text_prompt(
-                                    crate::workbench::PendingTextPrompt::CheckoutRevision,
-                                    window,
-                                    cx,
-                                );
-                            })),
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_text_prompt(
+                                        crate::workbench::PendingTextPrompt::CheckoutRevision,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
                         )
                         .child(sep_line())
                     })
@@ -892,11 +898,12 @@ impl GraftWindow {
                         for (idx, b) in recent_branches.iter().enumerate() {
                             let is_head = active_branch == Some(b.name.as_str());
                             let branch_name = b.name.clone();
-                            let (folder_prefix, display_name) =
-                                match b.name.split_once('/') {
-                                    Some((prefix, rest)) => (Some(prefix.to_string()), rest.to_string()),
-                                    None => (None, b.name.clone()),
-                                };
+                            let (folder_prefix, display_name) = match b.name.split_once('/') {
+                                Some((prefix, rest)) => {
+                                    (Some(prefix.to_string()), rest.to_string())
+                                }
+                                None => (None, b.name.clone()),
+                            };
                             if let Some(folder) = folder_prefix.as_ref()
                                 && seen_folders.insert(folder.clone())
                             {

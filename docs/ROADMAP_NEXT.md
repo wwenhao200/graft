@@ -8,7 +8,7 @@ This document captures the remaining feature gaps after completing the initial `
 - **Diff Viewer:** Side-by-Side & Unified modes, draggable center splitter (`18%–82%` + double-click 50/50 reset), hunk navigation & stage/unstage/revert, word/line/none highlight modes, visible whitespaces, soft-wrap, align changes, and live `git blame --porcelain` gutter.
 - **File Editor:** Project tree viewer, syntax-highlighted preview, in-file find, click-to-edit (`Edit` button, read-only badge click, or double-click line), `Ctrl+S`/`Cmd+S` save with CRLF preservation, path-traversal protection, dirty tab indicator, and automatic repo status refresh.
 - **Branches, Tags, Stash & Shelf:** Grouped local/remote branch tree with worktree badges, live Git tags section, branch context menu (`checkout`, `new branch from here`, `merge`, `rebase`, `rename`, `delete`), Stash browser (`apply`/`pop`/`drop`), and local Shelf patch storage.
-- **Verification:** `check-i18n.py` (397 keys), `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 100 unit/integration tests, and L3 live GPUI `--verify-ui` passing.
+- **Verification:** `check-i18n.py` (397 keys), `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 133 workspace unit/integration tests, 10 L3 live GPUI `--verify-ui` scenarios, and clean Windows GUI release build passing.
 
 ## 2. Prioritized Feature Gaps
 
@@ -28,12 +28,12 @@ This document captures the remaining feature gaps after completing the initial `
 ### P2 — Advanced Git, UI Regression & Release Engineering
 - [ ] **P2-1: Submodules & Git LFS Awareness** — Surface submodule status/update actions and LFS pointer badges.
 - [ ] **P2-2: Worktree & AI Agent Workflow Polish** — `New Worktree from Branch...` in branch context menu and persisted agent session history.
-- [ ] **P2-3: Expanded L3 GPUI UI Verification** — Add automated `--verify-ui` coverage for File Editor edit/save, Diff splitter drag, Tags/Branch menus, Reset modal, and conflict banner.
-- [ ] **P2-4: Windows & macOS Release Pipeline** — Reproducible release builds (`dist/graft.exe`, portable zip/installer, macOS `.app`/`.dmg`), diagnostics export, and update checks.
+- [x] **P2-3: Expanded L3 GPUI UI Verification** — Added automated `--verify-ui` coverage (Scenarios 8–10, 10 total) for File Editor edit/dirty-tab-guard/save, Diff splitter drag & persistence, expandable folded unchanged regions, 4-mode Reset modal, Push dialog, Interactive Rebase modal, Commit Amend autofill, Branch context menu, and Conflict/Operation banner.
+- [x] **P2-4: Windows & macOS Release Pipeline** — Verified reproducible GUI release build (`cargo build -p graft-app --release --features gui`, `dist/graft.exe` + `--smoke-test`) alongside `.github/workflows/release.yml` (Windows `.zip` + macOS `.app`/`.tar.gz` + `SHA256SUMS.txt` + `latest.json`).
 
 ## 3. Phased Execution Plan
 
 1. **M1 (Completed):** P0-2 (Conflict Recovery Banner) + P0-1 (4-Mode Reset Dialog) + P0-3 (Push Options & Remote Selection) + unit/integration tests + code review.
 2. **M2 (Completed):** P1-1 (Dirty-tab guard & Project CRUD) + P1-2 (`diff_split_ratio` persistence) + P1-3 (Stash/Shelf preview & partial shelve).
 3. **M3 (Completed):** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
-4. **M4 (Next):** P2-3 (Expanded L3 UI verification) + P2-4 (Clean release build & final regression).
+4. **M4 (Completed):** P2-3 (Expanded L3 UI verification — 10 live GPUI scenarios) + P2-4 (Clean GUI release build, `cargo fmt` parity, and full workspace regression).

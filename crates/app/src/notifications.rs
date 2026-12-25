@@ -188,7 +188,10 @@ mod tests {
 
     #[test]
     fn builds_escaped_windows_toast_xml() {
-        let xml = build_toast_xml("Git <Push> & \"Merge\"", Some("Branch 'main' -> origin/main"));
+        let xml = build_toast_xml(
+            "Git <Push> & \"Merge\"",
+            Some("Branch 'main' -> origin/main"),
+        );
         assert!(xml.contains("template=\"ToastGeneric\""));
         assert!(xml.contains("<text>Git &lt;Push&gt; &amp; &quot;Merge&quot;</text>"));
         assert!(xml.contains("<text>Branch &apos;main&apos; -&gt; origin/main</text>"));

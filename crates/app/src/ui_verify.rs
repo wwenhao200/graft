@@ -3,8 +3,11 @@
 
 use crate::app_theme::{apply_intui_locale, init_intui_theme_and_fonts};
 use crate::assets::GraftAssets;
-use crate::config::{AppSettings, AppState, load_or_default_settings};
-use crate::workbench::{DiffContent, DiffStagedScope, DiffViewMode, GraftWindow, LogColumn};
+use crate::config::{AppSettings, AppState, load_or_default_settings, load_or_default_state};
+use crate::workbench::{
+    ContextMenuTarget, DiffContent, DiffStagedScope, DiffViewMode, GraftWindow, LogColumn,
+    PendingConfirm, PendingResetModal,
+};
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{Root, TitleBar};
@@ -710,7 +713,7 @@ fn synth_key(key: &str, key_char: Option<&str>, shift: bool, ctrl: bool) -> KeyD
     }
 }
 
-/// Runs all 6 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
+/// Runs all 10 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
 /// and optionally captures 8 pixel-accurate 1440x900 PNGs into `capture_dir`.
 pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
     let fixture = build_capture_fixture_repo()?;
@@ -763,6 +766,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                 let handle = window.window_handle();
                 let view_task = view.clone();
                 let settings_path_check = settings_path.clone();
+                let state_path_check = state_path.clone();
                 let main_repo_check = main_repo.clone();
 
                 cx.spawn(async move |cx| {
@@ -1472,7 +1476,225 @@ pub fn max_workers() -> usize {
                                 Ok(())
                             })
                         })??;
-                        settle(320, cx).await;
+                        settle(450, cx).await;
+
+                        // === L3 Scenario 8: File Editor click-to-edit, dirty-tab guard, and save ===
+                        let file_editor_entity = handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_project_file_tab("src/new_panel.rs".to_string(), cx);
+                                v.enter_file_edit_mode("src/new_panel.rs", window, cx);
+                                if v.file_editor_path.as_deref() != Some("src/new_panel.rs") {
+                                    return Err(anyhow!("File Editor failed to enter edit mode"));
+                                }
+                                Ok(v.file_editor.clone())
+                            })
+                        })??;
+                        settle(60, cx).await;
+
+                        // Update file_editor outside view_task.update so cx.subscribe(&file_editor) fires cleanly
+                        handle.update(cx, |_, window, cx| {
+                            file_editor_entity.update(cx, |ed, cx| {
+                                ed.set_value(
+                                    "// Edited via L3 verify\npub const PANEL_RADIUS_PX: f32 = 8.0;\n",
+                                    window,
+                                    cx,
+                                );
+                                cx.emit(gpui_kit::component::input::InputEvent::Change);
+                            });
+                        })?;
+                        settle(120, cx).await;
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                if !v.file_editor_dirty {
+                                    return Err(anyhow!("expected file_editor_dirty after edit"));
+                                }
+                                v.close_center_file_tab("src/new_panel.rs", cx);
+                                if !matches!(
+                                    v.pending_confirm,
+                                    Some(PendingConfirm::CloseDirtyFileTab { .. })
+                                ) {
+                                    return Err(anyhow!(
+                                        "expected CloseDirtyFileTab confirm guard on dirty tab close"
+                                    ));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.pending_confirm.is_some() {
+                                    return Err(anyhow!("Escape failed to dismiss dirty-tab guard"));
+                                }
+                                if !v.save_active_file_editor(cx) {
+                                    return Err(anyhow!("save_active_file_editor returned false"));
+                                }
+                                if v.file_editor_dirty {
+                                    return Err(anyhow!("file_editor_dirty should clear after save"));
+                                }
+                                v.close_center_file_tab("src/new_panel.rs", cx);
+                                if v.pending_confirm.is_some() {
+                                    return Err(anyhow!("clean file tab close should not prompt"));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(150, cx).await;
+
+                        let edited_disk =
+                            fs::read_to_string(main_repo_check.join("src/new_panel.rs"))?;
+                        if !edited_disk.contains("PANEL_RADIUS_PX: f32 = 8.0;") {
+                            return Err(anyhow!(
+                                "saved file editor content mismatch: {edited_disk}"
+                            ));
+                        }
+
+                        // === L3 Scenario 9: Diff splitter drag persistence & expandable folded regions ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.diff_view_mode = DiffViewMode::SideBySide;
+                                v.begin_diff_split_drag(600.0, window, cx);
+                                v.update_diff_split_drag(700.0, cx);
+                                v.finish_diff_split_drag(cx);
+                                if v.diff_split_ratio <= 0.52 {
+                                    return Err(anyhow!(
+                                        "expected diff_split_ratio > 0.52 after drag, got {}",
+                                        v.diff_split_ratio
+                                    ));
+                                }
+                                let persisted = load_or_default_state(&state_path_check);
+                                if persisted.diff_split_ratio_permille <= 520 {
+                                    return Err(anyhow!(
+                                        "diff_split_ratio_permille not persisted, got {}",
+                                        persisted.diff_split_ratio_permille
+                                    ));
+                                }
+                                v.reset_diff_split_ratio(cx);
+                                if (v.diff_split_ratio - 0.5).abs() > 0.001 {
+                                    return Err(anyhow!(
+                                        "reset_diff_split_ratio did not restore 0.5, got {}",
+                                        v.diff_split_ratio
+                                    ));
+                                }
+                                if v.diff_options.context_lines != 3 {
+                                    return Err(anyhow!(
+                                        "expected default diff context_lines=3, got {}",
+                                        v.diff_options.context_lines
+                                    ));
+                                }
+                                v.toggle_diff_collapse_unchanged(cx);
+                                if v.diff_options.context_lines != 100_000 {
+                                    return Err(anyhow!(
+                                        "expected expanded diff context_lines=100_000, got {}",
+                                        v.diff_options.context_lines
+                                    ));
+                                }
+                                v.toggle_diff_collapse_unchanged(cx);
+                                if v.diff_options.context_lines != 3 {
+                                    return Err(anyhow!(
+                                        "expected re-collapsed diff context_lines=3, got {}",
+                                        v.diff_options.context_lines
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+
+                        // === L3 Scenario 10: Reset/Push/Rebase modals, Commit Amend autofill, Branch menu & Conflict banner ===
+                        let rebase_base_oid = handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                // 4-Mode Reset Modal
+                                v.pending_reset = Some(PendingResetModal {
+                                    target_ref: head_oid.clone(),
+                                    summary: "HEAD".to_string(),
+                                    mode: graft_git_core::ops::ResetMode::Mixed,
+                                });
+                                cx.notify();
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.pending_reset.is_some() {
+                                    return Err(anyhow!("Escape failed to dismiss 4-mode Reset modal"));
+                                }
+
+                                // Push Dialog
+                                v.open_push_modal(cx);
+                                if v.pending_push.is_none() {
+                                    return Err(anyhow!("open_push_modal did not open Push dialog"));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.pending_push.is_some() {
+                                    return Err(anyhow!("Escape failed to dismiss Push dialog"));
+                                }
+
+                                // Branch Context Menu
+                                v.open_context_menu(
+                                    320.0,
+                                    200.0,
+                                    ContextMenuTarget::Branch {
+                                        name: "main".to_string(),
+                                        is_remote: false,
+                                    },
+                                    cx,
+                                );
+                                if v.context_menu.is_none() {
+                                    return Err(anyhow!("Branch context menu did not open"));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.context_menu.is_some() {
+                                    return Err(anyhow!("Escape failed to close Branch context menu"));
+                                }
+
+                                // Conflict / In-Progress Operation Banner render smoke
+                                v.repo_op_state = Some(graft_git_core::ops::RepoOperationState::Merge);
+                                cx.notify();
+
+                                // Pick an ancestor commit for Interactive Rebase modal
+                                let base = v
+                                    .workbench
+                                    .commits
+                                    .last()
+                                    .map(|c| c.oid.clone())
+                                    .ok_or_else(|| anyhow!("missing ancestor commit for rebase test"))?;
+                                Ok(base)
+                            })
+                        })??;
+                        settle(140, cx).await;
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.repo_op_state = None;
+                                v.open_interactive_rebase_modal(rebase_base_oid.clone(), cx);
+                                // Also test Commit Amend autofill on empty textarea
+                                v.commit_input.update(cx, |ed, cx| ed.set_value("", window, cx));
+                                v.toggle_amend_commit(window, cx);
+                            });
+                        })?;
+                        settle(450, cx).await;
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                let rebase = v
+                                    .pending_rebase
+                                    .as_ref()
+                                    .ok_or_else(|| anyhow!("Interactive Rebase modal did not load entries"))?;
+                                if rebase.entries.is_empty() {
+                                    return Err(anyhow!("Interactive Rebase plan is empty"));
+                                }
+                                if rebase.entries[0].action != graft_git_core::ops::RebaseAction::Pick {
+                                    return Err(anyhow!("first rebase commit must default to Pick"));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.pending_rebase.is_some() {
+                                    return Err(anyhow!("Escape failed to dismiss Interactive Rebase modal"));
+                                }
+                                if !v.amend_commit {
+                                    return Err(anyhow!("expected amend_commit to be true"));
+                                }
+                                let amend_msg = v.commit_input.read(cx).value().to_string();
+                                if !amend_msg.contains("word-level inline diff") {
+                                    return Err(anyhow!(
+                                        "Amend autofill did not load HEAD commit message, got: {amend_msg:?}"
+                                    ));
+                                }
+                                v.toggle_amend_commit(window, cx);
+                                Ok(())
+                            })
+                        })??;
 
                         Ok(())
                     }

@@ -23,7 +23,6 @@ pub enum IntButtonVariant {
     Toggle(bool),
 }
 
-
 /// Resolved color tokens for an `IntButton` state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResolvedButtonStyle {

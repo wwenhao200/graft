@@ -7,10 +7,9 @@ use gpui_kit::*;
 use graft_git_core::dag::DagRowLayout;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    BranchPillKind, IconSize, IntBranchPill, IntDropdown,
-    IntDropdownOption, IntIconButton, IntLink, IntListRow, IntScrollbar, IntSpeedSearchBar,
-    IntTextField, IntUiPalette, IntWorktreeBadge, ScrollableElement, selection_background,
-    split_highlight_segments,
+    BranchPillKind, IconSize, IntBranchPill, IntDropdown, IntDropdownOption, IntIconButton,
+    IntLink, IntListRow, IntScrollbar, IntSpeedSearchBar, IntTextField, IntUiPalette,
+    IntWorktreeBadge, ScrollableElement, selection_background, split_highlight_segments,
 };
 use graft_ui_shell::keymap::speed_search_matches;
 use graft_ui_shell::{CONTROL_GAP_PX, GitLogPlacement, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX};
@@ -159,10 +158,8 @@ pub(crate) fn reachable_commit_oids(
     if start_short_oid.is_empty() {
         return reachable;
     }
-    let by_oid: HashMap<&str, &graft_git_core::dag::CommitNode> = commits
-        .iter()
-        .map(|c| (c.oid.as_str(), c))
-        .collect();
+    let by_oid: HashMap<&str, &graft_git_core::dag::CommitNode> =
+        commits.iter().map(|c| (c.oid.as_str(), c)).collect();
     let mut stack: Vec<&str> = commits
         .iter()
         .filter(|c| c.oid.starts_with(start_short_oid))
@@ -411,19 +408,18 @@ impl GraftWindow {
         let refs_map = std::rc::Rc::new(refs_by_oid);
         let filtered_rc = std::rc::Rc::new(filtered_indices);
 
-        let list_el =
-            if matched_count == 0 {
-                div()
-                    .flex_1()
-                    .p(p.s(16.0))
-                    .text_size(p.font(13.0))
-                    .text_color(rgb(t.text_muted))
-                    .child(translate("commit_log.empty"))
-                    .into_any_element()
-            } else {
-                let refs_for_list = std::rc::Rc::clone(&refs_map);
-                let idx_for_list = std::rc::Rc::clone(&filtered_rc);
-                div()
+        let list_el = if matched_count == 0 {
+            div()
+                .flex_1()
+                .p(p.s(16.0))
+                .text_size(p.font(13.0))
+                .text_color(rgb(t.text_muted))
+                .child(translate("commit_log.empty"))
+                .into_any_element()
+        } else {
+            let refs_for_list = std::rc::Rc::clone(&refs_map);
+            let idx_for_list = std::rc::Rc::clone(&filtered_rc);
+            div()
                     .relative()
                     .size_full()
                     .child(
@@ -739,7 +735,7 @@ impl GraftWindow {
                     )
                     .child(IntScrollbar::vertical(&self.commit_log_scroll_handle))
                     .into_any_element()
-            };
+        };
 
         let in_bottom_dock = self.shell.git_log_placement == GitLogPlacement::BottomDock;
         let grouped_branches = in_bottom_dock.then(|| self.workbench.grouped_branches());
@@ -969,8 +965,7 @@ impl GraftWindow {
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            let q =
-                                                this.commit_log_filter_query.trim().to_string();
+                                            let q = this.commit_log_filter_query.trim().to_string();
                                             if !q.is_empty() {
                                                 this.record_log_search_query(&q);
                                             }
@@ -1094,90 +1089,98 @@ impl GraftWindow {
                                 if self.commit_log_multi_branch_filter.len() == 1 {
                                     self.commit_log_multi_branch_filter[0].clone()
                                 } else {
-                                    format!("{} branches", self.commit_log_multi_branch_filter.len())
+                                    format!(
+                                        "{} branches",
+                                        self.commit_log_multi_branch_filter.len()
+                                    )
                                 }
                             } else {
                                 self.commit_log_branch_filter
                                     .clone()
                                     .unwrap_or(active_branch_name)
                             };
-                        div()
-                            .id("dd-log-branch")
-                            .h(p.s(24.0))
-                            .px(p.s(6.0))
-                            .rounded(p.s(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(4.0))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            div()
+                                .id("dd-log-branch")
+                                .h(p.s(24.0))
+                                .px(p.s(6.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(4.0))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.log_branch_menu_open = !this.log_branch_menu_open;
+                                    if !this.log_branch_menu_open {
+                                        this.log_branch_submenu = None;
+                                    }
+                                    this.log_author_menu_open = false;
+                                    this.log_date_menu_open = false;
+                                    this.log_filter_overflow_open = false;
+                                    this.log_ref_overflow_oid = None;
+                                    this.log_ref_overflow_pos = None;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .whitespace_nowrap()
+                                        .child("Branch:"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .whitespace_nowrap()
+                                        .child(active_label),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-log-branch-clear")
+                                        .w(p.s(14.0))
+                                        .h(p.s(14.0))
+                                        .rounded(p.s(3.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.commit_log_current_branch_only = false;
+                                            this.commit_log_branch_filter = None;
+                                            this.commit_log_multi_branch_filter.clear();
+                                            this.log_branch_menu_open = false;
+                                            this.log_branch_submenu = None;
+                                            cx.notify();
+                                        }))
+                                        .child(p.icon(
+                                            "icons/ui/close.svg",
+                                            IconSize::Xs,
+                                            t.text_muted,
+                                        )),
+                                )
+                                .into_any_element()
+                        } else {
+                            inline_filter_pill(
+                                "dd-log-branch",
+                                branch_filter_label.clone(),
+                                self.log_branch_menu_open,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.log_branch_menu_open = !this.log_branch_menu_open;
-                                if !this.log_branch_menu_open {
-                                    this.log_branch_submenu = None;
-                                }
                                 this.log_author_menu_open = false;
                                 this.log_date_menu_open = false;
                                 this.log_filter_overflow_open = false;
                                 this.log_ref_overflow_oid = None;
-                                this.log_ref_overflow_pos = None;
                                 cx.notify();
                             }))
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .whitespace_nowrap()
-                                    .child("Branch:"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .whitespace_nowrap()
-                                    .child(active_label),
-                            )
-                            .child(
-                                div()
-                                    .id("btn-log-branch-clear")
-                                    .w(p.s(14.0))
-                                    .h(p.s(14.0))
-                                    .rounded(p.s(3.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.commit_log_current_branch_only = false;
-                                        this.commit_log_branch_filter = None;
-                                        this.commit_log_multi_branch_filter.clear();
-                                        this.log_branch_menu_open = false;
-                                        this.log_branch_submenu = None;
-                                        cx.notify();
-                                    }))
-                                    .child(p.icon("icons/ui/close.svg", IconSize::Xs, t.text_muted)),
-                            )
                             .into_any_element()
-                    } else {
-                        inline_filter_pill(
-                            "dd-log-branch",
-                            branch_filter_label.clone(),
-                            self.log_branch_menu_open,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.log_branch_menu_open = !this.log_branch_menu_open;
-                            this.log_author_menu_open = false;
-                            this.log_date_menu_open = false;
-                            this.log_filter_overflow_open = false;
-                            this.log_ref_overflow_oid = None;
-                            cx.notify();
-                        }))
-                        .into_any_element()
-                    })
+                        },
+                    )
                     .child(
                         inline_filter_pill(
                             "dd-log-author",
@@ -1237,7 +1240,10 @@ impl GraftWindow {
                                         .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_muted))
                                         .whitespace_nowrap()
-                                        .child(format!("{}:", translate("commit_log.filter_paths"))),
+                                        .child(format!(
+                                            "{}:",
+                                            translate("commit_log.filter_paths")
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -1487,8 +1493,8 @@ impl GraftWindow {
                         })
                         .children(history.into_iter().enumerate().map(|(idx, item)| {
                             let q = item.clone();
-                            let active = self.commit_log_filter_query == item
-                                || (query_empty && idx == 0);
+                            let active =
+                                self.commit_log_filter_query == item || (query_empty && idx == 0);
                             div()
                                 .id(SharedString::from(format!("log-search-hist-{idx}")))
                                 .w_full()
@@ -1774,8 +1780,7 @@ impl GraftWindow {
                         // Remote groups (`github/... >`, `origin/... >`)
                         .children(remote_groups.into_iter().enumerate().map(|(ri, rem)| {
                             let r_name = rem.clone();
-                            let sub_open =
-                                self.log_branch_submenu.as_deref() == Some(rem.as_str());
+                            let sub_open = self.log_branch_submenu.as_deref() == Some(rem.as_str());
                             div()
                                 .id(SharedString::from(format!("opt-log-br-rem-{ri}")))
                                 .w_full()
@@ -1791,8 +1796,7 @@ impl GraftWindow {
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    if this.log_branch_submenu.as_deref() == Some(r_name.as_str())
-                                    {
+                                    if this.log_branch_submenu.as_deref() == Some(r_name.as_str()) {
                                         this.log_branch_submenu = None;
                                     } else {
                                         this.log_branch_submenu = Some(r_name.clone());
@@ -1909,7 +1913,11 @@ impl GraftWindow {
                                         this.log_branch_submenu = None;
                                         cx.notify();
                                     }))
-                                    .child(p.icon("icons/ui/branch.svg", IconSize::Xs, t.text_muted))
+                                    .child(p.icon(
+                                        "icons/ui/branch.svg",
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
                                     .child(
                                         div()
                                             .flex_1()
@@ -2106,26 +2114,22 @@ impl GraftWindow {
                         .items_center()
                         .gap(p.s(6.0))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            pill("ov-log-branch", branch_filter_label.clone()).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.log_filter_overflow_open = false;
-                                    this.log_branch_menu_open = true;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            pill("ov-log-author", author_filter_label.clone()).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.log_filter_overflow_open = false;
-                                    this.log_author_menu_open = true;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                        .child(pill("ov-log-branch", branch_filter_label.clone()).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.log_filter_overflow_open = false;
+                                this.log_branch_menu_open = true;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(pill("ov-log-author", author_filter_label.clone()).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.log_filter_overflow_open = false;
+                                this.log_author_menu_open = true;
+                                cx.notify();
+                            }),
+                        ))
                         .child(
                             pill("ov-log-date", translate("commit_log.filter_date")).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -2161,8 +2165,7 @@ impl GraftWindow {
                                 })),
                         ),
                 )
-            })
-;
+            });
 
         div()
             .id("commit-log-pane")
@@ -2319,12 +2322,14 @@ impl GraftWindow {
                                     p,
                                 )
                                 .compact()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.log_ref_overflow_oid = None;
-                                    this.log_ref_overflow_pos = None;
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.log_ref_overflow_oid = None;
+                                        this.log_ref_overflow_pos = None;
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -2432,16 +2437,7 @@ impl GraftWindow {
                     for seg in &layout.bottom_segments {
                         let x0 = lane_x_half(seg.top_lane_x2);
                         let x1 = lane_x_half(seg.bottom_lane_x2);
-                        paint_segment(
-                            window,
-                            x0,
-                            mid_y,
-                            x1,
-                            bot_y,
-                            false,
-                            true,
-                            seg.color_index,
-                        );
+                        paint_segment(window, x0, mid_y, x1, bot_y, false, true, seg.color_index);
                     }
 
                     // 3. Commit node: IDEA concentric bull's-eye ring for HEAD, solid dot otherwise.
@@ -2515,9 +2511,8 @@ pub(crate) fn commit_matches_query(
         return true;
     }
     if use_regex {
-        return compiled_regex.is_some_and(|re| {
-            re.is_match(summary) || re.is_match(author) || re.is_match(oid)
-        });
+        return compiled_regex
+            .is_some_and(|re| re.is_match(summary) || re.is_match(author) || re.is_match(oid));
     }
     if case_sensitive {
         summary.contains(query) || author.contains(query) || oid.contains(query)
@@ -2557,8 +2552,14 @@ mod tests {
         // 2024-01-15 00:30:00 UTC -> 2024-01-15 09:30 in UTC+9, 2024-01-14 19:30 in UTC-5
         let ts = 1_705_278_600_i64;
         let now = ts + 86_400 * 10;
-        assert_eq!(format_idea_commit_time_with_offset(ts, now, 9 * 3600), "2024/1/15 9:30");
-        assert_eq!(format_idea_commit_time_with_offset(ts, now, -5 * 3600), "2024/1/14 19:30");
+        assert_eq!(
+            format_idea_commit_time_with_offset(ts, now, 9 * 3600),
+            "2024/1/15 9:30"
+        );
+        assert_eq!(
+            format_idea_commit_time_with_offset(ts, now, -5 * 3600),
+            "2024/1/14 19:30"
+        );
     }
 
     #[core::prelude::v1::test]

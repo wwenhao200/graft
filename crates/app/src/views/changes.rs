@@ -1556,11 +1556,7 @@ impl GraftWindow {
                                             }
                                         })),
                                 )
-                                .child(p.icon(
-                                    "icons/ui/folder.svg",
-                                    IconSize::Sm,
-                                    t.icon_default,
-                                )),
+                                .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.icon_default)),
                         )
                         .label(label.clone())
                         .secondary(format!("{file_count}"))

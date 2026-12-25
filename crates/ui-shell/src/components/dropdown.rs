@@ -224,7 +224,11 @@ impl RenderOnce for IntDropdown {
                 d.border_1().border_color(rgb(border))
             })
             .when(active_focus && (!self.toolbar || self.focused), |d| {
-                d.child(focus_ring_outlined(CONTROL_RADIUS_PX as f32, t.focus_ring, p))
+                d.child(focus_ring_outlined(
+                    CONTROL_RADIUS_PX as f32,
+                    t.focus_ring,
+                    p,
+                ))
             })
             .when(!self.disabled, |d| {
                 d.cursor_pointer()

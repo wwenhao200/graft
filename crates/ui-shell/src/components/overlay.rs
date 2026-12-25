@@ -679,9 +679,10 @@ mod tests {
         let default_alert = IntAlertDialog::new("a1", "Delete branch?", "Cannot undo.", &p);
         assert_eq!(default_alert.resolved_width_px(), 370.0);
 
-        let wide_alert = IntAlertDialog::new("a2", "Force push?", "History will be overwritten.", &p)
-            .kind(IntAlertKind::Warning)
-            .wide(true);
+        let wide_alert =
+            IntAlertDialog::new("a2", "Force push?", "History will be overwritten.", &p)
+                .kind(IntAlertKind::Warning)
+                .wide(true);
         assert_eq!(wide_alert.resolved_width_px(), 440.0);
         assert_eq!(IntAlertKind::Question.icon_path(), "icons/ui/question.svg");
         assert_eq!(IntAlertKind::Warning.icon_path(), "icons/ui/warning.svg");

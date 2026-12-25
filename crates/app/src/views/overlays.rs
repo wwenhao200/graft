@@ -15,11 +15,10 @@ use graft_git_core::worktree::resolve_worktree_path;
 use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
-    CheckState, IconSize, IntBadge, IntButton, IntButtonVariant, IntCheckbox, IntContextMenu,
-    IntAlertDialog, IntAlertKind, IntDropdown, IntDropdownOption, IntIconButton, IntLink,
-    IntListRow, IntMenuItem,
-    IntModalDialog, IntTextField,
-    IntToast, IntUiPalette, ScrollableElement,
+    CheckState, IconSize, IntAlertDialog, IntAlertKind, IntBadge, IntButton, IntButtonVariant,
+    IntCheckbox, IntContextMenu, IntDropdown, IntDropdownOption, IntIconButton, IntLink,
+    IntListRow, IntMenuItem, IntModalDialog, IntTextField, IntToast, IntUiPalette,
+    ScrollableElement,
 };
 use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_search_matches};
 use graft_ui_shell::{RightPanel, ToolPanel};
@@ -95,8 +94,16 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
             "font", "size", "缩放", "字体",
         ],
         SettingsCategory::Notifications => &[
-            "notification", "notifications", "balloon", "system", "toast", "alert", "popup",
-            "通知", "系统通知", "气泡",
+            "notification",
+            "notifications",
+            "balloon",
+            "system",
+            "toast",
+            "alert",
+            "popup",
+            "通知",
+            "系统通知",
+            "气泡",
         ],
         SettingsCategory::Editor => &[
             "editor",
@@ -361,11 +368,7 @@ impl GraftWindow {
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)
                         .selected(selected, true)
-                        .leading(p.icon(
-                            "icons/ui/worktree.svg",
-                            IconSize::Sm,
-                            t.badge_worktree_fg,
-                        ))
+                        .leading(p.icon("icons/ui/worktree.svg", IconSize::Sm, t.badge_worktree_fg))
                         .label(label.clone())
                         .secondary(folder.clone())
                         .trailing(IntBadge::accent(translate("palette.section.worktrees"), p))
@@ -1620,7 +1623,10 @@ impl GraftWindow {
                 translate("confirm.discard_and_close"),
             ),
             PendingConfirm::DeleteProjectEntry { rel_path, .. } => (
-                format!("{} '{rel_path}'?", translate("confirm.delete_project_entry")),
+                format!(
+                    "{} '{rel_path}'?",
+                    translate("confirm.delete_project_entry")
+                ),
                 translate("context.delete"),
             ),
         };
@@ -1832,57 +1838,60 @@ impl GraftWindow {
                                     .child(format!("{short_ref} · {}", modal.summary)),
                             ),
                     )
-                    .child(div().flex().flex_col().gap(p.s(6.0)).children(
-                        options.into_iter().enumerate().map(|(idx, (mode, label, desc))| {
-                            let active = selected_mode == mode;
-                            let is_hard = mode == graft_git_core::ops::ResetMode::Hard;
-                            div()
-                                .id(SharedString::from(format!("reset-mode-opt-{idx}")))
-                                .w_full()
-                                .px(p.s(10.0))
-                                .py(p.s(8.0))
-                                .rounded(p.s(6.0))
-                                .border_1()
-                                .cursor_pointer()
-                                .when(active, |s| {
-                                    s.bg(rgb(t.selected_inactive)).border_color(rgb(if is_hard {
-                                        t.danger
-                                    } else {
-                                        t.accent
-                                    }))
-                                })
-                                .when(!active, |s| {
-                                    s.border_color(rgb(t.hairline_border))
-                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.pending_reset.as_mut() {
-                                        m.mode = mode;
-                                        cx.notify();
-                                    }
-                                }))
-                                .flex()
-                                .flex_col()
-                                .gap(p.s(2.0))
-                                .child(
+                    .child(
+                        div().flex().flex_col().gap(p.s(6.0)).children(
+                            options
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, (mode, label, desc))| {
+                                    let active = selected_mode == mode;
+                                    let is_hard = mode == graft_git_core::ops::ResetMode::Hard;
                                     div()
-                                        .text_size(p.font(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if is_hard && active {
-                                            t.danger
-                                        } else {
-                                            t.text_bright
+                                        .id(SharedString::from(format!("reset-mode-opt-{idx}")))
+                                        .w_full()
+                                        .px(p.s(10.0))
+                                        .py(p.s(8.0))
+                                        .rounded(p.s(6.0))
+                                        .border_1()
+                                        .cursor_pointer()
+                                        .when(active, |s| {
+                                            s.bg(rgb(t.selected_inactive)).border_color(rgb(
+                                                if is_hard { t.danger } else { t.accent },
+                                            ))
+                                        })
+                                        .when(!active, |s| {
+                                            s.border_color(rgb(t.hairline_border))
+                                                .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(m) = this.pending_reset.as_mut() {
+                                                m.mode = mode;
+                                                cx.notify();
+                                            }
                                         }))
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(p.font(11.5))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(desc),
-                                )
-                        }),
-                    ))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(p.s(2.0))
+                                        .child(
+                                            div()
+                                                .text_size(p.font(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(if is_hard && active {
+                                                    t.danger
+                                                } else {
+                                                    t.text_bright
+                                                }))
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(p.font(11.5))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(desc),
+                                        )
+                                }),
+                        ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1908,14 +1917,16 @@ impl GraftWindow {
                                 } else {
                                     IntButtonVariant::Primary
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pending_reset = None;
-                                    this.action_reset_with_mode(
-                                        target_ref_exec.clone(),
-                                        selected_mode,
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.pending_reset = None;
+                                        this.action_reset_with_mode(
+                                            target_ref_exec.clone(),
+                                            selected_mode,
+                                            cx,
+                                        );
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -2156,16 +2167,18 @@ impl GraftWindow {
                                 } else {
                                     IntButtonVariant::Primary
                                 })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.pending_push = None;
-                                    this.action_push_with_options(
-                                        remote_val.clone(),
-                                        branch_val.clone(),
-                                        force_lease,
-                                        push_tags,
-                                        cx,
-                                    );
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.pending_push = None;
+                                        this.action_push_with_options(
+                                            remote_val.clone(),
+                                            branch_val.clone(),
+                                            force_lease,
+                                            push_tags,
+                                            cx,
+                                        );
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -2417,9 +2430,9 @@ impl GraftWindow {
         let t = p.tokens;
         let (title, subtitle, confirm_label) = match prompt {
             crate::workbench::PendingTextPrompt::NewBranch { start_point } => {
-                let sub = start_point.as_ref().map(|sp| {
-                    format!("Base revision: {}", sp.chars().take(7).collect::<String>())
-                });
+                let sub = start_point
+                    .as_ref()
+                    .map(|sp| format!("Base revision: {}", sp.chars().take(7).collect::<String>()));
                 (
                     translate("popup.new_branch"),
                     sub,
@@ -2541,10 +2554,7 @@ impl GraftWindow {
                                 )
                             }),
                     )
-                    .child(
-                        IntTextField::new("text-prompt-input-wrap", p)
-                            .input(&self.prompt_input),
-                    )
+                    .child(IntTextField::new("text-prompt-input-wrap", p).input(&self.prompt_input))
                     .child(
                         div()
                             .flex()
@@ -2552,16 +2562,12 @@ impl GraftWindow {
                             .justify_end()
                             .gap(p.s(8.0))
                             .child(
-                                IntButton::new(
-                                    "btn-prompt-cancel",
-                                    translate("dialog.cancel"),
-                                    p,
-                                )
-                                .variant(IntButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pending_prompt = None;
-                                    cx.notify();
-                                })),
+                                IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
+                                    .variant(IntButtonVariant::Secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.pending_prompt = None;
+                                        cx.notify();
+                                    })),
                             )
                             .child(
                                 IntButton::new("btn-prompt-confirm", confirm_label, p)
@@ -2585,7 +2591,11 @@ impl GraftWindow {
             return div().into_any_element();
         };
         let t = p.tokens;
-        let title = format!("{} ({})", translate("context.show_repo_at_revision"), rb.short_oid);
+        let title = format!(
+            "{} ({})",
+            translate("context.show_repo_at_revision"),
+            rb.short_oid
+        );
         let files = rb.files.clone();
         let selected_file = rb.selected_file.clone();
         let preview_text = rb.preview_text.clone();
@@ -2633,13 +2643,19 @@ impl GraftWindow {
                                     .child(title),
                             )
                             .child(
-                                IntButton::new("btn-rev-browser-close", translate("dialog.cancel"), p)
-                                    .compact()
-                                    .variant(IntButtonVariant::Ghost)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                IntButton::new(
+                                    "btn-rev-browser-close",
+                                    translate("dialog.cancel"),
+                                    p,
+                                )
+                                .compact()
+                                .variant(IntButtonVariant::Ghost)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.revision_browser = None;
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -2659,7 +2675,8 @@ impl GraftWindow {
                                     .flex_col()
                                     .gap(p.s(2.0))
                                     .children(files.into_iter().enumerate().map(|(i, fpath)| {
-                                        let active = selected_file.as_deref() == Some(fpath.as_str());
+                                        let active =
+                                            selected_file.as_deref() == Some(fpath.as_str());
                                         let pick = fpath.clone();
                                         div()
                                             .id(SharedString::from(format!("rev-file-{i}")))
@@ -2754,7 +2771,11 @@ impl GraftWindow {
                     .filter(|h| !h.is_empty());
                 let is_head = match active_head_oid {
                     Some(h) => oid.as_str() == h,
-                    None => self.workbench.commits.first().is_some_and(|c| c.oid == *oid),
+                    None => self
+                        .workbench
+                        .commits
+                        .first()
+                        .is_some_and(|c| c.oid == *oid),
                 } && self
                     .workbench
                     .commits
@@ -2779,8 +2800,8 @@ impl GraftWindow {
                     .active_branch
                     .clone()
                     .unwrap_or_else(|| "HEAD".to_string());
-                let rebase_label = translate("context.rebase_onto_commit")
-                    .replace("{branch}", &cur_branch);
+                let rebase_label =
+                    translate("context.rebase_onto_commit").replace("{branch}", &cur_branch);
                 vec![
                     IntMenuItem::action("ctx-commit-hash", translate("context.copy_hash"))
                         .with_icon("icons/ui/commit.svg")
@@ -2789,12 +2810,15 @@ impl GraftWindow {
                             this.context_menu = None;
                             this.copy_to_clipboard(copy_hash.clone(), cx);
                         })),
-                    IntMenuItem::action("ctx-commit-create-patch", translate("context.create_patch"))
-                        .with_icon("icons/ui/plus.svg")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.context_menu = None;
-                            this.action_create_patch(oid_patch.clone(), cx);
-                        })),
+                    IntMenuItem::action(
+                        "ctx-commit-create-patch",
+                        translate("context.create_patch"),
+                    )
+                    .with_icon("icons/ui/plus.svg")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.action_create_patch(oid_patch.clone(), cx);
+                    })),
                     IntMenuItem::action("ctx-commit-cherry-pick", translate("context.cherry_pick"))
                         .with_icon("icons/ui/merge.svg")
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2827,20 +2851,17 @@ impl GraftWindow {
                         this.action_compare_commit_with_local(oid_compare_local.clone(), cx);
                     })),
                     IntMenuItem::Separator,
-                    IntMenuItem::action(
-                        "ctx-commit-reset",
-                        translate("context.reset_branch_here"),
-                    )
-                    .with_icon("icons/ui/undo.svg")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.pending_reset = Some(crate::workbench::PendingResetModal {
-                            target_ref: oid_reset.clone(),
-                            summary: summary_reset.clone(),
-                            mode: graft_git_core::ops::ResetMode::Mixed,
-                        });
-                        cx.notify();
-                    })),
+                    IntMenuItem::action("ctx-commit-reset", translate("context.reset_branch_here"))
+                        .with_icon("icons/ui/undo.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.pending_reset = Some(crate::workbench::PendingResetModal {
+                                target_ref: oid_reset.clone(),
+                                summary: summary_reset.clone(),
+                                mode: graft_git_core::ops::ResetMode::Mixed,
+                            });
+                            cx.notify();
+                        })),
                     IntMenuItem::action("ctx-commit-revert", translate("context.revert_commit"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
@@ -2869,19 +2890,17 @@ impl GraftWindow {
                             cx,
                         );
                     })),
-                    IntMenuItem::action("ctx-commit-fixup", translate("context.fixup"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    IntMenuItem::action("ctx-commit-fixup", translate("context.fixup")).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
                             this.action_commit_fixup(oid_fixup.clone(), cx);
+                        }),
+                    ),
+                    IntMenuItem::action("ctx-commit-squash-into", translate("context.squash_into"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_commit_squash(oid_squash_into.clone(), cx);
                         })),
-                    IntMenuItem::action(
-                        "ctx-commit-squash-into",
-                        translate("context.squash_into"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.action_commit_squash(oid_squash_into.clone(), cx);
-                    })),
                     IntMenuItem::action("ctx-commit-drop", translate("context.drop_commits"))
                         .disabled(!has_parent)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2891,15 +2910,12 @@ impl GraftWindow {
                             });
                             cx.notify();
                         })),
-                    IntMenuItem::action(
-                        "ctx-commit-squash",
-                        translate("context.squash_commits"),
-                    )
-                    .disabled(!has_parent)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.action_rebase_autosquash(oid_squash_rebase.clone(), cx);
-                    })),
+                    IntMenuItem::action("ctx-commit-squash", translate("context.squash_commits"))
+                        .disabled(!has_parent)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_rebase_autosquash(oid_squash_rebase.clone(), cx);
+                        })),
                     IntMenuItem::action(
                         "ctx-commit-irebase",
                         translate("context.interactive_rebase"),
@@ -2955,16 +2971,13 @@ impl GraftWindow {
                             this.context_menu = None;
                             this.action_go_to_child_commit(&oid_child, cx);
                         })),
-                    IntMenuItem::action(
-                        "ctx-commit-go-parent",
-                        translate("context.go_to_parent"),
-                    )
-                    .with_shortcut("→")
-                    .disabled(!has_parent)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.action_go_to_parent_commit(&oid_parent, cx);
-                    })),
+                    IntMenuItem::action("ctx-commit-go-parent", translate("context.go_to_parent"))
+                        .with_shortcut("→")
+                        .disabled(!has_parent)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_go_to_parent_commit(&oid_parent, cx);
+                        })),
                     IntMenuItem::Separator,
                     IntMenuItem::action(
                         "ctx-commit-view-browser",
@@ -3038,8 +3051,12 @@ impl GraftWindow {
                 if !remote {
                     items.push(IntMenuItem::Separator);
                     items.push(
-                        IntMenuItem::action("ctx-branch-rename", translate("context.rename_branch"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        IntMenuItem::action(
+                            "ctx-branch-rename",
+                            translate("context.rename_branch"),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.context_menu = None;
                                 this.open_text_prompt(
                                     crate::workbench::PendingTextPrompt::RenameBranch {
@@ -3048,7 +3065,8 @@ impl GraftWindow {
                                     window,
                                     cx,
                                 );
-                            })),
+                            },
+                        )),
                     );
                 }
                 items.push(IntMenuItem::Separator);
@@ -3062,16 +3080,19 @@ impl GraftWindow {
                 );
                 if !remote {
                     items.push(
-                        IntMenuItem::action("ctx-branch-delete", translate("context.delete_branch"))
-                            .danger()
-                            .disabled(is_current)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.context_menu = None;
-                                this.pending_confirm = Some(PendingConfirm::DeleteBranch {
-                                    name: delete_name.clone(),
-                                });
-                                cx.notify();
-                            })),
+                        IntMenuItem::action(
+                            "ctx-branch-delete",
+                            translate("context.delete_branch"),
+                        )
+                        .danger()
+                        .disabled(is_current)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.pending_confirm = Some(PendingConfirm::DeleteBranch {
+                                name: delete_name.clone(),
+                            });
+                            cx.notify();
+                        })),
                     );
                 }
                 items

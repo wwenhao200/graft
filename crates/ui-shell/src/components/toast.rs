@@ -107,12 +107,11 @@ impl RenderOnce for IntToast {
                     .flex()
                     .items_start()
                     .gap(p.s(8.0))
-                    .child(
-                        div()
-                            .pt(p.s(1.0))
-                            .flex_shrink_0()
-                            .child(p.icon(icon_path, IconSize::Md, icon_col)),
-                    )
+                    .child(div().pt(p.s(1.0)).flex_shrink_0().child(p.icon(
+                        icon_path,
+                        IconSize::Md,
+                        icon_col,
+                    )))
                     .child(
                         div()
                             .flex_1()
@@ -151,19 +150,27 @@ mod tests {
     fn toast_resolves_semantic_status_svgs() {
         let p = IntUiPalette::from_mode(IntUiMode::Dark);
         assert_eq!(
-            IntToast::new("t1", IntBannerKind::Info, "Info", &p).resolved_icon().0,
+            IntToast::new("t1", IntBannerKind::Info, "Info", &p)
+                .resolved_icon()
+                .0,
             "icons/ui/info.svg"
         );
         assert_eq!(
-            IntToast::new("t2", IntBannerKind::Warning, "Warn", &p).resolved_icon().0,
+            IntToast::new("t2", IntBannerKind::Warning, "Warn", &p)
+                .resolved_icon()
+                .0,
             "icons/ui/warning.svg"
         );
         assert_eq!(
-            IntToast::new("t3", IntBannerKind::Error, "Err", &p).resolved_icon().0,
+            IntToast::new("t3", IntBannerKind::Error, "Err", &p)
+                .resolved_icon()
+                .0,
             "icons/ui/error.svg"
         );
         assert_eq!(
-            IntToast::new("t4", IntBannerKind::Success, "Ok", &p).resolved_icon().0,
+            IntToast::new("t4", IntBannerKind::Success, "Ok", &p)
+                .resolved_icon()
+                .0,
             "icons/ui/success.svg"
         );
     }

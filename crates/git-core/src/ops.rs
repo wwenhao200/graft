@@ -442,7 +442,11 @@ pub async fn stash_drop(repo: &Path, selector: &str) -> Result<()> {
 /// Inspect the unified patch of a stash entry without applying it.
 pub async fn stash_show_patch(repo: &Path, selector: &str) -> Result<String> {
     let selector = validate_git_ref_arg("stash selector", selector)?;
-    let out = run_git(repo, &["stash", "show", "-p", "--include-untracked", selector]).await?;
+    let out = run_git(
+        repo,
+        &["stash", "show", "-p", "--include-untracked", selector],
+    )
+    .await?;
     if out.success() {
         return Ok(out.stdout);
     }
@@ -474,7 +478,10 @@ pub fn parse_patch_file_paths(patch: &str) -> Vec<String> {
 async fn shelf_dir(repo: &Path) -> Result<PathBuf> {
     let out = run_git(repo, &["rev-parse", "--git-common-dir"]).await?;
     if !out.success() {
-        bail!("git rev-parse --git-common-dir failed: {}", out.stderr.trim());
+        bail!(
+            "git rev-parse --git-common-dir failed: {}",
+            out.stderr.trim()
+        );
     }
     let raw = out.stdout.trim();
     let p = PathBuf::from(raw);
@@ -520,10 +527,7 @@ pub async fn list_shelves(repo: &Path) -> Result<Vec<ShelfEntry>> {
         };
         let meta = item.metadata()?;
         let (created_at, name) = match stem.split_once('-') {
-            Some((ts_str, rest)) => (
-                ts_str.parse::<i64>().unwrap_or(0),
-                rest.replace('_', " "),
-            ),
+            Some((ts_str, rest)) => (ts_str.parse::<i64>().unwrap_or(0), rest.replace('_', " ")),
             None => (0, stem.replace('_', " ")),
         };
         entries.push(ShelfEntry {
@@ -533,7 +537,11 @@ pub async fn list_shelves(repo: &Path) -> Result<Vec<ShelfEntry>> {
             size_bytes: meta.len(),
         });
     }
-    entries.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+    entries.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
     Ok(entries)
 }
 
@@ -574,7 +582,10 @@ pub async fn shelve_changes(repo: &Path, name: &str) -> Result<ShelfEntry> {
     let reset = run_git(repo, &["reset", "--hard", "HEAD"]).await?;
     if !reset.success() {
         let _ = std::fs::remove_file(&patch_path);
-        bail!("git reset --hard HEAD after shelve failed: {}", reset.stderr.trim());
+        bail!(
+            "git reset --hard HEAD after shelve failed: {}",
+            reset.stderr.trim()
+        );
     }
     Ok(ShelfEntry {
         id,
@@ -929,11 +940,7 @@ pub async fn checkout_revision(repo: &Path, revision: &str) -> Result<()> {
 }
 
 /// Create and switch to a new branch, optionally starting at `start_point` (commit OID / ref).
-pub async fn create_branch_at(
-    repo: &Path,
-    name: &str,
-    start_point: Option<&str>,
-) -> Result<()> {
+pub async fn create_branch_at(repo: &Path, name: &str, start_point: Option<&str>) -> Result<()> {
     let trimmed = validate_git_ref_arg("branch name", name)?;
     let out = if let Some(sp) = start_point {
         let sp = validate_git_ref_arg("start point", sp)?;
@@ -994,7 +1001,10 @@ pub async fn rename_branch(repo: &Path, old_name: &str, new_name: &str) -> Resul
     let new_name = validate_git_ref_arg("new branch name", new_name)?;
     let out = run_git(repo, &["branch", "-m", "--", old_name, new_name]).await?;
     if !out.success() {
-        bail!("git branch -m {old_name} {new_name} failed: {}", out.stderr.trim());
+        bail!(
+            "git branch -m {old_name} {new_name} failed: {}",
+            out.stderr.trim()
+        );
     }
     Ok(())
 }
@@ -1058,12 +1068,7 @@ pub async fn rebase_onto(repo: &Path, target_ref: &str) -> Result<()> {
 }
 
 /// Push commits up to `oid` onto `<remote> refs/heads/<branch>`.
-pub async fn push_up_to_commit(
-    repo: &Path,
-    remote: &str,
-    oid: &str,
-    branch: &str,
-) -> Result<()> {
+pub async fn push_up_to_commit(repo: &Path, remote: &str, oid: &str, branch: &str) -> Result<()> {
     let refspec = format!("{oid}:refs/heads/{branch}");
     let out = run_git(repo, &["push", remote, &refspec]).await?;
     if !out.success() {
@@ -1111,11 +1116,7 @@ pub fn build_remote_commit_url(remote_url: &str, oid: &str) -> Option<String> {
 }
 
 /// Return commit OIDs (newest first, up to `limit`) that touch `path` across all refs.
-pub async fn list_commits_for_path(
-    repo: &Path,
-    path: &str,
-    limit: usize,
-) -> Result<Vec<String>> {
+pub async fn list_commits_for_path(repo: &Path, path: &str, limit: usize) -> Result<Vec<String>> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         bail!("Path filter cannot be empty");
@@ -1162,10 +1163,7 @@ pub async fn read_blob_at_revision(repo: &Path, rev: &str, path: &str) -> Result
 }
 
 /// List files that differ between `rev` and the current working tree (`git diff --name-status <rev>`).
-pub async fn diff_names_against_local(
-    repo: &Path,
-    rev: &str,
-) -> Result<Vec<(String, String)>> {
+pub async fn diff_names_against_local(repo: &Path, rev: &str) -> Result<Vec<(String, String)>> {
     let rev = validate_git_ref_arg("revision", rev)?;
     let out = run_git(repo, &["diff", "--name-status", rev]).await?;
     if !out.success() {
@@ -1226,7 +1224,10 @@ pub async fn drop_commit(repo: &Path, oid: &str) -> Result<()> {
     let parent = format!("{oid}^");
     let out = run_git(repo, &["rebase", "--onto", &parent, oid]).await?;
     if !out.success() {
-        bail!("git rebase --onto {parent} {oid} failed: {}", out.stderr.trim());
+        bail!(
+            "git rebase --onto {parent} {oid} failed: {}",
+            out.stderr.trim()
+        );
     }
     Ok(())
 }
@@ -1363,10 +1364,8 @@ pub async fn run_interactive_rebase(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let plan_path = std::env::temp_dir().join(format!(
-        "graft-rebase-todo-{}-{ts}.txt",
-        std::process::id()
-    ));
+    let plan_path =
+        std::env::temp_dir().join(format!("graft-rebase-todo-{}-{ts}.txt", std::process::id()));
     std::fs::write(&plan_path, todo_text.as_bytes())?;
 
     // Git executes `sequence.editor` via POSIX `sh` on both Windows (Git Bash) and macOS/Linux.
@@ -1376,13 +1375,29 @@ pub async fn run_interactive_rebase(
     let out = if has_parent {
         run_git(
             repo,
-            &["-c", &seq_editor, "-c", "core.editor=true", "rebase", "-i", &parent],
+            &[
+                "-c",
+                &seq_editor,
+                "-c",
+                "core.editor=true",
+                "rebase",
+                "-i",
+                &parent,
+            ],
         )
         .await
     } else {
         run_git(
             repo,
-            &["-c", &seq_editor, "-c", "core.editor=true", "rebase", "-i", "--root"],
+            &[
+                "-c",
+                &seq_editor,
+                "-c",
+                "core.editor=true",
+                "rebase",
+                "-i",
+                "--root",
+            ],
         )
         .await
     };
@@ -1685,10 +1700,20 @@ filename main.rs
         let blame = blame_file(dir.path(), Some("HEAD"), "code.rs")
             .await
             .unwrap();
-        assert_eq!(blame.get(&1).map(|b| b.author.as_str()), Some("Grace Hopper"));
-        assert_eq!(blame.get(&2).map(|b| b.author.as_str()), Some("Grace Hopper"));
+        assert_eq!(
+            blame.get(&1).map(|b| b.author.as_str()),
+            Some("Grace Hopper")
+        );
+        assert_eq!(
+            blame.get(&2).map(|b| b.author.as_str()),
+            Some("Grace Hopper")
+        );
 
-        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() { /* wip */ }\n").unwrap();
+        fs::write(
+            dir.path().join("code.rs"),
+            "fn a() {}\nfn b() { /* wip */ }\n",
+        )
+        .unwrap();
         stash_push(dir.path(), "my wip").await.unwrap();
         let stashes = list_stashes(dir.path()).await.unwrap();
         assert_eq!(stashes.len(), 1);
@@ -1696,9 +1721,11 @@ filename main.rs
         assert!(stashes[0].message.contains("my wip"));
 
         stash_apply(dir.path(), "stash@{0}").await.unwrap();
-        assert!(fs::read_to_string(dir.path().join("code.rs"))
-            .unwrap()
-            .contains("wip"));
+        assert!(
+            fs::read_to_string(dir.path().join("code.rs"))
+                .unwrap()
+                .contains("wip")
+        );
         stash_drop(dir.path(), "stash@{0}").await.unwrap();
         assert!(list_stashes(dir.path()).await.unwrap().is_empty());
 
@@ -1738,16 +1765,24 @@ filename main.rs
         assert_eq!(path_commits, vec![head.clone()]);
 
         // Shelf roundtrip
-        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() { /* shelved */ }\n").unwrap();
+        fs::write(
+            dir.path().join("code.rs"),
+            "fn a() {}\nfn b() { /* shelved */ }\n",
+        )
+        .unwrap();
         let shelf = shelve_changes(dir.path(), "experiment").await.unwrap();
         assert_eq!(list_shelves(dir.path()).await.unwrap().len(), 1);
-        assert!(!fs::read_to_string(dir.path().join("code.rs"))
-            .unwrap()
-            .contains("shelved"));
+        assert!(
+            !fs::read_to_string(dir.path().join("code.rs"))
+                .unwrap()
+                .contains("shelved")
+        );
         unshelve_entry(dir.path(), &shelf.id, false).await.unwrap();
-        assert!(fs::read_to_string(dir.path().join("code.rs"))
-            .unwrap()
-            .contains("shelved"));
+        assert!(
+            fs::read_to_string(dir.path().join("code.rs"))
+                .unwrap()
+                .contains("shelved")
+        );
         delete_shelf_entry(dir.path(), &shelf.id).await.unwrap();
         assert!(list_shelves(dir.path()).await.unwrap().is_empty());
 
@@ -1758,7 +1793,9 @@ filename main.rs
             .await
             .unwrap();
         assert!(String::from_utf8_lossy(&blob).contains("fn a()"));
-        amend_commit_message(dir.path(), "amended initial").await.unwrap();
+        amend_commit_message(dir.path(), "amended initial")
+            .await
+            .unwrap();
         let amended_msg = run_git(dir.path(), &["log", "-1", "--pretty=%s"])
             .await
             .unwrap()
@@ -1797,7 +1834,11 @@ filename main.rs
             .await
             .unwrap();
         reset_to(dir.path(), "HEAD", ResetMode::Keep).await.unwrap();
-        assert!(reset_to(dir.path(), "--hard", ResetMode::Soft).await.is_err());
+        assert!(
+            reset_to(dir.path(), "--hard", ResetMode::Soft)
+                .await
+                .is_err()
+        );
         assert!(list_remotes(dir.path()).await.unwrap().is_empty());
 
         // Real merge conflict -> detect_repo_operation_state(Merge) -> skip fails -> abort recovers
@@ -1816,41 +1857,51 @@ filename main.rs
             detect_repo_operation_state(dir.path()).await,
             Some(RepoOperationState::Merge)
         );
-        assert!(skip_repo_operation(dir.path(), RepoOperationState::Merge)
-            .await
-            .is_err());
+        assert!(
+            skip_repo_operation(dir.path(), RepoOperationState::Merge)
+                .await
+                .is_err()
+        );
         abort_repo_operation(dir.path(), RepoOperationState::Merge)
             .await
             .unwrap();
         assert_eq!(detect_repo_operation_state(dir.path()).await, None);
 
         // Partial shelve & patch preview + stash show patch
-        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() { /* keep */ }\n").unwrap();
-        fs::write(dir.path().join("conflict.txt"), "partial-shelve-me\n").unwrap();
-        let partial = shelve_selected_paths(
-            dir.path(),
-            "only conflict",
-            &["conflict.txt".to_string()],
+        fs::write(
+            dir.path().join("code.rs"),
+            "fn a() {}\nfn b() { /* keep */ }\n",
         )
-        .await
         .unwrap();
+        fs::write(dir.path().join("conflict.txt"), "partial-shelve-me\n").unwrap();
+        let partial =
+            shelve_selected_paths(dir.path(), "only conflict", &["conflict.txt".to_string()])
+                .await
+                .unwrap();
         let shelf_patch = read_shelf_patch(dir.path(), &partial.id).await.unwrap();
         assert_eq!(
             parse_patch_file_paths(&shelf_patch),
             vec!["conflict.txt".to_string()]
         );
         // Untouched file remains modified, shelved file reverted to HEAD
-        assert!(fs::read_to_string(dir.path().join("code.rs"))
-            .unwrap()
-            .contains("/* keep */"));
-        assert!(!fs::read_to_string(dir.path().join("conflict.txt"))
-            .unwrap()
-            .contains("partial-shelve-me"));
+        assert!(
+            fs::read_to_string(dir.path().join("code.rs"))
+                .unwrap()
+                .contains("/* keep */")
+        );
+        assert!(
+            !fs::read_to_string(dir.path().join("conflict.txt"))
+                .unwrap()
+                .contains("partial-shelve-me")
+        );
         delete_shelf_entry(dir.path(), &partial.id).await.unwrap();
 
         stash_push(dir.path(), "preview-stash").await.unwrap();
         let st_patch = stash_show_patch(dir.path(), "stash@{0}").await.unwrap();
-        assert_eq!(parse_patch_file_paths(&st_patch), vec!["code.rs".to_string()]);
+        assert_eq!(
+            parse_patch_file_paths(&st_patch),
+            vec!["code.rs".to_string()]
+        );
         stash_drop(dir.path(), "stash@{0}").await.unwrap();
 
         // Commit options (signoff + no-verify) & HEAD message read + visual interactive rebase

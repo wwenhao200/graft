@@ -371,7 +371,11 @@ impl GraftWindow {
                                             ));
                                             cx.notify();
                                         }))
-                                        .child(p.icon("icons/ui/agent.svg", IconSize::Xs, t.icon_default))
+                                        .child(p.icon(
+                                            "icons/ui/agent.svg",
+                                            IconSize::Xs,
+                                            t.icon_default,
+                                        ))
                                         .child(
                                             div()
                                                 .w(px(6.0))
@@ -406,7 +410,11 @@ impl GraftWindow {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_branch_picker(window, cx);
                                 }))
-                                .child(p.icon("icons/ui/branch.svg", IconSize::Xs, t.ref_local_icon))
+                                .child(p.icon(
+                                    "icons/ui/branch.svg",
+                                    IconSize::Xs,
+                                    t.ref_local_icon,
+                                ))
                                 .child(div().text_color(rgb(t.text_primary)).child(branch)),
                         )
                         .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))

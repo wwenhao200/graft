@@ -335,7 +335,9 @@ impl RenderOnce for IntTextArea {
             .size_full()
             .rounded(p.s((CONTROL_RADIUS_PX as f32 - 1.0).max(0.0)))
             .overflow_hidden()
-            .when(self.monospace, |el| el.line_height(p.code_line_height(22.0)))
+            .when(self.monospace, |el| {
+                el.line_height(p.code_line_height(22.0))
+            })
             .when_some(guide_left_px, |el, left| {
                 el.child(
                     div()
@@ -363,7 +365,11 @@ impl RenderOnce for IntTextArea {
             .border_1()
             .border_color(rgb(border_col))
             .when(self.focused && !self.disabled, |el| {
-                el.child(focus_ring_outlined(CONTROL_RADIUS_PX as f32, t.focus_ring, p))
+                el.child(focus_ring_outlined(
+                    CONTROL_RADIUS_PX as f32,
+                    t.focus_ring,
+                    p,
+                ))
             })
             .child(inner)
     }
@@ -379,7 +385,10 @@ mod tests {
         let p = IntUiPalette::from_mode(IntUiMode::Dark);
         let valid = IntTextField::new("tf-ok", &p);
         assert!(!valid.is_invalid());
-        assert_eq!(valid.resolved_border_and_ring(), (p.tokens.control_border, None));
+        assert_eq!(
+            valid.resolved_border_and_ring(),
+            (p.tokens.control_border, None)
+        );
 
         let focused = IntTextField::new("tf-foc", &p).focused(true);
         assert_eq!(
@@ -397,6 +406,9 @@ mod tests {
         );
 
         let disabled = IntTextField::new("tf-dis", &p).focused(true).disabled(true);
-        assert_eq!(disabled.resolved_border_and_ring(), (p.tokens.disabled_border, None));
+        assert_eq!(
+            disabled.resolved_border_and_ring(),
+            (p.tokens.disabled_border, None)
+        );
     }
 }
