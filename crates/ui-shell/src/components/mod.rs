@@ -14,7 +14,6 @@ pub mod overlay;
 pub mod palette;
 pub mod panel_header;
 pub mod scroll;
-pub mod segmented;
 pub mod speed_search;
 pub mod toast;
 
@@ -31,6 +30,5 @@ pub use overlay::{AlertButtonSlot, IntAlertDialog, IntAlertKind, IntModalDialog,
 pub use palette::{IconSize, IntUiPalette, icon_svg_sized};
 pub use panel_header::{IntPanelHeader, IntPanelTab};
 pub use scroll::{IntScrollbar, ScrollableElement, Scrollbar, ScrollbarAxis};
-pub use segmented::{IntSegmentItem, IntSegmentedControl};
 pub use speed_search::IntSpeedSearchBar;
 pub use toast::IntToast;

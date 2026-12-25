@@ -17,8 +17,7 @@ use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language, should_highlight};
 use graft_ui_shell::components::{
     IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
-    IntIconButton, IntListRow, IntSegmentItem, IntSegmentedControl, IntUiPalette,
-    ScrollableElement,
+    IntIconButton, IntListRow, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
     CONTROL_GAP_PX, OVERLAY_RADIUS_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX,
@@ -33,7 +32,7 @@ use syntect::util::LinesWithEndings;
 
 const MAX_DIFF_LINES: usize = 350;
 const DIFF_LINE_HEIGHT_PX: f32 = 20.0;
-const DIFF_DIVIDER_WIDTH_PX: f32 = 34.0;
+const DIFF_DIVIDER_WIDTH_PX: f32 = 20.0;
 const DIFF_OVERVIEW_WIDTH_PX: f32 = 10.0;
 
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -746,6 +745,106 @@ impl GraftWindow {
 
         // Top IDEA toolbar: Show Diff | Rollback | History | View Options ... Expand All | Collapse All
         let oid_for_show_diff = commit_oid.clone();
+        // View Options floating dropdown matching IntelliJ IDEA (Group By / Layout)
+        let view_options_popup = self.commit_details_view_menu_open.then(|| {
+            let group_dir = self.commit_files_group_by_dir;
+            let group_mod = self.commit_files_group_by_module;
+            let show_desc = self.commit_details_show_description;
+            let show_preview = self.commit_details_show_diff_preview;
+
+            div()
+                .id("commit-view-options-popover")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .w(p.s(212.0))
+                .py(p.s(5.0))
+                .px(p.s(4.0))
+                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
+                .bg(rgb(t.popover_surface))
+                .border_1()
+                .border_color(rgb(t.island_border))
+                .shadow_lg()
+                .flex()
+                .flex_col()
+                .gap(p.s(1.0))
+                .child(
+                    div()
+                        .px(p.s(10.0))
+                        .py(p.s(3.0))
+                        .text_size(p.font(11.0))
+                        .text_color(rgb(t.text_muted))
+                        .child("Group By"),
+                )
+                .child(Self::render_view_option_row(
+                    "opt-commit-group-dir",
+                    "Directory",
+                    Some("Ctrl+Alt+P"),
+                    group_dir,
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_files_group_by_dir = !this.commit_files_group_by_dir;
+                        this.commit_details_view_menu_open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::render_view_option_row(
+                    "opt-commit-group-module",
+                    "Module",
+                    Some("Ctrl+Alt+M"),
+                    group_mod,
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_files_group_by_module = !this.commit_files_group_by_module;
+                        this.commit_details_view_menu_open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    div()
+                        .my(p.s(4.0))
+                        .mx(p.s(6.0))
+                        .h(px(1.0))
+                        .bg(rgb(t.hairline_border)),
+                )
+                .child(
+                    div()
+                        .px(p.s(10.0))
+                        .py(p.s(3.0))
+                        .text_size(p.font(11.0))
+                        .text_color(rgb(t.text_muted))
+                        .child("Layout"),
+                )
+                .child(Self::render_view_option_row(
+                    "opt-commit-show-details",
+                    "Show Details",
+                    None,
+                    show_desc,
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_details_show_description =
+                            !this.commit_details_show_description;
+                        this.commit_details_view_menu_open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::render_view_option_row(
+                    "opt-commit-show-diff-preview",
+                    "Show Diff Preview",
+                    None,
+                    show_preview,
+                    p,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.commit_details_show_diff_preview =
+                            !this.commit_details_show_diff_preview;
+                        this.commit_details_view_menu_open = false;
+                        cx.notify();
+                    }),
+                ))
+        });
+
         let toolbar = div()
             .h(p.s(PANEL_TOOLBAR_HEIGHT_PX as f32))
             .w_full()
@@ -810,15 +909,38 @@ impl GraftWindow {
                             })),
                     )
                     .child(
-                        IntIconButton::new("btn-commit-view-options", "icons/ui/settings.svg", p)
-                            .compact()
-                            .active(self.commit_details_view_menu_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.commit_details_view_menu_open =
-                                    !this.commit_details_view_menu_open;
-                                cx.notify();
-                            })),
+                        div()
+                            .relative()
+                            .child(
+                                IntIconButton::new(
+                                    "btn-commit-view-options",
+                                    "icons/ui/settings.svg",
+                                    p,
+                                )
+                                .compact()
+                                .active(self.commit_details_view_menu_open)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.commit_details_view_menu_open =
+                                            !this.commit_details_view_menu_open;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .when_some(view_options_popup, |el, popup| {
+                                el.child(
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .top(p.s(26.0))
+                                            .left_0()
+                                            .occlude()
+                                            .child(popup),
+                                    )
+                                    .with_priority(3),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -1247,109 +1369,6 @@ impl GraftWindow {
                     .overflow_scrollbar(),
             );
 
-        // View Options floating dropdown matching IntelliJ IDEA (Group By / Layout)
-        let view_options_popup = self.commit_details_view_menu_open.then(|| {
-            let group_dir = self.commit_files_group_by_dir;
-            let group_mod = self.commit_files_group_by_module;
-            let show_desc = self.commit_details_show_description;
-            let show_preview = self.commit_details_show_diff_preview;
-
-            div()
-                .id("commit-view-options-popover")
-                .occlude()
-                .absolute()
-                .top(p.s((PANEL_TOOLBAR_HEIGHT_PX + 2) as f32))
-                .left(p.s(64.0))
-                .w(p.s(212.0))
-                .py(p.s(5.0))
-                .px(p.s(4.0))
-                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
-                .bg(rgb(t.popover_surface))
-                .border_1()
-                .border_color(rgb(t.island_border))
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(p.s(1.0))
-                .child(
-                    div()
-                        .px(p.s(10.0))
-                        .py(p.s(3.0))
-                        .text_size(p.font(11.0))
-                        .text_color(rgb(t.text_muted))
-                        .child("Group By"),
-                )
-                .child(Self::render_view_option_row(
-                    "opt-commit-group-dir",
-                    "Directory",
-                    Some("Ctrl+Alt+P"),
-                    group_dir,
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.commit_files_group_by_dir = !this.commit_files_group_by_dir;
-                        this.commit_details_view_menu_open = false;
-                        cx.notify();
-                    }),
-                ))
-                .child(Self::render_view_option_row(
-                    "opt-commit-group-module",
-                    "Module",
-                    Some("Ctrl+Alt+M"),
-                    group_mod,
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.commit_files_group_by_module = !this.commit_files_group_by_module;
-                        this.commit_details_view_menu_open = false;
-                        cx.notify();
-                    }),
-                ))
-                .child(
-                    div()
-                        .my(p.s(4.0))
-                        .mx(p.s(6.0))
-                        .h(px(1.0))
-                        .bg(rgb(t.hairline_border)),
-                )
-                .child(
-                    div()
-                        .px(p.s(10.0))
-                        .py(p.s(3.0))
-                        .text_size(p.font(11.0))
-                        .text_color(rgb(t.text_muted))
-                        .child("Layout"),
-                )
-                .child(Self::render_view_option_row(
-                    "opt-commit-show-details",
-                    "Show Details",
-                    None,
-                    show_desc,
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.commit_details_show_description =
-                            !this.commit_details_show_description;
-                        this.commit_details_view_menu_open = false;
-                        cx.notify();
-                    }),
-                ))
-                .child(Self::render_view_option_row(
-                    "opt-commit-show-diff-preview",
-                    "Show Diff Preview",
-                    None,
-                    show_preview,
-                    p,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.commit_details_show_diff_preview =
-                            !this.commit_details_show_diff_preview;
-                        this.commit_details_view_menu_open = false;
-                        cx.notify();
-                    }),
-                ))
-        });
-
         div()
             .id("right-commit-details-pane")
             .relative()
@@ -1367,7 +1386,6 @@ impl GraftWindow {
             .when(self.commit_details_show_description, |el| {
                 el.child(splitter).child(description_pane)
             })
-            .when_some(view_options_popup, |el, popup| el.child(popup))
             .into_any_element()
     }
 
@@ -1641,40 +1659,330 @@ impl GraftWindow {
             .when_some(mm_scope_toggle, |el, (path, scope)| {
                 let p_un = path.clone();
                 let p_st = path;
-                el.child(IntSegmentedControl::new(
-                    vec![
-                        IntSegmentItem::new(
-                            "diff-scope-unstaged",
-                            translate("diff.unstaged_tab"),
-                            scope == DiffStagedScope::Unstaged,
-                            cx.listener(move |this, _, window, cx| {
-                                this.select_working_file(
-                                    p_un.clone(),
-                                    DiffStagedScope::Unstaged,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                        IntSegmentItem::new(
-                            "diff-scope-staged",
-                            translate("diff.staged_tab"),
-                            scope == DiffStagedScope::Staged,
-                            cx.listener(move |this, _, window, cx| {
-                                this.select_working_file(
-                                    p_st.clone(),
-                                    DiffStagedScope::Staged,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ),
-                    ],
-                    p,
-                ))
+                let scope_open = self.diff_scope_menu_open;
+                let scope_label = match scope {
+                    DiffStagedScope::Unstaged => translate("diff.unstaged_tab"),
+                    DiffStagedScope::Staged => translate("diff.staged_tab"),
+                };
+                el.child(
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .child(
+                            IntDropdown::new("btn-diff-scope", scope_label, p)
+                                .toolbar()
+                                .compact()
+                                .open(scope_open)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.diff_scope_menu_open = !this.diff_scope_menu_open;
+                                    this.diff_highlight_menu_open = false;
+                                    this.diff_settings_menu_open = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(scope_open, |el| {
+                            let opt_un = IntDropdownOption::new(
+                                "diff-scope-unstaged",
+                                translate("diff.unstaged_tab"),
+                                scope == DiffStagedScope::Unstaged,
+                            );
+                            let opt_st = IntDropdownOption::new(
+                                "diff-scope-staged",
+                                translate("diff.staged_tab"),
+                                scope == DiffStagedScope::Staged,
+                            );
+                            let panel =
+                                IntDropdown::menu_panel("diff-scope-dropdown-menu", 148.0, p)
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(IntDropdown::option_row(
+                                        &opt_un,
+                                        p,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.diff_scope_menu_open = false;
+                                            this.select_working_file(
+                                                p_un.clone(),
+                                                DiffStagedScope::Unstaged,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                    .child(IntDropdown::option_row(
+                                        &opt_st,
+                                        p,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.diff_scope_menu_open = false;
+                                            this.select_working_file(
+                                                p_st.clone(),
+                                                DiffStagedScope::Staged,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ));
+                            el.child(
+                                deferred(
+                                    div()
+                                        .absolute()
+                                        .top(p.s(26.0))
+                                        .right_0()
+                                        .occlude()
+                                        .child(panel),
+                                )
+                                .with_priority(3),
+                            )
+                        }),
+                )
             });
 
         // IntelliJ Diff Action Toolbar (`30px`): ↑/↓ nav, Collapse Unchanged, Viewer mode, Whitespace, Highlight words, Settings gear.
+        let diff_settings_popup = self.diff_settings_menu_open.then(|| {
+            let menu_row = |id: &'static str,
+                            label: SharedString,
+                            checked: Option<bool>,
+                            leading_icon: Option<&'static str>,
+                            has_submenu: bool| {
+                div()
+                    .id(id)
+                    .h(p.s(26.0))
+                    .w_full()
+                    .px(p.s(10.0))
+                    .rounded(p.s(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(p.s(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .w(p.s(14.0))
+                                    .h(p.s(14.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .when(checked == Some(true), |el| {
+                                        el.child(p.icon(
+                                            "icons/ui/check.svg",
+                                            IconSize::Xs,
+                                            t.text_primary,
+                                        ))
+                                    })
+                                    .when_some(leading_icon, |el, icon| {
+                                        el.child(p.icon(icon, IconSize::Xs, t.text_secondary))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            ),
+                    )
+                    .when(has_submenu, |el| {
+                        el.child(p.icon("icons/ui/chevron-right.svg", IconSize::Xs, t.text_muted))
+                    })
+            };
+
+            div()
+                .id("diff-settings-popover-card")
+                .w(p.s(264.0))
+                .p(p.s(4.0))
+                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
+                .bg(rgb(t.popover_surface))
+                .border_1()
+                .border_color(rgb(t.popup_border))
+                .shadow(p.overlay_shadow())
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    menu_row(
+                        "diff-opt-blame",
+                        translate("diff.settings.blame").into(),
+                        Some(self.diff_show_blame),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_show_blame = !this.diff_show_blame;
+                        this.diff_settings_menu_open = false;
+                        this.load_diff_blame_if_needed(cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-separate-window",
+                        translate("diff.settings.separate_window").into(),
+                        None,
+                        Some("icons/ui/external.svg"),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_settings_menu_open = false;
+                        this.open_diff_in_separate_window(cx);
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-all-files",
+                        translate("diff.settings.all_files").into(),
+                        Some(self.diff_all_files_mode),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_all_files_mode = !this.diff_all_files_mode;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .my(p.s(4.0))
+                        .h(px(1.0))
+                        .w_full()
+                        .bg(rgb(t.hairline_border)),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-whitespaces",
+                        translate("diff.settings.show_whitespaces").into(),
+                        Some(self.diff_show_whitespaces),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_show_whitespaces = !this.diff_show_whitespaces;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-line-numbers",
+                        translate("diff.settings.show_line_numbers").into(),
+                        Some(self.diff_show_line_numbers),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_show_line_numbers = !this.diff_show_line_numbers;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-indent-guides",
+                        translate("diff.settings.indent_guides").into(),
+                        Some(self.diff_show_indent_guides),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_show_indent_guides = !this.diff_show_indent_guides;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-soft-wrap",
+                        translate("diff.settings.soft_wrap").into(),
+                        Some(self.diff_soft_wrap),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-highlighting",
+                        translate("diff.settings.highlighting_level").into(),
+                        Some(self.diff_show_syntax),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_show_syntax = !this.diff_show_syntax;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-breadcrumbs",
+                        translate("diff.settings.breadcrumbs").into(),
+                        Some(self.diff_show_breadcrumbs),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-align-changes",
+                        translate("diff.settings.align_changes").into(),
+                        Some(self.diff_align_changes),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_align_changes = !this.diff_align_changes;
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+        });
+
+        let diff_highlight_popup = self.diff_highlight_menu_open.then(|| {
+            let current_mode = self.diff_highlight_mode;
+            IntDropdown::menu_panel("diff-highlight-dropdown-menu", 176.0, p)
+                .w(p.s(176.0))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .children(
+                    crate::workbench::DiffHighlightMode::ALL
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, mode)| {
+                            let opt = IntDropdownOption::new(
+                                format!("opt-diff-hl-{i}"),
+                                translate(mode.label_key()),
+                                current_mode == mode,
+                            );
+                            IntDropdown::option_row(
+                                &opt,
+                                p,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.diff_highlight_mode = mode;
+                                    this.diff_highlight_menu_open = false;
+                                    cx.notify();
+                                }),
+                            )
+                        }),
+                )
+        });
+
         let diff_toolbar = has_file.then(|| {
             let viewer_label = if unified_active {
                 translate("diff.unified")
@@ -1713,57 +2021,60 @@ impl GraftWindow {
                         .gap(p.s(TOOLBAR_ICON_GAP_PX as f32))
                         .min_w_0()
                         .overflow_hidden()
-                        .child(
-                            IntIconButton::new(
-                                "btn-diff-prev-change",
-                                "icons/ui/chevron-up.svg",
-                                p,
-                            )
-                            .toolbar()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let count = match &this.diff_content {
-                                    DiffContent::Hunks(h) => h.len(),
-                                    _ => 0,
-                                };
-                                if count > 0 {
-                                    this.diff_active_hunk_idx = if this.diff_active_hunk_idx == 0 {
-                                        count - 1
-                                    } else {
-                                        this.diff_active_hunk_idx - 1
+                        .child({
+                            let p_nav = p.clone();
+                            IntIconButton::new("btn-diff-prev-change", "icons/ui/chevron-up.svg", p)
+                                .toolbar()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let count = match &this.diff_content {
+                                        DiffContent::Hunks(h) => h.len(),
+                                        _ => 0,
                                     };
-                                    this.status_message = format!(
-                                        "Difference {} of {}",
-                                        this.diff_active_hunk_idx + 1,
-                                        count
-                                    );
-                                    cx.notify();
-                                }
-                            })),
-                        )
-                        .child(
+                                    if count > 0 {
+                                        this.diff_active_hunk_idx =
+                                            if this.diff_active_hunk_idx == 0 {
+                                                count - 1
+                                            } else {
+                                                this.diff_active_hunk_idx - 1
+                                            };
+                                        this.scroll_to_diff_hunk(this.diff_active_hunk_idx, &p_nav);
+                                        this.status_message = format!(
+                                            "Difference {} of {}",
+                                            this.diff_active_hunk_idx + 1,
+                                            count
+                                        );
+                                        cx.notify();
+                                    }
+                                }))
+                        })
+                        .child({
+                            let p_nav = p.clone();
                             IntIconButton::new(
                                 "btn-diff-next-change",
                                 "icons/ui/chevron-down.svg",
                                 p,
                             )
                             .toolbar()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let count = match &this.diff_content {
-                                    DiffContent::Hunks(h) => h.len(),
-                                    _ => 0,
-                                };
-                                if count > 0 {
-                                    this.diff_active_hunk_idx =
-                                        (this.diff_active_hunk_idx + 1) % count;
-                                    this.status_message = format!(
-                                        "Difference {} of {}",
-                                        this.diff_active_hunk_idx + 1,
-                                        count
-                                    );
-                                    cx.notify();
-                                }
-                            })),
-                        )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let count = match &this.diff_content {
+                                        DiffContent::Hunks(h) => h.len(),
+                                        _ => 0,
+                                    };
+                                    if count > 0 {
+                                        this.diff_active_hunk_idx =
+                                            (this.diff_active_hunk_idx + 1) % count;
+                                        this.scroll_to_diff_hunk(this.diff_active_hunk_idx, &p_nav);
+                                        this.status_message = format!(
+                                            "Difference {} of {}",
+                                            this.diff_active_hunk_idx + 1,
+                                            count
+                                        );
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        })
                         .when_some(
                             match &self.diff_content {
                                 DiffContent::Hunks(h) if !h.is_empty() => {
@@ -1822,36 +2133,78 @@ impl GraftWindow {
                                 })),
                         )
                         .child(
-                            IntDropdown::new(
-                                "btn-diff-highlight-mode",
-                                translate(self.diff_highlight_mode.label_key()),
-                                p,
-                            )
-                            .toolbar()
-                            .compact()
-                            .open(self.diff_highlight_menu_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.diff_highlight_menu_open = !this.diff_highlight_menu_open;
-                                this.diff_settings_menu_open = false;
-                                cx.notify();
-                            })),
+                            div()
+                                .relative()
+                                .child(
+                                    IntDropdown::new(
+                                        "btn-diff-highlight-mode",
+                                        translate(self.diff_highlight_mode.label_key()),
+                                        p,
+                                    )
+                                    .toolbar()
+                                    .compact()
+                                    .open(self.diff_highlight_menu_open)
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.diff_highlight_menu_open =
+                                                !this.diff_highlight_menu_open;
+                                            this.diff_settings_menu_open = false;
+                                            this.diff_scope_menu_open = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .when_some(diff_highlight_popup, |el, popup| {
+                                    el.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(26.0))
+                                                .right_0()
+                                                .occlude()
+                                                .child(popup),
+                                        )
+                                        .with_priority(3),
+                                    )
+                                }),
                         )
                         .child(sep())
                         .child(
-                            IntIconButton::new(
-                                "btn-diff-settings-gear",
-                                "icons/ui/settings.svg",
-                                p,
-                            )
-                            .toolbar()
-                            .active(self.diff_settings_menu_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.diff_settings_menu_open = !this.diff_settings_menu_open;
-                                this.diff_highlight_menu_open = false;
-                                cx.notify();
-                            })),
+                            div()
+                                .relative()
+                                .child(
+                                    IntIconButton::new(
+                                        "btn-diff-settings-gear",
+                                        "icons/ui/settings.svg",
+                                        p,
+                                    )
+                                    .toolbar()
+                                    .active(self.diff_settings_menu_open)
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.diff_settings_menu_open =
+                                                !this.diff_settings_menu_open;
+                                            this.diff_highlight_menu_open = false;
+                                            this.diff_scope_menu_open = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .when_some(diff_settings_popup, |el, popup| {
+                                    el.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(26.0))
+                                                .right_0()
+                                                .occlude()
+                                                .child(popup),
+                                        )
+                                        .with_priority(3),
+                                    )
+                                }),
                         ),
                 )
         });
@@ -1936,6 +2289,7 @@ impl GraftWindow {
                     .child(
                         with_split_flex(div(), left_ratio)
                             .min_w_0()
+                            .overflow_hidden()
                             .px(p.s(10.0))
                             .flex()
                             .items_center()
@@ -1972,7 +2326,7 @@ impl GraftWindow {
                                 t.diff_gutter_border
                             }))
                             .cursor_col_resize()
-                            .hover(move |s| s.border_color(rgb(t.accent)).bg(rgb(t.hover_surface)))
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -2002,6 +2356,7 @@ impl GraftWindow {
                     .child(
                         with_split_flex(div(), right_ratio)
                             .min_w_0()
+                            .overflow_hidden()
                             .px(p.s(10.0))
                             .flex()
                             .items_center()
@@ -2024,317 +2379,19 @@ impl GraftWindow {
                             )
                             .when_some(stat_pills, |el, pills| el.child(pills)),
                     )
-                    .child(
-                        div()
-                            .w(px(DIFF_OVERVIEW_WIDTH_PX))
-                            .h_full()
-                            .flex_shrink_0()
-                            .bg(rgb(t.island_bg))
-                            .border_l_1()
-                            .border_color(rgb(t.diff_gutter_border)),
-                    )
+                    .when(!overview_markers.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .w(px(DIFF_OVERVIEW_WIDTH_PX))
+                                .h_full()
+                                .flex_shrink_0()
+                                .bg(rgb(t.island_bg))
+                                .border_l_1()
+                                .border_color(rgb(t.diff_gutter_border)),
+                        )
+                    })
                     .into_any_element()
             }
-        });
-
-        let diff_settings_popup = self.diff_settings_menu_open.then(|| {
-            let menu_row = |id: &'static str,
-                            label: SharedString,
-                            checked: Option<bool>,
-                            leading_icon: Option<&'static str>,
-                            has_submenu: bool| {
-                div()
-                    .id(id)
-                    .h(p.s(26.0))
-                    .w_full()
-                    .px(p.s(10.0))
-                    .rounded(p.s(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(p.s(8.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(p.s(8.0))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .w(p.s(14.0))
-                                    .h(p.s(14.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .when(checked == Some(true), |el| {
-                                        el.child(p.icon(
-                                            "icons/ui/check.svg",
-                                            IconSize::Xs,
-                                            t.text_primary,
-                                        ))
-                                    })
-                                    .when_some(leading_icon, |el, icon| {
-                                        el.child(p.icon(icon, IconSize::Xs, t.text_secondary))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(13.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .whitespace_nowrap()
-                                    .child(label),
-                            ),
-                    )
-                    .when(has_submenu, |el| {
-                        el.child(p.icon("icons/ui/chevron-right.svg", IconSize::Xs, t.text_muted))
-                    })
-            };
-
-            deferred(
-                div()
-                    .id("diff-settings-popover-layer")
-                    .absolute()
-                    .inset_0()
-                    .occlude()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_settings_menu_open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .id("diff-settings-popover-card")
-                            .absolute()
-                            .top(p.s(68.0))
-                            .right(p.s(12.0))
-                            .w(p.s(264.0))
-                            .p(p.s(4.0))
-                            .rounded(p.s(OVERLAY_RADIUS_PX as f32))
-                            .bg(rgb(t.popover_surface))
-                            .border_1()
-                            .border_color(rgb(t.popup_border))
-                            .shadow(p.overlay_shadow())
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                menu_row(
-                                    "diff-opt-blame",
-                                    translate("diff.settings.blame").into(),
-                                    Some(self.diff_show_blame),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_show_blame = !this.diff_show_blame;
-                                        this.diff_settings_menu_open = false;
-                                        this.load_diff_blame_if_needed(cx);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-separate-window",
-                                    translate("diff.settings.separate_window").into(),
-                                    None,
-                                    Some("icons/ui/external.svg"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_settings_menu_open = false;
-                                        this.open_diff_in_separate_window(cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-all-files",
-                                    translate("diff.settings.all_files").into(),
-                                    Some(self.diff_all_files_mode),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_all_files_mode = !this.diff_all_files_mode;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                div()
-                                    .my(p.s(4.0))
-                                    .h(px(1.0))
-                                    .w_full()
-                                    .bg(rgb(t.hairline_border)),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-whitespaces",
-                                    translate("diff.settings.show_whitespaces").into(),
-                                    Some(self.diff_show_whitespaces),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_show_whitespaces = !this.diff_show_whitespaces;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-line-numbers",
-                                    translate("diff.settings.show_line_numbers").into(),
-                                    Some(self.diff_show_line_numbers),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_show_line_numbers = !this.diff_show_line_numbers;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-indent-guides",
-                                    translate("diff.settings.indent_guides").into(),
-                                    Some(self.diff_show_indent_guides),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_show_indent_guides =
-                                            !this.diff_show_indent_guides;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-soft-wrap",
-                                    translate("diff.settings.soft_wrap").into(),
-                                    Some(self.diff_soft_wrap),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_soft_wrap = !this.diff_soft_wrap;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-highlighting",
-                                    translate("diff.settings.highlighting_level").into(),
-                                    Some(self.diff_show_syntax),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_show_syntax = !this.diff_show_syntax;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-breadcrumbs",
-                                    translate("diff.settings.breadcrumbs").into(),
-                                    Some(self.diff_show_breadcrumbs),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                menu_row(
-                                    "diff-opt-align-changes",
-                                    translate("diff.settings.align_changes").into(),
-                                    Some(self.diff_align_changes),
-                                    None,
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.diff_align_changes = !this.diff_align_changes;
-                                        this.diff_settings_menu_open = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    ),
-            )
-            .with_priority(3)
-        });
-
-        let diff_highlight_popup = self.diff_highlight_menu_open.then(|| {
-            let current_mode = self.diff_highlight_mode;
-            deferred(
-                div()
-                    .id("diff-highlight-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_highlight_menu_open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        IntDropdown::menu_panel("diff-highlight-dropdown-menu", 176.0, p)
-                            .absolute()
-                            .top(p.s(64.0))
-                            .right(p.s(42.0))
-                            .w(p.s(176.0))
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .children(
-                                crate::workbench::DiffHighlightMode::ALL
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(i, mode)| {
-                                        let opt = IntDropdownOption::new(
-                                            format!("opt-diff-hl-{i}"),
-                                            translate(mode.label_key()),
-                                            current_mode == mode,
-                                        );
-                                        IntDropdown::option_row(
-                                            &opt,
-                                            p,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.diff_highlight_mode = mode;
-                                                this.diff_highlight_menu_open = false;
-                                                cx.notify();
-                                            }),
-                                        )
-                                    }),
-                            ),
-                    ),
-            )
-            .with_priority(3)
         });
 
         let breadcrumb_bar = if self.diff_show_breadcrumbs {
@@ -2541,6 +2598,7 @@ impl GraftWindow {
                 this.shell.set_active_pane(pane_id);
                 this.diff_settings_menu_open = false;
                 this.diff_highlight_menu_open = false;
+                this.diff_scope_menu_open = false;
                 cx.notify();
             }))
             .when_some(commit_inspector, |el, inspector| el.child(inspector))
@@ -2571,8 +2629,9 @@ impl GraftWindow {
                                 div()
                                     .id("diff-body-scroll")
                                     .size_full()
+                                    .track_scroll(&self.diff_body_scroll_handle)
                                     .child(body)
-                                    .overflow_scrollbar(),
+                                    .overflow_y_scrollbar(),
                             )
                             .into_any_element()
                     })
@@ -2580,8 +2639,6 @@ impl GraftWindow {
                         el.child(render_overview_stripe(overview_markers, p))
                     }),
             )
-            .when_some(diff_settings_popup, |el, popup| el.child(popup))
-            .when_some(diff_highlight_popup, |el, popup| el.child(popup))
             .into_any_element()
     }
 
@@ -2728,6 +2785,45 @@ impl GraftWindow {
     }
 
     /// Sleek JetBrains Folded-Context Separator between hunks (replaces raw Git `@@ ... @@` banners).
+    /// Scroll `diff-body-scroll` to the vertical offset of `hunk_idx` in the active diff view.
+    pub(crate) fn scroll_to_diff_hunk(&self, hunk_idx: usize, p: &IntUiPalette) {
+        let DiffContent::Hunks(hunks) = &self.diff_content else {
+            return;
+        };
+        if hunks.is_empty() {
+            return;
+        }
+        let target = hunk_idx.min(hunks.len() - 1);
+        let line_h = f32::from(p.code_s(DIFF_LINE_HEIGHT_PX));
+        let sep_h = f32::from(p.code_s(24.0));
+        let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
+        let is_sbs = self.diff_view_mode == DiffViewMode::SideBySide;
+        let mut y = 0.0f32;
+        let mut total_rows = 0usize;
+        let mut prev_old_end = 1usize;
+
+        for (i, hunk) in hunks.iter().enumerate() {
+            if i == target || total_rows >= MAX_DIFF_LINES {
+                break;
+            }
+            let skipped = hunk.old_start.saturating_sub(prev_old_end);
+            if i > 0 || skipped > 0 || (!is_sbs && is_working) {
+                y += sep_h;
+            }
+            prev_old_end = hunk.old_start + hunk.old_count;
+            let row_count = if is_sbs {
+                build_side_by_side_rows(hunk).len()
+            } else {
+                hunk.lines.len()
+            };
+            let take = row_count.min(MAX_DIFF_LINES.saturating_sub(total_rows));
+            total_rows += take;
+            y += (take as f32) * line_h;
+        }
+        self.diff_body_scroll_handle
+            .set_offset(point(px(0.0), px(-y.max(0.0))));
+    }
+
     fn render_folded_separator(
         &self,
         hunk_idx: usize,
@@ -2758,13 +2854,22 @@ impl GraftWindow {
             )
         };
 
+        let is_active_hunk = self.diff_active_hunk_idx == hunk_idx;
         div()
             .h(p.code_s(24.0))
             .w_full()
             .px(p.s(PANEL_PADDING_X_PX as f32))
-            .bg(rgb(t.diff_hunk_bg))
+            .bg(rgb(if is_active_hunk {
+                t.selected_active
+            } else {
+                t.diff_hunk_bg
+            }))
             .border_y_1()
-            .border_color(rgb(t.diff_gutter_border))
+            .border_color(rgb(if is_active_hunk {
+                t.accent
+            } else {
+                t.diff_gutter_border
+            }))
             .flex()
             .items_center()
             .justify_between()
@@ -3421,13 +3526,17 @@ impl GraftWindow {
                     .font_family(p.mono_font.clone())
                     .text_size(p.code_font(12.0))
                     .child(
-                        with_split_flex(div(), left_ratio).min_w_0().h_full().child(
-                            div()
-                                .id(SharedString::from(format!("sbs-left-scroll-{hunk_idx}")))
-                                .size_full()
-                                .child(div().min_w_full().flex().flex_col().children(left_rows))
-                                .overflow_x_scrollbar(),
-                        ),
+                        with_split_flex(div(), left_ratio)
+                            .min_w_0()
+                            .h_full()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("sbs-left-scroll-{hunk_idx}")))
+                                    .size_full()
+                                    .overflow_hidden()
+                                    .child(div().w_full().flex().flex_col().children(left_rows)),
+                            ),
                     )
                     .child(
                         div()
@@ -3444,7 +3553,7 @@ impl GraftWindow {
                                 t.diff_gutter_border
                             }))
                             .cursor_col_resize()
-                            .hover(move |s| s.border_color(rgb(t.accent)))
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -3467,14 +3576,13 @@ impl GraftWindow {
                         with_split_flex(div(), right_ratio)
                             .min_w_0()
                             .h_full()
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
                                     .size_full()
-                                    .child(
-                                        div().min_w_full().flex().flex_col().children(right_rows),
-                                    )
-                                    .overflow_x_scrollbar(),
+                                    .overflow_hidden()
+                                    .child(div().w_full().flex().flex_col().children(right_rows)),
                             ),
                     )
                     .into_any_element(),

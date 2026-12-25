@@ -3,18 +3,46 @@
 
 use crate::config::normalize_repo_key;
 use crate::views::toolbar::{project_monogram, project_monogram_bg};
-use crate::workbench::{ContextMenuTarget, GraftWindow, PendingTextPrompt, WelcomeNav};
+use crate::workbench::{
+    ContextMenuTarget, GraftWindow, PendingTextPrompt, SettingsDropdown, WelcomeNav,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::{AppLocale, translate};
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::GitLogPlacement;
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntBanner, IntButton, IntButtonVariant, IntIconButton, IntLink, IntListRow,
-    IntSegmentItem, IntSegmentedControl, IntTextField, IntUiPalette, ScrollableElement,
+    IconSize, IntBadge, IntBanner, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
+    IntIconButton, IntLink, IntListRow, IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::keymap::speed_search_matches;
 use std::path::{Path, PathBuf};
+
+#[derive(Clone)]
+struct DragWelcomeProject {
+    repo_path: String,
+    label: String,
+    font_size: Pixels,
+    bg: u32,
+    border: u32,
+    fg: u32,
+}
+
+impl Render for DragWelcomeProject {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(rgb(self.bg))
+            .border_1()
+            .border_color(rgb(self.border))
+            .text_size(self.font_size)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(self.fg))
+            .child(self.label.clone())
+    }
+}
 
 impl GraftWindow {
     /// Official IntelliJ Islands Two-Column Welcome Screen (`220px` left rail `Projects` / `Customize`
@@ -366,10 +394,20 @@ impl GraftWindow {
                                 let group_name =
                                     SharedString::from(format!("welcome-row-{row_id}"));
 
+                                let drag_payload = DragWelcomeProject {
+                                    repo_path: repo_str.clone(),
+                                    label: folder_name.clone(),
+                                    font_size: p.font(12.0),
+                                    bg: t.popover_surface,
+                                    border: t.accent,
+                                    fg: t.text_bright,
+                                };
+
                                 div()
                                     .id(SharedString::from(format!("welcome-recent-{row_id}")))
                                     .group(group_name.clone())
-                                    .h(p.s(58.0))
+                                    .min_h(p.s(64.0))
+                                    .py(p.s(8.0))
                                     .w_full()
                                     .pl(if indented { p.s(26.0) } else { p.s(10.0) })
                                     .pr(p.s(10.0))
@@ -381,6 +419,9 @@ impl GraftWindow {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .active(move |s| s.bg(rgb(t.pressed_surface)))
+                                    .on_drag(drag_payload, |drag, _offset, _window, cx| {
+                                        cx.new(|_| drag.clone())
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_recent_repository(open_target.clone(), cx);
                                     }))
@@ -428,7 +469,7 @@ impl GraftWindow {
                                                     .min_w_0()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap(px(1.0))
+                                                    .gap(p.s(2.0))
                                                     .overflow_hidden()
                                                     .child(
                                                         div()
@@ -485,7 +526,7 @@ impl GraftWindow {
                                                                     .gap(p.s(4.0))
                                                                     .child(p.icon(
                                                                         "icons/ui/branch.svg",
-                                                                        IconSize::Xs,
+                                                                        IconSize::Sm,
                                                                         t.text_muted,
                                                                     ))
                                                                     .child(
@@ -562,6 +603,7 @@ impl GraftWindow {
                                 group_sections.iter().enumerate()
                             {
                                 let toggle_name = grp_name.clone();
+                                let drop_group_name = grp_name.clone();
                                 let ctx_name = grp_name.clone();
                                 let ctx_name_btn = grp_name.clone();
                                 let is_expanded = !*collapsed || !search_q.is_empty();
@@ -581,6 +623,18 @@ impl GraftWindow {
                                         .gap(p.s(6.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .drag_over::<DragWelcomeProject>(move |s, _, _, _| {
+                                            s.bg(rgb(t.selected_active))
+                                        })
+                                        .on_drop(cx.listener(
+                                            move |this, drag: &DragWelcomeProject, _, cx| {
+                                                this.assign_repo_to_group(
+                                                    &drag.repo_path,
+                                                    Some(&drop_group_name),
+                                                    cx,
+                                                );
+                                            },
+                                        ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toggle_project_group_collapsed(&toggle_name, cx);
                                         }))
@@ -670,11 +724,26 @@ impl GraftWindow {
                             if !group_sections.is_empty() && !ungrouped_recent.is_empty() {
                                 list_items.push(
                                     div()
+                                        .id("welcome-ungrouped-header")
                                         .pt(p.s(8.0))
+                                        .pb(p.s(2.0))
                                         .px(p.s(8.0))
+                                        .rounded(p.s(5.0))
                                         .text_size(p.font(11.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(t.text_muted))
+                                        .drag_over::<DragWelcomeProject>(move |s, _, _, _| {
+                                            s.bg(rgb(t.selected_active))
+                                        })
+                                        .on_drop(cx.listener(
+                                            |this, drag: &DragWelcomeProject, _, cx| {
+                                                this.assign_repo_to_group(
+                                                    &drag.repo_path,
+                                                    None,
+                                                    cx,
+                                                );
+                                            },
+                                        ))
                                         .child(translate("project.ungrouped"))
                                         .into_any_element(),
                                 );
@@ -697,7 +766,7 @@ impl GraftWindow {
                                         .size_full()
                                         .flex()
                                         .flex_col()
-                                        .gap(p.s(2.0))
+                                        .gap(p.s(6.0))
                                         .children(list_items)
                                         .overflow_scrollbar(),
                                 )
@@ -706,10 +775,68 @@ impl GraftWindow {
                 )
                 .into_any_element(),
             WelcomeNav::Customize => {
+                type WelcomeDropdownItem = (
+                    IntDropdownOption,
+                    Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+                );
                 let is_dark = self.settings.theme_mode == IntUiMode::Dark;
                 let is_en = self.settings.locale == AppLocale::En;
                 let is_compact = self.settings.compact_density;
                 let is_center = self.shell.git_log_placement == GitLogPlacement::MainCenter;
+                let open_dd = self.welcome_open_dropdown;
+
+                let combo_box = |dd_kind: SettingsDropdown,
+                                 trigger_id: &'static str,
+                                 menu_id: &'static str,
+                                 selected_label: String,
+                                 options: Vec<WelcomeDropdownItem>,
+                                 cx: &mut Context<Self>| {
+                    let is_open = open_dd == Some(dd_kind);
+                    div()
+                        .relative()
+                        .child(
+                            IntDropdown::new(trigger_id, selected_label, p)
+                                .min_width(220.0)
+                                .open(is_open)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.welcome_open_dropdown =
+                                        if this.welcome_open_dropdown == Some(dd_kind) {
+                                            None
+                                        } else {
+                                            Some(dd_kind)
+                                        };
+                                    cx.notify();
+                                })),
+                        )
+                        .when(is_open, |el| {
+                            let mut panel = IntDropdown::menu_panel(menu_id, 220.0, p)
+                                .max_h(p.s(220.0))
+                                .on_click(|_, _, cx| cx.stop_propagation());
+                            for (opt, handler) in options {
+                                panel = panel.child(IntDropdown::option_row(
+                                    &opt,
+                                    p,
+                                    move |ev, win, app| {
+                                        handler(ev, win, app);
+                                    },
+                                ));
+                            }
+                            el.child(
+                                deferred(
+                                    div()
+                                        .absolute()
+                                        .top(p.s(32.0))
+                                        .left_0()
+                                        .occlude()
+                                        .child(panel.overflow_scrollbar()),
+                                )
+                                .with_priority(2),
+                            )
+                        })
+                        .into_any_element()
+                };
+
                 let pref_row = |label: String, control: AnyElement| {
                     div()
                         .w_full()
@@ -728,7 +855,152 @@ impl GraftWindow {
                         .child(control)
                 };
 
+                let theme_ctrl = combo_box(
+                    SettingsDropdown::Theme,
+                    "wel-dd-theme",
+                    "wel-dd-theme-menu",
+                    if is_dark {
+                        translate("settings.theme_dark")
+                    } else {
+                        translate("settings.theme_light")
+                    },
+                    vec![
+                        (
+                            IntDropdownOption::new(
+                                "wel-theme-dark",
+                                translate("settings.theme_dark"),
+                                is_dark,
+                            ),
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_theme_mode(IntUiMode::Dark, cx);
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
+                                "wel-theme-light",
+                                translate("settings.theme_light"),
+                                !is_dark,
+                            ),
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_theme_mode(IntUiMode::Light, cx);
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+
+                let lang_ctrl = combo_box(
+                    SettingsDropdown::Language,
+                    "wel-dd-lang",
+                    "wel-dd-lang-menu",
+                    if is_en {
+                        "English".to_string()
+                    } else {
+                        "简体中文".to_string()
+                    },
+                    vec![
+                        (
+                            IntDropdownOption::new("wel-lang-en", "English", is_en),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_locale(AppLocale::En, window, cx);
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new("wel-lang-zh", "简体中文", !is_en),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_locale(AppLocale::ZhCn, window, cx);
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+
+                let density_ctrl = combo_box(
+                    SettingsDropdown::Density,
+                    "wel-dd-density",
+                    "wel-dd-density-menu",
+                    if is_compact {
+                        translate("settings.density_compact")
+                    } else {
+                        translate("settings.density_default")
+                    },
+                    vec![
+                        (
+                            IntDropdownOption::new(
+                                "wel-density-default",
+                                translate("settings.density_default"),
+                                !is_compact,
+                            ),
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_compact_density(false, cx);
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
+                                "wel-density-compact",
+                                translate("settings.density_compact"),
+                                is_compact,
+                            ),
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_compact_density(true, cx);
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+
+                let placement_ctrl = combo_box(
+                    SettingsDropdown::GitLogPlacement,
+                    "wel-dd-placement",
+                    "wel-dd-placement-menu",
+                    if is_center {
+                        translate("settings.placement_center")
+                    } else {
+                        translate("settings.placement_bottom")
+                    },
+                    vec![
+                        (
+                            IntDropdownOption::new(
+                                "wel-place-center",
+                                translate("settings.placement_center"),
+                                is_center,
+                            ),
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_git_log_placement(GitLogPlacement::MainCenter, cx);
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
+                                "wel-place-bottom",
+                                translate("settings.placement_bottom"),
+                                !is_center,
+                            ),
+                            Box::new(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown = None;
+                                this.set_git_log_placement(GitLogPlacement::BottomDock, cx);
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
+
                 div()
+                    .id("welcome-customize-pane")
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -737,6 +1009,12 @@ impl GraftWindow {
                     .flex()
                     .flex_col()
                     .gap(p.s(16.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.welcome_open_dropdown.is_some() {
+                            this.welcome_open_dropdown = None;
+                            cx.notify();
+                        }
+                    }))
                     .child(
                         div()
                             .text_size(p.font(18.0))
@@ -751,105 +1029,12 @@ impl GraftWindow {
                             .h(px(1.0))
                             .bg(rgb(t.hairline_border)),
                     )
-                    .child(pref_row(
-                        translate("settings.theme"),
-                        IntSegmentedControl::new(
-                            vec![
-                                IntSegmentItem::new(
-                                    "wel-theme-dark",
-                                    translate("settings.theme_dark"),
-                                    is_dark,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_theme_mode(IntUiMode::Dark, cx);
-                                    }),
-                                ),
-                                IntSegmentItem::new(
-                                    "wel-theme-light",
-                                    translate("settings.theme_light"),
-                                    !is_dark,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_theme_mode(IntUiMode::Light, cx);
-                                    }),
-                                ),
-                            ],
-                            p,
-                        )
-                        .into_any_element(),
-                    ))
-                    .child(pref_row(
-                        translate("settings.language"),
-                        IntSegmentedControl::new(
-                            vec![
-                                IntSegmentItem::new(
-                                    "wel-lang-en",
-                                    "English",
-                                    is_en,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.set_locale(AppLocale::En, window, cx);
-                                    }),
-                                ),
-                                IntSegmentItem::new(
-                                    "wel-lang-zh",
-                                    "简体中文",
-                                    !is_en,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.set_locale(AppLocale::ZhCn, window, cx);
-                                    }),
-                                ),
-                            ],
-                            p,
-                        )
-                        .into_any_element(),
-                    ))
-                    .child(pref_row(
-                        translate("settings.density"),
-                        IntSegmentedControl::new(
-                            vec![
-                                IntSegmentItem::new(
-                                    "wel-density-default",
-                                    translate("settings.density_default"),
-                                    !is_compact,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_compact_density(false, cx);
-                                    }),
-                                ),
-                                IntSegmentItem::new(
-                                    "wel-density-compact",
-                                    translate("settings.density_compact"),
-                                    is_compact,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_compact_density(true, cx);
-                                    }),
-                                ),
-                            ],
-                            p,
-                        )
-                        .into_any_element(),
-                    ))
+                    .child(pref_row(translate("settings.theme"), theme_ctrl))
+                    .child(pref_row(translate("settings.language"), lang_ctrl))
+                    .child(pref_row(translate("settings.density"), density_ctrl))
                     .child(pref_row(
                         translate("settings.git_log_placement"),
-                        IntSegmentedControl::new(
-                            vec![
-                                IntSegmentItem::new(
-                                    "wel-place-center",
-                                    translate("settings.placement_center"),
-                                    is_center,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_git_log_placement(GitLogPlacement::MainCenter, cx);
-                                    }),
-                                ),
-                                IntSegmentItem::new(
-                                    "wel-place-bottom",
-                                    translate("settings.placement_bottom"),
-                                    !is_center,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.set_git_log_placement(GitLogPlacement::BottomDock, cx);
-                                    }),
-                                ),
-                            ],
-                            p,
-                        )
-                        .into_any_element(),
+                        placement_ctrl,
                     ))
                     .into_any_element()
             }

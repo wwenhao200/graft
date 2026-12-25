@@ -349,56 +349,7 @@ impl GraftWindow {
                     .gap(p.s(4.0))
                     .flex_shrink_0()
                     .when(has_repo, |el| {
-                        el.when(
-                            self.shell.status.blocked_agents > 0
-                                || self.shell.status.done_agents > 0,
-                            |el| {
-                                el.child(
-                                    div()
-                                        .id("status-agents-pill")
-                                        .px(p.s(6.0))
-                                        .py(px(1.0))
-                                        .rounded(p.s(4.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(p.s(5.0))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.shell.active_left_panel = Some(ToolPanel::Agents);
-                                            this.shell.active_right_panel =
-                                                Some(RightPanel::AgentLogs);
-                                            this.shell.set_active_pane(ActivePane::LeftDock(
-                                                ToolPanel::Agents,
-                                            ));
-                                            cx.notify();
-                                        }))
-                                        .child(p.icon(
-                                            "icons/ui/agent.svg",
-                                            IconSize::Xs,
-                                            t.icon_default,
-                                        ))
-                                        .child(
-                                            div()
-                                                .w(p.s(6.0))
-                                                .h(p.s(6.0))
-                                                .rounded_full()
-                                                .bg(rgb(t.agent_blocked)),
-                                        )
-                                        .child(format!("{}", self.shell.status.blocked_agents))
-                                        .child(
-                                            div()
-                                                .w(p.s(6.0))
-                                                .h(p.s(6.0))
-                                                .rounded_full()
-                                                .bg(rgb(t.agent_done)),
-                                        )
-                                        .child(format!("{}", self.shell.status.done_agents)),
-                                )
-                                .child(div().w(px(1.0)).h(p.s(11.0)).bg(rgb(t.hairline_border)))
-                            },
-                        )
-                        .child(
+                        el.child(
                             div()
                                 .id("status-branch-trigger")
                                 .px(p.s(6.0))

@@ -796,42 +796,9 @@ impl GraftWindow {
         let show_paths_inline = log_avail_w >= 710.0 || self.commit_log_path_filter.is_some();
         let has_overflow_filters = !show_author_inline || !show_date_inline || !show_paths_inline;
 
-        // Estimate pill widths so floating dropdowns anchor directly under their trigger buttons.
-        let active_branch_pill_chars = if self.commit_log_current_branch_only
-            || self.commit_log_branch_filter.is_some()
-            || !self.commit_log_multi_branch_filter.is_empty()
-        {
-            let lbl_len = if !self.commit_log_multi_branch_filter.is_empty() {
-                if self.commit_log_multi_branch_filter.len() == 1 {
-                    self.commit_log_multi_branch_filter[0].chars().count()
-                } else {
-                    10
-                }
-            } else {
-                self.commit_log_branch_filter
-                    .as_ref()
-                    .map(|b| b.chars().count())
-                    .unwrap_or_else(|| {
-                        active_branch_owned
-                            .as_ref()
-                            .map(|b| b.chars().count())
-                            .unwrap_or(4)
-                    })
-            };
-            lbl_len + 8
-        } else {
-            branch_filter_label.chars().count()
-        };
-        let branch_pill_est_w = (active_branch_pill_chars as f32 * 6.8 + 30.0).clamp(76.0, 220.0);
-        let author_pill_est_w =
-            (author_filter_label.chars().count() as f32 * 6.8 + 30.0).clamp(76.0, 200.0);
-        let branch_menu_left = 250.0_f32;
-        let author_menu_left = branch_menu_left + branch_pill_est_w + 6.0;
-        let date_menu_left = if show_author_inline {
-            author_menu_left + author_pill_est_w + 6.0
-        } else {
-            author_menu_left
-        };
+        // Exact X offset of the Branch filter pill (immediately right of the fixed 236px search field).
+        let branch_menu_left = PANEL_PADDING_X_PX as f32 + 236.0 + CONTROL_GAP_PX as f32;
+        let _ = &active_branch_owned;
 
         let bottom_branch_rail = grouped_branches.map(|grouped| {
             div()
@@ -1019,8 +986,12 @@ impl GraftWindow {
                     // IDEA unified `Text or hash` search field with embedded leading `🔍▾` history trigger
                     // and trailing inline `.*` (Regex) / `Cc` (Match Case) toggles
                     .child(
-                        div().w(p.s(236.0)).flex_shrink_0().child(
-                            IntTextField::new("log-filter-field", p)
+                        div()
+                            .relative()
+                            .w(p.s(236.0))
+                            .flex_shrink_0()
+                            .child(
+                                IntTextField::new("log-filter-field", p)
                                 .focused(log_filter_focused || self.log_search_history_open)
                                 .compact()
                                 .leading_widget(
@@ -1152,7 +1123,103 @@ impl GraftWindow {
                                         ),
                                 )
                                 .input(&self.commit_log_filter_input),
-                        ),
+                        )
+                        .when(self.log_search_history_open, |wrap| {
+                            let history = self.log_search_history.clone();
+                            let query_empty = self.commit_log_filter_query.is_empty();
+                            let scroll_h =
+                                (history.len().max(1) as f32 * 28.0 + 4.0).min(228.0);
+                            let panel =
+                                IntDropdown::menu_panel("log-search-history-popover", 260.0, p)
+                                    .w(p.s(260.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .id("log-search-history-scroll")
+                                            .w_full()
+                                            .h(p.s(scroll_h))
+                                            .flex()
+                                            .flex_col()
+                                            .when(history.is_empty(), |menu| {
+                                                menu.child(
+                                                    div()
+                                                        .px(p.s(10.0))
+                                                        .py(p.s(6.0))
+                                                        .text_size(p.font(12.0))
+                                                        .text_color(rgb(t.text_muted))
+                                                        .child("No recent searches"),
+                                                )
+                                            })
+                                            .children(history.into_iter().enumerate().map(
+                                                |(idx, item)| {
+                                                    let q = item.clone();
+                                                    let active = self.commit_log_filter_query
+                                                        == item
+                                                        || (query_empty && idx == 0);
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "log-search-hist-{idx}"
+                                                        )))
+                                                        .w_full()
+                                                        .h(p.s(26.0))
+                                                        .px(p.s(10.0))
+                                                        .rounded(p.s(4.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .cursor_pointer()
+                                                        .when(active, |s| {
+                                                            s.bg(rgb(t.selected_active))
+                                                        })
+                                                        .hover(move |s| {
+                                                            s.bg(rgb(t.selected_active))
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                cx.stop_propagation();
+                                                                this.commit_log_filter_query =
+                                                                    q.clone();
+                                                                this.commit_log_filter_input
+                                                                    .update(cx, |inp, cx| {
+                                                                        inp.set_value(
+                                                                            q.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        );
+                                                                    });
+                                                                this.log_search_history_open =
+                                                                    false;
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(p.font(13.0))
+                                                                .text_color(rgb(if active {
+                                                                    t.text_bright
+                                                                } else {
+                                                                    t.text_primary
+                                                                }))
+                                                                .truncate()
+                                                                .child(item),
+                                                        )
+                                                },
+                                            ))
+                                            .overflow_scrollbar(),
+                                    );
+                            wrap.child(
+                                deferred(
+                                    div()
+                                        .absolute()
+                                        .top(p.s(28.0))
+                                        .left_0()
+                                        .occlude()
+                                        .child(panel),
+                                )
+                                .with_priority(2),
+                            )
+                        }),
                     )
                     // Borderless IntelliJ IDEA inline filter pills (`Branch: master ×` / `User ⌄` / `Date ⌄`)
                     .child(
@@ -1257,21 +1324,109 @@ impl GraftWindow {
                         },
                     )
                     .when(show_author_inline, |el| {
+                        let inline_author_options = if self.log_author_menu_open {
+                            author_options.clone()
+                        } else {
+                            Vec::new()
+                        };
                         el.child(
-                            inline_filter_pill(
-                                "dd-log-author",
-                                author_filter_label.clone(),
-                                self.log_author_menu_open,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_author_menu_open = !this.log_author_menu_open;
-                                this.log_branch_menu_open = false;
-                                this.log_date_menu_open = false;
-                                this.log_filter_overflow_open = false;
-                                this.log_ref_overflow_oid = None;
-                                cx.notify();
-                            })),
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(
+                                    inline_filter_pill(
+                                        "dd-log-author",
+                                        author_filter_label.clone(),
+                                        self.log_author_menu_open,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.log_author_menu_open = !this.log_author_menu_open;
+                                        this.log_branch_menu_open = false;
+                                        this.log_date_menu_open = false;
+                                        this.log_filter_overflow_open = false;
+                                        this.log_presentation_menu_open = false;
+                                        this.log_search_history_open = false;
+                                        this.log_ref_overflow_oid = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .when(self.log_author_menu_open, |wrap| {
+                                    let opt_all = IntDropdownOption::new(
+                                        "opt-log-auth-all",
+                                        translate("commit_log.filter_author_all"),
+                                        self.commit_log_author_filter.is_none(),
+                                    );
+                                    let author_scroll_h =
+                                        ((inline_author_options.len() + 1) as f32 * 28.0 + 4.0)
+                                            .min(228.0);
+                                    let panel = IntDropdown::menu_panel(
+                                        "log-author-dropdown-menu",
+                                        210.0,
+                                        p,
+                                    )
+                                    .w(p.s(210.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .id("log-author-dropdown-scroll")
+                                            .w_full()
+                                            .h(p.s(author_scroll_h))
+                                            .flex()
+                                            .flex_col()
+                                            .child(IntDropdown::option_row(
+                                                &opt_all,
+                                                p,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.commit_log_author_filter = None;
+                                                    this.log_author_menu_open = false;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .children(
+                                                inline_author_options.into_iter().enumerate().map(
+                                                    |(i, author)| {
+                                                        let selected = self
+                                                            .commit_log_author_filter
+                                                            .as_deref()
+                                                            .is_some_and(|a| {
+                                                                a.eq_ignore_ascii_case(&author)
+                                                            });
+                                                        let opt = IntDropdownOption::new(
+                                                            format!("opt-log-auth-{i}"),
+                                                            author.clone(),
+                                                            selected,
+                                                        );
+                                                        let chosen = author;
+                                                        IntDropdown::option_row(
+                                                            &opt,
+                                                            p,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.commit_log_author_filter =
+                                                                    Some(chosen.clone());
+                                                                this.log_author_menu_open = false;
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                            .overflow_scrollbar(),
+                                    );
+                                    wrap.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(28.0))
+                                                .left_0()
+                                                .occlude()
+                                                .child(panel),
+                                        )
+                                        .with_priority(2),
+                                    )
+                                }),
                         )
                     })
                     .when(show_date_inline, |el| {
@@ -1285,21 +1440,71 @@ impl GraftWindow {
                             )
                         };
                         el.child(
-                            inline_filter_pill(
-                                "dd-log-date",
-                                date_label,
-                                self.log_date_menu_open
-                                    || date_filter != crate::workbench::CommitDateFilter::All,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_date_menu_open = !this.log_date_menu_open;
-                                this.log_branch_menu_open = false;
-                                this.log_author_menu_open = false;
-                                this.log_filter_overflow_open = false;
-                                this.log_ref_overflow_oid = None;
-                                cx.notify();
-                            })),
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(
+                                    inline_filter_pill(
+                                        "dd-log-date",
+                                        date_label,
+                                        self.log_date_menu_open
+                                            || date_filter
+                                                != crate::workbench::CommitDateFilter::All,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.log_date_menu_open = !this.log_date_menu_open;
+                                        this.log_branch_menu_open = false;
+                                        this.log_author_menu_open = false;
+                                        this.log_filter_overflow_open = false;
+                                        this.log_presentation_menu_open = false;
+                                        this.log_search_history_open = false;
+                                        this.log_ref_overflow_oid = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .when(self.log_date_menu_open, |wrap| {
+                                    let panel = IntDropdown::menu_panel(
+                                        "log-date-dropdown-menu",
+                                        176.0,
+                                        p,
+                                    )
+                                    .w(p.s(176.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .children(
+                                        crate::workbench::CommitDateFilter::ALL
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(i, preset)| {
+                                                let opt = IntDropdownOption::new(
+                                                    format!("opt-log-date-{i}"),
+                                                    translate(preset.label_key()),
+                                                    self.commit_log_date_filter == preset,
+                                                );
+                                                IntDropdown::option_row(
+                                                    &opt,
+                                                    p,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.commit_log_date_filter = preset;
+                                                        this.log_date_menu_open = false;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            }),
+                                    );
+                                    wrap.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(28.0))
+                                                .left_0()
+                                                .occlude()
+                                                .child(panel),
+                                        )
+                                        .with_priority(2),
+                                    )
+                                }),
                         )
                     })
                     .when(show_paths_inline, |el| {
@@ -1852,78 +2057,6 @@ impl GraftWindow {
                     .py(p.s(3.0))
                     .child(list_el),
             )
-            // Floating Search History dropdown flush under `Text or hash` (IDEA style)
-            .when(self.log_search_history_open, |el| {
-                let history = self.log_search_history.clone();
-                let query_empty = self.commit_log_filter_query.is_empty();
-                let scroll_h = (history.len().max(1) as f32 * 28.0 + 4.0).min(228.0);
-                el.child(
-                    IntDropdown::menu_panel("log-search-history-popover", 260.0, p)
-                        .absolute()
-                        .top(p.s(36.0))
-                        .left(p.s(8.0))
-                        .w(p.s(260.0))
-                        .occlude()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .id("log-search-history-scroll")
-                                .w_full()
-                                .h(p.s(scroll_h))
-                                .flex()
-                                .flex_col()
-                                .when(history.is_empty(), |menu| {
-                                    menu.child(
-                                        div()
-                                            .px(p.s(10.0))
-                                            .py(p.s(6.0))
-                                            .text_size(p.font(12.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .child("No recent searches"),
-                                    )
-                                })
-                                .children(history.into_iter().enumerate().map(|(idx, item)| {
-                                    let q = item.clone();
-                                    let active = self.commit_log_filter_query == item
-                                        || (query_empty && idx == 0);
-                                    div()
-                                        .id(SharedString::from(format!("log-search-hist-{idx}")))
-                                        .w_full()
-                                        .h(p.s(26.0))
-                                        .px(p.s(10.0))
-                                        .rounded(p.s(4.0))
-                                        .flex()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .when(active, |s| s.bg(rgb(t.selected_active)))
-                                        .hover(move |s| s.bg(rgb(t.selected_active)))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.commit_log_filter_query = q.clone();
-                                            this.commit_log_filter_input.update(cx, |inp, cx| {
-                                                inp.set_value(q.clone(), window, cx);
-                                            });
-                                            this.log_search_history_open = false;
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(p.font(13.0))
-                                                .text_color(rgb(if active {
-                                                    t.text_bright
-                                                } else {
-                                                    t.text_primary
-                                                }))
-                                                .truncate()
-                                                .child(item),
-                                        )
-                                }))
-                                .overflow_scrollbar(),
-                        ),
-                )
-            })
             // Floating IntelliJ IDEA Branch filter dropdown menu (Select..., Favorites, Local >, <remote>/... >)
             .when(self.log_branch_menu_open, |el| {
                 let cur_branch = self
@@ -2336,102 +2469,6 @@ impl GraftWindow {
                             ),
                     )
                 })
-            })
-            // Floating Author filter dropdown menu (when Author pill is shown inline)
-            .when(show_author_inline && self.log_author_menu_open, |el| {
-                let opt_all = IntDropdownOption::new(
-                    "opt-log-auth-all",
-                    translate("commit_log.filter_author_all"),
-                    self.commit_log_author_filter.is_none(),
-                );
-                let author_scroll_h = ((author_options.len() + 1) as f32 * 28.0 + 4.0).min(228.0);
-                el.child(
-                    IntDropdown::menu_panel("log-author-dropdown-menu", 210.0, p)
-                        .absolute()
-                        .top(p.s(36.0))
-                        .left(p.s(author_menu_left))
-                        .w(p.s(210.0))
-                        .occlude()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .id("log-author-dropdown-scroll")
-                                .w_full()
-                                .h(p.s(author_scroll_h))
-                                .flex()
-                                .flex_col()
-                                .child(IntDropdown::option_row(
-                                    &opt_all,
-                                    p,
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.commit_log_author_filter = None;
-                                        this.log_author_menu_open = false;
-                                        cx.notify();
-                                    }),
-                                ))
-                                .children(author_options.into_iter().enumerate().map(
-                                    |(i, author)| {
-                                        let selected = self
-                                            .commit_log_author_filter
-                                            .as_deref()
-                                            .is_some_and(|a| a.eq_ignore_ascii_case(&author));
-                                        let opt = IntDropdownOption::new(
-                                            format!("opt-log-auth-{i}"),
-                                            author.clone(),
-                                            selected,
-                                        );
-                                        let chosen = author;
-                                        IntDropdown::option_row(
-                                            &opt,
-                                            p,
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.commit_log_author_filter =
-                                                    Some(chosen.clone());
-                                                this.log_author_menu_open = false;
-                                                cx.notify();
-                                            }),
-                                        )
-                                    },
-                                ))
-                                .overflow_scrollbar(),
-                        ),
-                )
-            })
-            // Floating Date range filter dropdown menu (when Date pill is shown inline)
-            .when(show_date_inline && self.log_date_menu_open, |el| {
-                el.child(
-                    IntDropdown::menu_panel("log-date-dropdown-menu", 176.0, p)
-                        .absolute()
-                        .top(p.s(36.0))
-                        .left(p.s(date_menu_left))
-                        .w(p.s(176.0))
-                        .occlude()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .children(
-                            crate::workbench::CommitDateFilter::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, preset)| {
-                                    let opt = IntDropdownOption::new(
-                                        format!("opt-log-date-{i}"),
-                                        translate(preset.label_key()),
-                                        self.commit_log_date_filter == preset,
-                                    );
-                                    IntDropdown::option_row(
-                                        &opt,
-                                        p,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.commit_log_date_filter = preset;
-                                            this.log_date_menu_open = false;
-                                            cx.notify();
-                                        }),
-                                    )
-                                }),
-                        ),
-                )
             });
 
         div()

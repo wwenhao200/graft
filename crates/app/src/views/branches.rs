@@ -438,12 +438,33 @@ impl GraftWindow {
                                                         .cursor_pointer()
                                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                                         .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
+                                                            move |this, ev: &ClickEvent, _, cx| {
                                                                 this.shell.set_active_pane(pane_id);
-                                                                this.action_checkout_revision(
-                                                                    tag_click.clone(),
-                                                                    cx,
-                                                                );
+                                                                if ev.click_count() >= 2 {
+                                                                    this.action_checkout_revision(
+                                                                        tag_click.clone(),
+                                                                        cx,
+                                                                    );
+                                                                } else {
+                                                                    this.commit_log_current_branch_only =
+                                                                        false;
+                                                                    this.commit_log_multi_branch_filter
+                                                                        .clear();
+                                                                    if this
+                                                                        .commit_log_branch_filter
+                                                                        .as_deref()
+                                                                        == Some(tag_click.as_str())
+                                                                    {
+                                                                        this.commit_log_branch_filter =
+                                                                            None;
+                                                                    } else {
+                                                                        this.commit_log_branch_filter =
+                                                                            Some(tag_click.clone());
+                                                                    }
+                                                                    this.active_center_tab =
+                                                                        crate::workbench::CenterTab::GitLog;
+                                                                    cx.notify();
+                                                                }
                                                             },
                                                         ))
                                                         .child(p.icon(
@@ -583,6 +604,12 @@ impl GraftWindow {
                     ("icons/ui/branch.svg", t.text_muted)
                 };
 
+                let is_selected = self
+                    .commit_log_branch_filter
+                    .as_deref()
+                    .is_some_and(|b| b == branch_name);
+                let pane_active = self.shell.active_pane == pane_id;
+
                 div()
                     .min_w_full()
                     .on_mouse_down(
@@ -613,10 +640,37 @@ impl GraftWindow {
                             .items_center()
                             .gap(p.s(6.0))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .when(is_selected, |el| {
+                                el.bg(rgb(if pane_active {
+                                    t.selected_active
+                                } else {
+                                    t.selected_inactive
+                                }))
+                            })
+                            .hover(move |s| {
+                                if is_selected {
+                                    s
+                                } else {
+                                    s.bg(rgb(t.hover_surface))
+                                }
+                            })
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 this.shell.set_active_pane(pane_id);
-                                this.action_click_branch(branch_name.clone(), cx);
+                                if ev.click_count() >= 2 {
+                                    this.action_click_branch(branch_name.clone(), cx);
+                                } else {
+                                    this.commit_log_current_branch_only = false;
+                                    this.commit_log_multi_branch_filter.clear();
+                                    if this.commit_log_branch_filter.as_deref()
+                                        == Some(branch_name.as_str())
+                                    {
+                                        this.commit_log_branch_filter = None;
+                                    } else {
+                                        this.commit_log_branch_filter = Some(branch_name.clone());
+                                    }
+                                    this.active_center_tab = crate::workbench::CenterTab::GitLog;
+                                    cx.notify();
+                                }
                             }))
                             .child(p.icon(icon_path, IconSize::Sm, icon_color))
                             .child(

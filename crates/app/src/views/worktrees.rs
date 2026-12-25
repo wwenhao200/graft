@@ -22,13 +22,20 @@ impl GraftWindow {
         let pane_id = ActivePane::LeftDock(ToolPanel::Worktrees);
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
-        let total = self.workbench.worktrees.len();
+        // Only count and display genuine linked worktrees (exclude the primary repository root).
+        let total = self
+            .workbench
+            .worktrees
+            .iter()
+            .filter(|wt| !wt.is_main)
+            .count();
 
         let filtered: Vec<_> = self
             .workbench
             .worktrees
             .iter()
             .enumerate()
+            .filter(|(_, wt)| !wt.is_main)
             .filter(|(_, wt)| {
                 if !speed_active {
                     return true;
@@ -116,6 +123,38 @@ impl GraftWindow {
                             .flex()
                             .flex_col()
                             .gap(p.s(2.0))
+                            .when(filtered.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .px(p.s(12.0))
+                                        .py(p.s(20.0))
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .gap(p.s(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(p.font(12.5))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(if speed_active {
+                                                    "No matching linked worktrees"
+                                                } else {
+                                                    "No linked worktrees"
+                                                }),
+                                        )
+                                        .when(!speed_active, |empty| {
+                                            empty.child(
+                                                div()
+                                                    .text_size(p.font(11.5))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .child(
+                                                        "Enter a branch name above to create one",
+                                                    ),
+                                            )
+                                        }),
+                                )
+                            })
                             .children(filtered.into_iter().map(|(idx, wt)| {
                                 let active = idx == self.workbench.active_worktree_idx;
                                 let label = wt

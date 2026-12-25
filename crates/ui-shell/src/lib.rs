@@ -413,8 +413,8 @@ impl ShellState {
 
     pub fn right_stripe_panels(&self) -> Vec<RightPanel> {
         match self.git_log_placement {
-            GitLogPlacement::MainCenter => vec![RightPanel::Diff, RightPanel::AgentLogs],
-            GitLogPlacement::BottomDock => vec![RightPanel::AgentLogs],
+            GitLogPlacement::MainCenter => vec![RightPanel::Diff],
+            GitLogPlacement::BottomDock => Vec::new(),
         }
     }
 

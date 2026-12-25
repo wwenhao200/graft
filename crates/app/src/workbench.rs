@@ -572,6 +572,8 @@ pub struct GraftWindow {
     pub(crate) diff_blame_loaded_for: Option<String>,
     pub(crate) diff_highlight_mode: DiffHighlightMode,
     pub(crate) diff_highlight_menu_open: bool,
+    pub(crate) diff_scope_menu_open: bool,
+    pub(crate) welcome_open_dropdown: Option<SettingsDropdown>,
     pub(crate) stashes: Vec<ops::StashEntry>,
     pub(crate) shelves: Vec<ops::ShelfEntry>,
     pub(crate) patch_preview: Option<PatchPreviewState>,
@@ -593,6 +595,7 @@ pub struct GraftWindow {
     pub(crate) diff_align_changes: bool,
     pub(crate) diff_settings_menu_open: bool,
     pub(crate) diff_active_hunk_idx: usize,
+    pub(crate) diff_body_scroll_handle: ScrollHandle,
     pub(crate) commit_details_height_px: f32,
     pub(crate) commit_details_drag: Option<(f32, f32)>,
     /// Left pane share in Side-by-Side Diff (`0.18..=0.82`, default `0.5`).
@@ -1015,6 +1018,8 @@ impl GraftWindow {
             diff_blame_loaded_for: None,
             diff_highlight_mode: DiffHighlightMode::Words,
             diff_highlight_menu_open: false,
+            diff_scope_menu_open: false,
+            welcome_open_dropdown: None,
             stashes: Vec::new(),
             shelves: Vec::new(),
             patch_preview: None,
@@ -1036,6 +1041,7 @@ impl GraftWindow {
             diff_align_changes: true,
             diff_settings_menu_open: false,
             diff_active_hunk_idx: 0,
+            diff_body_scroll_handle: ScrollHandle::new(),
             commit_details_height_px: 200.0,
             commit_details_drag: None,
             diff_split_ratio: initial_diff_split_ratio,
@@ -3049,7 +3055,9 @@ impl GraftWindow {
             || self.log_search_history_open
             || self.commit_details_view_menu_open
             || self.diff_highlight_menu_open
+            || self.diff_scope_menu_open
             || self.diff_settings_menu_open
+            || self.welcome_open_dropdown.is_some()
             || self.log_ref_overflow_oid.is_some()
             || self.context_menu.is_some();
         self.commit_history_open = false;
@@ -3063,7 +3071,9 @@ impl GraftWindow {
         self.log_search_history_open = false;
         self.commit_details_view_menu_open = false;
         self.diff_highlight_menu_open = false;
+        self.diff_scope_menu_open = false;
         self.diff_settings_menu_open = false;
+        self.welcome_open_dropdown = None;
         self.log_ref_overflow_oid = None;
         self.log_ref_overflow_pos = None;
         self.context_menu = None;
