@@ -190,6 +190,8 @@ impl RenderOnce for IntListRow {
             self.label_color.unwrap_or(t.text_primary)
         };
         let has_hover_actions = !self.hover_actions.is_empty();
+        let has_trailing = !self.trailing.is_empty();
+        let hover_overlay_bg = sel_bg.unwrap_or(t.hover_surface);
         let group_name = SharedString::from(format!("int-row-{}", self.id));
 
         let _has_secondary = self.secondary.is_some();
@@ -277,24 +279,33 @@ impl RenderOnce for IntListRow {
                         )
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(p.s(4.0))
-                    .flex_shrink_0()
-                    .when(has_hover_actions, |el| {
-                        el.child(
-                            div()
-                                .hidden()
-                                .items_center()
-                                .gap(p.s(2.0))
-                                .group_hover(group_name, |s| s.flex())
-                                .children(self.hover_actions),
-                        )
-                    })
-                    .children(self.trailing),
-            );
+            .when(has_trailing, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(p.s(4.0))
+                        .flex_shrink_0()
+                        .children(self.trailing),
+                )
+            })
+            .when(has_hover_actions, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(p.s(if has_trailing { 26.0 } else { 6.0 }))
+                        .pl(p.s(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(2.0))
+                        .bg(rgb(hover_overlay_bg))
+                        .opacity(0.0)
+                        .group_hover(group_name, |s| s.opacity(1.0))
+                        .children(self.hover_actions),
+                )
+            });
 
         if !self.disabled
             && let Some(cb) = self.on_click
