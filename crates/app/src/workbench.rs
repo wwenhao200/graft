@@ -476,6 +476,63 @@ pub(crate) struct ActiveContextMenu {
     pub target: ContextMenuTarget,
 }
 
+/// Character-level text selection in the Diff viewer (supports sub-line & multi-line drag selection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DiffTextSelection {
+    pub is_right: bool,
+    pub anchor_row: usize,
+    pub anchor_col: usize,
+    pub head_row: usize,
+    pub head_col: usize,
+}
+
+impl DiffTextSelection {
+    pub fn ordered(self) -> ((usize, usize), (usize, usize)) {
+        if (self.anchor_row, self.anchor_col) <= (self.head_row, self.head_col) {
+            (
+                (self.anchor_row, self.anchor_col),
+                (self.head_row, self.head_col),
+            )
+        } else {
+            (
+                (self.head_row, self.head_col),
+                (self.anchor_row, self.anchor_col),
+            )
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.anchor_row == self.head_row && self.anchor_col == self.head_col
+    }
+
+    /// Return the selected UTF-8 byte range within `row_idx` (for a line of length `line_len`), if any.
+    pub fn row_byte_range(
+        self,
+        is_right: bool,
+        row_idx: usize,
+        line_len: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.is_right != is_right || self.is_empty() {
+            return None;
+        }
+        let ((start_row, start_col), (end_row, end_col)) = self.ordered();
+        if row_idx < start_row || row_idx > end_row {
+            return None;
+        }
+        let s = if row_idx == start_row {
+            start_col.min(line_len)
+        } else {
+            0
+        };
+        let e = if row_idx == end_row {
+            end_col.min(line_len)
+        } else {
+            line_len
+        };
+        (e > s).then_some(s..e)
+    }
+}
+
 /// Active interactive IntelliJ-style Git Blame hover popover (selectable & copyable).
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveBlamePopover {
@@ -628,10 +685,14 @@ pub struct GraftWindow {
     pub(crate) diff_hscroll_drag: Option<(bool, f32, f32, f32, f32)>,
     /// Saved `(left_panel, right_panel)` state for double-clicking an editor tab to hide/restore side docks.
     pub(crate) saved_side_panels: Option<(Option<ToolPanel>, Option<RightPanel>)>,
-    /// Selected line range in the Diff viewer: `(is_right_pane, anchor_row, active_row)`.
-    pub(crate) diff_selected_lines: Option<(bool, usize, usize)>,
-    /// Whether the user is currently dragging to select lines in the Diff viewer.
+    /// Character-level text selection in the Diff viewer.
+    pub(crate) diff_selection: Option<DiffTextSelection>,
+    /// Whether the user is currently dragging to select text in the Diff viewer.
     pub(crate) diff_selecting_lines: bool,
+    /// Measured window-space X origin of left/right/unified Diff code columns for character hit-testing.
+    pub(crate) diff_left_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
+    pub(crate) diff_right_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
+    pub(crate) diff_unified_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
     /// Selected text in the Diff header (commit hash / relative path) for quick `Ctrl+C` copy.
     pub(crate) diff_selected_header_text: Option<String>,
     /// Active interactive Git Blame hover popover.
@@ -1087,8 +1148,11 @@ impl GraftWindow {
             diff_right_scroll_x: 0.0,
             diff_hscroll_drag: None,
             saved_side_panels: None,
-            diff_selected_lines: None,
+            diff_selection: None,
             diff_selecting_lines: false,
+            diff_left_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            diff_right_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            diff_unified_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             diff_selected_header_text: None,
             diff_blame_popover: None,
             commit_details_show_description: true,
@@ -2318,8 +2382,7 @@ impl GraftWindow {
                     None
                 };
                 self.open_file_tabs.retain(|t| {
-                    t.rel_path == *keep_path
-                        || dirty_other.as_deref() == Some(t.rel_path.as_str())
+                    t.rel_path == *keep_path || dirty_other.as_deref() == Some(t.rel_path.as_str())
                 });
                 self.active_center_tab = CenterTab::File(keep_path.clone());
                 self.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -2393,10 +2456,8 @@ impl GraftWindow {
     /// Toggle collapsing/restoring both left and right side docks when double-clicking a center tab.
     pub(crate) fn toggle_side_panels_for_editor_focus(&mut self, cx: &mut Context<Self>) {
         if self.shell.active_left_panel.is_some() || self.shell.active_right_panel.is_some() {
-            self.saved_side_panels = Some((
-                self.shell.active_left_panel,
-                self.shell.active_right_panel,
-            ));
+            self.saved_side_panels =
+                Some((self.shell.active_left_panel, self.shell.active_right_panel));
             self.shell.active_left_panel = None;
             self.shell.active_right_panel = None;
         } else if let Some((left, right)) = self.saved_side_panels.take() {
@@ -3321,6 +3382,10 @@ impl GraftWindow {
             Some(text),
             cx,
         );
+    }
+
+    pub(crate) fn copy_to_clipboard_silent(&mut self, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
     pub(crate) fn toggle_changes_tree_view(&mut self, cx: &mut Context<Self>) {
@@ -5923,7 +5988,7 @@ impl GraftWindow {
             && key.eq_ignore_ascii_case("c")
             && let Some(selected_text) = self.extract_selected_diff_text()
         {
-            self.copy_to_clipboard(selected_text, cx);
+            self.copy_to_clipboard_silent(selected_text, cx);
             return;
         }
 

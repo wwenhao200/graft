@@ -465,13 +465,7 @@ impl RenderOnce for IntSplitButton {
         let is_primary = self.variant == IntButtonVariant::Primary;
 
         let (bg, hover_bg, pressed_bg, fg, border_col) = if self.disabled {
-            (
-                None,
-                None,
-                t.disabled_bg,
-                t.disabled_fg,
-                t.disabled_border,
-            )
+            (None, None, t.disabled_bg, t.disabled_fg, t.disabled_border)
         } else if is_primary {
             (
                 Some(t.accent),

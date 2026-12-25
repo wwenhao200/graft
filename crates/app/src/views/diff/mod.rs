@@ -375,7 +375,7 @@ impl GraftWindow {
         });
 
         let toolbar = div()
-            .h(p.s(PANEL_TOOLBAR_HEIGHT_PX as f32))
+            .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
             .w_full()
             .px(p.s(6.0))
             .flex()
@@ -1612,15 +1612,10 @@ impl GraftWindow {
                         })
                         .child({
                             let p_nav = p.clone();
-                            IntIconButton::new(
-                                "btn-diff-next-change",
-                                "icons/ui/arrow-down.svg",
-                                p,
-                            )
-                            .toolbar()
-                            .disabled(diff_hunk_count == 0)
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
+                            IntIconButton::new("btn-diff-next-change", "icons/ui/arrow-down.svg", p)
+                                .toolbar()
+                                .disabled(diff_hunk_count == 0)
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let count = this.compute_diff_change_offsets(&p_nav).len();
                                     if count > 0 {
                                         this.diff_active_hunk_idx =
@@ -1633,8 +1628,7 @@ impl GraftWindow {
                                         );
                                         cx.notify();
                                     }
-                                },
-                            ))
+                                }))
                         })
                         .when_some(file_nav, |el, (cur, total, prev_t, next_t)| {
                             let mut prev_btn = IntIconButton::new(
@@ -1916,11 +1910,11 @@ impl GraftWindow {
                     .text_size(p.font(11.0))
                     .flex_shrink_0()
                     .child({
-                        let left_rev_sel = self.diff_selected_header_text.as_deref()
-                            == Some(left_rev.as_str());
+                        let left_rev_sel =
+                            self.diff_selected_header_text.as_deref() == Some(left_rev.as_str());
                         let left_rev_click = left_rev.clone();
-                        let subtitle_sel = self.diff_selected_header_text.as_deref()
-                            == Some(subtitle.as_str());
+                        let subtitle_sel =
+                            self.diff_selected_header_text.as_deref() == Some(subtitle.as_str());
                         let subtitle_click = subtitle.clone();
                         with_split_flex(div(), left_ratio)
                             .min_w_0()
@@ -1945,11 +1939,14 @@ impl GraftWindow {
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.diff_selected_lines = None;
+                                            this.diff_selection = None;
                                             this.diff_selected_header_text =
                                                 Some(left_rev_click.clone());
                                             if ev.click_count >= 2 {
-                                                this.copy_to_clipboard(left_rev_click.clone(), cx);
+                                                this.copy_to_clipboard_silent(
+                                                    left_rev_click.clone(),
+                                                    cx,
+                                                );
                                             } else {
                                                 cx.notify();
                                             }
@@ -1978,11 +1975,14 @@ impl GraftWindow {
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.diff_selected_lines = None;
+                                            this.diff_selection = None;
                                             this.diff_selected_header_text =
                                                 Some(subtitle_click.clone());
                                             if ev.click_count >= 2 {
-                                                this.copy_to_clipboard(subtitle_click.clone(), cx);
+                                                this.copy_to_clipboard_silent(
+                                                    subtitle_click.clone(),
+                                                    cx,
+                                                );
                                             } else {
                                                 cx.notify();
                                             }
@@ -2021,13 +2021,23 @@ impl GraftWindow {
                             ),
                     )
                     .child({
-                        let right_rev_sel = self.diff_selected_header_text.as_deref()
-                            == Some(right_rev.as_str());
+                        let right_rev_sel =
+                            self.diff_selected_header_text.as_deref() == Some(right_rev.as_str());
                         let right_rev_click = right_rev.clone();
+                        let right_gutter_offset = (if self.diff_show_blame {
+                            p.code_s_f32(156.0)
+                        } else {
+                            0.0
+                        }) + (if self.diff_show_line_numbers {
+                            p.code_s_f32(34.0)
+                        } else {
+                            0.0
+                        }) + 4.0;
                         with_split_flex(div(), right_ratio)
                             .min_w_0()
                             .overflow_hidden()
-                            .px(p.s(10.0))
+                            .pl(px(right_gutter_offset + p.code_s_f32(8.0)))
+                            .pr(p.s(10.0))
                             .flex()
                             .items_center()
                             .gap(p.s(6.0))
@@ -2048,11 +2058,14 @@ impl GraftWindow {
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
-                                            this.diff_selected_lines = None;
+                                            this.diff_selection = None;
                                             this.diff_selected_header_text =
                                                 Some(right_rev_click.clone());
                                             if ev.click_count >= 2 {
-                                                this.copy_to_clipboard(right_rev_click.clone(), cx);
+                                                this.copy_to_clipboard_silent(
+                                                    right_rev_click.clone(),
+                                                    cx,
+                                                );
                                             } else {
                                                 cx.notify();
                                             }
@@ -2542,16 +2555,42 @@ impl GraftWindow {
     }
 
     /// Extract the currently selected Diff header text (commit hash / relative path)
-    /// or selected code lines from the active Diff viewer for `Ctrl+C` copy.
+    /// or selected character/line range from the active Diff viewer for `Ctrl+C` copy.
     pub(crate) fn extract_selected_diff_text(&self) -> Option<String> {
         if let Some(header_text) = self.diff_selected_header_text.as_ref() {
             return Some(header_text.clone());
         }
-        let (is_right, a, b) = self.diff_selected_lines?;
-        let lo = a.min(b);
-        let hi = a.max(b);
+        let sel = self.diff_selection?;
+        if sel.is_empty() {
+            return None;
+        }
+        let ((lo, start_col), (hi, end_col)) = sel.ordered();
         let DiffContent::Hunks(hunks) = &self.diff_content else {
             return None;
+        };
+        let clamp_boundary = |s: &str, mut idx: usize| -> usize {
+            idx = idx.min(s.len());
+            while idx > 0 && !s.is_char_boundary(idx) {
+                idx -= 1;
+            }
+            idx
+        };
+        let slice_row = |line: &str, row_idx: usize| -> String {
+            let s = if row_idx == lo {
+                clamp_boundary(line, start_col)
+            } else {
+                0
+            };
+            let e = if row_idx == hi {
+                clamp_boundary(line, end_col)
+            } else {
+                line.len()
+            };
+            if e >= s {
+                line[s..e].to_string()
+            } else {
+                String::new()
+            }
         };
         let mut lines_out = Vec::new();
         let mut global_idx = 0usize;
@@ -2566,7 +2605,12 @@ impl GraftWindow {
                 rows.truncate(budget);
                 for row in rows {
                     if global_idx >= lo && global_idx <= hi {
-                        lines_out.push(if is_right { row.right_text } else { row.left_text });
+                        let line = if sel.is_right {
+                            &row.right_text
+                        } else {
+                            &row.left_text
+                        };
+                        lines_out.push(slice_row(line, global_idx));
                     }
                     global_idx += 1;
                 }
@@ -2574,7 +2618,7 @@ impl GraftWindow {
                 let take = hunk.lines.len().min(budget);
                 for (_, text) in &hunk.lines[..take] {
                     if global_idx >= lo && global_idx <= hi {
-                        lines_out.push(text.clone());
+                        lines_out.push(slice_row(text, global_idx));
                     }
                     global_idx += 1;
                 }

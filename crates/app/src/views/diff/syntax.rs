@@ -327,6 +327,91 @@ pub(crate) fn visualize_whitespace_with_ranges(
     (out, mapped_syn, mapped_words)
 }
 
+/// Estimate whether a Unicode scalar renders double-width in a monospace code font (CJK / fullwidth).
+fn is_wide_monospace_char(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE6F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFF
+    )
+}
+
+/// Convert a horizontal pixel offset relative to the start of a monospace code line
+/// into the nearest valid UTF-8 byte boundary in `text`.
+pub(crate) fn byte_index_from_x(text: &str, rel_x: f32, char_w: f32) -> usize {
+    if rel_x <= 0.0 || text.is_empty() || char_w <= 0.0 {
+        return 0;
+    }
+    let mut acc = 0.0_f32;
+    for (idx, ch) in text.char_indices() {
+        let w = if ch == '\t' {
+            char_w * 4.0
+        } else if is_wide_monospace_char(ch) {
+            char_w * 2.0
+        } else {
+            char_w
+        };
+        if rel_x < acc + w * 0.5 {
+            return idx;
+        }
+        acc += w;
+    }
+    text.len()
+}
+
+/// Find the UTF-8 byte range of the word/token around `byte_idx` for double-click selection.
+pub(crate) fn word_byte_range_at(text: &str, byte_idx: usize) -> Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let clamped = byte_idx.min(text.len());
+    let mut chars: Vec<(usize, char)> = text.char_indices().collect();
+    if chars.is_empty() {
+        return 0..0;
+    }
+    let pos = match chars.binary_search_by_key(&clamped, |(i, _)| *i) {
+        Ok(idx) => idx.min(chars.len() - 1),
+        Err(idx) => idx.saturating_sub(1).min(chars.len() - 1),
+    };
+    let classify = |c: char| -> u8 {
+        if c.is_alphanumeric() || c == '_' {
+            1
+        } else if c.is_whitespace() {
+            2
+        } else {
+            3
+        }
+    };
+    let kind = classify(chars[pos].1);
+    let mut start_i = pos;
+    while start_i > 0 && classify(chars[start_i - 1].1) == kind {
+        start_i -= 1;
+    }
+    let mut end_i = pos;
+    while end_i + 1 < chars.len() && classify(chars[end_i + 1].1) == kind {
+        end_i += 1;
+    }
+    let start_byte = chars[start_i].0;
+    let end_byte = if end_i + 1 < chars.len() {
+        chars[end_i + 1].0
+    } else {
+        text.len()
+    };
+    let _ = &mut chars;
+    start_byte..end_byte
+}
+
 pub(crate) fn styled_code_line_with_ws(
     text: &str,
     syntax: &[(Range<usize>, HighlightStyle)],
@@ -334,10 +419,53 @@ pub(crate) fn styled_code_line_with_ws(
     word_bg: Hsla,
     show_whitespaces: bool,
 ) -> AnyElement {
+    styled_code_line_with_selection(text, syntax, word_spans, word_bg, show_whitespaces, None)
+}
+
+pub(crate) fn styled_code_line_with_selection(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+    word_bg: Hsla,
+    show_whitespaces: bool,
+    selection: Option<(Range<usize>, Hsla)>,
+) -> AnyElement {
     if show_whitespaces && !text.is_empty() {
         let (vis, mapped_syn, mapped_words) =
             visualize_whitespace_with_ranges(text, syntax, word_spans);
-        let runs = compose_line_highlights(vis.len(), &mapped_syn, &mapped_words, word_bg);
+        let mut runs = compose_line_highlights(vis.len(), &mapped_syn, &mapped_words, word_bg);
+        if let Some((sel_range, sel_bg)) = selection {
+            let mut byte_map = vec![0usize; text.len() + 1];
+            let mut out_len = 0usize;
+            for (idx, ch) in text.char_indices() {
+                byte_map[idx] = out_len;
+                out_len += match ch {
+                    ' ' => '·'.len_utf8(),
+                    '\t' => "→   ".len(),
+                    other => other.len_utf8(),
+                };
+                let next = idx + ch.len_utf8();
+                for slot in &mut byte_map[idx + 1..next] {
+                    *slot = out_len;
+                }
+            }
+            byte_map[text.len()] = out_len;
+            let s = byte_map[sel_range.start.min(text.len())];
+            let e = byte_map[sel_range.end.min(text.len())];
+            if e > s {
+                runs = combine_highlights(
+                    runs,
+                    std::iter::once((
+                        s..e,
+                        HighlightStyle {
+                            background_color: Some(sel_bg),
+                            ..Default::default()
+                        },
+                    )),
+                )
+                .collect();
+            }
+        }
         return if runs.is_empty() {
             div().child(vis).into_any_element()
         } else {
@@ -347,7 +475,24 @@ pub(crate) fn styled_code_line_with_ws(
         };
     }
     let display = if text.is_empty() { " " } else { text };
-    let runs = compose_line_highlights(display.len(), syntax, word_spans, word_bg);
+    let mut runs = compose_line_highlights(display.len(), syntax, word_spans, word_bg);
+    if let Some((sel_range, sel_bg)) = selection {
+        let s = sel_range.start.min(display.len());
+        let e = sel_range.end.min(display.len());
+        if e > s {
+            runs = combine_highlights(
+                runs,
+                std::iter::once((
+                    s..e,
+                    HighlightStyle {
+                        background_color: Some(sel_bg),
+                        ..Default::default()
+                    },
+                )),
+            )
+            .collect();
+        }
+    }
     if runs.is_empty() {
         div().child(display.to_string()).into_any_element()
     } else {

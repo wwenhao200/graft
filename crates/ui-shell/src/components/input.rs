@@ -193,7 +193,11 @@ impl RenderOnce for IntTextField {
             .border_1()
             .border_color(rgb(border_col))
             .when_some(ring_col, |el, col| {
-                el.child(focus_ring_outlined_bordered(CONTROL_RADIUS_PX as f32, col, p))
+                el.child(focus_ring_outlined_bordered(
+                    CONTROL_RADIUS_PX as f32,
+                    col,
+                    p,
+                ))
             })
             .flex()
             .items_center()

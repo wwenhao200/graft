@@ -468,13 +468,14 @@ impl GraftWindow {
                 .group(group_name.clone())
                 .h(p.s(54.0))
                 .w_full()
-                .pl(if indented { p.s(20.0) } else { p.s(6.0) })
-                .pr(p.s(6.0))
+                .pl(if indented { p.s(22.0) } else { p.s(8.0) })
+                .pr(p.s(8.0))
+                .py(p.s(6.0))
                 .rounded(p.s(6.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(p.s(8.0))
+                .gap(p.s(10.0))
                 .cursor_pointer()
                 .when(is_current, |el| el.bg(rgb(t.selected_active)))
                 .when(!is_current, |el| {
@@ -519,7 +520,8 @@ impl GraftWindow {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(1.0))
+                                .gap(p.s(2.0))
+                                .line_height(p.s(16.0))
                                 .overflow_hidden()
                                 .child(
                                     div()
@@ -765,8 +767,8 @@ impl GraftWindow {
                     .when(self.has_valid_repo, |el| {
                         el.child(
                             IntListRow::new("project-picker-all-projects", p)
-                                .height(26)
-                                .leading(p.icon("icons/ui/close.svg", IconSize::Sm, t.text_muted))
+                                .height(28)
+                                .leading(p.icon("icons/ui/dock.svg", IconSize::Sm, t.icon_default))
                                 .label(translate("project.all_projects"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_repository(cx);
@@ -777,14 +779,15 @@ impl GraftWindow {
                         el.child(
                             div()
                                 .mx(p.s(4.0))
-                                .my(p.s(4.0))
+                                .my(p.s(5.0))
                                 .h(px(1.0))
                                 .bg(rgb(t.hairline_border)),
                         )
                         .child(
                             div()
-                                .px(p.s(6.0))
-                                .py(p.s(3.0))
+                                .px(p.s(8.0))
+                                .pt(p.s(2.0))
+                                .pb(p.s(4.0))
                                 .text_size(p.font(12.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(t.text_secondary))
@@ -801,14 +804,15 @@ impl GraftWindow {
                     .child(
                         div()
                             .mx(p.s(4.0))
-                            .my(p.s(4.0))
+                            .my(p.s(5.0))
                             .h(px(1.0))
                             .bg(rgb(t.hairline_border)),
                     )
                     .child(
                         div()
-                            .px(p.s(6.0))
-                            .py(p.s(3.0))
+                            .px(p.s(8.0))
+                            .pt(p.s(2.0))
+                            .pb(p.s(4.0))
                             .text_size(p.font(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(t.text_secondary))

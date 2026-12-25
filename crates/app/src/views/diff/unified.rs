@@ -4,7 +4,9 @@
 //! Unified Diff hunk renderer with dual Old/New line numbers, word-level inline highlights,
 //! syntax coloring, and per-hunk stage/revert controls.
 
-use super::syntax::{resolve_line_syntax, styled_code_line_with_ws};
+use super::syntax::{
+    byte_index_from_x, resolve_line_syntax, styled_code_line_with_selection, word_byte_range_at,
+};
 use super::{DIFF_LINE_HEIGHT_PX, MAX_DIFF_LINES};
 use crate::workbench::{DiffHighlightMode, DiffSource, GraftWindow};
 use gpui_kit::component::theme::Theme;
@@ -133,12 +135,18 @@ impl GraftWindow {
                 };
                 let show_ws = self.diff_show_whitespaces;
                 let soft_wrap = self.diff_soft_wrap;
-
-                let row_selected = match self.diff_selected_lines {
-                    Some((_, a, b)) => global_row >= a.min(b) && global_row <= a.max(b),
-                    None => false,
-                };
-                let text_copy = text.clone();
+                let char_w = p.code_s_f32(12.0) * 0.60;
+                let pad_left_px = p.code_s_f32(10.0);
+                let sel_bg: Hsla = rgb(t.selected_active).into();
+                let row_sel_range = self
+                    .diff_selection
+                    .and_then(|sel| sel.row_byte_range(true, global_row, text.len()));
+                let text_down = text.clone();
+                let text_move = text.clone();
+                let origin_down = self.diff_unified_code_origin_x.clone();
+                let origin_move = self.diff_unified_code_origin_x.clone();
+                let is_first_row = global_row == 0;
+                let origin_track = self.diff_unified_code_origin_x.clone();
 
                 // Official JetBrains Unified Diff: Dual Old|New line numbers + 3px vertical VCS bar + clean code margin
                 rendered.push(
@@ -150,11 +158,7 @@ impl GraftWindow {
                         .items_center()
                         .font_family(p.mono_font.clone())
                         .text_size(p.code_font(12.0))
-                        .bg(rgb(if row_selected {
-                            t.selected_active
-                        } else {
-                            line_bg
-                        }))
+                        .bg(rgb(line_bg))
                         .child(
                             div()
                                 .w(p.code_s(61.0))
@@ -205,6 +209,7 @@ impl GraftWindow {
                         .child(
                             div()
                                 .id(SharedString::from(format!("uni-code-{global_row}")))
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
@@ -215,41 +220,107 @@ impl GraftWindow {
                                 .pr(p.code_s(16.0))
                                 .when(!soft_wrap, |d| d.whitespace_nowrap())
                                 .text_color(rgb(t.text_primary))
+                                .when(is_first_row, |el| {
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .w(px(1.0))
+                                            .h(px(1.0))
+                                            .child(canvas(
+                                                move |bounds, _, _| {
+                                                    origin_track.set(f32::from(bounds.origin.x));
+                                                },
+                                                |_, _, _, _| {},
+                                            )),
+                                    )
+                                })
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
                                         this.diff_selected_header_text = None;
-                                        this.diff_selected_lines =
-                                            Some((true, global_row, global_row));
-                                        this.diff_selecting_lines = true;
-                                        if ev.click_count >= 2 {
-                                            this.copy_to_clipboard(text_copy.clone(), cx);
+                                        let rel_x = f32::from(ev.position.x)
+                                            - origin_down.get()
+                                            - pad_left_px;
+                                        let col = byte_index_from_x(&text_down, rel_x, char_w);
+                                        if ev.click_count >= 3 {
+                                            this.diff_selection =
+                                                Some(crate::workbench::DiffTextSelection {
+                                                    is_right: true,
+                                                    anchor_row: global_row,
+                                                    anchor_col: 0,
+                                                    head_row: global_row,
+                                                    head_col: text_down.len(),
+                                                });
+                                            this.diff_selecting_lines = false;
+                                        } else if ev.click_count == 2 {
+                                            let wr = word_byte_range_at(&text_down, col);
+                                            this.diff_selection =
+                                                Some(crate::workbench::DiffTextSelection {
+                                                    is_right: true,
+                                                    anchor_row: global_row,
+                                                    anchor_col: wr.start,
+                                                    head_row: global_row,
+                                                    head_col: wr.end,
+                                                });
+                                            this.diff_selecting_lines = false;
+                                        } else if ev.modifiers.shift {
+                                            let (anchor_row, anchor_col) = match this.diff_selection
+                                            {
+                                                Some(s) => (s.anchor_row, s.anchor_col),
+                                                None => (global_row, col),
+                                            };
+                                            this.diff_selection =
+                                                Some(crate::workbench::DiffTextSelection {
+                                                    is_right: true,
+                                                    anchor_row,
+                                                    anchor_col,
+                                                    head_row: global_row,
+                                                    head_col: col,
+                                                });
+                                            this.diff_selecting_lines = false;
                                         } else {
-                                            cx.notify();
+                                            this.diff_selection =
+                                                Some(crate::workbench::DiffTextSelection {
+                                                    is_right: true,
+                                                    anchor_row: global_row,
+                                                    anchor_col: col,
+                                                    head_row: global_row,
+                                                    head_col: col,
+                                                });
+                                            this.diff_selecting_lines = true;
                                         }
+                                        cx.notify();
                                     }),
                                 )
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &MouseMoveEvent, _, cx| {
                                         if this.diff_selecting_lines
                                             && ev.pressed_button == Some(MouseButton::Left)
-                                            && let Some((side, anchor, active)) =
-                                                this.diff_selected_lines
-                                            && active != global_row
+                                            && let Some(mut sel) = this.diff_selection
                                         {
-                                            this.diff_selected_lines =
-                                                Some((side, anchor, global_row));
-                                            cx.notify();
+                                            let rel_x = f32::from(ev.position.x)
+                                                - origin_move.get()
+                                                - pad_left_px;
+                                            let col = byte_index_from_x(&text_move, rel_x, char_w);
+                                            if sel.head_row != global_row || sel.head_col != col {
+                                                sel.head_row = global_row;
+                                                sel.head_col = col;
+                                                this.diff_selection = Some(sel);
+                                                cx.notify();
+                                            }
                                         }
                                     },
                                 ))
-                                .child(styled_code_line_with_ws(
+                                .child(styled_code_line_with_selection(
                                     text,
                                     &syntax_runs,
                                     effective_words,
                                     word_bg,
                                     show_ws,
+                                    row_sel_range.map(|r| (r, sel_bg)),
                                 )),
                         )
                         .into_any_element(),

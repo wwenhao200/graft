@@ -5,7 +5,8 @@
 //! and inline hunk stage/revert divider triggers.
 
 use super::syntax::{
-    format_blame_datetime, format_blame_gutter, resolve_line_syntax, styled_code_line_with_ws,
+    byte_index_from_x, format_blame_datetime, format_blame_gutter, resolve_line_syntax,
+    styled_code_line_with_selection, word_byte_range_at,
 };
 use super::{
     DIFF_DIVIDER_WIDTH_PX, DIFF_LINE_HEIGHT_PX, MAX_DIFF_LINES, clamp_diff_split_ratio,
@@ -13,7 +14,7 @@ use super::{
 };
 use crate::workbench::{
     ActiveBlamePopover, ContextMenuTarget, DiffHighlightMode, DiffSource, DiffStagedScope,
-    GraftWindow,
+    DiffTextSelection, GraftWindow,
 };
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -22,7 +23,6 @@ use graft_diff_engine::{
     DiffHunk, DiffLineKind, SideBySideRow, build_side_by_side_rows, compute_inline_diff_spans,
 };
 use graft_ui_shell::components::IntUiPalette;
-
 
 /// Estimate horizontal content width (in px) for the left and right Side-by-Side panes.
 pub(super) fn compute_sbs_content_widths(hunks: &[DiffHunk], p: &IntUiPalette) -> (f32, f32) {
@@ -307,16 +307,24 @@ impl GraftWindow {
                 let show_line_nums = self.diff_show_line_numbers;
                 let r_changed = r_bar.is_some();
                 let global_row = hunk_row_base + row_idx;
-                let left_selected = match self.diff_selected_lines {
-                    Some((false, a, b)) => global_row >= a.min(b) && global_row <= a.max(b),
-                    _ => false,
-                };
-                let right_selected = match self.diff_selected_lines {
-                    Some((true, a, b)) => global_row >= a.min(b) && global_row <= a.max(b),
-                    _ => false,
-                };
-                let left_copy_text = row.left_text.clone();
-                let right_copy_text = row.right_text.clone();
+                let char_w = p.code_s_f32(12.0) * 0.60;
+                let left_pad_px = p.code_s_f32(10.0);
+                let right_pad_px = p.code_s_f32(8.0);
+                let sel_bg: Hsla = rgb(t.selected_active).into();
+                let left_sel_range = self
+                    .diff_selection
+                    .and_then(|sel| sel.row_byte_range(false, global_row, row.left_text.len()));
+                let right_sel_range = self
+                    .diff_selection
+                    .and_then(|sel| sel.row_byte_range(true, global_row, row.right_text.len()));
+                let left_text_down = row.left_text.clone();
+                let left_text_move = row.left_text.clone();
+                let right_text_down = row.right_text.clone();
+                let right_text_move = row.right_text.clone();
+                let left_origin_down = self.diff_left_code_origin_x.clone();
+                let left_origin_move = self.diff_left_code_origin_x.clone();
+                let right_origin_down = self.diff_right_code_origin_x.clone();
+                let right_origin_move = self.diff_right_code_origin_x.clone();
 
                 left_code_rows.push(
                     div()
@@ -327,7 +335,7 @@ impl GraftWindow {
                         .h(px(line_h))
                         .flex()
                         .items_center()
-                        .bg(rgb(if left_selected { t.selected_active } else { l_bg }))
+                        .bg(rgb(l_bg))
                         .pl(p.code_s(10.0))
                         .pr(p.code_s(12.0))
                         .cursor_text()
@@ -337,20 +345,49 @@ impl GraftWindow {
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 this.diff_selected_header_text = None;
-                                if ev.click_count >= 2 && !left_copy_text.is_empty() {
-                                    this.diff_selected_lines = Some((false, global_row, global_row));
+                                let rel_x =
+                                    f32::from(ev.position.x) - left_origin_down.get() - left_pad_px;
+                                let col = byte_index_from_x(&left_text_down, rel_x, char_w);
+                                if ev.click_count >= 3 {
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: false,
+                                        anchor_row: global_row,
+                                        anchor_col: 0,
+                                        head_row: global_row,
+                                        head_col: left_text_down.len(),
+                                    });
                                     this.diff_selecting_lines = false;
-                                    this.copy_to_clipboard(left_copy_text.clone(), cx);
-                                    return;
-                                }
-                                if ev.modifiers.shift {
-                                    let anchor = match this.diff_selected_lines {
-                                        Some((false, a, _)) => a,
-                                        _ => global_row,
+                                } else if ev.click_count == 2 {
+                                    let wr = word_byte_range_at(&left_text_down, col);
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: false,
+                                        anchor_row: global_row,
+                                        anchor_col: wr.start,
+                                        head_row: global_row,
+                                        head_col: wr.end,
+                                    });
+                                    this.diff_selecting_lines = false;
+                                } else if ev.modifiers.shift {
+                                    let (anchor_row, anchor_col) = match this.diff_selection {
+                                        Some(s) if !s.is_right => (s.anchor_row, s.anchor_col),
+                                        _ => (global_row, col),
                                     };
-                                    this.diff_selected_lines = Some((false, anchor, global_row));
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: false,
+                                        anchor_row,
+                                        anchor_col,
+                                        head_row: global_row,
+                                        head_col: col,
+                                    });
+                                    this.diff_selecting_lines = false;
                                 } else {
-                                    this.diff_selected_lines = Some((false, global_row, global_row));
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: false,
+                                        anchor_row: global_row,
+                                        anchor_col: col,
+                                        head_row: global_row,
+                                        head_col: col,
+                                    });
                                     this.diff_selecting_lines = true;
                                 }
                                 cx.notify();
@@ -359,19 +396,27 @@ impl GraftWindow {
                         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                             if this.diff_selecting_lines
                                 && ev.pressed_button == Some(MouseButton::Left)
-                                && let Some((false, anchor, end)) = this.diff_selected_lines
-                                && end != global_row
+                                && let Some(mut sel) = this.diff_selection
+                                && !sel.is_right
                             {
-                                this.diff_selected_lines = Some((false, anchor, global_row));
-                                cx.notify();
+                                let rel_x =
+                                    f32::from(ev.position.x) - left_origin_move.get() - left_pad_px;
+                                let col = byte_index_from_x(&left_text_move, rel_x, char_w);
+                                if sel.head_row != global_row || sel.head_col != col {
+                                    sel.head_row = global_row;
+                                    sel.head_col = col;
+                                    this.diff_selection = Some(sel);
+                                    cx.notify();
+                                }
                             }
                         }))
-                        .child(styled_code_line_with_ws(
+                        .child(styled_code_line_with_selection(
                             &row.left_text,
                             &l_syn,
                             &l_words,
                             l_word_bg,
                             show_ws,
+                            left_sel_range.map(|r| (r, sel_bg)),
                         )),
                 );
 
@@ -442,38 +487,60 @@ impl GraftWindow {
                                                     let already_same = this
                                                         .diff_blame_popover
                                                         .as_ref()
-                                                        .is_some_and(|pop| pop.oid == entry_hover.oid);
-                                                    if !already_same {
-                                                        this.diff_blame_popover = Some(ActiveBlamePopover {
-                                                            left_px: f32::from(ev.position.x) + 8.0,
-                                                            top_px: f32::from(ev.position.y) + 8.0,
-                                                            oid: entry_hover.oid.clone(),
-                                                            author: entry_hover.author.clone(),
-                                                            author_email: entry_hover.author_email.clone(),
-                                                            date_str: format_blame_datetime(entry_hover.timestamp),
-                                                            path: path_hover.clone(),
-                                                            summary: entry_hover.summary.clone(),
+                                                        .is_some_and(|pop| {
+                                                            pop.oid == entry_hover.oid
                                                         });
+                                                    if !already_same {
+                                                        this.diff_blame_popover =
+                                                            Some(ActiveBlamePopover {
+                                                                left_px: f32::from(ev.position.x)
+                                                                    + 8.0,
+                                                                top_px: f32::from(ev.position.y)
+                                                                    + 8.0,
+                                                                oid: entry_hover.oid.clone(),
+                                                                author: entry_hover.author.clone(),
+                                                                author_email: entry_hover
+                                                                    .author_email
+                                                                    .clone(),
+                                                                date_str: format_blame_datetime(
+                                                                    entry_hover.timestamp,
+                                                                ),
+                                                                path: path_hover.clone(),
+                                                                summary: entry_hover
+                                                                    .summary
+                                                                    .clone(),
+                                                            });
                                                         cx.notify();
                                                     }
                                                 },
                                             ))
                                             .on_mouse_down(
                                                 MouseButton::Left,
-                                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.diff_blame_popover = Some(ActiveBlamePopover {
-                                                        left_px: f32::from(ev.position.x) + 8.0,
-                                                        top_px: f32::from(ev.position.y) + 8.0,
-                                                        oid: entry_click.oid.clone(),
-                                                        author: entry_click.author.clone(),
-                                                        author_email: entry_click.author_email.clone(),
-                                                        date_str: format_blame_datetime(entry_click.timestamp),
-                                                        path: path_click.clone(),
-                                                        summary: entry_click.summary.clone(),
-                                                    });
-                                                    cx.notify();
-                                                }),
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.diff_blame_popover =
+                                                            Some(ActiveBlamePopover {
+                                                                left_px: f32::from(ev.position.x)
+                                                                    + 8.0,
+                                                                top_px: f32::from(ev.position.y)
+                                                                    + 8.0,
+                                                                oid: entry_click.oid.clone(),
+                                                                author: entry_click.author.clone(),
+                                                                author_email: entry_click
+                                                                    .author_email
+                                                                    .clone(),
+                                                                date_str: format_blame_datetime(
+                                                                    entry_click.timestamp,
+                                                                ),
+                                                                path: path_click.clone(),
+                                                                summary: entry_click
+                                                                    .summary
+                                                                    .clone(),
+                                                            });
+                                                        cx.notify();
+                                                    },
+                                                ),
                                             )
                                     })
                                     .child(
@@ -518,7 +585,7 @@ impl GraftWindow {
                         .h(px(line_h))
                         .flex()
                         .items_center()
-                        .bg(rgb(if right_selected { t.selected_active } else { r_bg }))
+                        .bg(rgb(r_bg))
                         .pl(p.code_s(8.0))
                         .pr(p.code_s(16.0))
                         .cursor_text()
@@ -528,20 +595,50 @@ impl GraftWindow {
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 this.diff_selected_header_text = None;
-                                if ev.click_count >= 2 && !right_copy_text.is_empty() {
-                                    this.diff_selected_lines = Some((true, global_row, global_row));
+                                let rel_x = f32::from(ev.position.x)
+                                    - right_origin_down.get()
+                                    - right_pad_px;
+                                let col = byte_index_from_x(&right_text_down, rel_x, char_w);
+                                if ev.click_count >= 3 {
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: true,
+                                        anchor_row: global_row,
+                                        anchor_col: 0,
+                                        head_row: global_row,
+                                        head_col: right_text_down.len(),
+                                    });
                                     this.diff_selecting_lines = false;
-                                    this.copy_to_clipboard(right_copy_text.clone(), cx);
-                                    return;
-                                }
-                                if ev.modifiers.shift {
-                                    let anchor = match this.diff_selected_lines {
-                                        Some((true, a, _)) => a,
-                                        _ => global_row,
+                                } else if ev.click_count == 2 {
+                                    let wr = word_byte_range_at(&right_text_down, col);
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: true,
+                                        anchor_row: global_row,
+                                        anchor_col: wr.start,
+                                        head_row: global_row,
+                                        head_col: wr.end,
+                                    });
+                                    this.diff_selecting_lines = false;
+                                } else if ev.modifiers.shift {
+                                    let (anchor_row, anchor_col) = match this.diff_selection {
+                                        Some(s) if s.is_right => (s.anchor_row, s.anchor_col),
+                                        _ => (global_row, col),
                                     };
-                                    this.diff_selected_lines = Some((true, anchor, global_row));
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: true,
+                                        anchor_row,
+                                        anchor_col,
+                                        head_row: global_row,
+                                        head_col: col,
+                                    });
+                                    this.diff_selecting_lines = false;
                                 } else {
-                                    this.diff_selected_lines = Some((true, global_row, global_row));
+                                    this.diff_selection = Some(DiffTextSelection {
+                                        is_right: true,
+                                        anchor_row: global_row,
+                                        anchor_col: col,
+                                        head_row: global_row,
+                                        head_col: col,
+                                    });
                                     this.diff_selecting_lines = true;
                                 }
                                 cx.notify();
@@ -550,19 +647,28 @@ impl GraftWindow {
                         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
                             if this.diff_selecting_lines
                                 && ev.pressed_button == Some(MouseButton::Left)
-                                && let Some((true, anchor, end)) = this.diff_selected_lines
-                                && end != global_row
+                                && let Some(mut sel) = this.diff_selection
+                                && sel.is_right
                             {
-                                this.diff_selected_lines = Some((true, anchor, global_row));
-                                cx.notify();
+                                let rel_x = f32::from(ev.position.x)
+                                    - right_origin_move.get()
+                                    - right_pad_px;
+                                let col = byte_index_from_x(&right_text_move, rel_x, char_w);
+                                if sel.head_row != global_row || sel.head_col != col {
+                                    sel.head_row = global_row;
+                                    sel.head_col = col;
+                                    this.diff_selection = Some(sel);
+                                    cx.notify();
+                                }
                             }
                         }))
-                        .child(styled_code_line_with_ws(
+                        .child(styled_code_line_with_selection(
                             &row.right_text,
                             &r_syn,
                             &r_words,
                             r_word_bg,
                             show_ws,
+                            right_sel_range.map(|r| (r, sel_bg)),
                         )),
                 );
             }
@@ -660,47 +766,64 @@ impl GraftWindow {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .id(SharedString::from(format!(
-                                        "sbs-left-scroll-{hunk_idx}"
-                                    )))
+                                    .id(SharedString::from(format!("sbs-left-scroll-{hunk_idx}")))
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
-                                    .on_scroll(cx.listener(
-                                        move |this, ev: &ScrollEvent, _, cx| {
-                                            let (dx, dy) = match ev.delta {
-                                                ScrollDelta::Pixels(pt) => {
-                                                    (f32::from(pt.x), f32::from(pt.y))
-                                                }
-                                                ScrollDelta::Lines(pt) => {
-                                                    (pt.x * 24.0, pt.y * 24.0)
-                                                }
-                                            };
-                                            let horiz = if dx.abs() > 0.01 {
-                                                -dx
-                                            } else if ev.modifiers.shift && dy.abs() > 0.01 {
-                                                -dy
-                                            } else {
-                                                0.0
-                                            };
-                                            if horiz.abs() > 0.01 && max_left_scroll > 0.0 {
-                                                cx.stop_propagation();
-                                                this.scroll_diff_horizontal(
-                                                    false,
-                                                    horiz,
-                                                    max_left_scroll,
-                                                    cx,
-                                                );
+                                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                                        let (dx, dy) = match ev.delta {
+                                            ScrollDelta::Pixels(pt) => {
+                                                (f32::from(pt.x), f32::from(pt.y))
                                             }
-                                        },
-                                    ))
+                                            ScrollDelta::Lines(pt) => (pt.x * 24.0, pt.y * 24.0),
+                                        };
+                                        let horiz = if dx.abs() > 0.01 {
+                                            -dx
+                                        } else if ev.modifiers.shift && dy.abs() > 0.01 {
+                                            -dy
+                                        } else {
+                                            0.0
+                                        };
+                                        if horiz.abs() > 0.01
+                                            && (max_left_scroll > 0.0 || max_right_scroll > 0.0)
+                                        {
+                                            cx.stop_propagation();
+                                            this.scroll_diff_horizontal(
+                                                horiz,
+                                                max_left_scroll,
+                                                max_right_scroll,
+                                                cx,
+                                            );
+                                        }
+                                    }))
                                     .child(
                                         div()
+                                            .relative()
                                             .min_w_full()
                                             .ml(px(-left_scroll_x))
                                             .flex()
                                             .flex_col()
+                                            .when(hunk_idx == 0, |el| {
+                                                let origin_cell =
+                                                    self.diff_left_code_origin_x.clone();
+                                                el.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .left_0()
+                                                        .w(px(1.0))
+                                                        .h(px(1.0))
+                                                        .child(canvas(
+                                                            move |bounds, _, _| {
+                                                                origin_cell.set(f32::from(
+                                                                    bounds.origin.x,
+                                                                ));
+                                                            },
+                                                            |_, _, _, _| {},
+                                                        )),
+                                                )
+                                            })
                                             .children(left_code_rows),
                                     ),
                             )
@@ -785,47 +908,64 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .id(SharedString::from(format!(
-                                        "sbs-right-scroll-{hunk_idx}"
-                                    )))
+                                    .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
-                                    .on_scroll(cx.listener(
-                                        move |this, ev: &ScrollEvent, _, cx| {
-                                            let (dx, dy) = match ev.delta {
-                                                ScrollDelta::Pixels(pt) => {
-                                                    (f32::from(pt.x), f32::from(pt.y))
-                                                }
-                                                ScrollDelta::Lines(pt) => {
-                                                    (pt.x * 24.0, pt.y * 24.0)
-                                                }
-                                            };
-                                            let horiz = if dx.abs() > 0.01 {
-                                                -dx
-                                            } else if ev.modifiers.shift && dy.abs() > 0.01 {
-                                                -dy
-                                            } else {
-                                                0.0
-                                            };
-                                            if horiz.abs() > 0.01 && max_right_scroll > 0.0 {
-                                                cx.stop_propagation();
-                                                this.scroll_diff_horizontal(
-                                                    true,
-                                                    horiz,
-                                                    max_right_scroll,
-                                                    cx,
-                                                );
+                                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                                        let (dx, dy) = match ev.delta {
+                                            ScrollDelta::Pixels(pt) => {
+                                                (f32::from(pt.x), f32::from(pt.y))
                                             }
-                                        },
-                                    ))
+                                            ScrollDelta::Lines(pt) => (pt.x * 24.0, pt.y * 24.0),
+                                        };
+                                        let horiz = if dx.abs() > 0.01 {
+                                            -dx
+                                        } else if ev.modifiers.shift && dy.abs() > 0.01 {
+                                            -dy
+                                        } else {
+                                            0.0
+                                        };
+                                        if horiz.abs() > 0.01
+                                            && (max_left_scroll > 0.0 || max_right_scroll > 0.0)
+                                        {
+                                            cx.stop_propagation();
+                                            this.scroll_diff_horizontal(
+                                                horiz,
+                                                max_left_scroll,
+                                                max_right_scroll,
+                                                cx,
+                                            );
+                                        }
+                                    }))
                                     .child(
                                         div()
+                                            .relative()
                                             .min_w_full()
                                             .ml(px(-right_scroll_x))
                                             .flex()
                                             .flex_col()
+                                            .when(hunk_idx == 0, |el| {
+                                                let origin_cell =
+                                                    self.diff_right_code_origin_x.clone();
+                                                el.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top_0()
+                                                        .left_0()
+                                                        .w(px(1.0))
+                                                        .h(px(1.0))
+                                                        .child(canvas(
+                                                            move |bounds, _, _| {
+                                                                origin_cell.set(f32::from(
+                                                                    bounds.origin.x,
+                                                                ));
+                                                            },
+                                                            |_, _, _, _| {},
+                                                        )),
+                                                )
+                                            })
                                             .children(right_code_rows),
                                     ),
                             ),
@@ -865,13 +1005,12 @@ impl GraftWindow {
             } else {
                 0.0
             };
-        let right_gutter_w = 3.0
-            + if self.diff_show_blame {
+        let right_gutter_w =
+            3.0 + if self.diff_show_blame {
                 p.code_s_f32(156.0)
             } else {
                 0.0
-            }
-            + if self.diff_show_line_numbers {
+            } + if self.diff_show_line_numbers {
                 p.code_s_f32(34.0)
             } else {
                 0.0
@@ -1019,19 +1158,23 @@ impl GraftWindow {
 
     pub(crate) fn scroll_diff_horizontal(
         &mut self,
-        is_right: bool,
         delta_x: f32,
-        max_scroll: f32,
+        max_left: f32,
+        max_right: f32,
         cx: &mut Context<Self>,
     ) {
-        let target = if is_right {
-            &mut self.diff_right_scroll_x
-        } else {
-            &mut self.diff_left_scroll_x
-        };
-        let next = (*target + delta_x).clamp(0.0, max_scroll.max(0.0));
-        if (next - *target).abs() > 0.01 {
-            *target = next;
+        let max_l = max_left.max(0.0);
+        let max_r = max_right.max(0.0);
+        let max_any = max_l.max(max_r);
+        let cur = self.diff_left_scroll_x.max(self.diff_right_scroll_x);
+        let next = (cur + delta_x).clamp(0.0, max_any);
+        let next_l = next.min(max_l);
+        let next_r = next.min(max_r);
+        if (next_l - self.diff_left_scroll_x).abs() > 0.01
+            || (next_r - self.diff_right_scroll_x).abs() > 0.01
+        {
+            self.diff_left_scroll_x = next_l;
+            self.diff_right_scroll_x = next_r;
             cx.notify();
         }
     }
@@ -1056,20 +1199,19 @@ impl GraftWindow {
     }
 
     pub(crate) fn update_diff_hscroll_drag(&mut self, mouse_x: f32, cx: &mut Context<Self>) {
-        let Some((is_right, start_x, start_scroll, max_scroll, travel_px)) = self.diff_hscroll_drag
+        let Some((_is_right, start_x, start_scroll, max_scroll, travel_px)) =
+            self.diff_hscroll_drag
         else {
             return;
         };
         let delta_px = mouse_x - start_x;
         let scroll_delta = (delta_px / travel_px) * max_scroll;
         let next = (start_scroll + scroll_delta).clamp(0.0, max_scroll.max(0.0));
-        let target = if is_right {
-            &mut self.diff_right_scroll_x
-        } else {
-            &mut self.diff_left_scroll_x
-        };
-        if (next - *target).abs() > 0.25 {
-            *target = next;
+        if (next - self.diff_left_scroll_x).abs() > 0.25
+            || (next - self.diff_right_scroll_x).abs() > 0.25
+        {
+            self.diff_left_scroll_x = next;
+            self.diff_right_scroll_x = next;
             cx.notify();
         }
     }

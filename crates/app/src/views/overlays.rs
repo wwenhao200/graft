@@ -3569,7 +3569,7 @@ impl GraftWindow {
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
-        let card_w = p.s_f32(430.0);
+        let card_w = p.s_f32(460.0);
         let card_h = p.s_f32(195.0);
         let margin = 12.0_f32;
         let left = pop
@@ -3597,22 +3597,6 @@ impl GraftWindow {
             } else {
                 head
             }
-        };
-
-        let full_copy_text = {
-            let mut lines = vec![
-                format!("commit {}", pop.oid),
-                author_line.clone(),
-                date_line.clone(),
-            ];
-            if !pop.path.is_empty() {
-                lines.push(path_line.clone());
-            }
-            if !pop.summary.is_empty() {
-                lines.push(String::new());
-                lines.push(pop.summary.clone());
-            }
-            lines.join("\n")
         };
 
         let oid_copy = pop.oid.clone();
@@ -3650,8 +3634,8 @@ impl GraftWindow {
                     .left(px(left))
                     .top(px(top))
                     .w(px(card_w))
-                    .px(p.s(12.0))
-                    .py(p.s(10.0))
+                    .px(p.s(8.0))
+                    .py(p.s(8.0))
                     .rounded(p.s(8.0))
                     .bg(rgb(t.popover_surface))
                     .border_1()
@@ -3660,10 +3644,10 @@ impl GraftWindow {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .gap(p.s(4.0))
+                    .gap(p.s(2.0))
                     .font_family(p.ui_font.clone())
                     .text_size(p.font(12.0))
-                    .line_height(p.s(18.0))
+                    .line_height(p.s(16.0))
                     .text_color(rgb(t.text_primary))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
@@ -3673,159 +3657,124 @@ impl GraftWindow {
                     })
                     .child(
                         div()
+                            .id("blame-pop-oid")
                             .w_full()
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(p.s(6.0))
+                            .gap(p.s(4.0))
+                            .rounded(p.s(4.0))
+                            .px(p.s(6.0))
+                            .py(p.s(3.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_to_clipboard_silent(oid_copy.clone(), cx);
+                            }))
+                            .child("commit")
                             .child(
                                 div()
-                                    .id("blame-pop-oid")
                                     .flex_1()
                                     .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(4.0))
-                                    .rounded(p.s(4.0))
-                                    .px(p.s(3.0))
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_to_clipboard(oid_copy.clone(), cx);
-                                    }))
-                                    .child("commit")
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .font_family(p.mono_font.clone())
-                                            .text_color(rgb(t.link))
-                                            .child(pop.oid.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(4.0))
-                                    .child(
-                                        div()
-                                            .id("blame-pop-copy-all")
-                                            .px(p.s(6.0))
-                                            .h(p.s(20.0))
-                                            .rounded(p.s(4.0))
-                                            .border_1()
-                                            .border_color(rgb(t.popup_border))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(p.font(11.0))
-                                            .text_color(rgb(t.text_secondary))
-                                            .cursor_pointer()
-                                            .hover(move |s| {
-                                                s.bg(rgb(t.hover_surface))
-                                                    .text_color(rgb(t.text_bright))
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.copy_to_clipboard(full_copy_text.clone(), cx);
-                                            }))
-                                            .child("Copy"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("blame-pop-close")
-                                            .w(p.s(20.0))
-                                            .h(p.s(20.0))
-                                            .rounded(p.s(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(p.font(12.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .cursor_pointer()
-                                            .hover(move |s| {
-                                                s.bg(rgb(t.hover_surface))
-                                                    .text_color(rgb(t.text_bright))
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.diff_blame_popover = None;
-                                                cx.notify();
-                                            }))
-                                            .child("×"),
-                                    ),
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .font_family(p.mono_font.clone())
+                                    .text_color(rgb(t.link))
+                                    .child(pop.oid.clone()),
                             ),
                     )
                     .child(
                         div()
                             .id("blame-pop-author")
                             .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .flex()
+                            .items_center()
                             .rounded(p.s(4.0))
-                            .px(p.s(3.0))
+                            .px(p.s(6.0))
+                            .py(p.s(3.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_to_clipboard(author_copy.clone(), cx);
+                                this.copy_to_clipboard_silent(author_copy.clone(), cx);
                             }))
-                            .child(author_line),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(author_line),
+                            ),
                     )
                     .child(
                         div()
                             .id("blame-pop-date")
                             .w_full()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .flex()
+                            .items_center()
                             .rounded(p.s(4.0))
-                            .px(p.s(3.0))
+                            .px(p.s(6.0))
+                            .py(p.s(3.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_to_clipboard(date_copy.clone(), cx);
+                                this.copy_to_clipboard_silent(date_copy.clone(), cx);
                             }))
-                            .child(date_line),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(date_line),
+                            ),
                     )
                     .when(!pop.path.is_empty(), |el| {
                         el.child(
                             div()
                                 .id("blame-pop-path")
                                 .w_full()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
+                                .flex()
+                                .items_center()
                                 .rounded(p.s(4.0))
-                                .px(p.s(3.0))
+                                .px(p.s(6.0))
+                                .py(p.s(3.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_to_clipboard(path_copy.clone(), cx);
+                                    this.copy_to_clipboard_silent(path_copy.clone(), cx);
                                 }))
-                                .child(path_line),
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(path_line),
+                                ),
                         )
                     })
                     .when(!summary_display.is_empty(), |el| {
                         el.child(
                             div()
+                                .w_full()
+                                .my(p.s(3.0))
+                                .h(px(1.0))
+                                .bg(rgb(t.popup_border)),
+                        )
+                        .child(
+                            div()
                                 .id("blame-pop-summary")
                                 .w_full()
-                                .mt(p.s(4.0))
-                                .pt(p.s(6.0))
-                                .border_t_1()
-                                .border_color(rgb(t.popup_border))
                                 .rounded(p.s(4.0))
-                                .px(p.s(3.0))
+                                .px(p.s(6.0))
+                                .py(p.s(3.0))
                                 .overflow_hidden()
                                 .text_color(rgb(t.text_bright))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_to_clipboard(summary_copy.clone(), cx);
+                                    this.copy_to_clipboard_silent(summary_copy.clone(), cx);
                                 }))
                                 .child(summary_display),
                         )
