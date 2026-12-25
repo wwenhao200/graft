@@ -790,10 +790,10 @@ impl GraftWindow {
         let log_avail_w =
             (viewport_w / p.ui_scale() - 80.0 - left_dock_w - right_dock_w - bottom_rail_w)
                 .max(0.0);
-        let show_author_inline = log_avail_w >= 480.0 || self.commit_log_author_filter.is_some();
+        let show_author_inline = log_avail_w >= 580.0 || self.commit_log_author_filter.is_some();
         let show_date_inline =
-            log_avail_w >= 560.0 || date_filter != crate::workbench::CommitDateFilter::All;
-        let show_paths_inline = log_avail_w >= 640.0 || self.commit_log_path_filter.is_some();
+            log_avail_w >= 650.0 || date_filter != crate::workbench::CommitDateFilter::All;
+        let show_paths_inline = log_avail_w >= 710.0 || self.commit_log_path_filter.is_some();
         let has_overflow_filters = !show_author_inline || !show_date_inline || !show_paths_inline;
 
         // Estimate pill widths so floating dropdowns anchor directly under their trigger buttons.
@@ -1418,26 +1418,237 @@ impl GraftWindow {
                         )
                     })
                     .child(div().flex_1())
-                    // Responsive `>` overflow trigger: only shown when the filter bar is too narrow for all filters
+                    // Responsive `>` overflow trigger: only shown when the filter bar is too narrow for all filters.
+                    // Popover is anchored directly below the trigger button (right-aligned) via `deferred(...)`.
                     .when(has_overflow_filters, |el| {
+                        let overflow_author_label = author_filter_label.clone();
+                        let overflow_author_options = if !show_author_inline && self.log_author_menu_open {
+                            author_options.clone()
+                        } else {
+                            Vec::new()
+                        };
                         el.child(
-                            IntIconButton::new(
-                                "btn-log-filter-overflow",
-                                "icons/ui/chevron-right.svg",
-                                p,
-                            )
-                            .toolbar()
-                            .active(self.log_filter_overflow_open)
-                            .tooltip(translate("commit_log.more_filters"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_filter_overflow_open = !this.log_filter_overflow_open;
-                                this.log_branch_menu_open = false;
-                                this.log_author_menu_open = false;
-                                this.log_date_menu_open = false;
-                                this.log_ref_overflow_oid = None;
-                                cx.notify();
-                            })),
+                            div()
+                                .relative()
+                                .flex_shrink_0()
+                                .child(
+                                    IntIconButton::new(
+                                        "btn-log-filter-overflow",
+                                        "icons/ui/chevron-right.svg",
+                                        p,
+                                    )
+                                    .toolbar()
+                                    .active(
+                                        self.log_filter_overflow_open
+                                            || (!show_author_inline && self.log_author_menu_open)
+                                            || (!show_date_inline && self.log_date_menu_open),
+                                    )
+                                    .tooltip(translate("commit_log.more_filters"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.log_filter_overflow_open =
+                                            !this.log_filter_overflow_open;
+                                        this.log_branch_menu_open = false;
+                                        this.log_author_menu_open = false;
+                                        this.log_date_menu_open = false;
+                                        this.log_presentation_menu_open = false;
+                                        this.log_search_history_open = false;
+                                        this.log_ref_overflow_oid = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .when(self.log_filter_overflow_open, |wrap| {
+                                    let mut panel = IntDropdown::menu_panel(
+                                        "log-filter-overflow-bar",
+                                        180.0,
+                                        p,
+                                    )
+                                    .w(p.s(180.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation());
+                                    if !show_author_inline {
+                                        let opt = IntDropdownOption::new(
+                                            "ov-log-author",
+                                            overflow_author_label,
+                                            self.commit_log_author_filter.is_some(),
+                                        );
+                                        panel = panel.child(IntDropdown::option_row(
+                                            &opt,
+                                            p,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.log_filter_overflow_open = false;
+                                                this.log_author_menu_open = true;
+                                                cx.notify();
+                                            }),
+                                        ));
+                                    }
+                                    if !show_date_inline {
+                                        let opt = IntDropdownOption::new(
+                                            "ov-log-date",
+                                            translate("commit_log.filter_date"),
+                                            date_filter != crate::workbench::CommitDateFilter::All,
+                                        );
+                                        panel = panel.child(IntDropdown::option_row(
+                                            &opt,
+                                            p,
+                                            cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.log_filter_overflow_open = false;
+                                                this.log_date_menu_open = true;
+                                                cx.notify();
+                                            }),
+                                        ));
+                                    }
+                                    if !show_paths_inline {
+                                        let opt = IntDropdownOption::new(
+                                            "ov-log-paths",
+                                            translate("commit_log.filter_paths"),
+                                            self.commit_log_path_filter.is_some(),
+                                        );
+                                        panel = panel.child(IntDropdown::option_row(
+                                            &opt,
+                                            p,
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.log_filter_overflow_open = false;
+                                                this.open_text_prompt(
+                                                    crate::workbench::PendingTextPrompt::FilterByPath,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ));
+                                    }
+                                    wrap.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(28.0))
+                                                .right_0()
+                                                .occlude()
+                                                .child(panel),
+                                        )
+                                        .with_priority(2),
+                                    )
+                                })
+                                .when(!show_author_inline && self.log_author_menu_open, |wrap| {
+                                    let opt_all = IntDropdownOption::new(
+                                        "opt-log-auth-all",
+                                        translate("commit_log.filter_author_all"),
+                                        self.commit_log_author_filter.is_none(),
+                                    );
+                                    let author_scroll_h =
+                                        ((overflow_author_options.len() + 1) as f32 * 28.0 + 4.0)
+                                            .min(228.0);
+                                    let panel = IntDropdown::menu_panel(
+                                        "log-author-dropdown-menu",
+                                        210.0,
+                                        p,
+                                    )
+                                    .w(p.s(210.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        div()
+                                            .id("log-author-dropdown-scroll")
+                                            .w_full()
+                                            .h(p.s(author_scroll_h))
+                                            .flex()
+                                            .flex_col()
+                                            .child(IntDropdown::option_row(
+                                                &opt_all,
+                                                p,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.commit_log_author_filter = None;
+                                                    this.log_author_menu_open = false;
+                                                    cx.notify();
+                                                }),
+                                            ))
+                                            .children(
+                                                overflow_author_options.into_iter().enumerate().map(
+                                                    |(i, author)| {
+                                                        let selected = self
+                                                            .commit_log_author_filter
+                                                            .as_deref()
+                                                            .is_some_and(|a| {
+                                                                a.eq_ignore_ascii_case(&author)
+                                                            });
+                                                        let opt = IntDropdownOption::new(
+                                                            format!("opt-log-auth-{i}"),
+                                                            author.clone(),
+                                                            selected,
+                                                        );
+                                                        let chosen = author;
+                                                        IntDropdown::option_row(
+                                                            &opt,
+                                                            p,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                this.commit_log_author_filter =
+                                                                    Some(chosen.clone());
+                                                                this.log_author_menu_open = false;
+                                                                cx.notify();
+                                                            }),
+                                                        )
+                                                    },
+                                                ),
+                                            )
+                                            .overflow_scrollbar(),
+                                    );
+                                    wrap.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(28.0))
+                                                .right_0()
+                                                .occlude()
+                                                .child(panel),
+                                        )
+                                        .with_priority(2),
+                                    )
+                                })
+                                .when(!show_date_inline && self.log_date_menu_open, |wrap| {
+                                    let panel = IntDropdown::menu_panel(
+                                        "log-date-dropdown-menu",
+                                        176.0,
+                                        p,
+                                    )
+                                    .w(p.s(176.0))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .children(
+                                        crate::workbench::CommitDateFilter::ALL
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(i, preset)| {
+                                                let opt = IntDropdownOption::new(
+                                                    format!("opt-log-date-{i}"),
+                                                    translate(preset.label_key()),
+                                                    self.commit_log_date_filter == preset,
+                                                );
+                                                IntDropdown::option_row(
+                                                    &opt,
+                                                    p,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.commit_log_date_filter = preset;
+                                                        this.log_date_menu_open = false;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            }),
+                                    );
+                                    wrap.child(
+                                        deferred(
+                                            div()
+                                                .absolute()
+                                                .top(p.s(28.0))
+                                                .right_0()
+                                                .occlude()
+                                                .child(panel),
+                                        )
+                                        .with_priority(2),
+                                    )
+                                }),
                         )
                     })
                     // IDEA 4 right-side Git Log toolbar icons: Refresh, Cherry-Pick, Presentation Settings, Go to Hash/Branch/Tag
@@ -1465,19 +1676,101 @@ impl GraftWindow {
                             })),
                     )
                     .child(
-                        IntIconButton::new("btn-log-presentation", "icons/ui/settings.svg", p)
-                            .toolbar()
-                            .active(self.log_presentation_menu_open)
-                            .tooltip(translate("commit_log.presentation_settings"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_presentation_menu_open = !this.log_presentation_menu_open;
-                                this.log_branch_menu_open = false;
-                                this.log_author_menu_open = false;
-                                this.log_date_menu_open = false;
-                                this.log_filter_overflow_open = false;
-                                cx.notify();
-                            })),
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(
+                                IntIconButton::new(
+                                    "btn-log-presentation",
+                                    "icons/ui/settings.svg",
+                                    p,
+                                )
+                                .toolbar()
+                                .active(self.log_presentation_menu_open)
+                                .tooltip(translate("commit_log.presentation_settings"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.log_presentation_menu_open =
+                                        !this.log_presentation_menu_open;
+                                    this.log_branch_menu_open = false;
+                                    this.log_author_menu_open = false;
+                                    this.log_date_menu_open = false;
+                                    this.log_filter_overflow_open = false;
+                                    cx.notify();
+                                })),
+                            )
+                            .when(self.log_presentation_menu_open, |wrap| {
+                                let opt_compact = IntDropdownOption::new(
+                                    "opt-log-pres-compact",
+                                    translate("commit_log.presentation.compact_refs"),
+                                    self.log_compact_refs,
+                                );
+                                let opt_author = IntDropdownOption::new(
+                                    "opt-log-pres-author",
+                                    translate("commit_log.presentation.show_author"),
+                                    self.log_show_author_col,
+                                );
+                                let opt_date = IntDropdownOption::new(
+                                    "opt-log-pres-date",
+                                    translate("commit_log.presentation.show_date"),
+                                    self.log_show_date_col,
+                                );
+                                let opt_hash = IntDropdownOption::new(
+                                    "opt-log-pres-hash",
+                                    translate("commit_log.presentation.show_hash"),
+                                    self.log_show_hash_col,
+                                );
+                                let panel = IntDropdown::menu_panel(
+                                    "log-presentation-dropdown-menu",
+                                    220.0,
+                                    p,
+                                )
+                                .w(p.s(220.0))
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(IntDropdown::option_row(
+                                    &opt_compact,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.log_compact_refs = !this.log_compact_refs;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(IntDropdown::option_row(
+                                    &opt_author,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.log_show_author_col = !this.log_show_author_col;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(IntDropdown::option_row(
+                                    &opt_date,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.log_show_date_col = !this.log_show_date_col;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(IntDropdown::option_row(
+                                    &opt_hash,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.log_show_hash_col = !this.log_show_hash_col;
+                                        cx.notify();
+                                    }),
+                                ));
+                                wrap.child(
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .top(p.s(28.0))
+                                            .right_0()
+                                            .occlude()
+                                            .child(panel),
+                                    )
+                                    .with_priority(2),
+                                )
+                            }),
                     )
                     .child(
                         IntIconButton::new("btn-log-goto-hash", "icons/ui/search.svg", p)
@@ -2044,8 +2337,8 @@ impl GraftWindow {
                     )
                 })
             })
-            // Floating Author filter dropdown menu
-            .when(self.log_author_menu_open, |el| {
+            // Floating Author filter dropdown menu (when Author pill is shown inline)
+            .when(show_author_inline && self.log_author_menu_open, |el| {
                 let opt_all = IntDropdownOption::new(
                     "opt-log-auth-all",
                     translate("commit_log.filter_author_all"),
@@ -2106,8 +2399,8 @@ impl GraftWindow {
                         ),
                 )
             })
-            // Floating Date range filter dropdown menu
-            .when(self.log_date_menu_open, |el| {
+            // Floating Date range filter dropdown menu (when Date pill is shown inline)
+            .when(show_date_inline && self.log_date_menu_open, |el| {
                 el.child(
                     IntDropdown::menu_panel("log-date-dropdown-menu", 176.0, p)
                         .absolute()
@@ -2139,139 +2432,7 @@ impl GraftWindow {
                                 }),
                         ),
                 )
-            })
-            // Floating Presentation Settings dropdown menu
-            .when(self.log_presentation_menu_open, |el| {
-                let opt_compact = IntDropdownOption::new(
-                    "opt-log-pres-compact",
-                    translate("commit_log.presentation.compact_refs"),
-                    self.log_compact_refs,
-                );
-                let opt_author = IntDropdownOption::new(
-                    "opt-log-pres-author",
-                    translate("commit_log.presentation.show_author"),
-                    self.log_show_author_col,
-                );
-                let opt_date = IntDropdownOption::new(
-                    "opt-log-pres-date",
-                    translate("commit_log.presentation.show_date"),
-                    self.log_show_date_col,
-                );
-                let opt_hash = IntDropdownOption::new(
-                    "opt-log-pres-hash",
-                    translate("commit_log.presentation.show_hash"),
-                    self.log_show_hash_col,
-                );
-                el.child(
-                    IntDropdown::menu_panel("log-presentation-dropdown-menu", 220.0, p)
-                        .absolute()
-                        .top(p.s(36.0))
-                        .right(p.s(36.0))
-                        .w(p.s(220.0))
-                        .occlude()
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(IntDropdown::option_row(
-                            &opt_compact,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.log_compact_refs = !this.log_compact_refs;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(IntDropdown::option_row(
-                            &opt_author,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.log_show_author_col = !this.log_show_author_col;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(IntDropdown::option_row(
-                            &opt_date,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.log_show_date_col = !this.log_show_date_col;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(IntDropdown::option_row(
-                            &opt_hash,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.log_show_hash_col = !this.log_show_hash_col;
-                                cx.notify();
-                            }),
-                        )),
-                )
-            })
-            // Responsive vertical overflow popover below the toolbar: only shows genuinely hidden filters
-            .when(
-                self.log_filter_overflow_open && has_overflow_filters,
-                |el| {
-                    let mut panel = IntDropdown::menu_panel("log-filter-overflow-bar", 180.0, p)
-                        .absolute()
-                        .top(p.s(36.0))
-                        .right(p.s(112.0))
-                        .w(p.s(180.0))
-                        .occlude()
-                        .on_click(|_, _, cx| cx.stop_propagation());
-                    if !show_author_inline {
-                        let opt = IntDropdownOption::new(
-                            "ov-log-author",
-                            author_filter_label.clone(),
-                            self.commit_log_author_filter.is_some(),
-                        );
-                        panel = panel.child(IntDropdown::option_row(
-                            &opt,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_filter_overflow_open = false;
-                                this.log_author_menu_open = true;
-                                cx.notify();
-                            }),
-                        ));
-                    }
-                    if !show_date_inline {
-                        let opt = IntDropdownOption::new(
-                            "ov-log-date",
-                            translate("commit_log.filter_date"),
-                            date_filter != crate::workbench::CommitDateFilter::All,
-                        );
-                        panel = panel.child(IntDropdown::option_row(
-                            &opt,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.log_filter_overflow_open = false;
-                                this.log_date_menu_open = true;
-                                cx.notify();
-                            }),
-                        ));
-                    }
-                    if !show_paths_inline {
-                        let opt = IntDropdownOption::new(
-                            "ov-log-paths",
-                            translate("commit_log.filter_paths"),
-                            self.commit_log_path_filter.is_some(),
-                        );
-                        panel = panel.child(IntDropdown::option_row(
-                            &opt,
-                            p,
-                            cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.log_filter_overflow_open = false;
-                                this.open_text_prompt(
-                                    crate::workbench::PendingTextPrompt::FilterByPath,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ));
-                    }
-                    el.child(panel)
-                },
-            );
+            });
 
         div()
             .id("commit-log-pane")
@@ -2286,6 +2447,7 @@ impl GraftWindow {
                 this.log_author_menu_open = false;
                 this.log_date_menu_open = false;
                 this.log_presentation_menu_open = false;
+                this.log_filter_overflow_open = false;
                 this.log_search_history_open = false;
                 this.log_ref_overflow_oid = None;
                 this.log_ref_overflow_pos = None;
