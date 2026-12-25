@@ -40,6 +40,30 @@ pub fn focus_ring_filled(radius_px: f32, ring_color: u32, gap_color: u32, p: &In
         )
 }
 
+/// Allocates or retrieves a persistent, tab-stoppable GPUI `FocusHandle` keyed to `id`
+/// so stateless `RenderOnce` controls automatically participate in keyboard Tab traversal
+/// and render official Int UI focus rings when focused.
+pub fn use_control_focus_handle(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    let key = ElementId::Name(SharedString::from(format!("int-focus-{id}")));
+    let handle = window.use_keyed_state(key, cx, |_, cx| cx.focus_handle().tab_stop(true));
+    handle.read(cx).clone()
+}
+
+/// Returns `true` when `ev` is an unmodified `Enter` or `Space` activation keystroke.
+pub fn is_activation_key(ev: &KeyDownEvent) -> bool {
+    let mods = ev.keystroke.modifiers;
+    if mods.control || mods.alt || mods.platform || mods.function {
+        return false;
+    }
+    matches!(ev.keystroke.key.as_str(), "enter" | "space")
+}
+
+/// Synthesizes a GPUI `ClickEvent::Keyboard` so focused controls can reuse their `on_click`
+/// handler when activated via `Enter` or `Space`.
+pub fn keyboard_click_event(_ev: &KeyDownEvent) -> ClickEvent {
+    ClickEvent::Keyboard(KeyboardClickEvent::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

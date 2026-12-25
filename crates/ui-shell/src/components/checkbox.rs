@@ -1,7 +1,10 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::focus_ring::{focus_ring_filled, focus_ring_outlined};
+use crate::components::focus_ring::{
+    focus_ring_filled, focus_ring_outlined, is_activation_key, keyboard_click_event,
+    use_control_focus_handle,
+};
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{CHECKBOX_RADIUS_PX, CHECKBOX_SIZE_PX};
 use gpui_kit::prelude::FluentBuilder;
@@ -121,10 +124,16 @@ impl IntCheckbox {
 }
 
 impl RenderOnce for IntCheckbox {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
         let filled = self.state.is_checked_or_indeterminate();
-        let (box_bg, box_border, icon_color) = self.resolved_colors();
+        let focus_handle = (!self.disabled).then(|| use_control_focus_handle(&self.id, window, cx));
+        let is_focused = !self.disabled
+            && (self.focused || focus_handle.as_ref().is_some_and(|h| h.is_focused(window)));
+        let (box_bg, mut box_border, icon_color) = self.resolved_colors();
+        if is_focused && !filled {
+            box_border = t.focus_ring;
+        }
         let hover_border = t.segmented_selected_border;
         let label_color = if self.disabled {
             t.disabled_fg
@@ -159,7 +168,7 @@ impl RenderOnce for IntCheckbox {
                             .border_color(rgb(t.accent_pressed))
                     })
             })
-            .when(self.focused && !self.disabled, |el| {
+            .when(is_focused, |el| {
                 el.child(if filled {
                     focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
                 } else {
@@ -181,6 +190,7 @@ impl RenderOnce for IntCheckbox {
 
         let mut row = div()
             .id(self.id)
+            .when_some(focus_handle.as_ref(), |el, fh| el.track_focus(fh))
             .flex()
             .items_center()
             .gap(p.s(8.0))
@@ -199,7 +209,21 @@ impl RenderOnce for IntCheckbox {
         if !self.disabled
             && let Some(cb) = self.on_click
         {
-            row = row.on_click(move |ev, window, cx| cb(ev, window, cx));
+            let cb_key = Rc::clone(&cb);
+            let fh_click = focus_handle.clone();
+            row = row
+                .on_click(move |ev, window, cx| {
+                    if let Some(fh) = &fh_click {
+                        window.focus(fh, cx);
+                    }
+                    cb(ev, window, cx);
+                })
+                .on_key_down(move |ev, window, cx| {
+                    if is_activation_key(ev) {
+                        cx.stop_propagation();
+                        cb_key(&keyboard_click_event(ev), window, cx);
+                    }
+                });
         }
         row
     }

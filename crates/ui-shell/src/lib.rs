@@ -11,10 +11,10 @@ use std::ops::Range;
 /// IntelliJ Islands geometry tokens (in logical pixels), aligned with `INT_UI_DESIGN.md` §4.
 pub const TOOLBAR_HEIGHT_PX: u32 = 40;
 pub const STRIPE_WIDTH_PX: u32 = 40;
-pub const PANEL_HEADER_HEIGHT_PX: u32 = 36;
+pub const PANEL_HEADER_HEIGHT_PX: u32 = 40;
 pub const PANEL_TOOLBAR_HEIGHT_PX: u32 = 34;
 pub const BOTTOM_STRIPE_HEIGHT_PX: u32 = 28;
-pub const STATUS_BAR_HEIGHT_PX: u32 = 26;
+pub const STATUS_BAR_HEIGHT_PX: u32 = 28;
 pub const ROW_HEIGHT_COMPACT_PX: u32 = 22;
 pub const ROW_HEIGHT_DEFAULT_PX: u32 = 24;
 pub const BUTTON_HEIGHT_PX: u32 = 28;
@@ -479,7 +479,8 @@ mod tests {
     fn tracks_active_pane_tri_stripe_and_bottom_dock_deduplication() {
         assert_eq!(TOOLBAR_HEIGHT_PX, 40);
         assert_eq!(STRIPE_WIDTH_PX, 40);
-        assert_eq!(STATUS_BAR_HEIGHT_PX, 26);
+        assert_eq!(PANEL_HEADER_HEIGHT_PX, 40);
+        assert_eq!(STATUS_BAR_HEIGHT_PX, 28);
         assert_eq!(BUTTON_HEIGHT_PX, 28);
         assert_eq!(CHECKBOX_SIZE_PX, 16);
 

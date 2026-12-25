@@ -1,7 +1,9 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::focus_ring::focus_ring_outlined;
+use crate::components::focus_ring::{
+    focus_ring_outlined, is_activation_key, keyboard_click_event, use_control_focus_handle,
+};
 use crate::components::list_row::IntListRow;
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_RADIUS_PX, INPUT_HEIGHT_PX};
@@ -123,7 +125,7 @@ impl IntDropdown {
         }
         let active_focus = (self.focused || self.open) && !self.disabled;
         let bg = Some(if self.disabled {
-            t.disabled_bg
+            t.disabled_input_bg
         } else {
             t.combo_bg
         });
@@ -206,8 +208,8 @@ impl IntDropdown {
 }
 
 impl RenderOnce for IntDropdown {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let (bg_col, border_col) = self.resolved_trigger_colors();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (bg_col, mut border_col) = self.resolved_trigger_colors();
         let t = self.palette.tokens;
         let height_px = if self.toolbar || self.compact {
             BUTTON_HEIGHT_COMPACT_PX as f32
@@ -234,7 +236,13 @@ impl RenderOnce for IntDropdown {
         } else {
             IconSize::Md
         };
-        let active_focus = (self.focused || self.open) && !self.disabled;
+        let focus_handle = (!self.disabled).then(|| use_control_focus_handle(&self.id, window, cx));
+        let is_focused = !self.disabled
+            && (self.focused || focus_handle.as_ref().is_some_and(|h| h.is_focused(window)));
+        let active_focus = (is_focused || self.open) && !self.disabled;
+        if active_focus && !self.toolbar {
+            border_col = Some(t.focus_ring);
+        }
         let fg = if self.disabled {
             t.disabled_fg
         } else {
@@ -244,6 +252,7 @@ impl RenderOnce for IntDropdown {
         let p = &self.palette;
         let mut el = div()
             .id(self.id)
+            .when_some(focus_handle.as_ref(), |d, fh| d.track_focus(fh))
             .relative()
             .h(p.s(height_px))
             .when_some(self.min_width_px, |d, w| d.min_w(p.s(w)))
@@ -254,7 +263,7 @@ impl RenderOnce for IntDropdown {
             .when_some(border_col, |d, border| {
                 d.border_1().border_color(rgb(border))
             })
-            .when(active_focus && (!self.toolbar || self.focused), |d| {
+            .when(active_focus && (!self.toolbar || is_focused), |d| {
                 d.child(focus_ring_outlined(
                     CONTROL_RADIUS_PX as f32,
                     t.focus_ring,
@@ -298,7 +307,21 @@ impl RenderOnce for IntDropdown {
         if !self.disabled
             && let Some(cb) = self.on_click
         {
-            el = el.on_click(move |ev, window, cx| cb(ev, window, cx));
+            let cb_key = Rc::clone(&cb);
+            let fh_click = focus_handle.clone();
+            el = el
+                .on_click(move |ev, window, cx| {
+                    if let Some(fh) = &fh_click {
+                        window.focus(fh, cx);
+                    }
+                    cb(ev, window, cx);
+                })
+                .on_key_down(move |ev, window, cx| {
+                    if is_activation_key(ev) {
+                        cx.stop_propagation();
+                        cb_key(&keyboard_click_event(ev), window, cx);
+                    }
+                });
         }
         el
     }
@@ -328,6 +351,17 @@ mod tests {
         let tb = IntDropdown::new("dd-tb", "Filter", &p_dark).toolbar();
         assert_eq!(tb.resolved_trigger_colors(), (None, None));
         assert!(tb.toolbar);
+
+        let dd_disabled = IntDropdown::new("dd-disabled", "Disabled", &p_light).disabled(true);
+        assert_eq!(
+            dd_disabled.resolved_trigger_colors(),
+            (
+                Some(p_light.tokens.disabled_input_bg),
+                Some(p_light.tokens.disabled_border)
+            )
+        );
+        assert_eq!(p_light.tokens.disabled_input_bg, 0xF7F8FA);
+        assert_eq!(p_light.tokens.disabled_bg, 0xEBECF0);
 
         let opt = IntDropdownOption::new("opt-all", "All branches", true);
         assert!(opt.selected);

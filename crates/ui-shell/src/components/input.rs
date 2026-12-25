@@ -186,7 +186,7 @@ impl RenderOnce for IntTextField {
             .px(p.s(pad_x))
             .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .bg(rgb(if self.disabled {
-                t.disabled_bg
+                t.disabled_input_bg
             } else {
                 t.island_bg
             }))
@@ -359,7 +359,7 @@ impl RenderOnce for IntTextArea {
             .w_full()
             .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .bg(rgb(if self.disabled {
-                t.disabled_bg
+                t.disabled_input_bg
             } else {
                 t.island_bg
             }))

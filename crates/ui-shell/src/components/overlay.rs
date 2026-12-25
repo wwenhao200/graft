@@ -293,7 +293,7 @@ impl RenderOnce for IntModalDialog {
 
         if !self.headless {
             let header = div()
-                .h(p.s(36.0))
+                .h(p.s(32.0))
                 .w_full()
                 .pl(p.s(if self.header_bar { 12.0 } else { 20.0 }))
                 .pr_0()

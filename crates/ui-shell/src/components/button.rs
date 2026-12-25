@@ -1,7 +1,10 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::focus_ring::{focus_ring_filled, focus_ring_outlined};
+use crate::components::focus_ring::{
+    focus_ring_filled, focus_ring_outlined, is_activation_key, keyboard_click_event,
+    use_control_focus_handle,
+};
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{
     BUTTON_HEIGHT_COMPACT_PX, BUTTON_HEIGHT_PX, BUTTON_MIN_WIDTH_PX, BUTTON_PADDING_X_PX,
@@ -207,7 +210,7 @@ impl IntButton {
 }
 
 impl RenderOnce for IntButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let ResolvedButtonStyle {
             bg,
             hover_bg,
@@ -242,9 +245,14 @@ impl RenderOnce for IntButton {
             IntButtonVariant::Primary | IntButtonVariant::Danger
         );
 
+        let focus_handle = (!self.disabled).then(|| use_control_focus_handle(&self.id, window, cx));
+        let is_focused = !self.disabled
+            && (self.focused || focus_handle.as_ref().is_some_and(|h| h.is_focused(window)));
+
         let radius_px = CONTROL_RADIUS_PX as f32;
         let mut btn = div()
             .id(self.id)
+            .when_some(focus_handle.as_ref(), |el, fh| el.track_focus(fh))
             .relative()
             .h(p.s(height_px))
             .when(min_w_px > 0.0, |el| el.min_w(p.s(min_w_px)))
@@ -258,7 +266,7 @@ impl RenderOnce for IntButton {
             .whitespace_nowrap()
             .when_some(bg, |el, c| el.bg(rgb(c)))
             .when_some(border_col, |el, c| el.border_1().border_color(rgb(c)))
-            .when(self.focused && !self.disabled, |el| {
+            .when(is_focused, |el| {
                 el.child(if dual_ring {
                     focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
                 } else {
@@ -312,14 +320,28 @@ impl RenderOnce for IntButton {
             btn = btn.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
         }
 
-        if !self.disabled
-            && let Some(cb) = self.on_click
-        {
-            btn = btn
-                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.prevent_default();
-                })
-                .on_click(move |ev, window, cx| cb(ev, window, cx));
+        if !self.disabled {
+            if let Some(cb) = self.on_click {
+                let cb_key = Rc::clone(&cb);
+                let fh_click = focus_handle.clone();
+                btn = btn
+                    .on_click(move |ev, window, cx| {
+                        if let Some(fh) = &fh_click {
+                            window.focus(fh, cx);
+                        }
+                        cb(ev, window, cx);
+                    })
+                    .on_key_down(move |ev, window, cx| {
+                        if is_activation_key(ev) {
+                            cx.stop_propagation();
+                            cb_key(&keyboard_click_event(ev), window, cx);
+                        }
+                    });
+            } else if let Some(fh_click) = focus_handle {
+                btn = btn.on_click(move |_, window, cx| {
+                    window.focus(&fh_click, cx);
+                });
+            }
         }
 
         btn
@@ -408,7 +430,7 @@ impl IntSplitButton {
 }
 
 impl RenderOnce for IntSplitButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let divider_col = self.resolved_divider_color();
         let p = &self.palette;
         let t = p.tokens;
@@ -460,6 +482,10 @@ impl RenderOnce for IntSplitButton {
             )
         };
 
+        let focus_handle = (!self.disabled).then(|| use_control_focus_handle(&self.id, window, cx));
+        let is_focused = !self.disabled
+            && (self.focused || focus_handle.as_ref().is_some_and(|h| h.is_focused(window)));
+
         let mut primary_seg = div()
             .id(SharedString::from(format!("{}-primary", self.id)))
             .h_full()
@@ -480,10 +506,17 @@ impl RenderOnce for IntSplitButton {
                     .text_color(rgb(fg))
                     .child(self.label),
             );
+        let key_primary_cb = self.on_primary_click.clone();
         if !self.disabled
             && let Some(cb) = self.on_primary_click
         {
-            primary_seg = primary_seg.on_click(move |ev, window, cx| cb(ev, window, cx));
+            let fh_click = focus_handle.clone();
+            primary_seg = primary_seg.on_click(move |ev, window, cx| {
+                if let Some(fh) = &fh_click {
+                    window.focus(fh, cx);
+                }
+                cb(ev, window, cx);
+            });
         }
 
         let mut menu_seg = div()
@@ -502,19 +535,26 @@ impl RenderOnce for IntSplitButton {
         if !self.disabled
             && let Some(cb) = self.on_menu_click
         {
-            menu_seg = menu_seg.on_click(move |ev, window, cx| cb(ev, window, cx));
+            let fh_click = focus_handle.clone();
+            menu_seg = menu_seg.on_click(move |ev, window, cx| {
+                if let Some(fh) = &fh_click {
+                    window.focus(fh, cx);
+                }
+                cb(ev, window, cx);
+            });
         }
 
         let radius_px = CONTROL_RADIUS_PX as f32;
-        div()
+        let mut root = div()
             .id(self.id)
+            .when_some(focus_handle.as_ref(), |el, fh| el.track_focus(fh))
             .relative()
             .h(p.s(height_px))
             .rounded(p.s(radius_px))
             .border_1()
             .border_color(rgb(border_col))
             .when_some(bg, |el, c| el.bg(rgb(c)))
-            .when(self.focused && !self.disabled, |el| {
+            .when(is_focused, |el| {
                 el.child(if is_primary {
                     focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
                 } else {
@@ -534,7 +574,18 @@ impl RenderOnce for IntSplitButton {
                     .child(primary_seg)
                     .child(div().w(px(1.0)).h_full().bg(rgb(divider_col)))
                     .child(menu_seg),
-            )
+            );
+        if !self.disabled
+            && let Some(cb) = key_primary_cb
+        {
+            root = root.on_key_down(move |ev, window, cx| {
+                if is_activation_key(ev) {
+                    cx.stop_propagation();
+                    cb(&keyboard_click_event(ev), window, cx);
+                }
+            });
+        }
+        root
     }
 }
 
@@ -592,12 +643,16 @@ impl IntLink {
 }
 
 impl RenderOnce for IntLink {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = &self.palette;
         let t = p.tokens;
         let fg = if self.disabled { t.disabled_fg } else { t.link };
+        let focus_handle = (!self.disabled).then(|| use_control_focus_handle(&self.id, window, cx));
+        let is_focused = !self.disabled
+            && (self.focused || focus_handle.as_ref().is_some_and(|h| h.is_focused(window)));
         let mut el = div()
             .id(self.id)
+            .when_some(focus_handle.as_ref(), |d, fh| d.track_focus(fh))
             .relative()
             .px(p.s(2.0))
             .rounded(p.s(3.0))
@@ -606,7 +661,7 @@ impl RenderOnce for IntLink {
             .gap(p.s(4.0))
             .text_size(p.font(13.0))
             .text_color(rgb(fg))
-            .when(self.focused && !self.disabled, |d| {
+            .when(is_focused, |d| {
                 d.child(focus_ring_outlined(3.0, t.focus_ring, p))
             })
             .when(!self.disabled, |d| {
@@ -621,7 +676,15 @@ impl RenderOnce for IntLink {
         if !self.disabled
             && let Some(cb) = self.on_click
         {
-            el = el.on_click(move |ev, window, cx| cb(ev, window, cx));
+            let cb_key = Rc::clone(&cb);
+            el = el
+                .on_click(move |ev, window, cx| cb(ev, window, cx))
+                .on_key_down(move |ev, window, cx| {
+                    if is_activation_key(ev) {
+                        cx.stop_propagation();
+                        cb_key(&keyboard_click_event(ev), window, cx);
+                    }
+                });
         }
         el
     }
@@ -676,9 +739,9 @@ impl IntIconButton {
         self
     }
 
-    /// Official Figma Int UI Kit `Toolbar / Icon` (`24x24px` compact target with `16x16px` icon, `4px` radius).
+    /// Official Figma Int UI Kit `Toolbar / Icon` (`26x26px` target with `16x16px` icon, `4px` radius).
     pub fn toolbar(mut self) -> Self {
-        self.size_px = BUTTON_HEIGHT_COMPACT_PX as f32;
+        self.size_px = 26.0;
         self.icon_size = IconSize::Md;
         self.radius_px = CONTROL_RADIUS_PX as f32;
         self
@@ -701,10 +764,10 @@ impl IntIconButton {
         self
     }
 
-    /// Native IntelliJ / Windows dialog titlebar close button (`40x36px` flush right, transparent at rest, red on hover).
+    /// Native IntelliJ / Windows dialog titlebar close button (`40x32px` flush right, transparent at rest, red on hover).
     pub fn dialog_close(mut self) -> Self {
         self.dialog_close = true;
-        self.size_px = 36.0;
+        self.size_px = 32.0;
         self.icon_size = IconSize::Md;
         self.radius_px = 0.0;
         self.icon_color = Some(self.palette.tokens.text_secondary);
@@ -757,7 +820,7 @@ impl IntIconButton {
 }
 
 impl RenderOnce for IntIconButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
         let bg = if self.disabled {
             None
@@ -797,9 +860,14 @@ impl RenderOnce for IntIconButton {
             self.size_px
         };
 
+        let focus_handle = (!self.disabled).then(|| use_control_focus_handle(&self.id, window, cx));
+        let is_focused = !self.disabled
+            && (self.focused || focus_handle.as_ref().is_some_and(|h| h.is_focused(window)));
+
         let p = &self.palette;
         let mut btn = div()
             .id(self.id)
+            .when_some(focus_handle.as_ref(), |el, fh| el.track_focus(fh))
             .relative()
             .w(p.s(width_px))
             .h(p.s(self.size_px))
@@ -810,7 +878,7 @@ impl RenderOnce for IntIconButton {
             .flex_shrink_0()
             .text_color(rgb(icon_col))
             .when_some(bg, |el, c| el.bg(rgb(c)))
-            .when(self.focused && !self.disabled, |el| {
+            .when(is_focused, |el| {
                 el.child(focus_ring_outlined(self.radius_px, t.focus_ring, p))
             })
             .when(!self.disabled && !self.active && self.dialog_close, |el| {
@@ -860,11 +928,18 @@ impl RenderOnce for IntIconButton {
         if !self.disabled
             && let Some(cb) = self.on_click
         {
+            let cb_key = Rc::clone(&cb);
             btn = btn
                 .on_mouse_down(MouseButton::Left, |_, window, _| {
                     window.prevent_default();
                 })
-                .on_click(move |ev, window, cx| cb(ev, window, cx));
+                .on_click(move |ev, window, cx| cb(ev, window, cx))
+                .on_key_down(move |ev, window, cx| {
+                    if is_activation_key(ev) {
+                        cx.stop_propagation();
+                        cb_key(&keyboard_click_event(ev), window, cx);
+                    }
+                });
         }
 
         btn
@@ -911,9 +986,9 @@ mod tests {
                 .variant(IntButtonVariant::Primary)
                 .disabled(true);
             let s = prim_dis.resolved_style();
-            assert_eq!(s.bg, None);
+            assert_eq!(s.bg, Some(t.disabled_bg));
             assert_eq!(s.fg, t.disabled_fg);
-            assert_eq!(s.border, Some(t.disabled_border));
+            assert_eq!(s.border, None);
 
             let ghost_dis = IntButton::new("g", "Cancel", &p)
                 .variant(IntButtonVariant::Ghost)
