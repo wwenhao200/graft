@@ -122,6 +122,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/ui/dock.svg"),
     ),
     (
+        "icons/ui/chevron-up.svg",
+        include_bytes!("../../../assets/icons/ui/chevron-up.svg"),
+    ),
+    (
         "icons/ui/chevron-down.svg",
         include_bytes!("../../../assets/icons/ui/chevron-down.svg"),
     ),
@@ -212,6 +216,34 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
     (
         "icons/ui/collapse-all.svg",
         include_bytes!("../../../assets/icons/ui/collapse-all.svg"),
+    ),
+    (
+        "icons/ui/info.svg",
+        include_bytes!("../../../assets/icons/ui/info.svg"),
+    ),
+    (
+        "icons/ui/warning.svg",
+        include_bytes!("../../../assets/icons/ui/warning.svg"),
+    ),
+    (
+        "icons/ui/error.svg",
+        include_bytes!("../../../assets/icons/ui/error.svg"),
+    ),
+    (
+        "icons/ui/success.svg",
+        include_bytes!("../../../assets/icons/ui/success.svg"),
+    ),
+    (
+        "icons/ui/question.svg",
+        include_bytes!("../../../assets/icons/ui/question.svg"),
+    ),
+    (
+        "icons/ui/more-vertical.svg",
+        include_bytes!("../../../assets/icons/ui/more-vertical.svg"),
+    ),
+    (
+        "icons/ui/stripe/project_20x20.svg",
+        include_bytes!("../../../assets/icons/ui/stripe/project_20x20.svg"),
     ),
     (
         "icons/ui/stripe/commit_20x20.svg",
@@ -309,6 +341,27 @@ mod tests {
                 text.contains("currentColor"),
                 "monochrome Int UI icon {key} must use currentColor"
             );
+        }
+    }
+
+    #[test]
+    fn semantic_status_and_project_stripe_icons_load() {
+        let required = [
+            "icons/ui/info.svg",
+            "icons/ui/warning.svg",
+            "icons/ui/error.svg",
+            "icons/ui/success.svg",
+            "icons/ui/question.svg",
+            "icons/ui/more-vertical.svg",
+            "icons/ui/stripe/project_20x20.svg",
+        ];
+        for key in required {
+            let loaded = GraftAssets
+                .load(key)
+                .expect("asset load should not error")
+                .unwrap_or_else(|| panic!("missing required SVG icon {key}"));
+            let text = std::str::from_utf8(&loaded).expect("valid utf-8 svg");
+            assert!(text.contains("<svg"), "{key} must contain <svg");
         }
     }
 }

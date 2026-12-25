@@ -1,12 +1,10 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::components::focus_ring::focus_ring_outlined;
 use crate::components::list_row::IntListRow;
 use crate::components::palette::{IconSize, IntUiPalette};
-use crate::{
-    BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
-    CONTROL_RADIUS_PX, INPUT_HEIGHT_PX,
-};
+use crate::{BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_RADIUS_PX, INPUT_HEIGHT_PX};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -35,13 +33,14 @@ impl IntDropdownOption {
     }
 }
 
-/// Int UI ComboBox / Dropdown trigger (`28px` default / `24px` compact, `4px` radius,
-/// selected label + `IconSize::Xs` `chevron-down`, zero-shift outer `2px` focus ring).
+/// Int UI ComboBox / Toolbar Dropdown trigger (`28px` default / `24px` compact or toolbar,
+/// `4px` radius, selected label + chevron-down, zero-shift outer `2px` vector focus ring).
 #[derive(IntoElement)]
 pub struct IntDropdown {
     id: ElementId,
     selected_label: SharedString,
     compact: bool,
+    toolbar: bool,
     open: bool,
     focused: bool,
     disabled: bool,
@@ -60,6 +59,7 @@ impl IntDropdown {
             id: id.into(),
             selected_label: selected_label.into(),
             compact: false,
+            toolbar: false,
             open: false,
             focused: false,
             disabled: false,
@@ -71,6 +71,12 @@ impl IntDropdown {
 
     pub fn compact(mut self) -> Self {
         self.compact = true;
+        self
+    }
+
+    /// Borderless `24px` `Toolbar / Dropdown` trigger with hover/open pill fill.
+    pub fn toolbar(mut self) -> Self {
+        self.toolbar = true;
         self
     }
 
@@ -100,6 +106,35 @@ impl IntDropdown {
     ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
+    }
+
+    /// Resolves `(bg, border)` for the trigger in its current state.
+    /// ComboBox uses `t.combo_bg` (`#FFFFFF` Light / `#2B2D30` Dark); Toolbar mode is borderless
+    /// and transparent at rest.
+    pub fn resolved_trigger_colors(&self) -> (Option<u32>, Option<u32>) {
+        let t = self.palette.tokens;
+        if self.toolbar {
+            let bg = if self.open && !self.disabled {
+                Some(t.pressed_surface)
+            } else {
+                None
+            };
+            return (bg, None);
+        }
+        let active_focus = (self.focused || self.open) && !self.disabled;
+        let bg = Some(if self.disabled {
+            t.disabled_bg
+        } else {
+            t.combo_bg
+        });
+        let border = Some(if self.disabled {
+            t.disabled_border
+        } else if active_focus {
+            t.focus_ring
+        } else {
+            t.control_border
+        });
+        (bg, border)
     }
 
     /// Build a standardized IntelliJ Islands ComboBox popup container (`8px` radius, `4px` pad,
@@ -141,63 +176,62 @@ impl IntDropdown {
 
 impl RenderOnce for IntDropdown {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (bg_col, border_col) = self.resolved_trigger_colors();
         let t = self.palette.tokens;
-        let height_px = if self.compact {
+        let height_px = if self.toolbar || self.compact {
             BUTTON_HEIGHT_COMPACT_PX as f32
         } else {
             INPUT_HEIGHT_PX as f32
         };
         let text_px = if self.compact { 12.0 } else { 13.0 };
-        let h_pad = if self.compact {
-            CONTROL_PADDING_X_COMPACT_PX as f32
+        let (pad_left, pad_right) = if self.toolbar {
+            (6.0, 6.0)
+        } else if self.compact {
+            (8.0, 5.0)
         } else {
-            CONTROL_PADDING_X_PX as f32
+            (9.0, 6.0)
         };
-        let gap_px = if self.compact {
+        let gap_px = if self.toolbar {
+            4.0
+        } else if self.compact {
             CONTROL_GAP_PX as f32
         } else {
             8.0
         };
-        let active_focus = (self.focused || self.open) && !self.disabled;
-        let border_col = if self.disabled {
-            t.hairline_border
-        } else if active_focus {
-            t.focus_ring
+        let chevron_size = if self.toolbar || self.compact {
+            IconSize::Sm
         } else {
-            t.control_border
+            IconSize::Md
         };
+        let active_focus = (self.focused || self.open) && !self.disabled;
         let fg = if self.disabled {
             t.disabled_fg
         } else {
             t.text_primary
         };
-        let focus_halo = vec![BoxShadow {
-            color: rgb(t.focus_ring).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(2.0),
-            inset: false,
-        }];
 
         let p = &self.palette;
         let mut el = div()
             .id(self.id)
+            .relative()
             .h(p.s(height_px))
             .when_some(self.min_width_px, |d, w| d.min_w(p.s(w)))
-            .px(p.s(h_pad))
+            .pl(p.s(pad_left))
+            .pr(p.s(pad_right))
             .rounded(p.s(CONTROL_RADIUS_PX as f32))
-            .bg(rgb(if self.disabled {
-                t.disabled_bg
-            } else {
-                t.panel_surface
-            }))
-            .border_1()
-            .border_color(rgb(border_col))
-            .when(active_focus, |d| d.shadow(focus_halo))
+            .when_some(bg_col, |d, bg| d.bg(rgb(bg)))
+            .when_some(border_col, |d, border| {
+                d.border_1().border_color(rgb(border))
+            })
+            .when(active_focus && (!self.toolbar || self.focused), |d| {
+                d.child(focus_ring_outlined(CONTROL_RADIUS_PX as f32, t.focus_ring, p))
+            })
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
-                    .hover(move |s| s.border_color(rgb(t.segmented_selected_border)))
-                    .active(move |s| s.bg(rgb(t.hover_surface)))
+                    .when(self.toolbar, |d| {
+                        d.hover(move |s| s.bg(rgb(t.hover_surface)))
+                    })
+                    .active(move |s| s.bg(rgb(t.pressed_surface)))
             })
             .flex()
             .items_center()
@@ -215,7 +249,7 @@ impl RenderOnce for IntDropdown {
             )
             .child(p.icon(
                 "icons/ui/chevron-down.svg",
-                IconSize::Xs,
+                chevron_size,
                 if self.disabled {
                     t.disabled_fg
                 } else {
@@ -239,12 +273,23 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn dropdown_builder_and_options_construct_cleanly() {
-        let p = IntUiPalette::from_mode(IntUiMode::Light);
-        let dd = IntDropdown::new("dd-branch", "All branches", &p)
-            .compact()
-            .open(true);
-        assert!(dd.compact);
-        assert!(dd.open);
+        let p_light = IntUiPalette::from_mode(IntUiMode::Light);
+        let dd_light = IntDropdown::new("dd-branch", "All branches", &p_light);
+        assert_eq!(
+            dd_light.resolved_trigger_colors(),
+            (Some(0xFFFFFF), Some(p_light.tokens.control_border))
+        );
+
+        let p_dark = IntUiPalette::from_mode(IntUiMode::Dark);
+        let dd_dark = IntDropdown::new("dd-branch-d", "All branches", &p_dark);
+        assert_eq!(
+            dd_dark.resolved_trigger_colors(),
+            (Some(0x2B2D30), Some(p_dark.tokens.control_border))
+        );
+
+        let tb = IntDropdown::new("dd-tb", "Filter", &p_dark).toolbar();
+        assert_eq!(tb.resolved_trigger_colors(), (None, None));
+        assert!(tb.toolbar);
 
         let opt = IntDropdownOption::new("opt-all", "All branches", true);
         assert!(opt.selected);

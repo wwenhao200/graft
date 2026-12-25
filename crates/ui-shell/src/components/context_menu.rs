@@ -16,6 +16,8 @@ pub enum IntMenuItem {
         label: SharedString,
         icon: Option<&'static str>,
         shortcut: Option<SharedString>,
+        checked: Option<bool>,
+        submenu: bool,
         danger: bool,
         disabled: bool,
         on_click: Option<ClickHandler>,
@@ -30,6 +32,8 @@ impl IntMenuItem {
             label: label.into(),
             icon: None,
             shortcut: None,
+            checked: None,
+            submenu: false,
             danger: false,
             disabled: false,
             on_click: None,
@@ -46,6 +50,20 @@ impl IntMenuItem {
     pub fn with_shortcut(mut self, text: impl Into<SharedString>) -> Self {
         if let Self::Action { shortcut, .. } = &mut self {
             *shortcut = Some(text.into());
+        }
+        self
+    }
+
+    pub fn checked(mut self, value: Option<bool>) -> Self {
+        if let Self::Action { checked, .. } = &mut self {
+            *checked = value;
+        }
+        self
+    }
+
+    pub fn submenu(mut self, value: bool) -> Self {
+        if let Self::Action { submenu, .. } = &mut self {
+            *submenu = value;
         }
         self
     }
@@ -137,7 +155,10 @@ impl RenderOnce for IntContextMenu {
         let mut backdrop = div()
             .id(SharedString::from(format!("{}-backdrop", self.id)))
             .absolute()
-            .inset_0();
+            .inset_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation());
         if let Some(cb) = self.on_dismiss {
             backdrop = backdrop.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
@@ -149,7 +170,7 @@ impl RenderOnce for IntContextMenu {
             .into_iter()
             .map(|item| match item {
                 IntMenuItem::Separator => div()
-                    .mx(p.s(6.0))
+                    .mx(p.s(12.0))
                     .my(p.s(4.0))
                     .h(px(1.0))
                     .bg(rgb(t.hairline_border))
@@ -159,6 +180,8 @@ impl RenderOnce for IntContextMenu {
                     label,
                     icon,
                     shortcut,
+                    checked,
+                    submenu,
                     danger,
                     disabled,
                     on_click,
@@ -177,11 +200,18 @@ impl RenderOnce for IntContextMenu {
                     } else {
                         t.icon_default
                     };
+                    let effective_icon = icon.or_else(|| {
+                        if checked == Some(true) {
+                            Some("icons/ui/check.svg")
+                        } else {
+                            None
+                        }
+                    });
                     let mut row = div()
                         .id(id)
                         .h(p.s(24.0))
                         .w_full()
-                        .px(p.s(8.0))
+                        .px(p.s(10.0))
                         .rounded(p.s(4.0))
                         .flex()
                         .items_center()
@@ -205,8 +235,8 @@ impl RenderOnce for IntContextMenu {
                                         .items_center()
                                         .justify_center()
                                         .flex_shrink_0()
-                                        .when_some(icon, |el, path| {
-                                            el.child(p.icon(path, IconSize::Sm, icon_col))
+                                        .when_some(effective_icon, |el, path| {
+                                            el.child(p.icon(path, IconSize::Md, icon_col))
                                         }),
                                 )
                                 .child(
@@ -217,16 +247,38 @@ impl RenderOnce for IntContextMenu {
                                         .child(label),
                                 ),
                         )
-                        .when_some(shortcut, |el, sc| {
-                            el.child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_size(p.font(11.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .whitespace_nowrap()
-                                    .child(sc),
-                            )
-                        });
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .flex_shrink_0()
+                                .when_some(shortcut, |el, sc| {
+                                    el.child(
+                                        div()
+                                            .font_family(mono_font.clone())
+                                            .text_size(p.font(11.0))
+                                            .text_color(rgb(if disabled {
+                                                t.disabled_fg
+                                            } else {
+                                                t.text_secondary
+                                            }))
+                                            .whitespace_nowrap()
+                                            .child(sc),
+                                    )
+                                })
+                                .when(submenu, |el| {
+                                    el.child(p.icon(
+                                        "icons/ui/chevron-right.svg",
+                                        IconSize::Sm,
+                                        if disabled {
+                                            t.disabled_fg
+                                        } else {
+                                            t.text_muted
+                                        },
+                                    ))
+                                }),
+                        );
                     if !disabled && let Some(cb) = on_click {
                         row = row.on_click(move |ev, window, cx| cb(ev, window, cx));
                     }
@@ -239,10 +291,11 @@ impl RenderOnce for IntContextMenu {
             div()
                 .id(self.id)
                 .absolute()
-                .top(px(self.top_px))
-                .left(px(self.left_px))
+                .top(p.s(self.top_px))
+                .left(p.s(self.left_px))
                 .min_w(p.s(self.min_width_px))
-                .p(p.s(4.0))
+                .px(p.s(6.0))
+                .py(p.s(7.0))
                 .rounded(p.s(OVERLAY_RADIUS_PX as f32))
                 .bg(rgb(t.popover_surface))
                 .border_1()

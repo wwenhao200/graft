@@ -41,14 +41,23 @@ impl IntSpeedSearchBar {
         self.on_clear = Some(Rc::new(handler));
         self
     }
+
+    pub fn resolved_border_color(&self) -> u32 {
+        let t = self.palette.tokens;
+        if self.matched > 0 {
+            t.hairline_border
+        } else {
+            t.danger
+        }
+    }
 }
 
 impl RenderOnce for IntSpeedSearchBar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let border_col = self.resolved_border_color();
         let p = &self.palette;
         let t = p.tokens;
         let has_matches = self.matched > 0;
-        let border_col = if has_matches { t.focus_ring } else { t.danger };
 
         let mut close_btn = div()
             .id("speed-search-clear")
@@ -72,7 +81,7 @@ impl RenderOnce for IntSpeedSearchBar {
             .h(p.s(26.0))
             .px(p.s(8.0))
             .rounded(p.s(CONTROL_RADIUS_PX as f32))
-            .bg(rgb(t.island_bg))
+            .bg(rgb(t.popover_surface))
             .border_1()
             .border_color(rgb(border_col))
             .shadow(p.overlay_shadow())
@@ -97,5 +106,21 @@ impl RenderOnce for IntSpeedSearchBar {
                     .child(format!("{}/{}", self.matched, self.total)),
             )
             .child(close_btn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn speed_search_border_reflects_match_status() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let matched = IntSpeedSearchBar::new("main", 2, 10, &p);
+        assert_eq!(matched.resolved_border_color(), p.tokens.hairline_border);
+
+        let unmatched = IntSpeedSearchBar::new("zzz", 0, 10, &p);
+        assert_eq!(unmatched.resolved_border_color(), p.tokens.danger);
     }
 }

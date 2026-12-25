@@ -1,0 +1,39 @@
+# Graft Next-Phase Roadmap & Gap Analysis
+
+This document captures the remaining feature gaps after completing the initial `docs/TODO.md` backlog (Batches 1–7, click-to-edit File Editor, draggable Side-by-Side Diff splitter, and Branches/Tags context operations), and defines a phased execution plan (M1–M4).
+
+## 1. Current Baseline
+
+- **Commit Log:** Regex & case-sensitive search with persisted history, date/path/multi-branch filters, presentation settings, graph options, quick-jump to ref, and full commit context menu (`cherry-pick`, `revert`, `checkout`, `undo HEAD`, `create patch`, `rebase onto`, `push up to`, `edit commit message`, `fixup/squash/drop`, `show repository at revision`, `compare with local`, `view in browser`).
+- **Diff Viewer:** Side-by-Side & Unified modes, draggable center splitter (`18%–82%` + double-click 50/50 reset), hunk navigation & stage/unstage/revert, word/line/none highlight modes, visible whitespaces, soft-wrap, align changes, and live `git blame --porcelain` gutter.
+- **File Editor:** Project tree viewer, syntax-highlighted preview, in-file find, click-to-edit (`Edit` button, read-only badge click, or double-click line), `Ctrl+S`/`Cmd+S` save with CRLF preservation, path-traversal protection, dirty tab indicator, and automatic repo status refresh.
+- **Branches, Tags, Stash & Shelf:** Grouped local/remote branch tree with worktree badges, live Git tags section, branch context menu (`checkout`, `new branch from here`, `merge`, `rebase`, `rename`, `delete`), Stash browser (`apply`/`pop`/`drop`), and local Shelf patch storage.
+- **Verification:** `check-i18n.py` (376 keys), `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 100 unit/integration tests, and L3 live GPUI `--verify-ui` passing.
+
+## 2. Prioritized Feature Gaps
+
+### P0 — Core Git Safety & Workflow Closure
+- [x] **P0-1: 4-Mode Reset Dialog (`Soft` / `Mixed` / `Hard` / `Keep`)** — Upgrade `Reset Current Branch to Here...` from hard-only confirmation to an IntelliJ-style mode selector (default `Mixed`, warning badge on `Hard`).
+- [x] **P0-2: In-Progress Operation / Conflict Recovery Banner** — Detect active `MERGE_HEAD`, `rebase-merge`/`rebase-apply`, `CHERRY_PICK_HEAD`, and `REVERT_HEAD` states and display a top banner with one-click `Continue`, `Abort`, and `Skip` (where applicable) actions.
+- [x] **P0-3: Push Options & Remote Selection** — Support `--force-with-lease`, `Push Tags`, target remote selection (`git remote -v`), and unified Push dialog across toolbar, branch popup, command palette, and `Ctrl+Shift+K`. (Follow-up: remote add/remove UI in Settings/Remotes if needed.)
+- [ ] **P0-4: Visual Interactive Rebase Editor** — Modal commit list allowing per-commit action selection (`pick`, `reword`, `edit`, `squash`, `fixup`, `drop`) and reordering.
+- [ ] **P0-5: Line-Level Staging & Editable Right Pane in Diff** — Fine-grained line staging patches and direct editing on the working-tree side of Side-by-Side Diff.
+
+### P1 — Editor, Diff & Tool Window Polish
+- [ ] **P1-1: File Editor Polish & Project Tree CRUD** — Unsaved-changes confirmation on dirty tab close/repo switch, in-editor Find/Replace, live soft-wrap toggle in edit mode, and right-click Create/Rename/Delete in Project Explorer.
+- [ ] **P1-2: Diff Persistence & Advanced Views** — Persist `diff_split_ratio` in `AppState`, clickable expandable folded unchanged regions, stacked multi-file continuous diff scroll, and detached Diff window.
+- [ ] **P1-3: Stash & Shelf File-Level Preview + Partial Shelve** — Inspect files/diffs inside a Stash or Shelf entry before applying, and shelve only checked files.
+- [ ] **P1-4: Commit Panel Enhancements** — Auto-populate `HEAD` commit message on Amend toggle; add `Sign-off`, `GPG Sign`, and `Bypass Hooks (--no-verify)` options.
+
+### P2 — Advanced Git, UI Regression & Release Engineering
+- [ ] **P2-1: Submodules & Git LFS Awareness** — Surface submodule status/update actions and LFS pointer badges.
+- [ ] **P2-2: Worktree & AI Agent Workflow Polish** — `New Worktree from Branch...` in branch context menu and persisted agent session history.
+- [ ] **P2-3: Expanded L3 GPUI UI Verification** — Add automated `--verify-ui` coverage for File Editor edit/save, Diff splitter drag, Tags/Branch menus, Reset modal, and conflict banner.
+- [ ] **P2-4: Windows & macOS Release Pipeline** — Reproducible release builds (`dist/graft.exe`, portable zip/installer, macOS `.app`/`.dmg`), diagnostics export, and update checks.
+
+## 3. Phased Execution Plan
+
+1. **M1 (Completed):** P0-2 (Conflict Recovery Banner) + P0-1 (4-Mode Reset Dialog) + P0-3 (Push Options & Remote Selection) + unit/integration tests + code review.
+2. **M2 (Next):** P1-1 (Dirty-tab guard & Project CRUD) + P1-2 (`diff_split_ratio` persistence) + P1-3 (Stash/Shelf preview & partial shelve).
+3. **M3:** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
+4. **M4:** P2-3 (Expanded L3 UI verification) + P2-4 (Clean release build & final regression).

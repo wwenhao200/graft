@@ -26,16 +26,26 @@ pub const TOOLBAR_ICON_GAP_PX: u32 = 4;
 pub const CONTROL_GAP_PX: u32 = 6;
 pub const CONTROL_PADDING_X_COMPACT_PX: u32 = 8;
 pub const CONTROL_PADDING_X_PX: u32 = 10;
+pub const BUTTON_PADDING_X_PX: u32 = 12;
+pub const BUTTON_MIN_WIDTH_PX: u32 = 72;
+pub const BUTTON_MIN_WIDTH_COMPACT_PX: u32 = 60;
 pub const DIALOG_PADDING_X_PX: u32 = 20;
 pub const DIALOG_PADDING_Y_PX: u32 = 16;
+pub const DIALOG_FOOTER_HEIGHT_PX: u32 = 56;
 pub const ALERT_WIDTH_DEFAULT_PX: u32 = 370;
 pub const ALERT_WIDTH_WIDE_PX: u32 = 440;
 pub const FORM_ROW_GAP_PX: u32 = 12;
+pub const FORM_GROUP_GAP_PX: u32 = 20;
+pub const FORM_ITEM_GAP_PX: u32 = 8;
+pub const FORM_INLINE_GAP_PX: u32 = 16;
+pub const FORM_INDENT_PX: u32 = 20;
+pub const BUTTON_GROUP_GAP_PX: u32 = 12;
 pub const CHECKBOX_SIZE_PX: u32 = 16;
 pub const CHECKBOX_RADIUS_PX: u32 = 3;
 pub const CONTROL_RADIUS_PX: u32 = 4;
 pub const OVERLAY_RADIUS_PX: u32 = 8;
 pub const ISLAND_RADIUS_PX: u32 = 10;
+pub const ISLAND_GAP_SIDE_PX: f32 = 2.0;
 pub const ISLAND_INACTIVE_ALPHA: f32 = 0.44;
 pub const ICON_SIZE_PX: u32 = 16;
 
@@ -113,7 +123,7 @@ pub struct DockBounds {
 impl Default for DockBounds {
     fn default() -> Self {
         Self {
-            left_width_px: 268,
+            left_width_px: 292,
             right_width_px: 480,
             bottom_height_px: 260,
         }

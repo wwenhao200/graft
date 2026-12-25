@@ -1,10 +1,11 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::components::focus_ring::{focus_ring_filled, focus_ring_outlined};
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{
-    BUTTON_HEIGHT_COMPACT_PX, BUTTON_HEIGHT_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
-    CONTROL_RADIUS_PX,
+    BUTTON_HEIGHT_COMPACT_PX, BUTTON_HEIGHT_PX, BUTTON_MIN_WIDTH_PX, BUTTON_PADDING_X_PX,
+    CONTROL_PADDING_X_PX, CONTROL_RADIUS_PX,
 };
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
@@ -22,6 +23,18 @@ pub enum IntButtonVariant {
     Toggle(bool),
 }
 
+
+/// Resolved color tokens for an `IntButton` state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedButtonStyle {
+    pub bg: Option<u32>,
+    pub hover_bg: u32,
+    pub pressed_bg: u32,
+    pub fg: u32,
+    pub border: Option<u32>,
+    pub hover_border: Option<u32>,
+    pub pressed_border: Option<u32>,
+}
 
 /// Int UI desktop button (`28px` default / `24px` compact, `4px` radius, adaptive width for CJK/EN,
 /// explicit Default / Hover / Pressed / Focused / Disabled / Active states, zero-shift focus ring).
@@ -101,10 +114,110 @@ impl IntButton {
         self.on_click = Some(Rc::new(handler));
         self
     }
+
+    /// Resolves button colors strictly aligned to JetBrains Jewel `IntUiButtonStyling.kt`.
+    pub fn resolved_style(&self) -> ResolvedButtonStyle {
+        let t = self.palette.tokens;
+        let is_dark = self.palette.is_dark();
+        if self.disabled {
+            let border = match self.variant {
+                IntButtonVariant::Ghost => None,
+                _ => Some(t.disabled_border),
+            };
+            return ResolvedButtonStyle {
+                bg: None,
+                hover_bg: t.disabled_bg,
+                pressed_bg: t.disabled_bg,
+                fg: t.disabled_fg,
+                border,
+                hover_border: None,
+                pressed_border: None,
+            };
+        }
+        match self.variant {
+            IntButtonVariant::Primary => ResolvedButtonStyle {
+                bg: Some(t.accent),
+                hover_bg: t.accent_hover,
+                pressed_bg: t.accent_pressed,
+                fg: t.accent_fg,
+                border: Some(t.accent),
+                hover_border: Some(t.accent_hover),
+                pressed_border: Some(t.accent_pressed),
+            },
+            IntButtonVariant::Secondary => {
+                if is_dark {
+                    ResolvedButtonStyle {
+                        bg: None,
+                        hover_bg: t.island_tab_bg,
+                        pressed_bg: t.pressed_surface,
+                        fg: t.text_primary,
+                        border: Some(t.control_border),
+                        hover_border: Some(t.text_muted),
+                        pressed_border: Some(t.control_border_pressed),
+                    }
+                } else {
+                    ResolvedButtonStyle {
+                        bg: Some(t.island_bg),
+                        hover_bg: t.island_bg,
+                        pressed_bg: t.pressed_surface,
+                        fg: t.text_primary,
+                        border: Some(t.control_border),
+                        hover_border: Some(t.segmented_selected_border),
+                        pressed_border: Some(t.control_border_pressed),
+                    }
+                }
+            }
+            IntButtonVariant::Ghost => ResolvedButtonStyle {
+                bg: None,
+                hover_bg: t.hover_surface,
+                pressed_bg: t.pressed_surface,
+                fg: t.text_secondary,
+                border: None,
+                hover_border: None,
+                pressed_border: None,
+            },
+            IntButtonVariant::Danger => ResolvedButtonStyle {
+                bg: Some(t.danger),
+                hover_bg: t.danger_hover,
+                pressed_bg: t.danger_pressed,
+                fg: t.danger_fg,
+                border: Some(t.danger),
+                hover_border: Some(t.danger_hover),
+                pressed_border: Some(t.danger_pressed),
+            },
+            IntButtonVariant::Toggle(true) => ResolvedButtonStyle {
+                bg: Some(t.selected_active),
+                hover_bg: t.selected_active,
+                pressed_bg: t.pressed_surface,
+                fg: t.text_primary,
+                border: Some(t.focus_ring),
+                hover_border: Some(t.focus_ring),
+                pressed_border: Some(t.focus_ring),
+            },
+            IntButtonVariant::Toggle(false) => ResolvedButtonStyle {
+                bg: None,
+                hover_bg: t.hover_surface,
+                pressed_bg: t.pressed_surface,
+                fg: t.text_secondary,
+                border: Some(t.control_border),
+                hover_border: Some(t.control_border),
+                pressed_border: Some(t.control_border_pressed),
+            },
+        }
+    }
 }
 
 impl RenderOnce for IntButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let ResolvedButtonStyle {
+            bg,
+            hover_bg,
+            pressed_bg,
+            fg,
+            border: border_col,
+            hover_border,
+            pressed_border,
+        } = self.resolved_style();
         let p = &self.palette;
         let t = p.tokens;
         let height_px = if self.compact {
@@ -113,125 +226,45 @@ impl RenderOnce for IntButton {
             BUTTON_HEIGHT_PX as f32
         };
         let pad_x = if self.compact {
-            p.s(CONTROL_PADDING_X_COMPACT_PX as f32)
-        } else {
             p.s(CONTROL_PADDING_X_PX as f32)
+        } else {
+            p.s(BUTTON_PADDING_X_PX as f32)
         };
-        let min_w_px = if self.compact { 0.0 } else { 72.0 };
+        let min_w_px = if self.compact {
+            0.0
+        } else {
+            BUTTON_MIN_WIDTH_PX as f32
+        };
         let text_px = if self.compact { 12.0 } else { 13.0 };
+        let gap_px = if self.compact { 5.0 } else { 6.0 };
 
-        let is_dark = self.palette.is_dark();
         let dual_ring = matches!(
             self.variant,
             IntButtonVariant::Primary | IntButtonVariant::Danger
         );
-        let (bg, hover_bg, pressed_bg, fg, border_col, hover_border) = if self.disabled {
-            (
-                None,
-                t.disabled_bg,
-                t.disabled_bg,
-                t.disabled_fg,
-                Some(t.hairline_border),
-                None,
-            )
-        } else {
-            match self.variant {
-                IntButtonVariant::Primary => (
-                    Some(t.accent),
-                    t.accent_hover,
-                    t.accent_pressed,
-                    t.accent_fg,
-                    Some(t.accent),
-                    Some(t.accent_hover),
-                ),
-                IntButtonVariant::Secondary => {
-                    if is_dark {
-                        (
-                            None,
-                            t.island_tab_bg,
-                            t.panel_surface,
-                            t.text_primary,
-                            Some(t.control_border),
-                            Some(t.text_muted),
-                        )
-                    } else {
-                        (
-                            Some(t.island_bg),
-                            t.island_bg,
-                            t.panel_surface,
-                            t.text_primary,
-                            Some(t.control_border),
-                            Some(t.segmented_selected_border),
-                        )
-                    }
-                }
-                IntButtonVariant::Ghost => (
-                    None,
-                    t.hover_surface,
-                    t.pressed_surface,
-                    t.text_secondary,
-                    None,
-                    None,
-                ),
-                IntButtonVariant::Danger => (
-                    Some(t.danger),
-                    t.danger_hover,
-                    t.danger_pressed,
-                    t.danger_fg,
-                    Some(t.danger),
-                    Some(t.danger_hover),
-                ),
-                IntButtonVariant::Toggle(true) => (
-                    Some(t.selected_active),
-                    t.selected_active,
-                    t.pressed_surface,
-                    t.text_primary,
-                    Some(t.focus_ring),
-                    Some(t.focus_ring),
-                ),
-                IntButtonVariant::Toggle(false) => (
-                    None,
-                    t.hover_surface,
-                    t.pressed_surface,
-                    t.text_secondary,
-                    Some(t.control_border),
-                    Some(t.control_border),
-                ),
-            }
-        };
 
-        let radius = p.s(CONTROL_RADIUS_PX as f32);
+        let radius_px = CONTROL_RADIUS_PX as f32;
         let mut btn = div()
             .id(self.id)
             .relative()
             .h(p.s(height_px))
             .when(min_w_px > 0.0, |el| el.min_w(p.s(min_w_px)))
             .px(pad_x)
-            .rounded(radius)
+            .rounded(p.s(radius_px))
             .flex()
             .items_center()
             .justify_center()
-            .gap(p.s(5.0))
+            .gap(p.s(gap_px))
             .flex_shrink_0()
             .whitespace_nowrap()
             .when_some(bg, |el, c| el.bg(rgb(c)))
-            .when_some(border_col, |el, c| {
-                el.border_1().border_color(rgb(if self.focused && !self.disabled && !dual_ring {
-                    t.focus_ring
+            .when_some(border_col, |el, c| el.border_1().border_color(rgb(c)))
+            .when(self.focused && !self.disabled, |el| {
+                el.child(if dual_ring {
+                    focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
                 } else {
-                    c
-                }))
-            })
-            // Crisp IntelliJ Islands double-line focus ring (pure vector borders, zero drop-shadow blur)
-            .when(self.focused && !self.disabled && dual_ring, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset(px(-3.0))
-                        .rounded(p.s(CONTROL_RADIUS_PX as f32 + 2.5))
-                        .border_2()
-                        .border_color(rgb(t.focus_ring)),
-                )
+                    focus_ring_outlined(radius_px, t.focus_ring, p)
+                })
             })
             .when(!self.disabled, |el| {
                 el.cursor_pointer()
@@ -243,7 +276,14 @@ impl RenderOnce for IntButton {
                             s
                         }
                     })
-                    .active(move |s| s.bg(rgb(pressed_bg)).border_1().border_color(rgb(t.focus_ring)))
+                    .active(move |s| {
+                        let s = s.bg(rgb(pressed_bg));
+                        if let Some(pb) = pressed_border {
+                            s.border_color(rgb(pb))
+                        } else {
+                            s
+                        }
+                    })
             })
             .when_some(self.icon, |el, (path, custom_color)| {
                 let icon_col = if self.disabled {
@@ -264,10 +304,7 @@ impl RenderOnce for IntButton {
             .child(
                 div()
                     .text_size(p.font(text_px))
-                    .font_weight(match self.variant {
-                        IntButtonVariant::Primary | IntButtonVariant::Danger => FontWeight::MEDIUM,
-                        _ => FontWeight::NORMAL,
-                    })
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(fg))
                     .child(self.label),
             );
@@ -354,10 +391,22 @@ impl IntSplitButton {
         self.on_menu_click = Some(Rc::new(handler));
         self
     }
+
+    pub fn resolved_divider_color(&self) -> u32 {
+        let t = self.palette.tokens;
+        if self.disabled {
+            t.disabled_border
+        } else if self.variant == IntButtonVariant::Primary {
+            t.accent_split_divider
+        } else {
+            t.control_border
+        }
+    }
 }
 
 impl RenderOnce for IntSplitButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let divider_col = self.resolved_divider_color();
         let p = &self.palette;
         let t = p.tokens;
         let height_px = if self.compact {
@@ -365,17 +414,22 @@ impl RenderOnce for IntSplitButton {
         } else {
             BUTTON_HEIGHT_PX as f32
         };
+        let pad_x = if self.compact {
+            CONTROL_PADDING_X_PX as f32
+        } else {
+            BUTTON_PADDING_X_PX as f32
+        };
+        let menu_w_px = if self.compact { 22.0 } else { 24.0 };
         let text_px = if self.compact { 12.0 } else { 13.0 };
         let is_primary = self.variant == IntButtonVariant::Primary;
 
-        let (bg, hover_bg, pressed_bg, fg, border_col, divider_col) = if self.disabled {
+        let (bg, hover_bg, pressed_bg, fg, border_col) = if self.disabled {
             (
                 None,
                 t.disabled_bg,
                 t.disabled_bg,
                 t.disabled_fg,
-                t.hairline_border,
-                t.hairline_border,
+                t.disabled_border,
             )
         } else if is_primary {
             (
@@ -384,7 +438,6 @@ impl RenderOnce for IntSplitButton {
                 t.accent_pressed,
                 t.accent_fg,
                 t.accent,
-                t.accent_pressed,
             )
         } else {
             (
@@ -401,14 +454,13 @@ impl RenderOnce for IntSplitButton {
                 t.pressed_surface,
                 t.text_primary,
                 t.control_border,
-                t.control_border,
             )
         };
 
         let mut primary_seg = div()
             .id(SharedString::from(format!("{}-primary", self.id)))
             .h_full()
-            .px(p.s(8.0))
+            .px(p.s(pad_x))
             .flex()
             .items_center()
             .justify_center()
@@ -421,11 +473,7 @@ impl RenderOnce for IntSplitButton {
             .child(
                 div()
                     .text_size(p.font(text_px))
-                    .font_weight(if is_primary {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    })
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(fg))
                     .child(self.label),
             );
@@ -437,7 +485,7 @@ impl RenderOnce for IntSplitButton {
 
         let mut menu_seg = div()
             .id(SharedString::from(format!("{}-menu", self.id)))
-            .w(p.s(22.0))
+            .w(p.s(menu_w_px))
             .h_full()
             .flex()
             .items_center()
@@ -454,34 +502,36 @@ impl RenderOnce for IntSplitButton {
             menu_seg = menu_seg.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
 
+        let radius_px = CONTROL_RADIUS_PX as f32;
         div()
             .id(self.id)
             .relative()
             .h(p.s(height_px))
-            .rounded(p.s(CONTROL_RADIUS_PX as f32))
+            .rounded(p.s(radius_px))
             .border_1()
-            .border_color(rgb(if self.focused && !self.disabled && !is_primary {
-                t.focus_ring
-            } else {
-                border_col
-            }))
+            .border_color(rgb(border_col))
             .when_some(bg, |el, c| el.bg(rgb(c)))
-            .when(self.focused && !self.disabled && is_primary, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset(px(-3.0))
-                        .rounded(p.s(CONTROL_RADIUS_PX as f32 + 2.5))
-                        .border_2()
-                        .border_color(rgb(t.focus_ring)),
-                )
+            .when(self.focused && !self.disabled, |el| {
+                el.child(if is_primary {
+                    focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
+                } else {
+                    focus_ring_outlined(radius_px, t.focus_ring, p)
+                })
             })
-            .flex()
-            .items_center()
             .flex_shrink_0()
-            .child(primary_seg)
-            .child(div().w(px(1.0)).h_full().bg(rgb(divider_col)))
-            .child(menu_seg)
+            .child(
+                // Inner clip wrapper keeps segment hover/active fills inside the 4px corners
+                // without clipping the outer 2px vector focus ring.
+                div()
+                    .size_full()
+                    .rounded(p.s(radius_px))
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .child(primary_seg)
+                    .child(div().w(px(1.0)).h_full().bg(rgb(divider_col)))
+                    .child(menu_seg),
+            )
     }
 }
 
@@ -545,6 +595,7 @@ impl RenderOnce for IntLink {
         let fg = if self.disabled { t.disabled_fg } else { t.link };
         let mut el = div()
             .id(self.id)
+            .relative()
             .px(p.s(2.0))
             .rounded(p.s(3.0))
             .flex()
@@ -553,7 +604,7 @@ impl RenderOnce for IntLink {
             .text_size(p.font(13.0))
             .text_color(rgb(fg))
             .when(self.focused && !self.disabled, |d| {
-                d.border_1().border_color(rgb(t.focus_ring))
+                d.child(focus_ring_outlined(3.0, t.focus_ring, p))
             })
             .when(!self.disabled, |d| {
                 d.cursor_pointer()
@@ -757,7 +808,7 @@ impl RenderOnce for IntIconButton {
             .text_color(rgb(icon_col))
             .when_some(bg, |el, c| el.bg(rgb(c)))
             .when(self.focused && !self.disabled, |el| {
-                el.border_1().border_color(rgb(t.focus_ring))
+                el.child(focus_ring_outlined(self.radius_px, t.focus_ring, p))
             })
             .when(!self.disabled && !self.active && self.dialog_close, |el| {
                 el.cursor_pointer()
@@ -835,5 +886,40 @@ mod tests {
         let cancel = IntButton::new("cancel", "Cancel", &p).focused(true);
         assert!(ok.focused);
         assert!(cancel.focused);
+    }
+
+    #[::core::prelude::v1::test]
+    fn button_disabled_pressed_and_split_divider_follow_jewel_spec() {
+        for mode in [IntUiMode::Dark, IntUiMode::Light] {
+            let p = IntUiPalette::from_mode(mode);
+            let t = p.tokens;
+
+            let prim_dis = IntButton::new("p", "Commit", &p)
+                .variant(IntButtonVariant::Primary)
+                .disabled(true);
+            let s = prim_dis.resolved_style();
+            assert_eq!(s.bg, None);
+            assert_eq!(s.fg, t.disabled_fg);
+            assert_eq!(s.border, Some(t.disabled_border));
+
+            let ghost_dis = IntButton::new("g", "Cancel", &p)
+                .variant(IntButtonVariant::Ghost)
+                .disabled(true);
+            let s = ghost_dis.resolved_style();
+            assert_eq!(s.bg, None);
+            assert_eq!(s.fg, t.disabled_fg);
+            assert_eq!(s.border, None);
+
+            let ghost = IntButton::new("g2", "Ghost", &p).variant(IntButtonVariant::Ghost);
+            assert_eq!(ghost.resolved_style().pressed_border, None);
+
+            let sec = IntButton::new("s", "Secondary", &p);
+            let pressed_border = sec.resolved_style().pressed_border;
+            assert_eq!(pressed_border, Some(t.control_border_pressed));
+            assert_ne!(pressed_border, Some(t.focus_ring));
+
+            let split = IntSplitButton::new("sp", "Commit", &p).variant(IntButtonVariant::Primary);
+            assert_eq!(split.resolved_divider_color(), t.accent_split_divider);
+        }
     }
 }

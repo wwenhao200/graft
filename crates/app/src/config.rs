@@ -47,7 +47,7 @@ pub const UI_ZOOM_MAX_PERCENT: u32 = 200;
 #[cfg(feature = "gui")]
 pub const UI_ZOOM_PRESETS: &[u32] = &[85, 90, 100, 110, 125, 150];
 
-pub const UI_FONT_SIZE_DEFAULT_PX: u32 = 16;
+pub const UI_FONT_SIZE_DEFAULT_PX: u32 = 13;
 pub const UI_FONT_SIZE_MIN_PX: u32 = 10;
 pub const UI_FONT_SIZE_MAX_PX: u32 = 24;
 #[cfg(feature = "gui")]
@@ -319,7 +319,7 @@ impl Default for AppState {
             last_repo_path: None,
             active_worktree_path: None,
             recent_repos: Vec::new(),
-            left_dock_width_px: 268,
+            left_dock_width_px: 292,
             right_dock_width_px: 480,
             bottom_dock_height_px: default_bottom_height(),
             changes_tree_view: true,

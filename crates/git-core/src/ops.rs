@@ -5,6 +5,7 @@ use crate::cli::{run_git, run_git_with_stdin};
 use crate::worktree::{WorktreeInfo, find_branch_occupant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Explicit confirmation guard for destructive Git operations.
@@ -58,6 +59,29 @@ pub struct ReflogEntry {
     pub oid: String,
     pub selector: String,
     pub action: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StashEntry {
+    pub index: usize,
+    pub selector: String,
+    pub message: String,
+    pub timestamp: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShelfEntry {
+    pub id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlameLine {
+    pub oid: String,
+    pub author: String,
     pub timestamp: i64,
 }
 
@@ -229,15 +253,54 @@ pub async fn pull(repo: &Path, remote: &str, branch: &str) -> Result<()> {
 
 /// Push using `--force-with-lease` when forcing (never raw `--force`).
 pub async fn push(repo: &Path, remote: &str, branch: &str, force_with_lease: bool) -> Result<()> {
-    let out = if force_with_lease {
-        run_git(repo, &["push", "--force-with-lease", remote, branch]).await?
-    } else {
-        run_git(repo, &["push", remote, branch]).await?
-    };
+    push_with_options(repo, remote, branch, force_with_lease, false).await
+}
+
+/// Push with optional `--force-with-lease` and `--tags` flags.
+pub async fn push_with_options(
+    repo: &Path,
+    remote: &str,
+    branch: &str,
+    force_with_lease: bool,
+    push_tags: bool,
+) -> Result<()> {
+    let remote = validate_git_ref_arg("remote", remote)?;
+    let branch = validate_git_ref_arg("branch", branch)?;
+    let mut args = vec!["push"];
+    if force_with_lease {
+        args.push("--force-with-lease");
+    }
+    if push_tags {
+        args.push("--tags");
+    }
+    args.push(remote);
+    args.push(branch);
+    let out = run_git(repo, &args).await?;
     if !out.success() {
         bail!("git push failed: {}", out.stderr.trim());
     }
     Ok(())
+}
+
+/// List configured Git remotes as `(name, url)` pairs (deduplicated by name).
+pub async fn list_remotes(repo: &Path) -> Result<Vec<(String, String)>> {
+    let out = run_git(repo, &["remote", "-v"]).await?;
+    if !out.success() {
+        bail!("git remote -v failed: {}", out.stderr.trim());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut remotes = Vec::new();
+    for line in out.stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let url = parts.next().unwrap_or("").to_string();
+        if seen.insert(name.to_string()) {
+            remotes.push((name.to_string(), url));
+        }
+    }
+    Ok(remotes)
 }
 
 pub async fn checkout_branch(repo: &Path, branch: &str) -> Result<()> {
@@ -264,14 +327,774 @@ pub async fn stash_pop(repo: &Path) -> Result<()> {
     Ok(())
 }
 
+pub async fn list_stashes(repo: &Path) -> Result<Vec<StashEntry>> {
+    let out = run_git(repo, &["stash", "list", "--format=%gd%x1f%gs%x1f%ct"]).await?;
+    if !out.success() {
+        bail!("git stash list failed: {}", out.stderr.trim());
+    }
+    Ok(parse_stash_list(&out.stdout))
+}
+
+pub fn parse_stash_list(raw: &str) -> Vec<StashEntry> {
+    raw.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            if line.trim().is_empty() {
+                return None;
+            }
+            let mut fields = line.split('\x1f');
+            let selector = fields.next()?.trim().to_string();
+            let message = fields.next().unwrap_or("").trim().to_string();
+            let timestamp = fields
+                .next()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or(0);
+            Some(StashEntry {
+                index,
+                selector,
+                message,
+                timestamp,
+            })
+        })
+        .collect()
+}
+
+/// Reject empty or leading-dash Git ref/revision arguments to prevent CLI flag injection.
+fn validate_git_ref_arg<'a>(label: &str, value: &'a str) -> Result<&'a str> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        bail!("{label} cannot be empty");
+    }
+    if trimmed.starts_with('-') {
+        bail!("Invalid {label} '{trimmed}': must not start with '-'");
+    }
+    Ok(trimmed)
+}
+
+pub async fn stash_apply(repo: &Path, selector: &str) -> Result<()> {
+    let selector = validate_git_ref_arg("stash selector", selector)?;
+    let out = run_git(repo, &["stash", "apply", selector]).await?;
+    if !out.success() {
+        bail!("git stash apply {selector} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+pub async fn stash_pop_ref(repo: &Path, selector: &str) -> Result<()> {
+    let selector = validate_git_ref_arg("stash selector", selector)?;
+    let out = run_git(repo, &["stash", "pop", selector]).await?;
+    if !out.success() {
+        bail!("git stash pop {selector} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+pub async fn stash_drop(repo: &Path, selector: &str) -> Result<()> {
+    let selector = validate_git_ref_arg("stash selector", selector)?;
+    let out = run_git(repo, &["stash", "drop", selector]).await?;
+    if !out.success() {
+        bail!("git stash drop {selector} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Resolve the local IntelliJ-style Shelf directory inside the repository's Git common dir.
+async fn shelf_dir(repo: &Path) -> Result<PathBuf> {
+    let out = run_git(repo, &["rev-parse", "--git-common-dir"]).await?;
+    if !out.success() {
+        bail!("git rev-parse --git-common-dir failed: {}", out.stderr.trim());
+    }
+    let raw = out.stdout.trim();
+    let p = PathBuf::from(raw);
+    let abs = if p.is_absolute() { p } else { repo.join(p) };
+    Ok(abs.join("graft-shelf"))
+}
+
+fn sanitize_shelf_slug(name: &str) -> String {
+    let slug: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    if slug.is_empty() {
+        "shelved_changes".to_string()
+    } else {
+        slug
+    }
+}
+
+/// List local shelved patch entries stored under `<git-common-dir>/graft-shelf/`.
+pub async fn list_shelves(repo: &Path) -> Result<Vec<ShelfEntry>> {
+    let dir = shelf_dir(repo).await?;
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for item in std::fs::read_dir(&dir)? {
+        let item = item?;
+        let path = item.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("patch") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let meta = item.metadata()?;
+        let (created_at, name) = match stem.split_once('-') {
+            Some((ts_str, rest)) => (
+                ts_str.parse::<i64>().unwrap_or(0),
+                rest.replace('_', " "),
+            ),
+            None => (0, stem.replace('_', " ")),
+        };
+        entries.push(ShelfEntry {
+            id: stem.to_string(),
+            name,
+            created_at,
+            size_bytes: meta.len(),
+        });
+    }
+    entries.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+    Ok(entries)
+}
+
+/// Shelve current tracked working-tree & staged changes into `<git-common-dir>/graft-shelf/`
+/// and restore tracked files to HEAD.
+pub async fn shelve_changes(repo: &Path, name: &str) -> Result<ShelfEntry> {
+    let diff_out = run_git(repo, &["diff", "HEAD"]).await?;
+    let patch = if diff_out.success() {
+        diff_out.stdout
+    } else {
+        let fallback = run_git(repo, &["diff"]).await?;
+        if !fallback.success() {
+            bail!("git diff failed: {}", fallback.stderr.trim());
+        }
+        fallback.stdout
+    };
+    if patch.trim().is_empty() {
+        bail!("No tracked changes to shelve");
+    }
+    let dir = shelf_dir(repo).await?;
+    std::fs::create_dir_all(&dir)?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let slug = sanitize_shelf_slug(name);
+    let mut id = format!("{ts}-{slug}");
+    let mut patch_path = dir.join(format!("{id}.patch"));
+    let mut suffix = 1u32;
+    while patch_path.exists() {
+        id = format!("{ts}-{slug}-{suffix}");
+        patch_path = dir.join(format!("{id}.patch"));
+        suffix += 1;
+    }
+    std::fs::write(&patch_path, patch.as_bytes())?;
+
+    // Reset staged & unstaged tracked changes to HEAD so the working tree is clean.
+    let reset = run_git(repo, &["reset", "--hard", "HEAD"]).await?;
+    if !reset.success() {
+        let _ = std::fs::remove_file(&patch_path);
+        bail!("git reset --hard HEAD after shelve failed: {}", reset.stderr.trim());
+    }
+    Ok(ShelfEntry {
+        id,
+        name: slug.replace('_', " "),
+        created_at: ts,
+        size_bytes: patch.len() as u64,
+    })
+}
+
+/// Apply a shelved patch back onto the working tree; removes the shelf entry when `remove_after` is true.
+pub async fn unshelve_entry(repo: &Path, id: &str, remove_after: bool) -> Result<()> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        bail!("Invalid shelf entry id");
+    }
+    let patch_path = shelf_dir(repo).await?.join(format!("{id}.patch"));
+    if !patch_path.exists() {
+        bail!("Shelf entry '{id}' not found");
+    }
+    let path_str = patch_path.to_string_lossy().to_string();
+    let out = run_git(repo, &["apply", "--3way", &path_str]).await?;
+    if !out.success() {
+        let fallback = run_git(repo, &["apply", &path_str]).await?;
+        if !fallback.success() {
+            bail!("git apply shelf failed: {}", fallback.stderr.trim());
+        }
+    }
+    if remove_after {
+        let _ = std::fs::remove_file(&patch_path);
+    }
+    Ok(())
+}
+
+/// Delete a shelved patch entry permanently.
+pub async fn delete_shelf_entry(repo: &Path, id: &str) -> Result<()> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        bail!("Invalid shelf entry id");
+    }
+    let patch_path = shelf_dir(repo).await?.join(format!("{id}.patch"));
+    if patch_path.exists() {
+        std::fs::remove_file(&patch_path)?;
+    }
+    Ok(())
+}
+
+/// Run `git blame --porcelain` for `path` at `rev` (or working tree when `rev` is `None`),
+/// returning a 1-indexed line-number map of commit author and timestamp metadata.
+pub async fn blame_file(
+    repo: &Path,
+    rev: Option<&str>,
+    path: &str,
+) -> Result<HashMap<usize, BlameLine>> {
+    let mut args = vec!["blame", "--porcelain"];
+    if let Some(r) = rev {
+        args.push(r);
+    }
+    args.push("--");
+    args.push(path);
+    let out = run_git(repo, &args).await?;
+    if !out.success() {
+        bail!("git blame failed: {}", out.stderr.trim());
+    }
+    Ok(parse_blame_porcelain(&out.stdout))
+}
+
+/// Parse `git blame --porcelain` output into 1-based line metadata.
+pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
+    let mut result = HashMap::new();
+    let mut commit_meta: HashMap<String, (String, i64)> = HashMap::new();
+    let mut cur_oid: Option<String> = None;
+    let mut cur_line: usize = 0;
+    let mut cur_author: Option<String> = None;
+    let mut cur_ts: Option<i64> = None;
+
+    for line in raw.lines() {
+        if line.starts_with('\t') {
+            if let Some(oid) = cur_oid.take() {
+                let (author, ts) = if let Some(a) = cur_author.take() {
+                    let t = cur_ts.take().unwrap_or(0);
+                    commit_meta.insert(oid.clone(), (a.clone(), t));
+                    (a, t)
+                } else {
+                    commit_meta
+                        .get(&oid)
+                        .cloned()
+                        .unwrap_or_else(|| ("Unknown".to_string(), 0))
+                };
+                if cur_line > 0 {
+                    result.insert(
+                        cur_line,
+                        BlameLine {
+                            oid,
+                            author,
+                            timestamp: ts,
+                        },
+                    );
+                }
+            }
+            cur_line = 0;
+            continue;
+        }
+        if cur_oid.is_none() {
+            let mut parts = line.split_whitespace();
+            if let (Some(oid), Some(_orig), Some(final_no)) =
+                (parts.next(), parts.next(), parts.next())
+                && oid.len() >= 7
+                && oid.bytes().all(|b| b.is_ascii_hexdigit())
+                && let Ok(ln) = final_no.parse::<usize>()
+            {
+                cur_oid = Some(oid.to_string());
+                cur_line = ln;
+            }
+        } else if let Some(a) = line.strip_prefix("author ") {
+            cur_author = Some(a.trim().to_string());
+        } else if let Some(t) = line.strip_prefix("author-time ") {
+            cur_ts = t.trim().parse::<i64>().ok();
+        }
+    }
+    result
+}
+
+/// Reset mode for `git reset --<mode> <target>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResetMode {
+    Soft,
+    Mixed,
+    Hard,
+    Keep,
+}
+
+impl ResetMode {
+    pub fn as_flag(self) -> &'static str {
+        match self {
+            Self::Soft => "--soft",
+            Self::Mixed => "--mixed",
+            Self::Hard => "--hard",
+            Self::Keep => "--keep",
+        }
+    }
+}
+
+/// In-progress multi-step Git operation state detected in the worktree's git-dir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoOperationState {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+/// Detect whether the active worktree has an in-progress merge, rebase, cherry-pick, or revert.
+pub async fn detect_repo_operation_state(repo: &Path) -> Option<RepoOperationState> {
+    let out = run_git(repo, &["rev-parse", "--git-dir"]).await.ok()?;
+    if !out.success() {
+        return None;
+    }
+    let raw = out.stdout.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let git_dir = {
+        let p = Path::new(raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            repo.join(p)
+        }
+    };
+    if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
+        Some(RepoOperationState::Rebase)
+    } else if git_dir.join("MERGE_HEAD").exists() {
+        Some(RepoOperationState::Merge)
+    } else if git_dir.join("CHERRY_PICK_HEAD").exists() {
+        Some(RepoOperationState::CherryPick)
+    } else if git_dir.join("REVERT_HEAD").exists() {
+        Some(RepoOperationState::Revert)
+    } else {
+        None
+    }
+}
+
+/// Continue an in-progress merge, rebase, cherry-pick, or revert non-interactively.
+pub async fn continue_repo_operation(repo: &Path, op: RepoOperationState) -> Result<()> {
+    let args: &[&str] = match op {
+        RepoOperationState::Merge => &["-c", "core.editor=true", "merge", "--continue"],
+        RepoOperationState::Rebase => &["-c", "core.editor=true", "rebase", "--continue"],
+        RepoOperationState::CherryPick => &["-c", "core.editor=true", "cherry-pick", "--continue"],
+        RepoOperationState::Revert => &["-c", "core.editor=true", "revert", "--continue"],
+    };
+    let out = run_git(repo, args).await?;
+    if !out.success() {
+        bail!("git continue failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Abort an in-progress merge, rebase, cherry-pick, or revert.
+pub async fn abort_repo_operation(repo: &Path, op: RepoOperationState) -> Result<()> {
+    let args: &[&str] = match op {
+        RepoOperationState::Merge => &["merge", "--abort"],
+        RepoOperationState::Rebase => &["rebase", "--abort"],
+        RepoOperationState::CherryPick => &["cherry-pick", "--abort"],
+        RepoOperationState::Revert => &["revert", "--abort"],
+    };
+    let out = run_git(repo, args).await?;
+    if !out.success() {
+        bail!("git abort failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Skip the current conflicting commit during an in-progress rebase, cherry-pick, or revert.
+pub async fn skip_repo_operation(repo: &Path, op: RepoOperationState) -> Result<()> {
+    let args: &[&str] = match op {
+        RepoOperationState::Rebase => &["rebase", "--skip"],
+        RepoOperationState::CherryPick => &["cherry-pick", "--skip"],
+        RepoOperationState::Revert => &["revert", "--skip"],
+        RepoOperationState::Merge => bail!("git merge does not support --skip"),
+    };
+    let out = run_git(repo, args).await?;
+    if !out.success() {
+        bail!("git skip failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Reset current branch to `target_ref` using the chosen `ResetMode`.
+pub async fn reset_to(repo: &Path, target_ref: &str, mode: ResetMode) -> Result<()> {
+    let target_ref = validate_git_ref_arg("target revision", target_ref)?;
+    let flag = mode.as_flag();
+    let out = run_git(repo, &["reset", flag, target_ref]).await?;
+    if !out.success() {
+        bail!("git reset {flag} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
 pub async fn reset_hard(
     repo: &Path,
     target_ref: &str,
     _confirmation: ConfirmationToken,
 ) -> Result<()> {
-    let out = run_git(repo, &["reset", "--hard", target_ref]).await?;
+    reset_to(repo, target_ref, ResetMode::Hard).await
+}
+
+pub async fn cherry_pick(repo: &Path, oid: &str) -> Result<()> {
+    let oid = validate_git_ref_arg("commit", oid)?;
+    let out = run_git(repo, &["cherry-pick", oid]).await?;
     if !out.success() {
-        bail!("git reset --hard failed: {}", out.stderr.trim());
+        bail!("git cherry-pick failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+pub async fn revert_commit(repo: &Path, oid: &str) -> Result<()> {
+    let oid = validate_git_ref_arg("commit", oid)?;
+    let out = run_git(repo, &["revert", "--no-edit", oid]).await?;
+    if !out.success() {
+        bail!("git revert failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+pub async fn checkout_revision(repo: &Path, revision: &str) -> Result<()> {
+    let revision = validate_git_ref_arg("revision", revision)?;
+    let out = run_git(repo, &["checkout", revision]).await?;
+    if !out.success() {
+        bail!("git checkout failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Create and switch to a new branch, optionally starting at `start_point` (commit OID / ref).
+pub async fn create_branch_at(
+    repo: &Path,
+    name: &str,
+    start_point: Option<&str>,
+) -> Result<()> {
+    let trimmed = validate_git_ref_arg("branch name", name)?;
+    let out = if let Some(sp) = start_point {
+        let sp = validate_git_ref_arg("start point", sp)?;
+        run_git(repo, &["checkout", "-b", trimmed, sp]).await?
+    } else {
+        run_git(repo, &["checkout", "-b", trimmed]).await?
+    };
+    if !out.success() {
+        bail!("git checkout -b {trimmed} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Create a lightweight Git tag pointing to `target` (commit OID or ref).
+pub async fn create_tag_at(repo: &Path, name: &str, target: &str) -> Result<()> {
+    let trimmed = validate_git_ref_arg("tag name", name)?;
+    let target = validate_git_ref_arg("target revision", target)?;
+    let out = run_git(repo, &["tag", "--", trimmed, target]).await?;
+    if !out.success() {
+        bail!("git tag {trimmed} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// List tags sorted by newest creator date first.
+pub async fn list_tags(repo: &Path) -> Result<Vec<String>> {
+    let out = run_git(repo, &["tag", "--sort=-creatordate"]).await?;
+    if !out.success() {
+        bail!("git tag failed: {}", out.stderr.trim());
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect())
+}
+
+/// Merge `branch` into the current checked-out branch (`git merge <branch>`).
+pub async fn merge_branch(repo: &Path, branch: &str) -> Result<String> {
+    let branch = validate_git_ref_arg("branch name", branch)?;
+    let out = run_git(repo, &["merge", branch]).await?;
+    if !out.success() {
+        let msg = if out.stderr.trim().is_empty() {
+            out.stdout.trim()
+        } else {
+            out.stderr.trim()
+        };
+        bail!("git merge {branch} failed: {msg}");
+    }
+    Ok(out.stdout.trim().to_string())
+}
+
+/// Rename a local branch (`git branch -m -- <old_name> <new_name>`).
+pub async fn rename_branch(repo: &Path, old_name: &str, new_name: &str) -> Result<()> {
+    let old_name = validate_git_ref_arg("branch name", old_name)?;
+    let new_name = validate_git_ref_arg("new branch name", new_name)?;
+    let out = run_git(repo, &["branch", "-m", "--", old_name, new_name]).await?;
+    if !out.success() {
+        bail!("git branch -m {old_name} {new_name} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Delete a local branch (`git branch -d` or `-D`).
+pub async fn delete_branch(repo: &Path, branch: &str, force: bool) -> Result<()> {
+    let branch = validate_git_ref_arg("branch name", branch)?;
+    let flag = if force { "-D" } else { "-d" };
+    let out = run_git(repo, &["branch", flag, "--", branch]).await?;
+    if !out.success() {
+        bail!("git branch {flag} {branch} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Delete a local Git tag (`git tag -d -- <tag>`).
+pub async fn delete_tag(repo: &Path, tag: &str) -> Result<()> {
+    let tag = validate_git_ref_arg("tag name", tag)?;
+    let out = run_git(repo, &["tag", "-d", "--", tag]).await?;
+    if !out.success() {
+        bail!("git tag -d {tag} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Restore `path` in the working tree to its contents at `rev` (`git checkout <rev> -- <path>`).
+pub async fn revert_file_to_revision(repo: &Path, rev: &str, path: &str) -> Result<()> {
+    let out = run_git(repo, &["checkout", rev, "--", path]).await?;
+    if !out.success() {
+        bail!("git checkout {rev} -- {path} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Undo the HEAD commit while keeping all changes staged (`git reset --soft HEAD~1`).
+pub async fn undo_head_commit(repo: &Path) -> Result<()> {
+    let out = run_git(repo, &["reset", "--soft", "HEAD~1"]).await?;
+    if !out.success() {
+        bail!("git reset --soft HEAD~1 failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Generate a standard `git format-patch` string for a single commit.
+pub async fn format_commit_patch(repo: &Path, oid: &str) -> Result<String> {
+    let out = run_git(repo, &["format-patch", "-1", oid, "--stdout"]).await?;
+    if !out.success() {
+        bail!("git format-patch failed: {}", out.stderr.trim());
+    }
+    Ok(out.stdout)
+}
+
+/// Rebase the current branch onto `target_ref`.
+pub async fn rebase_onto(repo: &Path, target_ref: &str) -> Result<()> {
+    let target_ref = validate_git_ref_arg("target ref", target_ref)?;
+    let out = run_git(repo, &["rebase", target_ref]).await?;
+    if !out.success() {
+        bail!("git rebase failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Push commits up to `oid` onto `<remote> refs/heads/<branch>`.
+pub async fn push_up_to_commit(
+    repo: &Path,
+    remote: &str,
+    oid: &str,
+    branch: &str,
+) -> Result<()> {
+    let refspec = format!("{oid}:refs/heads/{branch}");
+    let out = run_git(repo, &["push", remote, &refspec]).await?;
+    if !out.success() {
+        bail!("git push {remote} {refspec} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Resolve the web browser URL for viewing `oid` on the repository's `origin` remote.
+pub async fn remote_commit_url(repo: &Path, oid: &str) -> Result<String> {
+    let out = run_git(repo, &["remote", "get-url", "origin"]).await?;
+    if !out.success() {
+        bail!("git remote get-url origin failed: {}", out.stderr.trim());
+    }
+    build_remote_commit_url(out.stdout.trim(), oid)
+        .ok_or_else(|| anyhow::anyhow!("Unsupported remote URL format: {}", out.stdout.trim()))
+}
+
+/// Convert a Git remote URL (HTTPS or SCP/SSH) into a web commit URL.
+pub fn build_remote_commit_url(remote_url: &str, oid: &str) -> Option<String> {
+    let trimmed = remote_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() || oid.trim().is_empty() {
+        return None;
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix("git@") {
+        let (host, path) = rest.split_once(':')?;
+        format!("https://{host}/{path}")
+    } else if let Some(rest) = trimmed.strip_prefix("ssh://") {
+        let without_user = rest.split_once('@').map(|(_, r)| r).unwrap_or(rest);
+        format!("https://{without_user}")
+    } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        trimmed.to_string()
+    } else {
+        return None;
+    };
+    let base = normalized.trim_end_matches(".git").trim_end_matches('/');
+    let lower = base.to_ascii_lowercase();
+    if lower.contains("gitlab.") {
+        Some(format!("{base}/-/commit/{oid}"))
+    } else if lower.contains("bitbucket.org") {
+        Some(format!("{base}/commits/{oid}"))
+    } else {
+        Some(format!("{base}/commit/{oid}"))
+    }
+}
+
+/// Return commit OIDs (newest first, up to `limit`) that touch `path` across all refs.
+pub async fn list_commits_for_path(
+    repo: &Path,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<String>> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        bail!("Path filter cannot be empty");
+    }
+    let n = format!("-n{limit}");
+    let out = run_git(repo, &["log", "--all", &n, "--format=%H", "--", trimmed]).await?;
+    if !out.success() {
+        bail!("git log -- {trimmed} failed: {}", out.stderr.trim());
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect())
+}
+
+/// List all tracked file paths in the repository tree at `rev`.
+pub async fn list_tree_at_revision(repo: &Path, rev: &str) -> Result<Vec<String>> {
+    let rev = validate_git_ref_arg("revision", rev)?;
+    let out = run_git(repo, &["ls-tree", "-r", "--name-only", rev]).await?;
+    if !out.success() {
+        bail!("git ls-tree {rev} failed: {}", out.stderr.trim());
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect())
+}
+
+/// Read raw file bytes at `<rev>:<path>` (returns empty Vec if path does not exist at `rev`).
+pub async fn read_blob_at_revision(repo: &Path, rev: &str, path: &str) -> Result<Vec<u8>> {
+    let rev = validate_git_ref_arg("revision", rev)?;
+    let spec = format!("{rev}:{path}");
+    let out = run_git(repo, &["show", &spec]).await?;
+    if !out.success() {
+        return Ok(Vec::new());
+    }
+    Ok(out.stdout.into_bytes())
+}
+
+/// List files that differ between `rev` and the current working tree (`git diff --name-status <rev>`).
+pub async fn diff_names_against_local(
+    repo: &Path,
+    rev: &str,
+) -> Result<Vec<(String, String)>> {
+    let rev = validate_git_ref_arg("revision", rev)?;
+    let out = run_git(repo, &["diff", "--name-status", rev]).await?;
+    if !out.success() {
+        bail!("git diff --name-status {rev} failed: {}", out.stderr.trim());
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split('\t');
+            let status = parts.next()?.trim().to_string();
+            let path = parts.next()?.trim().to_string();
+            if status.is_empty() || path.is_empty() {
+                None
+            } else {
+                Some((status, path))
+            }
+        })
+        .collect())
+}
+
+/// Amend only the HEAD commit message without modifying the index or working tree.
+pub async fn amend_commit_message(repo: &Path, message: &str) -> Result<()> {
+    let trimmed = message.trim();
+    if trimmed.is_empty() {
+        bail!("Commit message cannot be empty");
+    }
+    let out = run_git(repo, &["commit", "--amend", "--only", "-m", trimmed]).await?;
+    if !out.success() {
+        bail!("git commit --amend --only failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Create a `fixup!` commit for `oid` from currently staged changes.
+pub async fn commit_fixup(repo: &Path, oid: &str) -> Result<()> {
+    let oid = validate_git_ref_arg("commit", oid)?;
+    let out = run_git(repo, &["commit", "--fixup", oid]).await?;
+    if !out.success() {
+        bail!("git commit --fixup failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Create a `squash!` commit targeting `oid` from currently staged changes.
+pub async fn commit_squash(repo: &Path, oid: &str) -> Result<()> {
+    let oid = validate_git_ref_arg("commit", oid)?;
+    let out = run_git(repo, &["commit", "--squash", oid, "--no-edit"]).await?;
+    if !out.success() {
+        bail!("git commit --squash failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Drop a single commit from the current branch history via `git rebase --onto <oid>^ <oid>`.
+pub async fn drop_commit(repo: &Path, oid: &str) -> Result<()> {
+    let oid = validate_git_ref_arg("commit", oid)?;
+    let parent = format!("{oid}^");
+    let out = run_git(repo, &["rebase", "--onto", &parent, oid]).await?;
+    if !out.success() {
+        bail!("git rebase --onto {parent} {oid} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Run a non-interactive autosquash rebase starting from `<oid>^` to fold `fixup!`/`squash!` commits.
+pub async fn rebase_autosquash(repo: &Path, base_oid: &str) -> Result<()> {
+    let base_oid = validate_git_ref_arg("base commit", base_oid)?;
+    let parent = format!("{base_oid}^");
+    let out = run_git(
+        repo,
+        &[
+            "-c",
+            "sequence.editor=true",
+            "rebase",
+            "-i",
+            "--autosquash",
+            &parent,
+        ],
+    )
+    .await?;
+    if !out.success() {
+        bail!("git rebase --autosquash failed: {}", out.stderr.trim());
     }
     Ok(())
 }
@@ -450,5 +1273,260 @@ mod tests {
             outside.exists(),
             "outside sentinel file must NEVER be deleted"
         );
+    }
+
+    #[test]
+    fn builds_remote_commit_urls_for_common_forges() {
+        assert_eq!(
+            build_remote_commit_url("git@github.com:org/graft.git", "abc1234"),
+            Some("https://github.com/org/graft/commit/abc1234".into())
+        );
+        assert_eq!(
+            build_remote_commit_url("https://github.com/org/graft.git", "abc1234"),
+            Some("https://github.com/org/graft/commit/abc1234".into())
+        );
+        assert_eq!(
+            build_remote_commit_url("git@gitlab.com:team/sub/repo.git", "def5678"),
+            Some("https://gitlab.com/team/sub/repo/-/commit/def5678".into())
+        );
+        assert_eq!(
+            build_remote_commit_url("https://bitbucket.org/team/repo.git", "999aaaa"),
+            Some("https://bitbucket.org/team/repo/commits/999aaaa".into())
+        );
+        assert_eq!(build_remote_commit_url("", "abc1234"), None);
+    }
+
+    #[tokio::test]
+    async fn format_patch_cherry_pick_revert_and_undo_work_on_real_repo() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("base.txt"), "base\n").unwrap();
+        stage_files(dir.path(), &["base.txt"]).await.unwrap();
+        commit(dir.path(), "base commit").await.unwrap();
+
+        run_git(dir.path(), &["checkout", "-b", "feat"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("feat.txt"), "feature\n").unwrap();
+        stage_files(dir.path(), &["feat.txt"]).await.unwrap();
+        commit(dir.path(), "add feature").await.unwrap();
+
+        let feat_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        let patch = format_commit_patch(dir.path(), &feat_oid).await.unwrap();
+        assert!(patch.contains("Subject: [PATCH] add feature"));
+        assert!(patch.contains("+feature"));
+
+        checkout_branch(dir.path(), "main").await.unwrap();
+        cherry_pick(dir.path(), &feat_oid).await.unwrap();
+        assert!(dir.path().join("feat.txt").exists());
+
+        let picked_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        revert_commit(dir.path(), &picked_oid).await.unwrap();
+        assert!(!dir.path().join("feat.txt").exists());
+
+        undo_head_commit(dir.path()).await.unwrap();
+        let head_msg = run_git(dir.path(), &["log", "-1", "--pretty=%s"])
+            .await
+            .unwrap()
+            .stdout;
+        assert_eq!(head_msg.trim(), "add feature");
+    }
+
+    #[test]
+    fn parses_git_blame_porcelain_with_repeated_commits() {
+        let sample = "\
+0123456789abcdef0123456789abcdef01234567 1 1 2
+author Ada Lovelace
+author-mail <ada@example.com>
+author-time 1705278600
+author-tz +0000
+summary init
+filename main.rs
+\tfn main() {}
+0123456789abcdef0123456789abcdef01234567 2 2
+\tprintln!(\"hi\");
+";
+        let blame = parse_blame_porcelain(sample);
+        assert_eq!(blame.len(), 2);
+        assert_eq!(blame[&1].author, "Ada Lovelace");
+        assert_eq!(blame[&1].timestamp, 1_705_278_600);
+        assert_eq!(blame[&2].author, "Ada Lovelace");
+        assert_eq!(blame[&2].timestamp, 1_705_278_600);
+    }
+
+    #[tokio::test]
+    async fn stash_list_apply_drop_and_blame_work_on_real_repo() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Grace Hopper"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "grace@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() {}\n").unwrap();
+        stage_files(dir.path(), &["code.rs"]).await.unwrap();
+        commit(dir.path(), "initial").await.unwrap();
+
+        let blame = blame_file(dir.path(), Some("HEAD"), "code.rs")
+            .await
+            .unwrap();
+        assert_eq!(blame.get(&1).map(|b| b.author.as_str()), Some("Grace Hopper"));
+        assert_eq!(blame.get(&2).map(|b| b.author.as_str()), Some("Grace Hopper"));
+
+        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() { /* wip */ }\n").unwrap();
+        stash_push(dir.path(), "my wip").await.unwrap();
+        let stashes = list_stashes(dir.path()).await.unwrap();
+        assert_eq!(stashes.len(), 1);
+        assert_eq!(stashes[0].selector, "stash@{0}");
+        assert!(stashes[0].message.contains("my wip"));
+
+        stash_apply(dir.path(), "stash@{0}").await.unwrap();
+        assert!(fs::read_to_string(dir.path().join("code.rs"))
+            .unwrap()
+            .contains("wip"));
+        stash_drop(dir.path(), "stash@{0}").await.unwrap();
+        assert!(list_stashes(dir.path()).await.unwrap().is_empty());
+
+        let head = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        create_tag_at(dir.path(), "v0.1.0", &head).await.unwrap();
+        let tags = list_tags(dir.path()).await.unwrap();
+        assert_eq!(tags, vec!["v0.1.0".to_string()]);
+
+        create_branch_at(dir.path(), "feat/from-tag", Some(&head))
+            .await
+            .unwrap();
+        let cur_branch = run_git(dir.path(), &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await
+            .unwrap()
+            .stdout;
+        assert_eq!(cur_branch.trim(), "feat/from-tag");
+
+        fs::write(dir.path().join("code.rs"), "changed\n").unwrap();
+        revert_file_to_revision(dir.path(), &head, "code.rs")
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("code.rs"))
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "fn a() {}\nfn b() {}\n"
+        );
+
+        let path_commits = list_commits_for_path(dir.path(), "code.rs", 20)
+            .await
+            .unwrap();
+        assert_eq!(path_commits, vec![head.clone()]);
+
+        // Shelf roundtrip
+        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() { /* shelved */ }\n").unwrap();
+        let shelf = shelve_changes(dir.path(), "experiment").await.unwrap();
+        assert_eq!(list_shelves(dir.path()).await.unwrap().len(), 1);
+        assert!(!fs::read_to_string(dir.path().join("code.rs"))
+            .unwrap()
+            .contains("shelved"));
+        unshelve_entry(dir.path(), &shelf.id, false).await.unwrap();
+        assert!(fs::read_to_string(dir.path().join("code.rs"))
+            .unwrap()
+            .contains("shelved"));
+        delete_shelf_entry(dir.path(), &shelf.id).await.unwrap();
+        assert!(list_shelves(dir.path()).await.unwrap().is_empty());
+
+        // Tree browser & amend message
+        let files_at_head = list_tree_at_revision(dir.path(), &head).await.unwrap();
+        assert_eq!(files_at_head, vec!["code.rs".to_string()]);
+        let blob = read_blob_at_revision(dir.path(), &head, "code.rs")
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&blob).contains("fn a()"));
+        amend_commit_message(dir.path(), "amended initial").await.unwrap();
+        let amended_msg = run_git(dir.path(), &["log", "-1", "--pretty=%s"])
+            .await
+            .unwrap()
+            .stdout;
+        assert_eq!(amended_msg.trim(), "amended initial");
+
+        // Branch rename, merge, delete & tag delete
+        checkout_branch(dir.path(), "main").await.unwrap();
+        create_branch_at(dir.path(), "feat/to-merge", None)
+            .await
+            .unwrap();
+        rename_branch(dir.path(), "feat/to-merge", "feat/renamed")
+            .await
+            .unwrap();
+        let renamed = run_git(dir.path(), &["rev-parse", "--abbrev-ref", "HEAD"])
+            .await
+            .unwrap()
+            .stdout;
+        assert_eq!(renamed.trim(), "feat/renamed");
+        fs::write(dir.path().join("branch.txt"), "hello\n").unwrap();
+        stage_files(dir.path(), &["branch.txt"]).await.unwrap();
+        commit(dir.path(), "branch commit").await.unwrap();
+        checkout_branch(dir.path(), "main").await.unwrap();
+        merge_branch(dir.path(), "feat/renamed").await.unwrap();
+        delete_branch(dir.path(), "feat/renamed", false)
+            .await
+            .unwrap();
+        delete_tag(dir.path(), "v0.1.0").await.unwrap();
+        assert!(list_tags(dir.path()).await.unwrap().is_empty());
+        assert!(delete_branch(dir.path(), "--force", false).await.is_err());
+
+        // Reset modes & repo operation state detection
+        assert_eq!(detect_repo_operation_state(dir.path()).await, None);
+        reset_to(dir.path(), "HEAD", ResetMode::Soft).await.unwrap();
+        reset_to(dir.path(), "HEAD", ResetMode::Mixed)
+            .await
+            .unwrap();
+        reset_to(dir.path(), "HEAD", ResetMode::Keep).await.unwrap();
+        assert!(reset_to(dir.path(), "--hard", ResetMode::Soft).await.is_err());
+        assert!(list_remotes(dir.path()).await.unwrap().is_empty());
+
+        // Real merge conflict -> detect_repo_operation_state(Merge) -> skip fails -> abort recovers
+        create_branch_at(dir.path(), "feat/conflict", None)
+            .await
+            .unwrap();
+        fs::write(dir.path().join("conflict.txt"), "branch-side\n").unwrap();
+        stage_files(dir.path(), &["conflict.txt"]).await.unwrap();
+        commit(dir.path(), "branch conflict commit").await.unwrap();
+        checkout_branch(dir.path(), "main").await.unwrap();
+        fs::write(dir.path().join("conflict.txt"), "main-side\n").unwrap();
+        stage_files(dir.path(), &["conflict.txt"]).await.unwrap();
+        commit(dir.path(), "main conflict commit").await.unwrap();
+        assert!(merge_branch(dir.path(), "feat/conflict").await.is_err());
+        assert_eq!(
+            detect_repo_operation_state(dir.path()).await,
+            Some(RepoOperationState::Merge)
+        );
+        assert!(skip_repo_operation(dir.path(), RepoOperationState::Merge)
+            .await
+            .is_err());
+        abort_repo_operation(dir.path(), RepoOperationState::Merge)
+            .await
+            .unwrap();
+        assert_eq!(detect_repo_operation_state(dir.path()).await, None);
     }
 }

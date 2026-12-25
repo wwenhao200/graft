@@ -16,6 +16,7 @@ gui = [
     "dep:gpui-kit",
     "dep:tokio",
     "dep:notify",
+    "dep:regex",
     "dep:syntect",
     "dep:two-face",
     "dep:tempfile",
@@ -46,6 +47,7 @@ graft-agent-manager = { workspace = true, optional = true }
 graft-syntax = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 syntect = { workspace = true, optional = true }
 two-face = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }

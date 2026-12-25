@@ -2968,6 +2968,7 @@ dependencies = [
  "image",
  "notify",
  "raw-window-handle",
+ "regex",
  "serde",
  "serde_json",
  "syntect",

@@ -7,7 +7,7 @@ use gpui_kit::*;
 use graft_git_core::dag::DagRowLayout;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    BranchPillKind, IconSize, IntBranchPill, IntButton, IntButtonVariant, IntDropdown,
+    BranchPillKind, IconSize, IntBranchPill, IntDropdown,
     IntDropdownOption, IntIconButton, IntLink, IntListRow, IntScrollbar, IntSpeedSearchBar,
     IntTextField, IntUiPalette, IntWorktreeBadge, ScrollableElement, selection_background,
     split_highlight_segments,
@@ -306,22 +306,54 @@ impl GraftWindow {
         }
 
         let total_commits = self.workbench.commits.len();
+        let now_ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         let filter_q = self.commit_log_filter_query.trim();
         let current_only = self.commit_log_current_branch_only;
         let branch_filter = self.commit_log_branch_filter.as_deref();
-        let branch_reachable_oids: Option<HashSet<String>> = branch_filter.map(|ref_name| {
-            self.workbench
-                .branches
-                .iter()
-                .find(|b| b.name == ref_name)
-                .map(|b| reachable_commit_oids(&self.workbench.commits, &b.short_oid))
-                .unwrap_or_default()
-        });
+        let multi_branches = &self.commit_log_multi_branch_filter;
+        let branch_reachable_oids: Option<HashSet<String>> = if !multi_branches.is_empty() {
+            let mut union = HashSet::new();
+            for ref_name in multi_branches {
+                if let Some(b) = self.workbench.branches.iter().find(|b| b.name == *ref_name) {
+                    union.extend(reachable_commit_oids(&self.workbench.commits, &b.short_oid));
+                }
+            }
+            Some(union)
+        } else {
+            branch_filter.map(|ref_name| {
+                self.workbench
+                    .branches
+                    .iter()
+                    .find(|b| b.name == ref_name)
+                    .map(|b| reachable_commit_oids(&self.workbench.commits, &b.short_oid))
+                    .unwrap_or_default()
+            })
+        };
+        let path_filter_oids = self.commit_log_path_filter_oids.as_ref();
         let author_filter = self.commit_log_author_filter.as_deref();
+        let date_filter = self.commit_log_date_filter;
+        let date_cutoff = date_filter.cutoff_timestamp(now_ts);
+        let compiled_regex = if self.commit_log_filter_regex && !filter_q.is_empty() {
+            Some(
+                regex::RegexBuilder::new(filter_q)
+                    .case_insensitive(!self.commit_log_filter_case)
+                    .build(),
+            )
+        } else {
+            None
+        };
+        let regex_invalid = matches!(compiled_regex, Some(Err(_)));
+        let valid_regex = compiled_regex.as_ref().and_then(|r| r.as_ref().ok());
         let has_active_filters = !filter_q.is_empty()
             || current_only
             || branch_filter.is_some()
-            || author_filter.is_some();
+            || !multi_branches.is_empty()
+            || author_filter.is_some()
+            || date_filter != crate::workbench::CommitDateFilter::All
+            || self.commit_log_path_filter.is_some();
 
         let filtered_indices: Vec<usize> = (0..total_commits)
             .filter(|&i| {
@@ -336,21 +368,31 @@ impl GraftWindow {
                 {
                     return false;
                 }
+                if let Some(path_oids) = path_filter_oids
+                    && !path_oids.contains(&c.oid)
+                {
+                    return false;
+                }
                 if let Some(author) = author_filter
                     && !c.author.eq_ignore_ascii_case(author)
                 {
                     return false;
                 }
+                if let Some(cutoff) = date_cutoff
+                    && c.timestamp < cutoff
+                {
+                    return false;
+                }
                 if !filter_q.is_empty() {
-                    let matched = if self.commit_log_filter_case {
-                        c.summary.contains(filter_q)
-                            || c.author.contains(filter_q)
-                            || c.oid.contains(filter_q)
-                    } else {
-                        speed_search_matches(filter_q, &c.summary)
-                            || speed_search_matches(filter_q, &c.author)
-                            || speed_search_matches(filter_q, &c.oid)
-                    };
+                    let matched = commit_matches_query(
+                        filter_q,
+                        self.commit_log_filter_regex,
+                        self.commit_log_filter_case,
+                        valid_regex,
+                        &c.summary,
+                        &c.author,
+                        &c.oid,
+                    );
                     if !matched {
                         return false;
                     }
@@ -365,10 +407,6 @@ impl GraftWindow {
             .collect();
         let matched_count = filtered_indices.len();
         let row_h = p.s_f32(self.shell.row_height_px as f32);
-        let now_ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         let p_cloned = p.clone();
         let refs_map = std::rc::Rc::new(refs_by_oid);
         let filtered_rc = std::rc::Rc::new(filtered_indices);
@@ -419,7 +457,9 @@ impl GraftWindow {
                                             .unwrap_or_default();
                                         let has_wt_badge =
                                             raw_badges.iter().any(|b| b.worktree_folder.is_some());
-                                        let max_inline = if has_wt_badge && raw_badges.len() > 1 {
+                                        let max_inline = if this.log_compact_refs
+                                            || (has_wt_badge && raw_badges.len() > 1)
+                                        {
                                             1
                                         } else {
                                             MAX_INLINE_REF_PILLS
@@ -509,6 +549,7 @@ impl GraftWindow {
                                         this.shell.set_active_pane(pane_id);
                                         this.log_branch_menu_open = false;
                                         this.log_author_menu_open = false;
+                                        this.log_date_menu_open = false;
                                         this.log_ref_overflow_oid = None;
                                         this.context_menu = None;
                                         this.select_commit(oid.clone(), cx);
@@ -577,6 +618,7 @@ impl GraftWindow {
                                                                 this.log_branch_menu_open = false;
                                                                 this.log_branch_submenu = None;
                                                                 this.log_author_menu_open = false;
+                                                                this.log_date_menu_open = false;
                                                                 this.log_search_history_open = false;
                                                                 if this
                                                                     .log_ref_overflow_oid
@@ -642,43 +684,49 @@ impl GraftWindow {
                                                 )
                                             })
                                     })
-                                    .child(
-                                        div()
-                                            .w(px(author_col_px + 6.0))
-                                            .pl(px(10.0))
-                                            .flex_shrink_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_size(p_cloned.font(12.0))
-                                            .text_color(rgb(tt.text_secondary))
-                                            .child(commit.author.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(date_col_px + 6.0))
-                                            .pl(p_cloned.s(10.0))
-                                            .flex_shrink_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .text_size(p_cloned.font(12.0))
-                                            .text_color(rgb(tt.text_muted))
-                                            .child(rel_date),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(hash_col_px + 6.0))
-                                            .pl(p_cloned.s(10.0))
-                                            .flex_shrink_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .whitespace_nowrap()
-                                            .font_family(p_cloned.mono_font.clone())
-                                            .text_size(p_cloned.code_font(12.0))
-                                            .text_color(rgb(tt.text_muted))
-                                            .child(short_oid),
-                                    ),
+                                    .when(this.log_show_author_col, |el| {
+                                        el.child(
+                                            div()
+                                                .w(px(author_col_px + 6.0))
+                                                .pl(px(10.0))
+                                                .flex_shrink_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .text_size(p_cloned.font(12.0))
+                                                .text_color(rgb(tt.text_secondary))
+                                                .child(commit.author.clone()),
+                                        )
+                                    })
+                                    .when(this.log_show_date_col, |el| {
+                                        el.child(
+                                            div()
+                                                .w(px(date_col_px + 6.0))
+                                                .pl(p_cloned.s(10.0))
+                                                .flex_shrink_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .text_size(p_cloned.font(12.0))
+                                                .text_color(rgb(tt.text_muted))
+                                                .child(rel_date),
+                                        )
+                                    })
+                                    .when(this.log_show_hash_col, |el| {
+                                        el.child(
+                                            div()
+                                                .w(px(hash_col_px + 6.0))
+                                                .pl(p_cloned.s(10.0))
+                                                .flex_shrink_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .font_family(p_cloned.mono_font.clone())
+                                                .text_size(p_cloned.code_font(12.0))
+                                                .text_color(rgb(tt.text_muted))
+                                                .child(short_oid),
+                                        )
+                                    }),
                             );
                                         items.push(row);
                                     }
@@ -881,26 +929,10 @@ impl GraftWindow {
                     .clone()
                     .unwrap_or_else(|| "HEAD".to_string());
                 let inline_filter_pill = |id: &'static str, label: String, open: bool| {
-                    div()
-                        .id(id)
-                        .h(p.s(24.0))
-                        .px(p.s(6.0))
-                        .rounded(p.s(4.0))
-                        .flex()
-                        .items_center()
-                        .gap(p.s(4.0))
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .when(open, |d| d.bg(rgb(t.hover_surface)))
-                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                        .child(
-                            div()
-                                .text_size(p.font(12.0))
-                                .text_color(rgb(t.text_secondary))
-                                .whitespace_nowrap()
-                                .child(label),
-                        )
-                        .child(p.icon("icons/ui/chevron-down.svg", IconSize::Xs, t.text_muted))
+                    IntDropdown::new(id, label, p)
+                        .toolbar()
+                        .compact()
+                        .open(open)
                 };
 
                 div()
@@ -913,105 +945,162 @@ impl GraftWindow {
                     .border_b_1()
                     .border_color(rgb(t.island_border))
                     .flex_shrink_0()
-                    // IDEA Search History trigger (`Q⌄`) + `Text or hash` search field
+                    // IDEA unified `Text or hash` search field with embedded leading `🔍▾` history trigger
+                    // and trailing inline `.*` (Regex) / `Cc` (Match Case) toggles
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(p.s(2.0))
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .id("btn-log-search-history")
-                                    .h(p.s(24.0))
-                                    .px(p.s(4.0))
-                                    .rounded(p.s(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(1.0))
-                                    .cursor_pointer()
-                                    .when(self.log_search_history_open, |s| {
-                                        s.bg(rgb(t.hover_surface))
-                                    })
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        let q = this.commit_log_filter_query.trim().to_string();
-                                        if !q.is_empty() {
-                                            this.record_log_search_query(&q);
-                                        }
-                                        this.log_search_history_open =
-                                            !this.log_search_history_open;
-                                        this.log_branch_menu_open = false;
-                                        this.log_branch_submenu = None;
-                                        this.log_author_menu_open = false;
-                                        this.log_filter_overflow_open = false;
+                        div().w(p.s(236.0)).flex_shrink_0().child(
+                            IntTextField::new("log-filter-field", p)
+                                .focused(log_filter_focused || self.log_search_history_open)
+                                .compact()
+                                .leading_widget(
+                                    div()
+                                        .id("btn-log-search-history")
+                                        .h(p.s(18.0))
+                                        .px(p.s(2.0))
+                                        .rounded(p.s(3.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(1.0))
+                                        .flex_shrink_0()
+                                        .cursor_pointer()
+                                        .when(self.log_search_history_open, |s| {
+                                            s.bg(rgb(t.hover_surface))
+                                        })
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let q =
+                                                this.commit_log_filter_query.trim().to_string();
+                                            if !q.is_empty() {
+                                                this.record_log_search_query(&q);
+                                            }
+                                            this.log_search_history_open =
+                                                !this.log_search_history_open;
+                                            this.log_branch_menu_open = false;
+                                            this.log_branch_submenu = None;
+                                            this.log_author_menu_open = false;
+                                            this.log_date_menu_open = false;
+                                            this.log_filter_overflow_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child(p.icon(
+                                            "icons/ui/search.svg",
+                                            IconSize::Sm,
+                                            if self.log_search_history_open || log_filter_focused {
+                                                t.text_primary
+                                            } else {
+                                                t.text_secondary
+                                            },
+                                        ))
+                                        .child(p.icon(
+                                            "icons/ui/chevron-down.svg",
+                                            IconSize::Xs,
+                                            t.text_muted,
+                                        )),
+                                )
+                                .clearable(
+                                    !self.commit_log_filter_query.is_empty(),
+                                    cx.listener(|this, _, window, cx| {
+                                        this.commit_log_filter_query.clear();
+                                        this.commit_log_filter_input.update(cx, |inp, cx| {
+                                            inp.set_value("", window, cx);
+                                        });
                                         cx.notify();
-                                    }))
-                                    .child(p.icon(
-                                        "icons/ui/search.svg",
-                                        IconSize::Sm,
-                                        t.text_muted,
-                                    ))
-                                    .child(p.icon(
-                                        "icons/ui/chevron-down.svg",
-                                        IconSize::Xs,
-                                        t.text_muted,
-                                    )),
-                            )
-                            .child(
-                                div().w(p.s(184.0)).flex_shrink_0().child(
-                                    IntTextField::new("log-filter-field", p)
-                                        .focused(log_filter_focused)
-                                        .compact()
-                                        .clearable(
-                                            !self.commit_log_filter_query.is_empty(),
-                                            cx.listener(|this, _, window, cx| {
-                                                this.commit_log_filter_query.clear();
-                                                this.commit_log_filter_input.update(
-                                                    cx,
-                                                    |inp, cx| {
-                                                        inp.set_value("", window, cx);
-                                                    },
-                                                );
-                                                cx.notify();
-                                            }),
+                                    }),
+                                )
+                                .trailing_extension(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(2.0))
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .id("btn-log-regex")
+                                                .w(p.s(20.0))
+                                                .h(p.s(18.0))
+                                                .rounded(p.s(3.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_size(p.font(11.5))
+                                                .text_color(rgb(if regex_invalid {
+                                                    t.danger
+                                                } else if self.commit_log_filter_regex {
+                                                    t.text_bright
+                                                } else {
+                                                    t.text_secondary
+                                                }))
+                                                .when(self.commit_log_filter_regex, |d| {
+                                                    d.bg(rgb(if regex_invalid {
+                                                        t.hover_surface
+                                                    } else {
+                                                        t.selected_active
+                                                    }))
+                                                })
+                                                .when(!self.commit_log_filter_regex, |d| {
+                                                    d.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.commit_log_filter_regex =
+                                                        !this.commit_log_filter_regex;
+                                                    cx.notify();
+                                                }))
+                                                .child(".*"),
                                         )
-                                        .input(&self.commit_log_filter_input),
-                                ),
-                            ),
-                    )
-                    // IDEA inline Regex (`.*`) & Match Case (`Cc`) search toggles
-                    .child(
-                        IntButton::new("btn-log-regex", ".*", p)
-                            .variant(IntButtonVariant::Toggle(self.commit_log_filter_regex))
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: implement regex matching for commit log filter
-                                this.commit_log_filter_regex = !this.commit_log_filter_regex;
-                                this.push_toast(
-                                    translate("commit_log.filter_regex_tip"),
-                                    translate("toast.todo_feature"),
-                                    false,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        IntButton::new("btn-log-case", "Cc", p)
-                            .variant(IntButtonVariant::Toggle(self.commit_log_filter_case))
-                            .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_log_filter_case = !this.commit_log_filter_case;
-                                cx.notify();
-                            })),
+                                        .child(
+                                            div()
+                                                .id("btn-log-case")
+                                                .w(p.s(20.0))
+                                                .h(p.s(18.0))
+                                                .rounded(p.s(3.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .text_size(p.font(11.5))
+                                                .text_color(rgb(if self.commit_log_filter_case {
+                                                    t.text_bright
+                                                } else {
+                                                    t.text_secondary
+                                                }))
+                                                .when(self.commit_log_filter_case, |d| {
+                                                    d.bg(rgb(t.selected_active))
+                                                })
+                                                .when(!self.commit_log_filter_case, |d| {
+                                                    d.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.commit_log_filter_case =
+                                                        !this.commit_log_filter_case;
+                                                    cx.notify();
+                                                }))
+                                                .child("Cc"),
+                                        ),
+                                )
+                                .input(&self.commit_log_filter_input),
+                        ),
                     )
                     // Borderless IntelliJ IDEA inline filter pills (`Branch: master ×` / `User ⌄` / `Date ⌄`)
-                    .child(if self.commit_log_current_branch_only || self.commit_log_branch_filter.is_some() {
-                        let active_label = self
-                            .commit_log_branch_filter
-                            .clone()
-                            .unwrap_or(active_branch_name);
+                    .child(
+                        if self.commit_log_current_branch_only
+                            || self.commit_log_branch_filter.is_some()
+                            || !self.commit_log_multi_branch_filter.is_empty()
+                        {
+                            let active_label = if !self.commit_log_multi_branch_filter.is_empty() {
+                                if self.commit_log_multi_branch_filter.len() == 1 {
+                                    self.commit_log_multi_branch_filter[0].clone()
+                                } else {
+                                    format!("{} branches", self.commit_log_multi_branch_filter.len())
+                                }
+                            } else {
+                                self.commit_log_branch_filter
+                                    .clone()
+                                    .unwrap_or(active_branch_name)
+                            };
                         div()
                             .id("dd-log-branch")
                             .h(p.s(24.0))
@@ -1030,6 +1119,7 @@ impl GraftWindow {
                                     this.log_branch_submenu = None;
                                 }
                                 this.log_author_menu_open = false;
+                                this.log_date_menu_open = false;
                                 this.log_filter_overflow_open = false;
                                 this.log_ref_overflow_oid = None;
                                 this.log_ref_overflow_pos = None;
@@ -1063,6 +1153,7 @@ impl GraftWindow {
                                         cx.stop_propagation();
                                         this.commit_log_current_branch_only = false;
                                         this.commit_log_branch_filter = None;
+                                        this.commit_log_multi_branch_filter.clear();
                                         this.log_branch_menu_open = false;
                                         this.log_branch_submenu = None;
                                         cx.notify();
@@ -1080,6 +1171,7 @@ impl GraftWindow {
                             cx.stop_propagation();
                             this.log_branch_menu_open = !this.log_branch_menu_open;
                             this.log_author_menu_open = false;
+                            this.log_date_menu_open = false;
                             this.log_filter_overflow_open = false;
                             this.log_ref_overflow_oid = None;
                             cx.notify();
@@ -1096,27 +1188,88 @@ impl GraftWindow {
                             cx.stop_propagation();
                             this.log_author_menu_open = !this.log_author_menu_open;
                             this.log_branch_menu_open = false;
+                            this.log_date_menu_open = false;
                             this.log_filter_overflow_open = false;
                             this.log_ref_overflow_oid = None;
                             cx.notify();
                         })),
                     )
-                    .child(
+                    .child({
+                        let date_label = if date_filter == crate::workbench::CommitDateFilter::All {
+                            translate("commit_log.filter_date")
+                        } else {
+                            format!(
+                                "{}: {}",
+                                translate("commit_log.filter_date"),
+                                translate(date_filter.label_key())
+                            )
+                        };
                         inline_filter_pill(
                             "dd-log-date",
-                            translate("commit_log.filter_date"),
-                            false,
+                            date_label,
+                            self.log_date_menu_open
+                                || date_filter != crate::workbench::CommitDateFilter::All,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            // TODO: wire Date range filter dropdown
-                            this.push_toast(
-                                translate("commit_log.filter_date"),
-                                translate("toast.todo_feature"),
-                                false,
-                                cx,
-                            );
-                        })),
-                    )
+                            cx.stop_propagation();
+                            this.log_date_menu_open = !this.log_date_menu_open;
+                            this.log_branch_menu_open = false;
+                            this.log_author_menu_open = false;
+                            this.log_filter_overflow_open = false;
+                            this.log_ref_overflow_oid = None;
+                            cx.notify();
+                        }))
+                    })
+                    .when_some(self.commit_log_path_filter.clone(), |el, path_label| {
+                        el.child(
+                            div()
+                                .id("dd-log-path-active")
+                                .h(p.s(24.0))
+                                .px(p.s(6.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(4.0))
+                                .flex_shrink_0()
+                                .bg(rgb(t.hover_surface))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .whitespace_nowrap()
+                                        .child(format!("{}:", translate("commit_log.filter_paths"))),
+                                )
+                                .child(
+                                    div()
+                                        .max_w(p.s(140.0))
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .truncate()
+                                        .child(path_label),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-log-path-clear")
+                                        .w(p.s(14.0))
+                                        .h(p.s(14.0))
+                                        .rounded(p.s(3.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(t.selected_active)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_commit_log_path_filter(None, cx);
+                                        }))
+                                        .child(p.icon(
+                                            "icons/ui/close.svg",
+                                            IconSize::Xs,
+                                            t.text_muted,
+                                        )),
+                                ),
+                        )
+                    })
                     .when(has_active_filters, |el| {
                         el.child(
                             IntLink::new(
@@ -1129,9 +1282,16 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.commit_log_filter_query.clear();
                                     this.commit_log_current_branch_only = false;
+                                    this.commit_log_branch_filter = None;
+                                    this.commit_log_multi_branch_filter.clear();
                                     this.commit_log_author_filter = None;
+                                    this.commit_log_date_filter =
+                                        crate::workbench::CommitDateFilter::All;
+                                    this.commit_log_path_filter = None;
+                                    this.commit_log_path_filter_oids = None;
                                     this.log_branch_menu_open = false;
                                     this.log_author_menu_open = false;
+                                    this.log_date_menu_open = false;
                                     this.log_filter_overflow_open = false;
                                     this.commit_log_filter_input.update(cx, |inp, cx| {
                                         inp.set_value("", window, cx);
@@ -1157,6 +1317,7 @@ impl GraftWindow {
                             this.log_filter_overflow_open = !this.log_filter_overflow_open;
                             this.log_branch_menu_open = false;
                             this.log_author_menu_open = false;
+                            this.log_date_menu_open = false;
                             this.log_ref_overflow_oid = None;
                             cx.notify();
                         })),
@@ -1173,41 +1334,43 @@ impl GraftWindow {
                             .toolbar()
                             .tooltip(translate("commit_log.cherry_pick"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: wire Cherry-Pick selected commit action
-                                this.push_toast(
-                                    translate("commit_log.cherry_pick"),
-                                    translate("toast.todo_feature"),
-                                    false,
-                                    cx,
-                                );
+                                if let Some(oid) = this.selected_commit_oid.clone() {
+                                    this.action_cherry_pick_commit(oid, cx);
+                                } else {
+                                    this.push_toast(
+                                        translate("commit_log.cherry_pick"),
+                                        "Select a commit first".to_string(),
+                                        false,
+                                        cx,
+                                    );
+                                }
                             })),
                     )
                     .child(
                         IntIconButton::new("btn-log-presentation", "icons/ui/settings.svg", p)
                             .toolbar()
+                            .active(self.log_presentation_menu_open)
                             .tooltip(translate("commit_log.presentation_settings"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: wire Git Log Presentation Settings popup (IntelliSort, Show Tag Names, Compact References, etc.)
-                                this.push_toast(
-                                    translate("commit_log.presentation_settings"),
-                                    translate("toast.todo_feature"),
-                                    false,
-                                    cx,
-                                );
+                                cx.stop_propagation();
+                                this.log_presentation_menu_open = !this.log_presentation_menu_open;
+                                this.log_branch_menu_open = false;
+                                this.log_author_menu_open = false;
+                                this.log_date_menu_open = false;
+                                this.log_filter_overflow_open = false;
+                                cx.notify();
                             })),
                     )
                     .child(
                         IntIconButton::new("btn-log-goto-hash", "icons/ui/search.svg", p)
                             .toolbar()
                             .tooltip(translate("commit_log.go_to_hash"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: wire Go to Hash/Branch/Tag quick navigation popup
-                                this.push_toast(
-                                    translate("commit_log.go_to_hash"),
-                                    translate("toast.todo_feature"),
-                                    false,
-                                    cx,
-                                );
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_transient_popovers();
+                                let fh = this.commit_log_filter_input.read(cx).focus_handle(cx);
+                                window.focus(&fh, cx);
+                                cx.notify();
                             })),
                     )
             })
@@ -1229,39 +1392,45 @@ impl GraftWindow {
                         .text_color(rgb(t.text_muted))
                         .flex_shrink_0()
                         .child(div().flex_1().child(translate("commit_log.column.message")))
-                        .child(col_resize_grip("grip-col-author", LogColumn::Author, cx))
-                        .child(
-                            div()
-                                .w(px(author_col_px))
-                                .pl(px(4.0))
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(translate("commit_log.column.author")),
-                        )
-                        .child(col_resize_grip("grip-col-date", LogColumn::Date, cx))
-                        .child(
-                            div()
-                                .w(px(date_col_px))
-                                .pl(px(4.0))
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(translate("commit_log.column.date")),
-                        )
-                        .child(col_resize_grip("grip-col-hash", LogColumn::Hash, cx))
-                        .child(
-                            div()
-                                .w(px(hash_col_px))
-                                .pl(px(4.0))
-                                .flex_shrink_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(translate("commit_log.column.hash")),
-                        ),
+                        .when(self.log_show_author_col, |el| {
+                            el.child(col_resize_grip("grip-col-author", LogColumn::Author, cx))
+                                .child(
+                                    div()
+                                        .w(px(author_col_px))
+                                        .pl(px(4.0))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(translate("commit_log.column.author")),
+                                )
+                        })
+                        .when(self.log_show_date_col, |el| {
+                            el.child(col_resize_grip("grip-col-date", LogColumn::Date, cx))
+                                .child(
+                                    div()
+                                        .w(px(date_col_px))
+                                        .pl(px(4.0))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(translate("commit_log.column.date")),
+                                )
+                        })
+                        .when(self.log_show_hash_col, |el| {
+                            el.child(col_resize_grip("grip-col-hash", LogColumn::Hash, cx))
+                                .child(
+                                    div()
+                                        .w(px(hash_col_px))
+                                        .pl(px(4.0))
+                                        .flex_shrink_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .child(translate("commit_log.column.hash")),
+                                )
+                        }),
                 )
             })
             .child(div().flex_1().min_h_0().w_full().py(px(3.0)).child(list_el))
@@ -1294,16 +1463,17 @@ impl GraftWindow {
                         }),
                 )
             })
-            // Floating Search History dropdown under `Text or hash` (IDEA style)
+            // Floating Search History dropdown flush under `Text or hash` (IDEA style)
             .when(self.log_search_history_open, |el| {
                 let history = self.log_search_history.clone();
+                let query_empty = self.commit_log_filter_query.is_empty();
                 el.child(
                     IntDropdown::menu_panel("log-search-history-popover", 260.0, p)
                         .absolute()
-                        .top(px(36.0))
-                        .left(px(8.0))
-                        .w(px(260.0))
-                        .max_h(px(240.0))
+                        .top(p.s(32.0))
+                        .left(p.s(8.0))
+                        .w(p.s(260.0))
+                        .max_h(p.s(240.0))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .when(history.is_empty(), |menu| {
                             menu.child(
@@ -1317,7 +1487,8 @@ impl GraftWindow {
                         })
                         .children(history.into_iter().enumerate().map(|(idx, item)| {
                             let q = item.clone();
-                            let active = self.commit_log_filter_query == item;
+                            let active = self.commit_log_filter_query == item
+                                || (query_empty && idx == 0);
                             div()
                                 .id(SharedString::from(format!("log-search-hist-{idx}")))
                                 .w_full()
@@ -1328,13 +1499,7 @@ impl GraftWindow {
                                 .items_center()
                                 .cursor_pointer()
                                 .when(active, |s| s.bg(rgb(t.selected_active)))
-                                .hover(move |s| {
-                                    if active {
-                                        s
-                                    } else {
-                                        s.bg(rgb(t.hover_surface))
-                                    }
-                                })
+                                .hover(move |s| s.bg(rgb(t.selected_active)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.commit_log_filter_query = q.clone();
@@ -1348,8 +1513,12 @@ impl GraftWindow {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(p.font(12.5))
-                                        .text_color(rgb(t.text_primary))
+                                        .text_size(p.font(13.0))
+                                        .text_color(rgb(if active {
+                                            t.text_bright
+                                        } else {
+                                            t.text_primary
+                                        }))
                                         .truncate()
                                         .child(item),
                                 )
@@ -1385,9 +1554,9 @@ impl GraftWindow {
                 el.child(
                     IntDropdown::menu_panel("log-branch-dropdown-menu", 216.0, p)
                         .absolute()
-                        .top(px(36.0))
-                        .left(px(234.0))
-                        .w(px(216.0))
+                        .top(p.s(32.0))
+                        .left(p.s(250.0))
+                        .w(p.s(216.0))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         // Select...
                         .child(
@@ -1402,14 +1571,12 @@ impl GraftWindow {
                                 .items_center()
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.log_branch_menu_open = false;
-                                    // TODO: open multi-branch Select... filter dialog
-                                    this.push_toast(
-                                        "Select Branch Filter".to_string(),
-                                        translate("toast.todo_feature"),
-                                        false,
+                                    this.open_text_prompt(
+                                        crate::workbench::PendingTextPrompt::FilterByBranches,
+                                        window,
                                         cx,
                                     );
                                 }))
@@ -1455,6 +1622,7 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.commit_log_current_branch_only = true;
                                     this.commit_log_branch_filter = None;
+                                    this.commit_log_multi_branch_filter.clear();
                                     this.log_branch_menu_open = false;
                                     this.log_branch_submenu = None;
                                     cx.notify();
@@ -1495,6 +1663,7 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.commit_log_current_branch_only = true;
                                     this.commit_log_branch_filter = None;
+                                    this.commit_log_multi_branch_filter.clear();
                                     this.log_branch_menu_open = false;
                                     this.log_branch_submenu = None;
                                     cx.notify();
@@ -1536,6 +1705,7 @@ impl GraftWindow {
                                         cx.stop_propagation();
                                         this.commit_log_current_branch_only = false;
                                         this.commit_log_branch_filter = Some(r_select.clone());
+                                        this.commit_log_multi_branch_filter.clear();
                                         this.log_branch_menu_open = false;
                                         this.log_branch_submenu = None;
                                         cx.notify();
@@ -1670,6 +1840,7 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.commit_log_current_branch_only = false;
                                     this.commit_log_branch_filter = None;
+                                    this.commit_log_multi_branch_filter.clear();
                                     this.log_branch_menu_open = false;
                                     this.log_branch_submenu = None;
                                     cx.notify();
@@ -1733,6 +1904,7 @@ impl GraftWindow {
                                         cx.stop_propagation();
                                         this.commit_log_current_branch_only = false;
                                         this.commit_log_branch_filter = Some(select_name.clone());
+                                        this.commit_log_multi_branch_filter.clear();
                                         this.log_branch_menu_open = false;
                                         this.log_branch_submenu = None;
                                         cx.notify();
@@ -1800,6 +1972,101 @@ impl GraftWindow {
                         })),
                 )
             })
+            // Floating Date range filter dropdown menu
+            .when(self.log_date_menu_open, |el| {
+                el.child(
+                    IntDropdown::menu_panel("log-date-dropdown-menu", 176.0, p)
+                        .absolute()
+                        .top(p.s(36.0))
+                        .left(p.s(412.0))
+                        .w(p.s(176.0))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .children(
+                            crate::workbench::CommitDateFilter::ALL
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, preset)| {
+                                    let opt = IntDropdownOption::new(
+                                        format!("opt-log-date-{i}"),
+                                        translate(preset.label_key()),
+                                        self.commit_log_date_filter == preset,
+                                    );
+                                    IntDropdown::option_row(
+                                        &opt,
+                                        p,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.commit_log_date_filter = preset;
+                                            this.log_date_menu_open = false;
+                                            cx.notify();
+                                        }),
+                                    )
+                                }),
+                        ),
+                )
+            })
+            // Floating Presentation Settings dropdown menu
+            .when(self.log_presentation_menu_open, |el| {
+                let opt_compact = IntDropdownOption::new(
+                    "opt-log-pres-compact",
+                    translate("commit_log.presentation.compact_refs"),
+                    self.log_compact_refs,
+                );
+                let opt_author = IntDropdownOption::new(
+                    "opt-log-pres-author",
+                    translate("commit_log.presentation.show_author"),
+                    self.log_show_author_col,
+                );
+                let opt_date = IntDropdownOption::new(
+                    "opt-log-pres-date",
+                    translate("commit_log.presentation.show_date"),
+                    self.log_show_date_col,
+                );
+                let opt_hash = IntDropdownOption::new(
+                    "opt-log-pres-hash",
+                    translate("commit_log.presentation.show_hash"),
+                    self.log_show_hash_col,
+                );
+                el.child(
+                    IntDropdown::menu_panel("log-presentation-dropdown-menu", 220.0, p)
+                        .absolute()
+                        .top(p.s(36.0))
+                        .right(p.s(36.0))
+                        .w(p.s(220.0))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(IntDropdown::option_row(
+                            &opt_compact,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.log_compact_refs = !this.log_compact_refs;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(IntDropdown::option_row(
+                            &opt_author,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.log_show_author_col = !this.log_show_author_col;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(IntDropdown::option_row(
+                            &opt_date,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.log_show_date_col = !this.log_show_date_col;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(IntDropdown::option_row(
+                            &opt_hash,
+                            p,
+                            cx.listener(|this, _, _, cx| {
+                                this.log_show_hash_col = !this.log_show_hash_col;
+                                cx.notify();
+                            }),
+                        )),
+                )
+            })
             // Floating Expanded Filter Bar (`>` overflow popover: Branch | User | Date | Paths | Graph Options)
             .when(self.log_filter_overflow_open, |el| {
                 let pill = |id: &'static str, label: String| {
@@ -1862,26 +2129,21 @@ impl GraftWindow {
                         .child(
                             pill("ov-log-date", translate("commit_log.filter_date")).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    // TODO: wire Date range filter dropdown
+                                    cx.stop_propagation();
                                     this.log_filter_overflow_open = false;
-                                    this.push_toast(
-                                        translate("commit_log.filter_date"),
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    this.log_date_menu_open = true;
+                                    cx.notify();
                                 }),
                             ),
                         )
                         .child(
                             pill("ov-log-paths", translate("commit_log.filter_paths")).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    // TODO: wire Paths filter dropdown
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
                                     this.log_filter_overflow_open = false;
-                                    this.push_toast(
-                                        translate("commit_log.filter_paths"),
-                                        translate("toast.todo_feature"),
-                                        false,
+                                    this.open_text_prompt(
+                                        crate::workbench::PendingTextPrompt::FilterByPath,
+                                        window,
                                         cx,
                                     );
                                 }),
@@ -1892,14 +2154,10 @@ impl GraftWindow {
                                 .compact()
                                 .tooltip(translate("commit_log.graph_options"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: wire Graph Options dropdown (IntelliSort, Collapse Linear Branches, etc.)
+                                    cx.stop_propagation();
                                     this.log_filter_overflow_open = false;
-                                    this.push_toast(
-                                        translate("commit_log.graph_options"),
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    this.log_presentation_menu_open = true;
+                                    cx.notify();
                                 })),
                         ),
                 )
@@ -1917,6 +2175,8 @@ impl GraftWindow {
                 this.log_branch_menu_open = false;
                 this.log_branch_submenu = None;
                 this.log_author_menu_open = false;
+                this.log_date_menu_open = false;
+                this.log_presentation_menu_open = false;
                 this.log_search_history_open = false;
                 this.log_ref_overflow_oid = None;
                 this.log_ref_overflow_pos = None;
@@ -2241,6 +2501,33 @@ impl GraftWindow {
     }
 }
 
+/// Evaluate whether a commit matches the Git Log search query (literal, case-sensitive, or regex).
+pub(crate) fn commit_matches_query(
+    query: &str,
+    use_regex: bool,
+    case_sensitive: bool,
+    compiled_regex: Option<&regex::Regex>,
+    summary: &str,
+    author: &str,
+    oid: &str,
+) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if use_regex {
+        return compiled_regex.is_some_and(|re| {
+            re.is_match(summary) || re.is_match(author) || re.is_match(oid)
+        });
+    }
+    if case_sensitive {
+        summary.contains(query) || author.contains(query) || oid.contains(query)
+    } else {
+        speed_search_matches(query, summary)
+            || speed_search_matches(query, author)
+            || speed_search_matches(query, oid)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2335,5 +2622,50 @@ mod tests {
         assert_eq!(overflow.len(), 2);
         assert_eq!(overflow[0].name, "release/1.0");
         assert_eq!(overflow[1].name, "origin/main");
+    }
+
+    #[core::prelude::v1::test]
+    fn matches_commit_queries_with_regex_and_case_flags() {
+        let re = regex::RegexBuilder::new(r"^feat\((diff|ui)\):")
+            .case_insensitive(true)
+            .build()
+            .unwrap();
+        assert!(super::commit_matches_query(
+            r"^feat\((diff|ui)\):",
+            true,
+            false,
+            Some(&re),
+            "Feat(UI): polish",
+            "Ada",
+            "41a4e9b"
+        ));
+        assert!(!super::commit_matches_query(
+            r"^feat\((diff|ui)\):",
+            true,
+            false,
+            Some(&re),
+            "fix(git): bug",
+            "Ada",
+            "41a4e9b"
+        ));
+        // Invalid regex (None) safely returns false without panicking
+        assert!(!super::commit_matches_query(
+            "[unclosed",
+            true,
+            false,
+            None,
+            "feat: ok",
+            "Ada",
+            "41a4e9b"
+        ));
+        // Date filter cutoffs
+        assert_eq!(
+            crate::workbench::CommitDateFilter::All.cutoff_timestamp(10_000_000),
+            None
+        );
+        assert_eq!(
+            crate::workbench::CommitDateFilter::Last24Hours.cutoff_timestamp(10_000_000),
+            Some(10_000_000 - 86_400)
+        );
     }
 }

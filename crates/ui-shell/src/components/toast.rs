@@ -51,18 +51,24 @@ impl IntToast {
         self.on_dismiss = Some(Rc::new(handler));
         self
     }
+
+    pub fn resolved_icon(&self) -> (&'static str, u32) {
+        let t = self.palette.tokens;
+        let color = match self.kind {
+            IntBannerKind::Info => t.accent,
+            IntBannerKind::Warning => t.warning,
+            IntBannerKind::Error => t.danger,
+            IntBannerKind::Success => t.success,
+        };
+        (self.kind.icon_path(), color)
+    }
 }
 
 impl RenderOnce for IntToast {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (icon_path, icon_col) = self.resolved_icon();
         let p = &self.palette;
         let t = p.tokens;
-        let (icon_path, icon_col) = match self.kind {
-            IntBannerKind::Info => ("icons/ui/search.svg", t.accent),
-            IntBannerKind::Warning => ("icons/ui/lock.svg", t.warning),
-            IntBannerKind::Error => ("icons/ui/close.svg", t.danger),
-            IntBannerKind::Success => ("icons/ui/check.svg", t.git_added),
-        };
 
         let dismiss_el = self.on_dismiss.map(|cb| {
             div()
@@ -103,15 +109,9 @@ impl RenderOnce for IntToast {
                     .gap(p.s(8.0))
                     .child(
                         div()
-                            .w(p.s(18.0))
-                            .h(p.s(18.0))
-                            .rounded_full()
-                            .bg(rgb(t.hover_surface))
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                            .pt(p.s(1.0))
                             .flex_shrink_0()
-                            .child(p.icon(icon_path, IconSize::Xs, icon_col)),
+                            .child(p.icon(icon_path, IconSize::Md, icon_col)),
                     )
                     .child(
                         div()
@@ -131,12 +131,40 @@ impl RenderOnce for IntToast {
                                 el.child(
                                     div()
                                         .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_secondary))
+                                        .line_height(p.line_height(16.0))
+                                        .text_color(rgb(t.text_primary))
                                         .child(msg),
                                 )
                             }),
                     ),
             )
             .when_some(dismiss_el, |el, btn| el.child(btn))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn toast_resolves_semantic_status_svgs() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        assert_eq!(
+            IntToast::new("t1", IntBannerKind::Info, "Info", &p).resolved_icon().0,
+            "icons/ui/info.svg"
+        );
+        assert_eq!(
+            IntToast::new("t2", IntBannerKind::Warning, "Warn", &p).resolved_icon().0,
+            "icons/ui/warning.svg"
+        );
+        assert_eq!(
+            IntToast::new("t3", IntBannerKind::Error, "Err", &p).resolved_icon().0,
+            "icons/ui/error.svg"
+        );
+        assert_eq!(
+            IntToast::new("t4", IntBannerKind::Success, "Ok", &p).resolved_icon().0,
+            "icons/ui/success.svg"
+        );
     }
 }

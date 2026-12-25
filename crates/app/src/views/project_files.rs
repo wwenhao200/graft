@@ -3,6 +3,7 @@
 
 use crate::views::diff::{LineCaptures, highlight_text_lines, resolve_captures_style};
 use crate::workbench::GraftWindow;
+use gpui_kit::component::input::Editor;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -10,14 +11,14 @@ use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language};
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntIconButton, IntSpeedSearchBar, IntTextField, IntUiPalette,
-    ScrollableElement,
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntIconButton, IntSpeedSearchBar,
+    IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
     ActivePane, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX, TOOLBAR_ICON_GAP_PX, ToolPanel,
 };
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 const MAX_VIEWER_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_VIEWER_LINES: usize = 2_000;
@@ -89,6 +90,69 @@ pub(crate) fn scan_project_dir(repo_root: &Path, rel_dir: &str) -> Vec<ProjectFs
             .then_with(|| a.name.cmp(&b.name))
     });
     entries
+}
+
+/// Validate that `rel_path` is a clean relative path inside `repo_root` (blocks traversal).
+pub(crate) fn resolve_repo_file_path(repo_root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    if rel_path.trim().is_empty() {
+        return Err("Empty file path".to_string());
+    }
+    let rel = Path::new(rel_path);
+    if rel.is_absolute() {
+        return Err("Absolute file path is not allowed".to_string());
+    }
+    for comp in rel.components() {
+        match comp {
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("Unsafe file path: {rel_path}"));
+            }
+            Component::CurDir | Component::Normal(_) => {}
+        }
+    }
+    Ok(repo_root.join(rel))
+}
+
+/// Read an editable UTF-8 text file from the repository, returning `(lf_normalized_text, uses_crlf)`.
+pub(crate) fn read_editable_file(repo_root: &Path, rel_path: &str) -> Result<(String, bool), String> {
+    let full_path = resolve_repo_file_path(repo_root, rel_path)?;
+    let meta = std::fs::metadata(&full_path).map_err(|e| format!("Failed to read file: {e}"))?;
+    if meta.len() > MAX_VIEWER_BYTES {
+        return Err(format!(
+            "File is too large to edit ({:.1} KB > {} KB)",
+            meta.len() as f64 / 1024.0,
+            MAX_VIEWER_BYTES / 1024
+        ));
+    }
+    let bytes = std::fs::read(&full_path).map_err(|e| format!("Failed to read file: {e}"))?;
+    if bytes.contains(&0) {
+        return Err("Binary files cannot be edited in the text editor".to_string());
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| "File is not valid UTF-8 and cannot be edited".to_string())?;
+    let uses_crlf = text.contains("\r\n");
+    let normalized = if uses_crlf {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    Ok((normalized, uses_crlf))
+}
+
+/// Write edited text back to `repo_root / rel_path`, preserving CRLF when requested.
+pub(crate) fn write_editable_file(
+    repo_root: &Path,
+    rel_path: &str,
+    content: &str,
+    use_crlf: bool,
+) -> Result<(), String> {
+    let full_path = resolve_repo_file_path(repo_root, rel_path)?;
+    let output = if use_crlf {
+        content.replace("\r\n", "\n").replace('\n', "\r\n")
+    } else {
+        content.to_string()
+    };
+    std::fs::write(&full_path, output.as_bytes())
+        .map_err(|e| format!("Failed to write file: {e}"))
 }
 
 /// Load a repository file for read-only syntax-highlighted viewing.
@@ -805,6 +869,95 @@ impl GraftWindow {
     }
 
     /// Read-only syntax-highlighted file viewer for an open `CenterTab::File(path)` tab.
+    pub(crate) fn enter_file_edit_mode(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_editor_path.as_deref() == Some(rel_path) {
+            self.file_editor
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+            return;
+        }
+        if self.file_editor_path.is_some() && self.file_editor_dirty {
+            self.push_toast(
+                translate("file_viewer.edit_failed"),
+                translate("file_viewer.unsaved_other"),
+                true,
+                cx,
+            );
+            return;
+        }
+        let root = self.active_repo_path();
+        let (text, uses_crlf) = match read_editable_file(&root, rel_path) {
+            Ok(res) => res,
+            Err(err) => {
+                self.push_toast(translate("file_viewer.edit_failed"), err, true, cx);
+                return;
+            }
+        };
+        let lang = detect_language(Path::new(rel_path), text.lines().next())
+            .gpui_language_name()
+            .unwrap_or("text");
+        self.file_editor_syncing = true;
+        self.file_editor.update(cx, |ed, cx| {
+            ed.set_value(text, window, cx);
+            ed.set_highlighter(lang, cx);
+        });
+        self.file_editor_syncing = false;
+        self.file_editor_path = Some(rel_path.to_string());
+        self.file_editor_dirty = false;
+        self.file_editor_crlf = uses_crlf;
+        self.file_viewer_find_open = false;
+        self.shell.set_active_pane(ActivePane::DiffOrMerge);
+        self.file_editor
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn save_active_file_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rel_path) = self.file_editor_path.clone() else {
+            return false;
+        };
+        let content = self.file_editor.read(cx).value().to_string();
+        let root = self.active_repo_path();
+        if let Err(err) = write_editable_file(&root, &rel_path, &content, self.file_editor_crlf) {
+            self.push_toast(translate("file_viewer.save_failed"), err, true, cx);
+            return false;
+        }
+        self.file_editor_dirty = false;
+        if let Some(entry) = self
+            .open_file_tabs
+            .iter_mut()
+            .find(|f| f.rel_path == rel_path)
+        {
+            let prev_wrap = entry.soft_wrap;
+            let prev_line = entry.selected_line;
+            let mut reloaded = load_readonly_file_tab(&root, &rel_path);
+            reloaded.soft_wrap = prev_wrap;
+            if let FileViewerContent::Text { total_lines, .. } = &reloaded.content {
+                reloaded.selected_line = prev_line.filter(|&ln| ln >= 1 && ln <= *total_lines);
+            }
+            *entry = reloaded;
+        }
+        self.push_toast(translate("file_viewer.saved"), rel_path, false, cx);
+        self.reload_repo(cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn exit_file_edit_mode(&mut self, cx: &mut Context<Self>) {
+        self.file_editor_path = None;
+        self.file_editor_dirty = false;
+        self.file_editor_crlf = false;
+        cx.notify();
+    }
+
     pub(crate) fn render_file_viewer_pane(
         &self,
         rel_path: &str,
@@ -820,11 +973,16 @@ impl GraftWindow {
 
         let selected_line = tab.selected_line;
         let soft_wrap = tab.soft_wrap;
+        let is_editing = self.file_editor_path.as_deref() == Some(tab.rel_path.as_str());
+        let is_dirty = is_editing && self.file_editor_dirty;
+        let can_edit = matches!(&tab.content, FileViewerContent::Text { .. });
         let breadcrumb = tab.rel_path.split('/').collect::<Vec<_>>().join(" › ");
         let path_copy = tab.rel_path.clone();
         let path_wrap = tab.rel_path.clone();
         let path_reload = tab.rel_path.clone();
         let path_select = tab.rel_path.clone();
+        let path_edit_btn = tab.rel_path.clone();
+        let path_edit_badge = tab.rel_path.clone();
 
         let selected_line_text: Option<String> = match (&tab.content, selected_line) {
             (FileViewerContent::Text { lines, .. }, Some(ln)) if ln >= 1 => {
@@ -926,23 +1084,25 @@ impl GraftWindow {
                             )
                         })
                     })
-                    .child(
-                        IntIconButton::new("btn-file-viewer-find", "icons/ui/search.svg", p)
-                            .compact()
-                            .active(self.file_viewer_find_open)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.file_viewer_find_open = !this.file_viewer_find_open;
-                                if this.file_viewer_find_open {
-                                    this.file_viewer_find_input
-                                        .read(cx)
-                                        .focus_handle(cx)
-                                        .focus(window, cx);
-                                    this.sync_file_viewer_find_selection();
-                                }
-                                cx.notify();
-                            })),
-                    )
+                    .when(!is_editing, |el| {
+                        el.child(
+                            IntIconButton::new("btn-file-viewer-find", "icons/ui/search.svg", p)
+                                .compact()
+                                .active(self.file_viewer_find_open)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.file_viewer_find_open = !this.file_viewer_find_open;
+                                    if this.file_viewer_find_open {
+                                        this.file_viewer_find_input
+                                            .read(cx)
+                                            .focus_handle(cx)
+                                            .focus(window, cx);
+                                        this.sync_file_viewer_find_selection();
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(IntBadge::neutral(tab.language.display_name(), p))
                     .child(
                         div()
@@ -951,40 +1111,43 @@ impl GraftWindow {
                             .whitespace_nowrap()
                             .child(line_count_label),
                     )
-                    .child(
-                        div()
-                            .id("btn-file-viewer-wrap")
-                            .h(p.s(20.0))
-                            .px(p.s(6.0))
-                            .rounded(p.s(4.0))
-                            .border_1()
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(p.font(11.0))
-                            .when(soft_wrap, |s| {
-                                s.bg(rgb(t.island_tab_active_bg))
-                                    .border_color(rgb(t.island_tab_active_border))
-                                    .text_color(rgb(t.text_bright))
-                            })
-                            .when(!soft_wrap, |s| {
-                                s.border_color(transparent_black())
-                                    .text_color(rgb(t.text_muted))
-                                    .hover(move |h| h.bg(rgb(t.hover_surface)))
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if let Some(entry) = this
-                                    .open_file_tabs
-                                    .iter_mut()
-                                    .find(|f| f.rel_path == path_wrap)
-                                {
-                                    entry.soft_wrap = !entry.soft_wrap;
-                                    cx.notify();
-                                }
-                            }))
-                            .child("Wrap"),
-                    )
+                    .when(!is_editing, |el| {
+                        let path_wrap = path_wrap.clone();
+                        el.child(
+                            div()
+                                .id("btn-file-viewer-wrap")
+                                .h(p.s(20.0))
+                                .px(p.s(6.0))
+                                .rounded(p.s(4.0))
+                                .border_1()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(p.font(11.0))
+                                .when(soft_wrap, |s| {
+                                    s.bg(rgb(t.island_tab_active_bg))
+                                        .border_color(rgb(t.island_tab_active_border))
+                                        .text_color(rgb(t.text_bright))
+                                })
+                                .when(!soft_wrap, |s| {
+                                    s.border_color(transparent_black())
+                                        .text_color(rgb(t.text_muted))
+                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(entry) = this
+                                        .open_file_tabs
+                                        .iter_mut()
+                                        .find(|f| f.rel_path == path_wrap)
+                                    {
+                                        entry.soft_wrap = !entry.soft_wrap;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("Wrap"),
+                        )
+                    })
                     .child(
                         IntIconButton::new(
                             "btn-file-viewer-reload",
@@ -1011,14 +1174,98 @@ impl GraftWindow {
                                         prev_line.filter(|&ln| ln >= 1 && ln <= *total_lines);
                                 }
                                 *entry = reloaded;
+                                if this.file_editor_path.as_deref() == Some(path_reload.as_str()) {
+                                    this.file_editor_path = None;
+                                    this.file_editor_dirty = false;
+                                    this.file_editor_crlf = false;
+                                }
                                 cx.notify();
                             }
                         })),
                     )
-                    .child(IntBadge::neutral("Read-only", p)),
+                    .when(is_editing, |el| {
+                        el.child(if is_dirty {
+                            IntBadge::accent(translate("file_viewer.modified"), p)
+                        } else {
+                            IntBadge::neutral(translate("file_viewer.editing"), p)
+                        })
+                        .child(
+                            IntButton::new(
+                                "btn-file-viewer-save",
+                                translate("file_viewer.save"),
+                                p,
+                            )
+                            .variant(IntButtonVariant::Primary)
+                            .compact()
+                            .disabled(!is_dirty)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.save_active_file_editor(cx);
+                            })),
+                        )
+                        .child(
+                            IntButton::new(
+                                "btn-file-viewer-done",
+                                if is_dirty {
+                                    translate("file_viewer.discard")
+                                } else {
+                                    translate("file_viewer.done")
+                                },
+                                p,
+                            )
+                            .variant(IntButtonVariant::Ghost)
+                            .compact()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.exit_file_edit_mode(cx);
+                            })),
+                        )
+                    })
+                    .when(!is_editing && can_edit, |el| {
+                        let p_btn = path_edit_btn.clone();
+                        let p_badge = path_edit_badge.clone();
+                        el.child(
+                            IntButton::new(
+                                "btn-file-viewer-edit",
+                                translate("file_viewer.edit"),
+                                p,
+                            )
+                            .variant(IntButtonVariant::Secondary)
+                            .compact()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.enter_file_edit_mode(&p_btn, window, cx);
+                            })),
+                        )
+                        .child(
+                            div()
+                                .id("badge-file-viewer-readonly")
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.enter_file_edit_mode(&p_badge, window, cx);
+                                }))
+                                .child(IntBadge::neutral(translate("file_viewer.read_only"), p)),
+                        )
+                    })
+                    .when(!is_editing && !can_edit, |el| {
+                        el.child(IntBadge::neutral(translate("file_viewer.read_only"), p))
+                    }),
             );
 
-        let body: AnyElement = match &tab.content {
+        let body: AnyElement = if is_editing {
+            div()
+                .id("editable-file-editor-body")
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .bg(rgb(t.editor_bg))
+                .text_size(p.code_font(12.5))
+                .line_height(p.s(VIEWER_LINE_HEIGHT_PX))
+                .child(Editor::new(&self.file_editor).bordered(false).h_full())
+                .into_any_element()
+        } else {
+            match &tab.content {
             FileViewerContent::Binary { size_bytes } => div()
                 .flex_1()
                 .min_h_0()
@@ -1107,9 +1354,13 @@ impl GraftWindow {
                         .when(row_bg.is_none(), |s| {
                             s.hover(move |h| h.bg(rgb(t.hover_surface)))
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.shell.set_active_pane(ActivePane::DiffOrMerge);
+                            if ev.click_count() >= 2 {
+                                this.enter_file_edit_mode(&path_for_line, window, cx);
+                                return;
+                            }
                             if let Some(entry) = this
                                 .open_file_tabs
                                 .iter_mut()
@@ -1192,9 +1443,10 @@ impl GraftWindow {
                     )
                     .into_any_element()
             }
+        }
         };
 
-        let find_bar = self.file_viewer_find_open.then(|| {
+        let find_bar = (self.file_viewer_find_open && !is_editing).then(|| {
             let find_focused = self
                 .file_viewer_find_input
                 .read(cx)
@@ -1353,6 +1605,36 @@ mod tests {
             tab.content,
             FileViewerContent::Text { total_lines: 1, .. }
         ));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[core::prelude::v1::test]
+    fn editable_file_rejects_traversal_and_preserves_crlf() {
+        let tmp = std::env::temp_dir().join(format!(
+            "graft-file-edit-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        assert!(resolve_repo_file_path(&tmp, "../secret.txt").is_err());
+        assert!(resolve_repo_file_path(&tmp, "").is_err());
+        assert!(resolve_repo_file_path(&tmp, "src/main.rs").is_ok());
+
+        let crlf_path = tmp.join("win.txt");
+        std::fs::write(&crlf_path, b"line1\r\nline2\r\n").unwrap();
+        let (text, uses_crlf) = read_editable_file(&tmp, "win.txt").unwrap();
+        assert!(uses_crlf);
+        assert_eq!(text, "line1\nline2\n");
+
+        write_editable_file(&tmp, "win.txt", "line1\nline2-edited\n", uses_crlf).unwrap();
+        let raw = std::fs::read(&crlf_path).unwrap();
+        assert_eq!(raw, b"line1\r\nline2-edited\r\n");
+
+        let bin_path = tmp.join("bin.dat");
+        std::fs::write(&bin_path, b"\x00\x01\x02").unwrap();
+        assert!(read_editable_file(&tmp, "bin.dat").is_err());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

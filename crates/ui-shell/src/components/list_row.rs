@@ -207,7 +207,7 @@ impl RenderOnce for IntListRow {
                 container = container.child(
                     div()
                         .when(is_match, |el| {
-                            el.rounded(px(3.0))
+                            el.rounded(self.palette.s(3.0))
                                 .bg(rgb(t.speed_search_match_bg))
                                 .text_color(rgb(t.text_bright))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -222,6 +222,7 @@ impl RenderOnce for IntListRow {
         let left_pad = p.s_f32(6.0 + (self.indent_depth as f32) * 14.0);
         let mut row = div()
             .id(self.id)
+            .relative()
             .group(group_name.clone())
             .h(p.s(self.height_px))
             .w_full()
@@ -234,7 +235,14 @@ impl RenderOnce for IntListRow {
             .when(self.rounded, |el| el.rounded(p.s(4.0)))
             .when_some(sel_bg, |el, bg| el.bg(rgb(bg)))
             .when(self.focused && !self.disabled, |el| {
-                el.border_1().border_color(rgb(t.focus_ring))
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .when(self.rounded, |d| d.rounded(p.s(4.0)))
+                        .border_1()
+                        .border_color(rgb(t.focus_ring)),
+                )
             })
             .when(!self.disabled && sel_bg.is_none(), |el| {
                 el.hover(move |s| s.bg(rgb(t.hover_surface)))

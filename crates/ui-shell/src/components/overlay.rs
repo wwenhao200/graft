@@ -1,11 +1,15 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::OVERLAY_RADIUS_PX;
 use crate::components::button::IntIconButton;
-use crate::components::palette::IntUiPalette;
+use crate::components::palette::{IconSize, IntUiPalette};
+use crate::{
+    ALERT_WIDTH_DEFAULT_PX, ALERT_WIDTH_WIDE_PX, BUTTON_GROUP_GAP_PX, DIALOG_FOOTER_HEIGHT_PX,
+    DIALOG_PADDING_X_PX, DIALOG_PADDING_Y_PX, OVERLAY_RADIUS_PX,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use graft_theme_intui::IntUiTokens;
 use std::rc::Rc;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -101,15 +105,13 @@ impl RenderOnce for IntPopoverCard {
                 .when_some(self.advertiser, |el, hint| {
                     el.child(
                         div()
-                            .min_h(p.s(22.0))
                             .px(p.s(12.0))
-                            .py(p.s(4.0))
+                            .py(p.s(6.0))
                             .bg(rgb(t.popup_advertiser_bg))
-                            .border_t_1()
-                            .border_color(rgb(t.hairline_border))
                             .flex()
                             .items_center()
-                            .text_size(p.font(11.0))
+                            .text_size(p.font(12.0))
+                            .line_height(p.line_height(16.0))
                             .text_color(rgb(t.text_muted))
                             .child(hint),
                     )
@@ -348,9 +350,9 @@ impl RenderOnce for IntModalDialog {
         } else {
             card = card.child(
                 div()
-                    .px(p.s(20.0))
+                    .px(p.s(DIALOG_PADDING_X_PX as f32))
                     .pt(p.s(6.0))
-                    .pb(p.s(12.0))
+                    .pb(p.s(DIALOG_PADDING_Y_PX as f32))
                     .flex()
                     .flex_col()
                     .gap(p.s(8.0))
@@ -364,13 +366,13 @@ impl RenderOnce for IntModalDialog {
             } else {
                 card = card.child(
                     div()
-                        .px(p.s(20.0))
-                        .pt(p.s(8.0))
-                        .pb(p.s(14.0))
+                        .min_h(p.s(DIALOG_FOOTER_HEIGHT_PX as f32))
+                        .px(p.s(DIALOG_PADDING_X_PX as f32))
+                        .py(p.s(12.0))
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(p.s(12.0))
+                        .gap(p.s(BUTTON_GROUP_GAP_PX as f32))
                         .children(self.footer),
                 );
             }
@@ -399,5 +401,291 @@ impl RenderOnce for IntModalDialog {
         }
 
         overlay.child(card)
+    }
+}
+
+/// Semantic icon type for headless `IntAlertDialog`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntAlertKind {
+    Question,
+    Warning,
+    Error,
+    Info,
+}
+
+impl IntAlertKind {
+    pub fn icon_path(self) -> &'static str {
+        match self {
+            Self::Question => "icons/ui/question.svg",
+            Self::Warning => "icons/ui/warning.svg",
+            Self::Error => "icons/ui/error.svg",
+            Self::Info => "icons/ui/info.svg",
+        }
+    }
+
+    pub fn icon_color(self, t: &IntUiTokens) -> u32 {
+        match self {
+            Self::Question => t.accent,
+            Self::Warning => t.warning,
+            Self::Error => t.danger,
+            Self::Info => t.accent,
+        }
+    }
+}
+
+/// Logical slot for OS-native alert button ordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertButtonSlot {
+    Primary,
+    Secondary,
+}
+
+/// Returns `[Secondary, Primary]` on macOS and `[Primary, Secondary]` on Windows/other.
+pub fn alert_button_order(is_macos: bool) -> [AlertButtonSlot; 2] {
+    if is_macos {
+        [AlertButtonSlot::Secondary, AlertButtonSlot::Primary]
+    } else {
+        [AlertButtonSlot::Primary, AlertButtonSlot::Secondary]
+    }
+}
+
+/// Headless IntelliJ Int UI Alert Dialog (`370px` default / `440px` wide, `32×32` semantic icon,
+/// `15px SemiBold` title, `13px/18px` body, optional checkbox, OS-native button order).
+#[derive(IntoElement)]
+pub struct IntAlertDialog {
+    id: ElementId,
+    title: SharedString,
+    body: SharedString,
+    kind: IntAlertKind,
+    wide: bool,
+    checkbox: Option<AnyElement>,
+    primary_action: Option<AnyElement>,
+    secondary_action: Option<AnyElement>,
+    tertiary_action: Option<AnyElement>,
+    on_cancel: Option<ClickHandler>,
+    palette: IntUiPalette,
+}
+
+impl IntAlertDialog {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        palette: &IntUiPalette,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            body: body.into(),
+            kind: IntAlertKind::Question,
+            wide: false,
+            checkbox: None,
+            primary_action: None,
+            secondary_action: None,
+            tertiary_action: None,
+            on_cancel: None,
+            palette: palette.clone(),
+        }
+    }
+
+    pub fn kind(mut self, kind: IntAlertKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    pub fn wide(mut self, wide: bool) -> Self {
+        self.wide = wide;
+        self
+    }
+
+    pub fn checkbox(mut self, el: impl IntoElement) -> Self {
+        self.checkbox = Some(el.into_any_element());
+        self
+    }
+
+    pub fn primary_action(mut self, el: impl IntoElement) -> Self {
+        self.primary_action = Some(el.into_any_element());
+        self
+    }
+
+    pub fn secondary_action(mut self, el: impl IntoElement) -> Self {
+        self.secondary_action = Some(el.into_any_element());
+        self
+    }
+
+    pub fn tertiary_action(mut self, el: impl IntoElement) -> Self {
+        self.tertiary_action = Some(el.into_any_element());
+        self
+    }
+
+    pub fn on_cancel(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_cancel = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn resolved_width_px(&self) -> f32 {
+        if self.wide {
+            ALERT_WIDTH_WIDE_PX as f32
+        } else {
+            ALERT_WIDTH_DEFAULT_PX as f32
+        }
+    }
+}
+
+impl RenderOnce for IntAlertDialog {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let width_px = self.resolved_width_px();
+        let p = &self.palette;
+        let t = p.tokens;
+        let scrim = if p.is_dark() {
+            hsla(0.0, 0.0, 0.0, 0.48)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.22)
+        };
+
+        let mut primary = self.primary_action;
+        let mut secondary = self.secondary_action;
+        let mut ordered_actions: Vec<AnyElement> = Vec::with_capacity(2);
+        for slot in alert_button_order(cfg!(target_os = "macos")) {
+            match slot {
+                AlertButtonSlot::Primary => {
+                    if let Some(el) = primary.take() {
+                        ordered_actions.push(el);
+                    }
+                }
+                AlertButtonSlot::Secondary => {
+                    if let Some(el) = secondary.take() {
+                        ordered_actions.push(el);
+                    }
+                }
+            }
+        }
+
+        let card = div()
+            .id(self.id.clone())
+            .w(p.s(width_px))
+            .max_w_full()
+            .p(p.s(DIALOG_PADDING_X_PX as f32))
+            .rounded(p.s(OVERLAY_RADIUS_PX as f32))
+            .bg(rgb(t.popover_surface))
+            .border_1()
+            .border_color(rgb(t.popup_border))
+            .shadow(p.overlay_shadow())
+            .flex()
+            .flex_col()
+            .gap(p.s(DIALOG_PADDING_Y_PX as f32))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap(p.s(16.0))
+                    .child(p.icon(
+                        self.kind.icon_path(),
+                        IconSize::Xl,
+                        self.kind.icon_color(&t),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(8.0))
+                            .child(
+                                div()
+                                    .text_size(p.font(15.0))
+                                    .line_height(p.line_height(20.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_bright))
+                                    .child(self.title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .line_height(p.line_height(18.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(self.body),
+                            )
+                            .when_some(self.checkbox, |el, cb| el.child(cb)),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(p.s(BUTTON_GROUP_GAP_PX as f32))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .when_some(self.tertiary_action, |el, act| el.child(act)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(BUTTON_GROUP_GAP_PX as f32))
+                            .children(ordered_actions),
+                    ),
+            );
+
+        let mut overlay = div()
+            .id(SharedString::from(format!("{}-scrim", self.id)))
+            .absolute()
+            .inset_0()
+            .bg(scrim)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .items_center()
+            .justify_center();
+
+        if let Some(cb) = self.on_cancel {
+            overlay = overlay.on_click(move |ev, window, cx| cb(ev, window, cx));
+        } else {
+            overlay = overlay.on_click(|_, _, cx| cx.stop_propagation());
+        }
+
+        overlay.child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn alert_dialog_ordering_and_widths_match_int_ui_spec() {
+        assert_eq!(
+            alert_button_order(false),
+            [AlertButtonSlot::Primary, AlertButtonSlot::Secondary]
+        );
+        assert_eq!(
+            alert_button_order(true),
+            [AlertButtonSlot::Secondary, AlertButtonSlot::Primary]
+        );
+
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let default_alert = IntAlertDialog::new("a1", "Delete branch?", "Cannot undo.", &p);
+        assert_eq!(default_alert.resolved_width_px(), 370.0);
+
+        let wide_alert = IntAlertDialog::new("a2", "Force push?", "History will be overwritten.", &p)
+            .kind(IntAlertKind::Warning)
+            .wide(true);
+        assert_eq!(wide_alert.resolved_width_px(), 440.0);
+        assert_eq!(IntAlertKind::Question.icon_path(), "icons/ui/question.svg");
+        assert_eq!(IntAlertKind::Warning.icon_path(), "icons/ui/warning.svg");
+        assert_eq!(IntAlertKind::Error.icon_path(), "icons/ui/error.svg");
+        assert_eq!(IntAlertKind::Info.icon_path(), "icons/ui/info.svg");
     }
 }

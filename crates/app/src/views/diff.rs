@@ -16,8 +16,9 @@ use graft_git_core::pool::{ChangeKind, CommitFileChange};
 use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language, should_highlight};
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntIconButton,
-    IntListRow, IntSegmentItem, IntSegmentedControl, IntUiPalette, ScrollableElement,
+    IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown,
+    IntDropdownOption, IntIconButton, IntListRow, IntSegmentItem, IntSegmentedControl,
+    IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
     CONTROL_GAP_PX, OVERLAY_RADIUS_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX,
@@ -50,6 +51,20 @@ pub(crate) struct DiffSyntaxCache {
 pub(crate) struct DiffStats {
     pub added: usize,
     pub deleted: usize,
+}
+
+/// Clamp the Side-by-Side Diff left pane ratio to a safe `[0.18, 0.82]` range.
+pub(crate) fn clamp_diff_split_ratio(ratio: f32) -> f32 {
+    ratio.clamp(0.18, 0.82)
+}
+
+/// Apply proportional flex sizing (`flex_grow: ratio, flex_shrink: 1, flex_basis: 0`) to a div.
+fn with_split_flex(mut el: Div, ratio: f32) -> Div {
+    let style = el.style();
+    style.flex_grow = Some(ratio);
+    style.flex_shrink = Some(1.0);
+    style.flex_basis = Some(px(0.0).into());
+    el
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,6 +536,74 @@ pub(crate) fn styled_code_line(
     word_spans: &[InlineSpan],
     word_bg: Hsla,
 ) -> AnyElement {
+    styled_code_line_with_ws(text, syntax, word_spans, word_bg, false)
+}
+
+/// Remap byte ranges when replacing `' '` with `'·'` and `'\t'` with `"→   "` for visible whitespace mode.
+#[allow(clippy::type_complexity)]
+pub(crate) fn visualize_whitespace_with_ranges(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+) -> (String, Vec<(Range<usize>, HighlightStyle)>, Vec<InlineSpan>) {
+    let mut byte_map = vec![0usize; text.len() + 1];
+    let mut out = String::with_capacity(text.len() + 16);
+    for (idx, ch) in text.char_indices() {
+        byte_map[idx] = out.len();
+        match ch {
+            ' ' => out.push('·'),
+            '\t' => out.push_str("→   "),
+            other => out.push(other),
+        }
+        let next = idx + ch.len_utf8();
+        for slot in &mut byte_map[idx + 1..next] {
+            *slot = out.len();
+        }
+    }
+    byte_map[text.len()] = out.len();
+
+    let map_pos = |pos: usize| byte_map[pos.min(text.len())];
+    let mapped_syn = syntax
+        .iter()
+        .filter_map(|(r, st)| {
+            let s = map_pos(r.start);
+            let e = map_pos(r.end);
+            (s < e).then_some((s..e, *st))
+        })
+        .collect();
+    let mapped_words = word_spans
+        .iter()
+        .filter_map(|sp| {
+            let s = map_pos(sp.range.start);
+            let e = map_pos(sp.range.end);
+            (s < e).then_some(InlineSpan {
+                range: s..e,
+                changed: sp.changed,
+            })
+        })
+        .collect();
+    (out, mapped_syn, mapped_words)
+}
+
+pub(crate) fn styled_code_line_with_ws(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+    word_bg: Hsla,
+    show_whitespaces: bool,
+) -> AnyElement {
+    if show_whitespaces && !text.is_empty() {
+        let (vis, mapped_syn, mapped_words) =
+            visualize_whitespace_with_ranges(text, syntax, word_spans);
+        let runs = compose_line_highlights(vis.len(), &mapped_syn, &mapped_words, word_bg);
+        return if runs.is_empty() {
+            div().child(vis).into_any_element()
+        } else {
+            StyledText::new(vis)
+                .with_highlights(runs)
+                .into_any_element()
+        };
+    }
     let display = if text.is_empty() { " " } else { text };
     let runs = compose_line_highlights(display.len(), syntax, word_spans, word_bg);
     if runs.is_empty() {
@@ -530,6 +613,32 @@ pub(crate) fn styled_code_line(
             .with_highlights(runs)
             .into_any_element()
     }
+}
+
+/// Format a real `git blame --porcelain` gutter label (`YYYY/MM/DD  Author`).
+fn format_blame_gutter(
+    blame: &std::collections::HashMap<usize, graft_git_core::ops::BlameLine>,
+    line_no: Option<usize>,
+) -> String {
+    let Some(ln) = line_no else {
+        return String::new();
+    };
+    let Some(entry) = blame.get(&ln) else {
+        return String::new();
+    };
+    let days = entry.timestamp.div_euclid(86_400);
+    // Howard Hinnant civil_from_days (UTC YYYY/MM/DD)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}/{m:02}/{d:02}  {}", entry.author)
 }
 
 fn commit_change_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
@@ -675,15 +784,21 @@ impl GraftWindow {
                     .child(
                         IntIconButton::new("btn-commit-revert-file", "icons/ui/rollback.svg", p)
                             .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                // TODO: revert selected file(s) from this commit
-                                this.show_toast(
-                                    IntBannerKind::Info,
-                                    "Revert Selected Changes",
-                                    Some("TODO: per-file revert is not implemented yet.".into()),
-                                    cx,
-                                );
+                                if let (Some(oid), Some(path)) = (
+                                    this.selected_commit_oid.clone(),
+                                    this.selected_commit_file.clone(),
+                                ) {
+                                    this.action_revert_commit_file(oid, path, cx);
+                                } else {
+                                    this.show_toast(
+                                        IntBannerKind::Info,
+                                        "Revert Selected Changes",
+                                        Some("Select a file in the commit first.".into()),
+                                        cx,
+                                    );
+                                }
                             })),
                     )
                     .child(
@@ -691,13 +806,23 @@ impl GraftWindow {
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                // TODO: open per-file Git history tab
-                                this.show_toast(
-                                    IntBannerKind::Info,
-                                    "Show File History",
-                                    Some("TODO: file history view is not implemented yet.".into()),
-                                    cx,
-                                );
+                                if let Some(path) = this.selected_commit_file.clone() {
+                                    this.set_commit_log_path_filter(Some(path.clone()), cx);
+                                    this.active_center_tab = crate::workbench::CenterTab::GitLog;
+                                    this.show_toast(
+                                        IntBannerKind::Info,
+                                        "File History",
+                                        Some(format!("Filtered Git Log by {path}")),
+                                        cx,
+                                    );
+                                } else {
+                                    this.show_toast(
+                                        IntBannerKind::Info,
+                                        "Show File History",
+                                        Some("Select a file in the commit first.".into()),
+                                        cx,
+                                    );
+                                }
                             })),
                     )
                     .child(
@@ -741,9 +866,13 @@ impl GraftWindow {
                     ),
             );
 
-        // Upper pane: Changed Files tree (grouped by Directory) or flat list
-        let files_pane = if self.commit_files_group_by_dir {
-            let tree = build_commit_file_tree(&details.files);
+        // Upper pane: Changed Files tree (grouped by Module or Directory) or flat list
+        let files_pane = if self.commit_files_group_by_dir || self.commit_files_group_by_module {
+            let tree = if self.commit_files_group_by_module {
+                build_commit_file_module_tree(&details.files)
+            } else {
+                build_commit_file_tree(&details.files)
+            };
             let mut rows = Vec::new();
             flatten_commit_file_tree(&tree, "", 0, &self.collapsed_commit_file_dirs, &mut rows);
 
@@ -1182,13 +1311,6 @@ impl GraftWindow {
                         cx.stop_propagation();
                         this.commit_files_group_by_module = !this.commit_files_group_by_module;
                         this.commit_details_view_menu_open = false;
-                        // TODO: group changed files by Cargo/workspace module
-                        this.show_toast(
-                            IntBannerKind::Info,
-                            "Group By Module",
-                            Some("TODO: module grouping is not implemented yet.".into()),
-                            cx,
-                        );
                         cx.notify();
                     }),
                 ))
@@ -1590,7 +1712,6 @@ impl GraftWindow {
                 .gap(p.s(CONTROL_GAP_PX as f32))
                 .border_b_1()
                 .border_color(rgb(t.island_border))
-                .bg(rgb(t.panel_surface))
                 .flex_shrink_0()
                 .child(
                     div()
@@ -1600,50 +1721,55 @@ impl GraftWindow {
                         .min_w_0()
                         .overflow_hidden()
                         .child(
-                            IntButton::new("btn-diff-prev-change", "↑", p)
-                                .variant(IntButtonVariant::Ghost)
-                                .compact()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let count = match &this.diff_content {
-                                        DiffContent::Hunks(h) => h.len(),
-                                        _ => 0,
+                            IntIconButton::new(
+                                "btn-diff-prev-change",
+                                "icons/ui/chevron-up.svg",
+                                p,
+                            )
+                            .toolbar()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let count = match &this.diff_content {
+                                    DiffContent::Hunks(h) => h.len(),
+                                    _ => 0,
+                                };
+                                if count > 0 {
+                                    this.diff_active_hunk_idx = if this.diff_active_hunk_idx == 0 {
+                                        count - 1
+                                    } else {
+                                        this.diff_active_hunk_idx - 1
                                     };
-                                    if count > 0 {
-                                        this.diff_active_hunk_idx = if this.diff_active_hunk_idx == 0
-                                        {
-                                            count - 1
-                                        } else {
-                                            this.diff_active_hunk_idx - 1
-                                        };
-                                        this.status_message = format!(
-                                            "Difference {} of {}",
-                                            this.diff_active_hunk_idx + 1,
-                                            count
-                                        );
-                                        cx.notify();
-                                    }
-                                })),
+                                    this.status_message = format!(
+                                        "Difference {} of {}",
+                                        this.diff_active_hunk_idx + 1,
+                                        count
+                                    );
+                                    cx.notify();
+                                }
+                            })),
                         )
                         .child(
-                            IntButton::new("btn-diff-next-change", "↓", p)
-                                .variant(IntButtonVariant::Ghost)
-                                .compact()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let count = match &this.diff_content {
-                                        DiffContent::Hunks(h) => h.len(),
-                                        _ => 0,
-                                    };
-                                    if count > 0 {
-                                        this.diff_active_hunk_idx =
-                                            (this.diff_active_hunk_idx + 1) % count;
-                                        this.status_message = format!(
-                                            "Difference {} of {}",
-                                            this.diff_active_hunk_idx + 1,
-                                            count
-                                        );
-                                        cx.notify();
-                                    }
-                                })),
+                            IntIconButton::new(
+                                "btn-diff-next-change",
+                                "icons/ui/chevron-down.svg",
+                                p,
+                            )
+                            .toolbar()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let count = match &this.diff_content {
+                                    DiffContent::Hunks(h) => h.len(),
+                                    _ => 0,
+                                };
+                                if count > 0 {
+                                    this.diff_active_hunk_idx =
+                                        (this.diff_active_hunk_idx + 1) % count;
+                                    this.status_message = format!(
+                                        "Difference {} of {}",
+                                        this.diff_active_hunk_idx + 1,
+                                        count
+                                    );
+                                    cx.notify();
+                                }
+                            })),
                         )
                         .when_some(
                             match &self.diff_content {
@@ -1682,6 +1808,7 @@ impl GraftWindow {
                         )
                         .child(
                             IntDropdown::new("btn-diff-view-mode", viewer_label, p)
+                                .toolbar()
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.diff_view_mode = match this.diff_view_mode {
@@ -1694,6 +1821,7 @@ impl GraftWindow {
                         .child(sep())
                         .child(
                             IntDropdown::new("btn-diff-ws-mode", ws_label, p)
+                                .toolbar()
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.diff_options.ignore_whitespace =
@@ -1705,18 +1833,17 @@ impl GraftWindow {
                         .child(
                             IntDropdown::new(
                                 "btn-diff-highlight-mode",
-                                translate("diff.highlight_words"),
+                                translate(self.diff_highlight_mode.label_key()),
                                 p,
                             )
+                            .toolbar()
                             .compact()
+                            .open(self.diff_highlight_menu_open)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: support Highlight words / Highlight split changes / Highlight lines / Do not highlight
-                                this.push_toast(
-                                    translate("diff.highlight_words"),
-                                    translate("toast.todo_feature"),
-                                    false,
-                                    cx,
-                                );
+                                cx.stop_propagation();
+                                this.diff_highlight_menu_open = !this.diff_highlight_menu_open;
+                                this.diff_settings_menu_open = false;
+                                cx.notify();
                             })),
                         )
                         .child(sep())
@@ -1731,6 +1858,7 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.diff_settings_menu_open = !this.diff_settings_menu_open;
+                                this.diff_highlight_menu_open = false;
                                 cx.notify();
                             })),
                         ),
@@ -1801,6 +1929,9 @@ impl GraftWindow {
                     .when_some(stat_pills, |el, pills| el.child(pills))
                     .into_any_element()
             } else {
+                let left_ratio = clamp_diff_split_ratio(self.diff_split_ratio);
+                let right_ratio = 1.0 - left_ratio;
+                let dragging_split = self.diff_split_drag.is_some();
                 div()
                     .h(p.s(24.0))
                     .w_full()
@@ -1812,8 +1943,7 @@ impl GraftWindow {
                     .text_size(p.font(11.0))
                     .flex_shrink_0()
                     .child(
-                        div()
-                            .flex_1()
+                        with_split_flex(div(), left_ratio)
                             .min_w_0()
                             .px(p.s(10.0))
                             .flex()
@@ -1839,22 +1969,47 @@ impl GraftWindow {
                     )
                     .child(
                         div()
+                            .id("sbs-diff-header-splitter")
                             .w(px(DIFF_DIVIDER_WIDTH_PX))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(t.island_bg))
                             .border_x_1()
-                            .border_color(rgb(t.diff_gutter_border))
+                            .border_color(rgb(if dragging_split {
+                                t.accent
+                            } else {
+                                t.diff_gutter_border
+                            }))
+                            .cursor_col_resize()
+                            .hover(move |s| s.border_color(rgb(t.accent)).bg(rgb(t.hover_surface)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        this.reset_diff_split_ratio(cx);
+                                    } else {
+                                        this.begin_diff_split_drag(
+                                            f32::from(ev.position.x),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_size(p.font(10.0))
-                            .text_color(rgb(t.text_muted))
+                            .text_color(rgb(if dragging_split {
+                                t.accent
+                            } else {
+                                t.text_muted
+                            }))
                             .child("⇄"),
                     )
                     .child(
-                        div()
-                            .flex_1()
+                        with_split_flex(div(), right_ratio)
                             .min_w_0()
                             .px(p.s(10.0))
                             .flex()
@@ -1987,9 +2142,9 @@ impl GraftWindow {
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: wire real git blame --porcelain per-line metadata
                                     this.diff_show_blame = !this.diff_show_blame;
                                     this.diff_settings_menu_open = false;
+                                    this.load_diff_blame_if_needed(cx);
                                     cx.notify();
                                 })),
                             )
@@ -2010,19 +2165,14 @@ impl GraftWindow {
                                 menu_row(
                                     "diff-opt-all-files",
                                     translate("diff.settings.all_files").into(),
-                                    None,
+                                    Some(self.diff_all_files_mode),
                                     None,
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: render multi-file continuous diff scroll view
+                                    this.diff_all_files_mode = !this.diff_all_files_mode;
                                     this.diff_settings_menu_open = false;
-                                    this.push_toast(
-                                        translate("diff.settings.all_files"),
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    cx.notify();
                                 })),
                             )
                             .child(
@@ -2041,7 +2191,6 @@ impl GraftWindow {
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: render visible whitespace glyphs in diff lines
                                     this.diff_show_whitespaces = !this.diff_show_whitespaces;
                                     this.diff_settings_menu_open = false;
                                     cx.notify();
@@ -2070,7 +2219,6 @@ impl GraftWindow {
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: render vertical indent guide lines in diff editor
                                     this.diff_show_indent_guides = !this.diff_show_indent_guides;
                                     this.diff_settings_menu_open = false;
                                     cx.notify();
@@ -2085,7 +2233,6 @@ impl GraftWindow {
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: toggle line wrapping in diff viewer
                                     this.diff_soft_wrap = !this.diff_soft_wrap;
                                     this.diff_settings_menu_open = false;
                                     cx.notify();
@@ -2095,38 +2242,28 @@ impl GraftWindow {
                                 menu_row(
                                     "diff-opt-highlighting",
                                     translate("diff.settings.highlighting_level").into(),
+                                    Some(self.diff_show_syntax),
                                     None,
-                                    None,
-                                    true,
+                                    false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: syntax / inspections highlighting level submenu
+                                    this.diff_show_syntax = !this.diff_show_syntax;
                                     this.diff_settings_menu_open = false;
-                                    this.push_toast(
-                                        translate("diff.settings.highlighting_level"),
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    cx.notify();
                                 })),
                             )
                             .child(
                                 menu_row(
                                     "diff-opt-breadcrumbs",
                                     translate("diff.settings.breadcrumbs").into(),
+                                    Some(self.diff_show_breadcrumbs),
                                     None,
-                                    None,
-                                    true,
+                                    false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: code structure breadcrumbs submenu
+                                    this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
                                     this.diff_settings_menu_open = false;
-                                    this.push_toast(
-                                        translate("diff.settings.breadcrumbs"),
-                                        translate("toast.todo_feature"),
-                                        false,
-                                        cx,
-                                    );
+                                    cx.notify();
                                 })),
                             )
                             .child(
@@ -2138,7 +2275,6 @@ impl GraftWindow {
                                     false,
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    // TODO: toggle aligned side-by-side filler rows
                                     this.diff_align_changes = !this.diff_align_changes;
                                     this.diff_settings_menu_open = false;
                                     cx.notify();
@@ -2148,6 +2284,245 @@ impl GraftWindow {
             )
             .with_priority(3)
         });
+
+        let diff_highlight_popup = self.diff_highlight_menu_open.then(|| {
+            let current_mode = self.diff_highlight_mode;
+            deferred(
+                div()
+                    .id("diff-highlight-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_highlight_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        IntDropdown::menu_panel("diff-highlight-dropdown-menu", 176.0, p)
+                            .absolute()
+                            .top(p.s(64.0))
+                            .right(p.s(42.0))
+                            .w(p.s(176.0))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .children(
+                                crate::workbench::DiffHighlightMode::ALL
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, mode)| {
+                                        let opt = IntDropdownOption::new(
+                                            format!("opt-diff-hl-{i}"),
+                                            translate(mode.label_key()),
+                                            current_mode == mode,
+                                        );
+                                        IntDropdown::option_row(
+                                            &opt,
+                                            p,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.diff_highlight_mode = mode;
+                                                this.diff_highlight_menu_open = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                            ),
+                    ),
+            )
+            .with_priority(3)
+        });
+
+        let breadcrumb_bar = if self.diff_show_breadcrumbs {
+            let path_opt = match &self.diff_source {
+                DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                    Some(path.clone())
+                }
+                DiffSource::None => None,
+            };
+            path_opt.map(|path| {
+                let segments: Vec<String> = path
+                    .replace('\\', "/")
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+                let seg_count = segments.len();
+                div()
+                    .h(p.s(22.0))
+                    .px(p.s(10.0))
+                    .flex()
+                    .items_center()
+                    .gap(p.s(4.0))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
+                    .bg(rgb(t.island_bg))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .children(segments.into_iter().enumerate().flat_map(|(i, seg)| {
+                        let is_last = i + 1 == seg_count;
+                        let mut els: Vec<AnyElement> = Vec::new();
+                        if i > 0 {
+                            els.push(
+                                div()
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child("›")
+                                    .into_any_element(),
+                            );
+                        }
+                        els.push(
+                            div()
+                                .text_size(p.font(11.5))
+                                .text_color(rgb(if is_last {
+                                    t.text_primary
+                                } else {
+                                    t.text_muted
+                                }))
+                                .whitespace_nowrap()
+                                .child(seg)
+                                .into_any_element(),
+                        );
+                        els
+                    }))
+            })
+        } else {
+            None
+        };
+
+        let all_files_strip = if self.diff_all_files_mode {
+            let active_path = match &self.diff_source {
+                DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                    Some(path.as_str())
+                }
+                DiffSource::None => None,
+            };
+            if let (Some(oid), Some(details)) = (
+                self.selected_commit_oid.clone(),
+                self.selected_commit_details.as_ref(),
+            ) {
+                if details.files.len() > 1 {
+                    let files: Vec<String> = details.files.iter().map(|f| f.path.clone()).collect();
+                    Some(
+                        div()
+                            .id("diff-all-files-strip")
+                            .h(p.s(26.0))
+                            .px(p.s(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(4.0))
+                            .border_b_1()
+                            .border_color(rgb(t.hairline_border))
+                            .bg(rgb(t.panel_surface))
+                            .flex_shrink_0()
+                            .overflow_x_scroll()
+                            .children(files.into_iter().enumerate().map(|(i, fpath)| {
+                                let is_cur = active_path == Some(fpath.as_str());
+                                let oid_c = oid.clone();
+                                let fpath_c = fpath.clone();
+                                let fname = fpath
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(fpath.as_str())
+                                    .to_string();
+                                div()
+                                    .id(SharedString::from(format!("diff-all-f-{i}")))
+                                    .px(p.s(8.0))
+                                    .h(p.s(20.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .when(is_cur, |d| d.bg(rgb(t.selected_active)))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .text_size(p.font(11.5))
+                                    .text_color(rgb(if is_cur {
+                                        t.text_bright
+                                    } else {
+                                        t.text_secondary
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_commit_file(
+                                            oid_c.clone(),
+                                            fpath_c.clone(),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(fname)
+                            })),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                let wt_entries = self
+                    .workbench
+                    .active_context()
+                    .map(|c| c.status_entries.as_slice())
+                    .unwrap_or(&[]);
+                if wt_entries.len() > 1 {
+                    let files: Vec<(String, bool)> = wt_entries
+                        .iter()
+                        .map(|c| (c.path.clone(), c.staged.is_some() && c.unstaged.is_none()))
+                        .collect();
+                    Some(
+                        div()
+                            .id("diff-all-files-strip")
+                            .h(p.s(26.0))
+                            .px(p.s(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(4.0))
+                            .border_b_1()
+                            .border_color(rgb(t.hairline_border))
+                            .bg(rgb(t.panel_surface))
+                            .flex_shrink_0()
+                            .overflow_x_scroll()
+                            .children(files.into_iter().enumerate().map(|(i, (fpath, staged_only))| {
+                                let is_cur = active_path == Some(fpath.as_str());
+                                let fpath_c = fpath.clone();
+                                let fname = fpath
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(fpath.as_str())
+                                    .to_string();
+                                div()
+                                    .id(SharedString::from(format!("diff-all-wt-{i}")))
+                                    .px(p.s(8.0))
+                                    .h(p.s(20.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .cursor_pointer()
+                                    .when(is_cur, |d| d.bg(rgb(t.selected_active)))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .text_size(p.font(11.5))
+                                    .text_color(rgb(if is_cur {
+                                        t.text_bright
+                                    } else {
+                                        t.text_secondary
+                                    }))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let scope = if staged_only {
+                                            DiffStagedScope::Staged
+                                        } else {
+                                            DiffStagedScope::Unstaged
+                                        };
+                                        this.select_working_file(
+                                            fpath_c.clone(),
+                                            scope,
+                                            window,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(fname)
+                            })),
+                    )
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         div()
             .id("diff-pane-root")
@@ -2159,11 +2534,14 @@ impl GraftWindow {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
                 this.diff_settings_menu_open = false;
+                this.diff_highlight_menu_open = false;
                 cx.notify();
             }))
             .when_some(commit_inspector, |el, inspector| el.child(inspector))
             .child(header)
             .when_some(revision_bar, |el, bar| el.child(bar))
+            .when_some(breadcrumb_bar, |el, bar| el.child(bar))
+            .when_some(all_files_strip, |el, strip| el.child(strip))
             .child(
                 div()
                     .flex_1()
@@ -2197,6 +2575,7 @@ impl GraftWindow {
                     }),
             )
             .when_some(diff_settings_popup, |el, popup| el.child(popup))
+            .when_some(diff_highlight_popup, |el, popup| el.child(popup))
             .into_any_element()
     }
 
@@ -2473,7 +2852,11 @@ impl GraftWindow {
         let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
-        let cache = self.diff_syntax_cache.as_ref();
+        let cache = if self.diff_show_syntax {
+            self.diff_syntax_cache.as_ref()
+        } else {
+            None
+        };
         let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
         let mut rendered: Vec<AnyElement> = Vec::new();
         let mut prev_old_end = 1usize;
@@ -2562,16 +2945,32 @@ impl GraftWindow {
                         }
                     };
 
+                let hl_mode = self.diff_highlight_mode;
+                let line_bg = if hl_mode == crate::workbench::DiffHighlightMode::None {
+                    t.editor_bg
+                } else {
+                    bg
+                };
+                let effective_words: &[InlineSpan] =
+                    if hl_mode == crate::workbench::DiffHighlightMode::Words {
+                        &word_spans
+                    } else {
+                        &[]
+                    };
+                let show_ws = self.diff_show_whitespaces;
+                let soft_wrap = self.diff_soft_wrap;
+
                 // Official JetBrains Unified Diff: Dual Old|New line numbers + 3px vertical VCS bar + clean code margin
                 rendered.push(
                     div()
                         .w_full()
-                        .h(px(line_h))
+                        .when(!soft_wrap, |d| d.h(px(line_h)))
+                        .when(soft_wrap, |d| d.min_h(px(line_h)))
                         .flex()
                         .items_center()
                         .font_family(p.mono_font.clone())
                         .text_size(p.code_font(12.0))
-                        .bg(rgb(bg))
+                        .bg(rgb(line_bg))
                         .child(
                             div()
                                 .w(p.code_s(61.0))
@@ -2610,11 +3009,18 @@ impl GraftWindow {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .pl(p.code_s(10.0))
                                 .pr(p.code_s(16.0))
-                                .whitespace_nowrap()
+                                .when(!soft_wrap, |d| d.whitespace_nowrap())
                                 .text_color(rgb(t.text_primary))
-                                .child(styled_code_line(text, &syntax_runs, &word_spans, word_bg)),
+                                .child(styled_code_line_with_ws(
+                                    text,
+                                    &syntax_runs,
+                                    effective_words,
+                                    word_bg,
+                                    show_ws,
+                                )),
                         )
                         .into_any_element(),
                 );
@@ -2637,7 +3043,11 @@ impl GraftWindow {
         let mod_word_bg: Hsla = rgb(t.diff_mod_word_bg).into();
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
-        let cache = self.diff_syntax_cache.as_ref();
+        let cache = if self.diff_show_syntax {
+            self.diff_syntax_cache.as_ref()
+        } else {
+            None
+        };
         let working_info = match &self.diff_source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
@@ -2669,32 +3079,52 @@ impl GraftWindow {
             let mut right_rows = Vec::with_capacity(rows.len());
 
             for row in &rows {
+                let hl_mode = self.diff_highlight_mode;
+                let align_filler_bg = if self.diff_align_changes {
+                    t.diff_hunk_bg
+                } else {
+                    t.editor_bg
+                };
                 let change_kind = classify_sbs_row(row);
-                let (l_words, r_words) = if change_kind == Some(SbsChangeKind::Modified) {
+                let (l_words, r_words) = if hl_mode == crate::workbench::DiffHighlightMode::Words
+                    && change_kind == Some(SbsChangeKind::Modified)
+                {
                     compute_inline_diff_spans(&row.left_text, &row.right_text)
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                let (l_bg, l_bar, l_word_bg) = match change_kind {
+                let (raw_l_bg, l_bar, l_word_bg) = match change_kind {
                     Some(SbsChangeKind::Modified) => {
                         (t.diff_mod_bg, Some(t.diff_mod_gutter), mod_word_bg)
                     }
                     Some(SbsChangeKind::Deleted) => {
                         (t.diff_del_bg, Some(t.diff_del_gutter), del_word_bg)
                     }
-                    Some(SbsChangeKind::Inserted) => (t.diff_hunk_bg, None, del_word_bg),
+                    Some(SbsChangeKind::Inserted) => (align_filler_bg, None, del_word_bg),
                     None => (t.editor_bg, None, del_word_bg),
                 };
-                let (r_bg, r_bar, r_word_bg) = match change_kind {
+                let (raw_r_bg, r_bar, r_word_bg) = match change_kind {
                     Some(SbsChangeKind::Modified) => {
                         (t.diff_mod_bg, Some(t.diff_mod_gutter), mod_word_bg)
                     }
                     Some(SbsChangeKind::Inserted) => {
                         (t.diff_add_bg, Some(t.diff_add_gutter), add_word_bg)
                     }
-                    Some(SbsChangeKind::Deleted) => (t.diff_hunk_bg, None, add_word_bg),
+                    Some(SbsChangeKind::Deleted) => (align_filler_bg, None, add_word_bg),
                     None => (t.editor_bg, None, add_word_bg),
                 };
+                let l_bg = if hl_mode == crate::workbench::DiffHighlightMode::None {
+                    t.editor_bg
+                } else {
+                    raw_l_bg
+                };
+                let r_bg = if hl_mode == crate::workbench::DiffHighlightMode::None {
+                    t.editor_bg
+                } else {
+                    raw_r_bg
+                };
+                let show_ws = self.diff_show_whitespaces;
+                let soft_wrap = self.diff_soft_wrap;
 
                 let l_num = if self.diff_show_line_numbers {
                     row.left_line_no
@@ -2713,12 +3143,16 @@ impl GraftWindow {
                 let l_syn = resolve_line_syntax(cache, false, row.left_line_no, Theme::global(cx));
                 let r_syn = resolve_line_syntax(cache, true, row.right_line_no, Theme::global(cx));
 
-                // TODO: wire real `git blame --porcelain` per-line commit date & author metadata.
-                let blame_author = self
-                    .selected_commit_details
-                    .as_ref()
-                    .map(|d| d.author.as_str())
-                    .unwrap_or("HEAD");
+                let l_blame_text = if self.diff_show_blame {
+                    format_blame_gutter(&self.diff_blame_lines, row.left_line_no)
+                } else {
+                    String::new()
+                };
+                let r_blame_text = if self.diff_show_blame {
+                    format_blame_gutter(&self.diff_blame_lines, row.right_line_no)
+                } else {
+                    String::new()
+                };
                 let blame_bg = |line_no: Option<usize>, is_changed: bool| -> u32 {
                     if !p.is_dark() {
                         return if is_changed { 0xD7E6F9 } else { 0xEEF1F6 };
@@ -2763,11 +3197,6 @@ impl GraftWindow {
                                 })
                                 .when(show_blame, |el| {
                                     let bg_hex = blame_bg(row.left_line_no, l_changed);
-                                    let text = if row.left_line_no.is_some() {
-                                        format!("2026/12/24  {blame_author}")
-                                    } else {
-                                        String::new()
-                                    };
                                     el.child(
                                         div()
                                             .w(p.code_s(118.0))
@@ -2783,7 +3212,7 @@ impl GraftWindow {
                                             .whitespace_nowrap()
                                             .text_size(p.code_font(11.0))
                                             .text_color(rgb(t.text_secondary))
-                                            .child(text),
+                                            .child(l_blame_text),
                                     )
                                 })
                                 .child(
@@ -2796,15 +3225,17 @@ impl GraftWindow {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .pl(p.code_s(8.0))
                                 .pr(p.code_s(12.0))
-                                .whitespace_nowrap()
+                                .when(!soft_wrap, |d| d.whitespace_nowrap())
                                 .text_color(rgb(t.text_primary))
-                                .child(styled_code_line(
+                                .child(styled_code_line_with_ws(
                                     &row.left_text,
                                     &l_syn,
                                     &l_words,
                                     l_word_bg,
+                                    show_ws,
                                 )),
                         ),
                 );
@@ -2825,11 +3256,6 @@ impl GraftWindow {
                                 .bg(rgb(t.diff_gutter_bg))
                                 .when(show_blame, |el| {
                                     let bg_hex = blame_bg(row.right_line_no, r_changed);
-                                    let text = if row.right_line_no.is_some() {
-                                        format!("2026/12/24  {blame_author}")
-                                    } else {
-                                        String::new()
-                                    };
                                     el.child(
                                         div()
                                             .w(p.code_s(118.0))
@@ -2845,7 +3271,7 @@ impl GraftWindow {
                                             .whitespace_nowrap()
                                             .text_size(p.code_font(11.0))
                                             .text_color(rgb(t.text_secondary))
-                                            .child(text),
+                                            .child(r_blame_text),
                                     )
                                 })
                                 .when(show_line_nums, |el| {
@@ -2870,15 +3296,17 @@ impl GraftWindow {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .pl(p.code_s(8.0))
                                 .pr(p.code_s(12.0))
-                                .whitespace_nowrap()
+                                .when(!soft_wrap, |d| d.whitespace_nowrap())
                                 .text_color(rgb(t.text_primary))
-                                .child(styled_code_line(
+                                .child(styled_code_line_with_ws(
                                     &row.right_text,
                                     &r_syn,
                                     &r_words,
                                     r_word_bg,
+                                    show_ws,
                                 )),
                         ),
                 );
@@ -2914,6 +3342,9 @@ impl GraftWindow {
                             .text_color(rgb(t.text_bright))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if is_staged {
                                     this.action_unstage_hunk(
@@ -2941,6 +3372,9 @@ impl GraftWindow {
                                 .text_color(rgb(t.text_muted))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.danger)).text_color(rgb(t.danger_fg)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.action_revert_hunk(
                                         fp_revert.clone(),
@@ -2953,6 +3387,9 @@ impl GraftWindow {
                     })
             });
 
+            let left_ratio = clamp_diff_split_ratio(self.diff_split_ratio);
+            let right_ratio = 1.0 - left_ratio;
+            let dragging_split = self.diff_split_drag.is_some();
             sections.push(
                 div()
                     .w_full()
@@ -2961,7 +3398,7 @@ impl GraftWindow {
                     .font_family(p.mono_font.clone())
                     .text_size(p.code_font(12.0))
                     .child(
-                        div().flex_1().min_w_0().h_full().child(
+                        with_split_flex(div(), left_ratio).min_w_0().h_full().child(
                             div()
                                 .id(SharedString::from(format!("sbs-left-scroll-{hunk_idx}")))
                                 .size_full()
@@ -2971,18 +3408,40 @@ impl GraftWindow {
                     )
                     .child(
                         div()
+                            .id(SharedString::from(format!("sbs-diff-splitter-{hunk_idx}")))
                             .relative()
                             .w(px(DIFF_DIVIDER_WIDTH_PX))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(t.island_bg))
                             .border_x_1()
-                            .border_color(rgb(t.diff_gutter_border))
+                            .border_color(rgb(if dragging_split {
+                                t.accent
+                            } else {
+                                t.diff_gutter_border
+                            }))
+                            .cursor_col_resize()
+                            .hover(move |s| s.border_color(rgb(t.accent)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    if ev.click_count >= 2 {
+                                        this.reset_diff_split_ratio(cx);
+                                    } else {
+                                        this.begin_diff_split_drag(
+                                            f32::from(ev.position.x),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                            )
                             .child(render_sbs_bezier_divider(bands))
                             .when_some(divider_actions, |el, acts| el.child(acts)),
                     )
                     .child(
-                        div().flex_1().min_w_0().h_full().child(
+                        with_split_flex(div(), right_ratio).min_w_0().h_full().child(
                             div()
                                 .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
                                 .size_full()
@@ -3043,6 +3502,26 @@ fn build_commit_file_tree<'a>(files: &'a [CommitFileChange]) -> CommitFileTreeNo
     let mut root = CommitFileTreeNode::default();
     for change in files {
         root.insert(change);
+    }
+    root
+}
+
+/// Group changed commit files by workspace/Cargo module (`crates/<pkg>` -> `<pkg>`,
+/// `packages/<pkg>` -> `<pkg>`, otherwise top-level directory or `<root>`).
+fn build_commit_file_module_tree<'a>(files: &'a [CommitFileChange]) -> CommitFileTreeNode<'a> {
+    let mut root = CommitFileTreeNode::default();
+    for change in files {
+        let normalized = change.path.replace('\\', "/");
+        let parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+        let (module_name, rel_name) = match parts.as_slice() {
+            ["crates" | "packages" | "apps" | "libs", pkg, rest @ ..] if !rest.is_empty() => {
+                ((*pkg).to_string(), rest.join("/"))
+            }
+            [dir, rest @ ..] if !rest.is_empty() => ((*dir).to_string(), rest.join("/")),
+            _ => ("<root>".to_string(), normalized),
+        };
+        let entry = root.dirs.entry(module_name).or_default();
+        entry.files.push((rel_name, change));
     }
     root
 }
@@ -3321,5 +3800,31 @@ mod tests {
         assert_eq!(bands[1].color, p.tokens.diff_add_gutter);
         assert!((bands[1].left_y1 - bands[1].left_y0 - 2.0).abs() < 0.01);
         assert!((bands[1].right_y1 - bands[1].right_y0 - 20.0).abs() < 0.01);
+        assert!((super::clamp_diff_split_ratio(0.05) - 0.18).abs() < 1e-6);
+        assert!((super::clamp_diff_split_ratio(0.95) - 0.82).abs() < 1e-6);
+        assert!((super::clamp_diff_split_ratio(0.5) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn remaps_whitespace_glyphs_and_formats_blame_dates() {
+        let words = vec![InlineSpan {
+            range: 3..6,
+            changed: true,
+        }];
+        let (vis, _syn, mapped) = super::visualize_whitespace_with_ranges("  \tfoo", &[], &words);
+        assert_eq!(vis, "··→   foo");
+        assert_eq!(&vis[mapped[0].range.clone()], "foo");
+
+        let mut blame = std::collections::HashMap::new();
+        blame.insert(
+            1,
+            graft_git_core::ops::BlameLine {
+                oid: "abc1234".into(),
+                author: "Ada".into(),
+                timestamp: 1_705_278_600,
+            },
+        );
+        assert_eq!(super::format_blame_gutter(&blame, Some(1)), "2024/01/15  Ada");
+        assert_eq!(super::format_blame_gutter(&blame, None), "");
     }
 }

@@ -136,7 +136,7 @@ impl GraftWindow {
         let active_branch = self.shell.status.active_branch.as_deref();
         let active_wt_path = self.workbench.active_worktree().map(|w| w.path.as_path());
         let grouped = self.workbench.grouped_branches();
-        let total = self.workbench.branches.len();
+        let total = self.workbench.branches.len() + self.tags.len();
         let row_h = p.s(self.shell.row_height_px as f32);
 
         let local_filtered: Vec<&BranchInfo> = grouped
@@ -149,7 +149,12 @@ impl GraftWindow {
             .iter()
             .filter(|b| !speed_active || self.shell.speed_search.matches(&b.name))
             .collect();
-        let matched = local_filtered.len() + remote_filtered.len();
+        let tags_filtered: Vec<&String> = self
+            .tags
+            .iter()
+            .filter(|tag| !speed_active || self.shell.speed_search.matches(tag))
+            .collect();
+        let matched = local_filtered.len() + remote_filtered.len() + tags_filtered.len();
 
         let local_tree = build_branch_tree(&local_filtered);
         let mut local_rows = Vec::new();
@@ -333,7 +338,7 @@ impl GraftWindow {
                                 cx,
                             )
                         }))
-                        // Tags collapsible section (UI stub; backend tag loading tracked in docs/TODO.md)
+                        // Tags collapsible section (live Git tags)
                         .child(
                             div()
                                 .id("branches-sec-tags")
@@ -352,7 +357,7 @@ impl GraftWindow {
                                     cx.notify();
                                 }))
                                 .child(p.icon(
-                                    if self.tags_branches_expanded {
+                                    if self.tags_branches_expanded || speed_active {
                                         "icons/ui/chevron-down.svg"
                                     } else {
                                         "icons/ui/chevron-right.svg"
@@ -367,22 +372,82 @@ impl GraftWindow {
                                         .child(translate("branches.tags")),
                                 ),
                         )
-                        .when(self.tags_branches_expanded, |el| {
-                            el.child(
-                                div()
-                                    .w_full()
-                                    .h(row_h)
-                                    .pl(p.s(36.0))
-                                    .pr(p.s(8.0))
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(p.font(12.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(translate("branches.tags_empty")),
-                                    ),
-                            )
+                        .when(self.tags_branches_expanded || speed_active, |el| {
+                            if tags_filtered.is_empty() {
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .h(row_h)
+                                        .pl(p.s(36.0))
+                                        .pr(p.s(8.0))
+                                        .flex()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_size(p.font(12.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(translate("branches.tags_empty")),
+                                        ),
+                                )
+                            } else {
+                                el.children(tags_filtered.into_iter().enumerate().map(|(idx, tag)| {
+                                    let tag_click = tag.clone();
+                                    let tag_ctx = tag.clone();
+                                    let tag_label = tag.clone();
+                                    div()
+                                        .w_full()
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                this.shell.set_active_pane(pane_id);
+                                                this.open_context_menu(
+                                                    f32::from(ev.position.x),
+                                                    f32::from(ev.position.y),
+                                                    ContextMenuTarget::Tag {
+                                                        name: tag_ctx.clone(),
+                                                    },
+                                                    cx,
+                                                );
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("branch-tag-{idx}")))
+                                                .w_full()
+                                                .h(row_h)
+                                                .pl(p.s(28.0))
+                                                .pr(p.s(8.0))
+                                                .rounded(p.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p.s(6.0))
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.shell.set_active_pane(pane_id);
+                                                    this.action_checkout_revision(
+                                                        tag_click.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(p.icon(
+                                                    "icons/ui/tag.svg",
+                                                    IconSize::Sm,
+                                                    t.text_muted,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(p.font(12.5))
+                                                        .text_color(rgb(t.text_primary))
+                                                        .truncate()
+                                                        .child(tag_label),
+                                                ),
+                                        )
+                                }))
+                            }
                         })
                         .overflow_scrollbar(),
                 ),
@@ -474,6 +539,7 @@ impl GraftWindow {
                 let indent = p.s(6.0 + depth as f32 * 14.0 + 17.0);
                 let branch_name = branch.name.clone();
                 let ctx_branch = branch.name.clone();
+                let ctx_is_remote = branch.is_remote;
                 let occupant_folder = (!branch.is_remote)
                     .then(|| {
                         find_branch_occupant(&self.workbench.worktrees, &branch.name)
@@ -502,6 +568,7 @@ impl GraftWindow {
                                 f32::from(ev.position.y),
                                 ContextMenuTarget::Branch {
                                     name: ctx_branch.clone(),
+                                    is_remote: ctx_is_remote,
                                 },
                                 cx,
                             );

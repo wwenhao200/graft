@@ -129,6 +129,26 @@ pub(crate) enum DiffViewMode {
     SideBySide,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DiffHighlightMode {
+    #[default]
+    Words,
+    Lines,
+    None,
+}
+
+impl DiffHighlightMode {
+    pub const ALL: [Self; 3] = [Self::Words, Self::Lines, Self::None];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Words => "diff.highlight_words",
+            Self::Lines => "diff.highlight_lines",
+            Self::None => "diff.highlight_none",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffStagedScope {
     Unstaged,
@@ -181,6 +201,51 @@ pub(crate) enum PendingConfirm {
     ResetHard {
         target_ref: String,
     },
+    DropCommit {
+        oid: String,
+    },
+    DeleteBranch {
+        name: String,
+    },
+    DeleteTag {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingResetModal {
+    pub(crate) target_ref: String,
+    pub(crate) summary: String,
+    pub(crate) mode: ops::ResetMode,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingPushModal {
+    pub(crate) remote: String,
+    pub(crate) branch: String,
+    pub(crate) force_with_lease: bool,
+    pub(crate) push_tags: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RevisionBrowserState {
+    pub(crate) oid: String,
+    pub(crate) short_oid: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) selected_file: Option<String>,
+    pub(crate) preview_text: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingTextPrompt {
+    NewBranch { start_point: Option<String> },
+    NewTag { target_oid: String },
+    CheckoutRevision,
+    FilterByPath,
+    FilterByBranches,
+    ShelveChanges,
+    EditCommitMessage { current_summary: String },
+    RenameBranch { old_name: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -274,6 +339,47 @@ pub(crate) enum LogColumn {
     Hash,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CommitDateFilter {
+    #[default]
+    All,
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+    LastYear,
+}
+
+impl CommitDateFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Last24Hours,
+        Self::Last7Days,
+        Self::Last30Days,
+        Self::LastYear,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "commit_log.filter_date_all",
+            Self::Last24Hours => "commit_log.filter_date_24h",
+            Self::Last7Days => "commit_log.filter_date_7d",
+            Self::Last30Days => "commit_log.filter_date_30d",
+            Self::LastYear => "commit_log.filter_date_year",
+        }
+    }
+
+    pub fn cutoff_timestamp(self, now_ts: i64) -> Option<i64> {
+        let secs = match self {
+            Self::All => return None,
+            Self::Last24Hours => 86_400,
+            Self::Last7Days => 86_400 * 7,
+            Self::Last30Days => 86_400 * 30,
+            Self::LastYear => 86_400 * 365,
+        };
+        Some(now_ts.saturating_sub(secs))
+    }
+}
+
 /// Cached per-line syntax captures for the 3-Way Merge Left/Right panes
 /// (computed once when opening a conflict and dropped immediately when closed).
 #[derive(Debug, Clone, Default)]
@@ -302,6 +408,10 @@ pub(crate) enum ContextMenuTarget {
         summary: String,
     },
     Branch {
+        name: String,
+        is_remote: bool,
+    },
+    Tag {
         name: String,
     },
     ChangeFile {
@@ -376,9 +486,19 @@ pub struct GraftWindow {
     pub(crate) commit_log_filter_regex: bool,
     pub(crate) commit_log_filter_case: bool,
     pub(crate) commit_log_author_filter: Option<String>,
+    pub(crate) commit_log_date_filter: CommitDateFilter,
+    pub(crate) commit_log_path_filter: Option<String>,
+    pub(crate) commit_log_path_filter_oids: Option<HashSet<String>>,
+    pub(crate) commit_log_multi_branch_filter: Vec<String>,
     pub(crate) log_branch_menu_open: bool,
     pub(crate) log_branch_submenu: Option<String>,
     pub(crate) log_author_menu_open: bool,
+    pub(crate) log_date_menu_open: bool,
+    pub(crate) log_presentation_menu_open: bool,
+    pub(crate) log_compact_refs: bool,
+    pub(crate) log_show_author_col: bool,
+    pub(crate) log_show_date_col: bool,
+    pub(crate) log_show_hash_col: bool,
     pub(crate) log_filter_overflow_open: bool,
     pub(crate) log_search_history_open: bool,
     pub(crate) log_search_history: Vec<String>,
@@ -403,15 +523,35 @@ pub struct GraftWindow {
     pub(crate) diff_syntax_cache: Option<crate::views::diff::DiffSyntaxCache>,
     pub(crate) diff_collapse_unchanged: bool,
     pub(crate) diff_show_blame: bool,
+    pub(crate) diff_blame_lines: HashMap<usize, ops::BlameLine>,
+    pub(crate) diff_blame_loaded_for: Option<String>,
+    pub(crate) diff_highlight_mode: DiffHighlightMode,
+    pub(crate) diff_highlight_menu_open: bool,
+    pub(crate) stashes: Vec<ops::StashEntry>,
+    pub(crate) shelves: Vec<ops::ShelfEntry>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) pending_prompt: Option<PendingTextPrompt>,
+    pub(crate) pending_reset: Option<PendingResetModal>,
+    pub(crate) pending_push: Option<PendingPushModal>,
+    pub(crate) repo_op_state: Option<ops::RepoOperationState>,
+    pub(crate) remotes: Vec<(String, String)>,
+    pub(crate) revision_browser: Option<RevisionBrowserState>,
     pub(crate) diff_show_line_numbers: bool,
     pub(crate) diff_show_whitespaces: bool,
     pub(crate) diff_show_indent_guides: bool,
+    pub(crate) diff_show_syntax: bool,
+    pub(crate) diff_show_breadcrumbs: bool,
+    pub(crate) diff_all_files_mode: bool,
     pub(crate) diff_soft_wrap: bool,
     pub(crate) diff_align_changes: bool,
     pub(crate) diff_settings_menu_open: bool,
     pub(crate) diff_active_hunk_idx: usize,
     pub(crate) commit_details_height_px: f32,
     pub(crate) commit_details_drag: Option<(f32, f32)>,
+    /// Left pane share in Side-by-Side Diff (`0.18..=0.82`, default `0.5`).
+    pub(crate) diff_split_ratio: f32,
+    /// Active drag state for the Side-by-Side Diff center divider: `(start_x, start_ratio, pane_width_px)`.
+    pub(crate) diff_split_drag: Option<(f32, f32, f32)>,
     pub(crate) commit_details_show_description: bool,
     pub(crate) commit_details_show_diff_preview: bool,
     pub(crate) commit_details_view_menu_open: bool,
@@ -459,6 +599,13 @@ pub struct GraftWindow {
     pub(crate) merge_editor: Entity<EditorState>,
     pub(crate) merge_editor_syncing: bool,
 
+    // Center File Editor state (click-to-edit + save)
+    pub(crate) file_editor: Entity<EditorState>,
+    pub(crate) file_editor_syncing: bool,
+    pub(crate) file_editor_path: Option<String>,
+    pub(crate) file_editor_dirty: bool,
+    pub(crate) file_editor_crlf: bool,
+
     // Overlays, modals & welcome navigation
     pub(crate) project_picker_open: bool,
     pub(crate) branch_picker_open: bool,
@@ -492,6 +639,7 @@ pub struct GraftWindow {
     pub(crate) settings_search_input: Entity<InputState>,
     pub(crate) welcome_search_input: Entity<InputState>,
     pub(crate) file_viewer_find_input: Entity<InputState>,
+    pub(crate) prompt_input: Entity<InputState>,
 
     // Event-driven filesystem watcher (zero idle polling)
     pub(crate) auto_refresh_flag: Arc<AtomicBool>,
@@ -552,7 +700,18 @@ impl GraftWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder(welcome_search_placeholder));
         let file_viewer_find_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Find in file..."));
+        let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+        let file_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+
+        let prompt_sub = cx.subscribe(
+            &prompt_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_pending_prompt(cx);
+                }
+            },
+        );
 
         let palette_sub = cx.subscribe(
             &palette_input,
@@ -656,6 +815,19 @@ impl GraftWindow {
                 }
             },
         );
+        let file_editor_sub = cx.subscribe(
+            &file_editor,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && !this.file_editor_syncing
+                    && this.file_editor_path.is_some()
+                    && !this.file_editor_dirty
+                {
+                    this.file_editor_dirty = true;
+                    cx.notify();
+                }
+            },
+        );
 
         let mut shell = ShellState::default();
         shell.set_compact_density(settings.compact_density);
@@ -744,9 +916,19 @@ impl GraftWindow {
             commit_log_filter_regex: false,
             commit_log_filter_case: false,
             commit_log_author_filter: None,
+            commit_log_date_filter: CommitDateFilter::All,
+            commit_log_path_filter: None,
+            commit_log_path_filter_oids: None,
+            commit_log_multi_branch_filter: Vec::new(),
             log_branch_menu_open: false,
             log_branch_submenu: None,
             log_author_menu_open: false,
+            log_date_menu_open: false,
+            log_presentation_menu_open: false,
+            log_compact_refs: false,
+            log_show_author_col: true,
+            log_show_date_col: true,
+            log_show_hash_col: true,
             log_filter_overflow_open: false,
             log_search_history_open: false,
             log_search_history: initial_log_search_history,
@@ -773,15 +955,33 @@ impl GraftWindow {
             diff_syntax_cache: None,
             diff_collapse_unchanged: true,
             diff_show_blame: false,
+            diff_blame_lines: HashMap::new(),
+            diff_blame_loaded_for: None,
+            diff_highlight_mode: DiffHighlightMode::Words,
+            diff_highlight_menu_open: false,
+            stashes: Vec::new(),
+            shelves: Vec::new(),
+            tags: Vec::new(),
+            pending_prompt: None,
+            pending_reset: None,
+            pending_push: None,
+            repo_op_state: None,
+            remotes: Vec::new(),
+            revision_browser: None,
             diff_show_line_numbers: true,
             diff_show_whitespaces: false,
             diff_show_indent_guides: false,
+            diff_show_syntax: true,
+            diff_show_breadcrumbs: true,
+            diff_all_files_mode: false,
             diff_soft_wrap: false,
             diff_align_changes: true,
             diff_settings_menu_open: false,
             diff_active_hunk_idx: 0,
             commit_details_height_px: 200.0,
             commit_details_drag: None,
+            diff_split_ratio: 0.5,
+            diff_split_drag: None,
             commit_details_show_description: true,
             commit_details_show_diff_preview: false,
             commit_details_view_menu_open: false,
@@ -822,6 +1022,11 @@ impl GraftWindow {
             merge_syntax_cache: None,
             merge_editor,
             merge_editor_syncing: false,
+            file_editor,
+            file_editor_syncing: false,
+            file_editor_path: None,
+            file_editor_dirty: false,
+            file_editor_crlf: false,
             project_picker_open: false,
             branch_picker_open: false,
             branch_picker_query: String::new(),
@@ -852,6 +1057,7 @@ impl GraftWindow {
             settings_search_input,
             welcome_search_input,
             file_viewer_find_input,
+            prompt_input,
             auto_refresh_flag,
             fs_tx,
             _fs_watcher: fs_watcher,
@@ -863,7 +1069,9 @@ impl GraftWindow {
                 settings_search_sub,
                 welcome_search_sub,
                 file_viewer_find_sub,
+                prompt_sub,
                 merge_sub,
+                file_editor_sub,
             ],
         };
         apply_intui_typography(
@@ -997,6 +1205,11 @@ impl GraftWindow {
                 .is_focused(window)
             || self
                 .merge_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .file_editor
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1160,15 +1373,28 @@ impl GraftWindow {
                                     new_bytes,
                                 };
                                 view.recompute_diff();
+                                view.load_diff_blame_if_needed(cx);
                             }
                             None => {
                                 view.diff_source = DiffSource::None;
                                 view.diff_content = DiffContent::Empty;
                                 view.diff_syntax_cache = None;
+                                view.diff_blame_lines.clear();
+                                view.diff_blame_loaded_for = None;
                             }
                         }
                     }
                 }
+                if view.commit_panel_tab == 1 {
+                    view.load_shelves(cx);
+                }
+                if view.commit_panel_tab == 2 {
+                    view.load_stashes(cx);
+                }
+                if view.branch_picker_open || !view.tags.is_empty() {
+                    view.load_tags(cx);
+                }
+                view.load_repo_op_and_remotes(cx);
                 view.sync_status_bar();
                 view.is_loading = false;
                 view.status_message = format!(
@@ -1324,10 +1550,13 @@ impl GraftWindow {
                             new_bytes,
                         };
                         view.recompute_diff();
+                        view.load_diff_blame_if_needed(cx);
                     } else {
                         view.diff_source = DiffSource::None;
                         view.diff_content = DiffContent::Empty;
                         view.diff_syntax_cache = None;
+                        view.diff_blame_lines.clear();
+                        view.diff_blame_loaded_for = None;
                     }
                     cx.notify();
                 }
@@ -1367,6 +1596,7 @@ impl GraftWindow {
                     new_bytes: pair.1,
                 };
                 view.recompute_diff();
+                view.load_diff_blame_if_needed(cx);
                 view.sync_diff_tab_cache(&tab_key);
                 cx.notify();
             });
@@ -1505,6 +1735,7 @@ impl GraftWindow {
                     new_bytes,
                 };
                 view.recompute_diff();
+                view.load_diff_blame_if_needed(cx);
                 view.sync_diff_tab_cache(&tab_key);
                 cx.notify();
             });
@@ -1534,6 +1765,7 @@ impl GraftWindow {
                 self.diff_source = existing.source.clone();
                 self.diff_content = existing.content.clone();
                 self.diff_syntax_cache = existing.syntax_cache.clone();
+                self.load_diff_blame_if_needed(cx);
             }
         } else {
             let (fname, _) = crate::views::changes::split_file_dir_name(key.path());
@@ -1567,6 +1799,7 @@ impl GraftWindow {
                 self.diff_source = tab.source;
                 self.diff_content = tab.content;
                 self.diff_syntax_cache = tab.syntax_cache;
+                self.load_diff_blame_if_needed(cx);
             }
             cx.notify();
         }
@@ -1651,6 +1884,11 @@ impl GraftWindow {
             return;
         };
         self.open_file_tabs.remove(idx);
+        if self.file_editor_path.as_deref() == Some(rel_path) {
+            self.file_editor_path = None;
+            self.file_editor_dirty = false;
+            self.file_editor_crlf = false;
+        }
         if self.active_center_tab == CenterTab::File(rel_path.to_string()) {
             if let Some(next_file) = self
                 .open_file_tabs
@@ -2154,8 +2392,22 @@ impl GraftWindow {
         self.diff_source = DiffSource::None;
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
+        self.diff_blame_lines.clear();
+        self.diff_blame_loaded_for = None;
+        self.stashes.clear();
+        self.shelves.clear();
+        self.tags.clear();
+        self.pending_prompt = None;
+        self.pending_reset = None;
+        self.pending_push = None;
+        self.repo_op_state = None;
+        self.remotes.clear();
+        self.revision_browser = None;
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
+        self.file_editor_path = None;
+        self.file_editor_dirty = false;
+        self.file_editor_crlf = false;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
         self.ensure_project_dir_loaded("");
@@ -2167,6 +2419,10 @@ impl GraftWindow {
         self.pending_confirm = None;
         self.amend_commit = false;
         self.commit_log_author_filter = None;
+        self.commit_log_date_filter = CommitDateFilter::All;
+        self.commit_log_path_filter = None;
+        self.commit_log_path_filter_oids = None;
+        self.commit_log_multi_branch_filter.clear();
         self.collapsed_change_dirs.clear();
         self.collapsed_branch_dirs.clear();
         self.collapsed_commit_file_dirs.clear();
@@ -2207,8 +2463,22 @@ impl GraftWindow {
         self.diff_source = DiffSource::None;
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
+        self.diff_blame_lines.clear();
+        self.diff_blame_loaded_for = None;
+        self.stashes.clear();
+        self.shelves.clear();
+        self.tags.clear();
+        self.pending_prompt = None;
+        self.pending_reset = None;
+        self.pending_push = None;
+        self.repo_op_state = None;
+        self.remotes.clear();
+        self.revision_browser = None;
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
+        self.file_editor_path = None;
+        self.file_editor_dirty = false;
+        self.file_editor_crlf = false;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
         self.active_center_tab = CenterTab::GitLog;
@@ -2219,6 +2489,10 @@ impl GraftWindow {
         self.pending_confirm = None;
         self.amend_commit = false;
         self.commit_log_author_filter = None;
+        self.commit_log_date_filter = CommitDateFilter::All;
+        self.commit_log_path_filter = None;
+        self.commit_log_path_filter_oids = None;
+        self.commit_log_multi_branch_filter.clear();
         self.collapsed_change_dirs.clear();
         self.collapsed_branch_dirs.clear();
         self.collapsed_commit_file_dirs.clear();
@@ -2252,6 +2526,7 @@ impl GraftWindow {
                 input.set_value("", window, cx);
                 input.focus_handle(cx).focus(window, cx);
             });
+            self.load_tags(cx);
         }
         cx.notify();
     }
@@ -2280,9 +2555,13 @@ impl GraftWindow {
             || self.log_branch_menu_open
             || self.log_branch_submenu.is_some()
             || self.log_author_menu_open
+            || self.log_date_menu_open
+            || self.log_presentation_menu_open
             || self.log_filter_overflow_open
             || self.log_search_history_open
             || self.commit_details_view_menu_open
+            || self.diff_highlight_menu_open
+            || self.diff_settings_menu_open
             || self.log_ref_overflow_oid.is_some()
             || self.context_menu.is_some();
         self.commit_history_open = false;
@@ -2290,9 +2569,13 @@ impl GraftWindow {
         self.log_branch_menu_open = false;
         self.log_branch_submenu = None;
         self.log_author_menu_open = false;
+        self.log_date_menu_open = false;
+        self.log_presentation_menu_open = false;
         self.log_filter_overflow_open = false;
         self.log_search_history_open = false;
         self.commit_details_view_menu_open = false;
+        self.diff_highlight_menu_open = false;
+        self.diff_settings_menu_open = false;
         self.log_ref_overflow_oid = None;
         self.log_ref_overflow_pos = None;
         self.context_menu = None;
@@ -2485,6 +2768,59 @@ impl GraftWindow {
         if self.commit_details_drag.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub(crate) fn begin_diff_split_drag(
+        &mut self,
+        start_x: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let vp_w = f32::from(window.viewport_size().width);
+        let left_w = if self.shell.active_left_panel.is_some() {
+            self.shell.docks.left_width_px as f32
+        } else {
+            0.0
+        };
+        let right_w = if self.shell.active_right_panel.is_some() {
+            self.shell.docks.right_width_px as f32
+        } else {
+            0.0
+        };
+        let pane_w = if matches!(self.active_center_tab, CenterTab::Diff(_))
+            || self.shell.git_log_placement == GitLogPlacement::BottomDock
+        {
+            (vp_w - left_w - right_w - 116.0).max(240.0)
+        } else {
+            (right_w - 32.0).max(240.0)
+        };
+        self.diff_split_drag = Some((start_x, self.diff_split_ratio, pane_w));
+        cx.notify();
+    }
+
+    pub(crate) fn update_diff_split_drag(&mut self, current_x: f32, cx: &mut Context<Self>) {
+        let Some((start_x, start_ratio, pane_w)) = self.diff_split_drag else {
+            return;
+        };
+        let next = crate::views::diff::clamp_diff_split_ratio(
+            start_ratio + (current_x - start_x) / pane_w.max(1.0),
+        );
+        if (next - self.diff_split_ratio).abs() >= 0.002 {
+            self.diff_split_ratio = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_diff_split_drag(&mut self, cx: &mut Context<Self>) {
+        if self.diff_split_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_diff_split_ratio(&mut self, cx: &mut Context<Self>) {
+        self.diff_split_ratio = 0.5;
+        self.diff_split_drag = None;
+        cx.notify();
     }
 
     pub(crate) fn reset_log_column_width(&mut self, col: LogColumn, cx: &mut Context<Self>) {
@@ -2806,21 +3142,152 @@ impl GraftWindow {
         );
     }
 
-    pub(crate) fn action_push(&mut self, cx: &mut Context<Self>) {
-        let repo = self.active_repo_path();
+    pub(crate) fn open_push_modal(&mut self, cx: &mut Context<Self>) {
+        self.close_transient_popovers();
+        let remote = self
+            .remotes
+            .first()
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| "origin".to_string());
         let branch = self
             .shell
             .status
             .active_branch
             .clone()
             .unwrap_or_else(|| "main".to_string());
-        let cmd_label = format!("git push origin {branch}");
+        self.pending_push = Some(PendingPushModal {
+            remote,
+            branch,
+            force_with_lease: false,
+            push_tags: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn action_push_with_options(
+        &mut self,
+        remote: String,
+        branch: String,
+        force_with_lease: bool,
+        push_tags: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let mut flags = String::new();
+        if force_with_lease {
+            flags.push_str(" --force-with-lease");
+        }
+        if push_tags {
+            flags.push_str(" --tags");
+        }
+        let cmd_label = format!("git push{flags} {remote} {branch}");
+        let r = remote.clone();
+        let b = branch.clone();
         self.run_git_write_action(
             cmd_label,
-            format!("Pushing origin/{branch}..."),
+            format!("Pushing {remote}/{branch}..."),
             async move {
-                ops::push(&repo, "origin", &branch, false).await?;
-                Ok(format!("Pushed origin/{branch}"))
+                ops::push_with_options(&repo, &r, &b, force_with_lease, push_tags).await?;
+                Ok(format!("Pushed {r}/{b}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn load_repo_op_and_remotes(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                let op = ops::detect_repo_operation_state(&repo).await;
+                let remotes = ops::list_remotes(&repo).await.unwrap_or_default();
+                (op, remotes)
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                if let Ok((op, remotes)) = res {
+                    view.repo_op_state = op;
+                    view.remotes = remotes;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_continue_repo_op(
+        &mut self,
+        op: ops::RepoOperationState,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git {op:?} --continue"),
+            "Continuing Git operation...".to_string(),
+            async move {
+                ops::continue_repo_operation(&repo, op).await?;
+                Ok("Continued Git operation".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_skip_repo_op(
+        &mut self,
+        op: ops::RepoOperationState,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git {op:?} --skip"),
+            "Skipping current commit...".to_string(),
+            async move {
+                ops::skip_repo_operation(&repo, op).await?;
+                Ok("Skipped current commit".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_abort_repo_op(
+        &mut self,
+        op: ops::RepoOperationState,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git {op:?} --abort"),
+            "Aborting Git operation...".to_string(),
+            async move {
+                ops::abort_repo_operation(&repo, op).await?;
+                Ok("Aborted Git operation".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_reset_with_mode(
+        &mut self,
+        target_ref: String,
+        mode: ops::ResetMode,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let short = target_ref.chars().take(7).collect::<String>();
+        let flag = mode.as_flag();
+        self.run_git_write_action(
+            format!("git reset {flag} {short}"),
+            format!("Resetting ({flag}) to {short}..."),
+            async move {
+                ops::reset_to(&repo, &target_ref, mode).await?;
+                Ok(format!("Reset HEAD ({flag}) to {short}"))
             },
             cx,
         );
@@ -3042,7 +3509,913 @@ impl GraftWindow {
                     cx,
                 );
             }
+            PendingConfirm::DropCommit { oid } => {
+                self.action_drop_commit(oid, cx);
+            }
+            PendingConfirm::DeleteBranch { name } => {
+                self.action_delete_branch(name, false, cx);
+            }
+            PendingConfirm::DeleteTag { name } => {
+                self.action_delete_tag(name, cx);
+            }
         }
+    }
+
+    pub(crate) fn action_merge_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let b = branch.clone();
+        self.run_git_write_action(
+            format!("git merge {branch}"),
+            format!("Merging '{branch}' into current branch..."),
+            async move {
+                let msg = ops::merge_branch(&repo, &b).await?;
+                if msg.is_empty() {
+                    Ok(format!("Merged '{b}'"))
+                } else {
+                    Ok(msg)
+                }
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_rename_branch(
+        &mut self,
+        old_name: String,
+        new_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let old = old_name.clone();
+        let new = new_name.clone();
+        self.run_git_write_action(
+            format!("git branch -m {old_name} {new_name}"),
+            format!("Renaming branch '{old_name}' to '{new_name}'..."),
+            async move {
+                ops::rename_branch(&repo, &old, &new).await?;
+                Ok(format!("Renamed '{old}' to '{new}'"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_delete_branch(
+        &mut self,
+        branch: String,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let b = branch.clone();
+        let flag = if force { "-D" } else { "-d" };
+        self.run_git_write_action(
+            format!("git branch {flag} {branch}"),
+            format!("Deleting branch '{branch}'..."),
+            async move {
+                ops::delete_branch(&repo, &b, force).await?;
+                Ok(format!("Deleted branch '{b}'"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_delete_tag(&mut self, tag: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let t = tag.clone();
+        self.run_git_write_action(
+            format!("git tag -d {tag}"),
+            format!("Deleting tag '{tag}'..."),
+            async move {
+                ops::delete_tag(&repo, &t).await?;
+                Ok(format!("Deleted tag '{t}'"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_cherry_pick_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git cherry-pick {short}"),
+            format!("Cherry-picking {short}..."),
+            async move {
+                ops::cherry_pick(&repo, &oid).await?;
+                Ok(format!("Cherry-picked {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_revert_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git revert --no-edit {short}"),
+            format!("Reverting {short}..."),
+            async move {
+                ops::revert_commit(&repo, &oid).await?;
+                Ok(format!("Reverted {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_checkout_revision(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git checkout {short}"),
+            format!("Checking out {short}..."),
+            async move {
+                ops::checkout_revision(&repo, &oid).await?;
+                Ok(format!("Checked out {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_undo_head_commit(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            "git reset --soft HEAD~1".to_string(),
+            "Undoing HEAD commit...".to_string(),
+            async move {
+                ops::undo_head_commit(&repo).await?;
+                Ok("Undid HEAD commit (changes kept staged)".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_rebase_onto(&mut self, target_ref: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = target_ref.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git rebase {short}"),
+            format!("Rebasing onto {short}..."),
+            async move {
+                ops::rebase_onto(&repo, &target_ref).await?;
+                Ok(format!("Rebased onto {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_push_up_to(&mut self, oid: String, cx: &mut Context<Self>) {
+        let Some(branch) = self.shell.status.active_branch.clone() else {
+            self.push_toast(
+                translate("context.push_all_up_to_here"),
+                "Detached HEAD: checkout a branch first".to_string(),
+                true,
+                cx,
+            );
+            return;
+        };
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        let branch_for_msg = branch.clone();
+        self.run_git_write_action(
+            format!("git push origin {short}:refs/heads/{branch}"),
+            format!("Pushing up to {short}..."),
+            async move {
+                ops::push_up_to_commit(&repo, "origin", &oid, &branch).await?;
+                Ok(format!("Pushed up to {short} on origin/{branch_for_msg}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_create_patch(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::format_commit_patch(&repo, &oid).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(patch) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(patch));
+                    view.show_balloon_toast(
+                        graft_ui_shell::components::IntBannerKind::Success,
+                        translate("context.create_patch"),
+                        Some(format!("Copied patch for {short} to clipboard")),
+                        cx,
+                    );
+                }
+                Err(e) => {
+                    view.push_toast(translate("context.create_patch"), e.to_string(), true, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_view_commit_in_browser(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::remote_commit_url(&repo, &oid).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| match res {
+                Ok(url) => {
+                    cx.open_url(&url);
+                    view.show_balloon_toast(
+                        graft_ui_shell::components::IntBannerKind::Info,
+                        translate("context.view_in_browser"),
+                        Some(url),
+                        cx,
+                    );
+                }
+                Err(e) => {
+                    view.push_toast(
+                        translate("context.view_in_browser"),
+                        e.to_string(),
+                        true,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_go_to_parent_commit(&mut self, oid: &str, cx: &mut Context<Self>) {
+        if let Some(parent_oid) = self
+            .workbench
+            .commits
+            .iter()
+            .find(|c| c.oid == oid)
+            .and_then(|c| c.parents.first())
+            .cloned()
+        {
+            self.select_commit(parent_oid, cx);
+        }
+    }
+
+    pub(crate) fn action_go_to_child_commit(&mut self, oid: &str, cx: &mut Context<Self>) {
+        if let Some(child_oid) = self
+            .workbench
+            .commits
+            .iter()
+            .find(|c| c.parents.iter().any(|p| p == oid))
+            .map(|c| c.oid.clone())
+        {
+            self.select_commit(child_oid, cx);
+        }
+    }
+
+    pub(crate) fn load_diff_blame_if_needed(&mut self, cx: &mut Context<Self>) {
+        if !self.diff_show_blame || !self.has_valid_repo {
+            return;
+        }
+        let (path, rev) = match &self.diff_source {
+            DiffSource::WorkingFile { path, .. } => (path.clone(), Some("HEAD".to_string())),
+            DiffSource::CommitFile { path, .. } => {
+                (path.clone(), self.selected_commit_oid.clone())
+            }
+            DiffSource::None => return,
+        };
+        let key = format!("{}@{}", path, rev.as_deref().unwrap_or("WT"));
+        if self.diff_blame_loaded_for.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        self.diff_blame_loaded_for = Some(key.clone());
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::blame_file(&repo, rev.as_deref(), &path).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen
+                    || view.diff_blame_loaded_for.as_deref() != Some(key.as_str())
+                {
+                    return;
+                }
+                match res {
+                    Ok(lines) => view.diff_blame_lines = lines,
+                    Err(_) => view.diff_blame_lines.clear(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_stashes(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            self.stashes.clear();
+            cx.notify();
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move { ops::list_stashes(&repo).await })
+                .await
+                .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                if let Ok(entries) = res {
+                    view.stashes = entries;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_stash_apply(&mut self, selector: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let sel_label = selector.clone();
+        self.run_git_write_action(
+            format!("git stash apply {selector}"),
+            format!("Applying {selector}..."),
+            async move {
+                ops::stash_apply(&repo, &selector).await?;
+                Ok(format!("Applied {sel_label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_stash_pop_ref(&mut self, selector: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let sel_label = selector.clone();
+        self.run_git_write_action(
+            format!("git stash pop {selector}"),
+            format!("Popping {selector}..."),
+            async move {
+                ops::stash_pop_ref(&repo, &selector).await?;
+                Ok(format!("Popped {sel_label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_stash_drop(&mut self, selector: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let sel_label = selector.clone();
+        self.run_git_write_action(
+            format!("git stash drop {selector}"),
+            format!("Dropping {selector}..."),
+            async move {
+                ops::stash_drop(&repo, &selector).await?;
+                Ok(format!("Dropped {sel_label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn load_shelves(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            self.shelves.clear();
+            cx.notify();
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move { ops::list_shelves(&repo).await })
+                .await
+                .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                if let Ok(entries) = res {
+                    view.shelves = entries;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_shelve_changes(&mut self, name: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let label = name.clone();
+        self.run_git_write_action(
+            format!("shelf save '{name}'"),
+            format!("Shelving changes as '{name}'..."),
+            async move {
+                let entry = ops::shelve_changes(&repo, &name).await?;
+                Ok(format!("Shelved '{}' ({} bytes)", label, entry.size_bytes))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unshelve(&mut self, id: String, remove_after: bool, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let id_label = id.clone();
+        self.run_git_write_action(
+            format!("shelf unshelve {id}"),
+            format!("Unshelving {id}..."),
+            async move {
+                ops::unshelve_entry(&repo, &id, remove_after).await?;
+                Ok(format!("Unshelved {id_label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_delete_shelf(&mut self, id: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let id_label = id.clone();
+        self.run_git_write_action(
+            format!("shelf delete {id}"),
+            format!("Deleting shelf {id}..."),
+            async move {
+                ops::delete_shelf_entry(&repo, &id).await?;
+                Ok(format!("Deleted shelf {id_label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn load_tags(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            self.tags.clear();
+            cx.notify();
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move { ops::list_tags(&repo).await })
+                .await
+                .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                if let Ok(tags) = res {
+                    view.tags = tags;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_text_prompt(
+        &mut self,
+        prompt: PendingTextPrompt,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_transient_popovers();
+        self.branch_picker_open = false;
+        let placeholder = match &prompt {
+            PendingTextPrompt::NewBranch { .. } => {
+                translate("dialog.prompt.new_branch_placeholder")
+            }
+            PendingTextPrompt::NewTag { .. } => translate("dialog.prompt.new_tag_placeholder"),
+            PendingTextPrompt::CheckoutRevision => {
+                translate("dialog.prompt.checkout_rev_placeholder")
+            }
+            PendingTextPrompt::FilterByPath => {
+                translate("dialog.prompt.filter_path_placeholder")
+            }
+            PendingTextPrompt::FilterByBranches => {
+                translate("dialog.prompt.filter_branches_placeholder")
+            }
+            PendingTextPrompt::ShelveChanges => translate("dialog.prompt.shelve_placeholder"),
+            PendingTextPrompt::EditCommitMessage { .. } => {
+                translate("dialog.prompt.edit_commit_msg_placeholder")
+            }
+            PendingTextPrompt::RenameBranch { .. } => {
+                translate("dialog.prompt.rename_branch_placeholder")
+            }
+        };
+        let initial_value = match &prompt {
+            PendingTextPrompt::FilterByPath => {
+                self.commit_log_path_filter.clone().unwrap_or_default()
+            }
+            PendingTextPrompt::FilterByBranches => {
+                self.commit_log_multi_branch_filter.join(", ")
+            }
+            PendingTextPrompt::EditCommitMessage { current_summary } => current_summary.clone(),
+            PendingTextPrompt::RenameBranch { old_name } => old_name.clone(),
+            _ => String::new(),
+        };
+        self.pending_prompt = Some(prompt);
+        self.prompt_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+            inp.set_value(initial_value, window, cx);
+            inp.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn set_commit_log_path_filter(
+        &mut self,
+        path: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            self.commit_log_path_filter = None;
+            self.commit_log_path_filter_oids = None;
+            cx.notify();
+            return;
+        };
+        self.commit_log_path_filter = Some(path.clone());
+        self.commit_log_path_filter_oids = Some(HashSet::new());
+        cx.notify();
+        if !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let expected_path = path.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::list_commits_for_path(&repo, &path, 1000).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen
+                    || view.commit_log_path_filter.as_deref() != Some(expected_path.as_str())
+                {
+                    return;
+                }
+                match res {
+                    Ok(oids) => {
+                        view.commit_log_path_filter_oids = Some(oids.into_iter().collect());
+                    }
+                    Err(err) => {
+                        view.commit_log_path_filter = None;
+                        view.commit_log_path_filter_oids = None;
+                        view.push_toast(
+                            translate("commit_log.filter_paths"),
+                            err.to_string(),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn submit_pending_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.pending_prompt.take() else {
+            return;
+        };
+        let value = self.prompt_input.read(cx).value().trim().to_string();
+        if value.is_empty() {
+            self.pending_prompt = Some(prompt);
+            cx.notify();
+            return;
+        }
+        let repo = self.active_repo_path();
+        match prompt {
+            PendingTextPrompt::NewBranch { start_point } => {
+                let branch_name = value.clone();
+                let sp_clone = start_point.clone();
+                let cmd_label = match &start_point {
+                    Some(sp) => format!(
+                        "git checkout -b {branch_name} {}",
+                        sp.chars().take(7).collect::<String>()
+                    ),
+                    None => format!("git checkout -b {branch_name}"),
+                };
+                self.run_git_write_action(
+                    cmd_label,
+                    format!("Creating branch {branch_name}..."),
+                    async move {
+                        ops::create_branch_at(&repo, &branch_name, sp_clone.as_deref()).await?;
+                        Ok(format!("Created and switched to '{branch_name}'"))
+                    },
+                    cx,
+                );
+            }
+            PendingTextPrompt::NewTag { target_oid } => {
+                let tag_name = value.clone();
+                let short = target_oid.chars().take(7).collect::<String>();
+                self.run_git_write_action(
+                    format!("git tag {tag_name} {short}"),
+                    format!("Creating tag {tag_name}..."),
+                    async move {
+                        ops::create_tag_at(&repo, &tag_name, &target_oid).await?;
+                        Ok(format!("Created tag '{tag_name}' at {short}"))
+                    },
+                    cx,
+                );
+            }
+            PendingTextPrompt::CheckoutRevision => {
+                self.action_checkout_revision(value, cx);
+            }
+            PendingTextPrompt::FilterByPath => {
+                self.set_commit_log_path_filter(Some(value), cx);
+            }
+            PendingTextPrompt::FilterByBranches => {
+                let branches: Vec<String> = value
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+                self.commit_log_current_branch_only = false;
+                self.commit_log_branch_filter = None;
+                self.commit_log_multi_branch_filter = branches;
+                cx.notify();
+            }
+            PendingTextPrompt::ShelveChanges => {
+                self.action_shelve_changes(value, cx);
+            }
+            PendingTextPrompt::EditCommitMessage { .. } => {
+                self.action_amend_commit_message(value, cx);
+            }
+            PendingTextPrompt::RenameBranch { old_name } => {
+                if value != old_name {
+                    self.action_rename_branch(old_name, value, cx);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn action_amend_commit_message(&mut self, message: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            "git commit --amend --only -m ...".to_string(),
+            "Updating HEAD commit message...".to_string(),
+            async move {
+                ops::amend_commit_message(&repo, &message).await?;
+                Ok("Updated HEAD commit message".to_string())
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_commit_fixup(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git commit --fixup {short}"),
+            format!("Creating fixup! commit for {short}..."),
+            async move {
+                ops::commit_fixup(&repo, &oid).await?;
+                Ok(format!("Created fixup! commit for {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_commit_squash(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git commit --squash {short}"),
+            format!("Creating squash! commit for {short}..."),
+            async move {
+                ops::commit_squash(&repo, &oid).await?;
+                Ok(format!("Created squash! commit for {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_drop_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git rebase --onto {short}^ {short}"),
+            format!("Dropping commit {short}..."),
+            async move {
+                ops::drop_commit(&repo, &oid).await?;
+                Ok(format!("Dropped commit {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_rebase_autosquash(&mut self, base_oid: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let short = base_oid.chars().take(7).collect::<String>();
+        self.run_git_write_action(
+            format!("git rebase -i --autosquash {short}^"),
+            format!("Running autosquash rebase from {short}..."),
+            async move {
+                ops::rebase_autosquash(&repo, &base_oid).await?;
+                Ok(format!("Completed autosquash rebase from {short}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_show_repo_at_revision(&mut self, oid: String, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let short_oid = oid.chars().take(7).collect::<String>();
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let oid_bg = oid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                let files = ops::list_tree_at_revision(&repo, &oid_bg).await?;
+                let first_preview = if let Some(first) = files.first() {
+                    let bytes = ops::read_blob_at_revision(&repo, &oid_bg, first)
+                        .await
+                        .unwrap_or_default();
+                    format_revision_blob_preview(&bytes)
+                } else {
+                    String::new()
+                };
+                Ok::<_, anyhow::Error>((files, first_preview))
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                match res {
+                    Ok((files, preview_text)) => {
+                        let selected_file = files.first().cloned();
+                        view.revision_browser = Some(RevisionBrowserState {
+                            oid,
+                            short_oid,
+                            files,
+                            selected_file,
+                            preview_text,
+                        });
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        view.push_toast(
+                            translate("context.show_repo_at_revision"),
+                            e.to_string(),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_revision_browser_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(oid) = self.revision_browser.as_ref().map(|r| r.oid.clone()) else {
+            return;
+        };
+        if let Some(ref mut rb) = self.revision_browser {
+            rb.selected_file = Some(path.clone());
+            rb.preview_text = "Loading...".to_string();
+        }
+        cx.notify();
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let path_check = path.clone();
+        cx.spawn(async move |this, cx| {
+            let bytes = run_bg(&bg_rt, async move {
+                ops::read_blob_at_revision(&repo, &oid, &path)
+                    .await
+                    .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let text = format_revision_blob_preview(&bytes);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                if let Some(ref mut rb) = view.revision_browser
+                    && rb.selected_file.as_deref() == Some(path_check.as_str())
+                {
+                    rb.preview_text = text;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_compare_commit_with_local(
+        &mut self,
+        oid: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let short = oid.chars().take(7).collect::<String>();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let oid_bg = oid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                let entries = ops::diff_names_against_local(&repo, &oid_bg).await?;
+                let first_pair = if let Some((_, first_path)) = entries.first() {
+                    let old_bytes = ops::read_blob_at_revision(&repo, &oid_bg, first_path)
+                        .await
+                        .unwrap_or_default();
+                    let new_bytes = std::fs::read(repo.join(first_path)).unwrap_or_default();
+                    Some((first_path.clone(), old_bytes, new_bytes))
+                } else {
+                    None
+                };
+                Ok::<_, anyhow::Error>((entries, first_pair))
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                match res {
+                    Ok((entries, first_pair)) => {
+                        if let Some((path, old_bytes, new_bytes)) = first_pair {
+                            let count = entries.len();
+                            let tab_key = DiffTabKey::CommitFile {
+                                oid: oid.clone(),
+                                path: path.clone(),
+                            };
+                            view.open_commit_diff_tab(oid.clone(), path.clone(), cx);
+                            view.diff_source = DiffSource::CommitFile {
+                                path: path.clone(),
+                                old_bytes,
+                                new_bytes,
+                            };
+                            view.recompute_diff();
+                            view.sync_diff_tab_cache(&tab_key);
+                            view.load_diff_blame_if_needed(cx);
+                            view.show_balloon_toast(
+                                graft_ui_shell::components::IntBannerKind::Info,
+                                translate("context.compare_with_local"),
+                                Some(format!(
+                                    "{count} file(s) differ between {short} and local working tree"
+                                )),
+                                cx,
+                            );
+                        } else {
+                            view.show_balloon_toast(
+                                graft_ui_shell::components::IntBannerKind::Info,
+                                translate("context.compare_with_local"),
+                                Some(format!("Working tree matches {short} (no differences)")),
+                                cx,
+                            );
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        view.push_toast(
+                            translate("context.compare_with_local"),
+                            e.to_string(),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_revert_commit_file(
+        &mut self,
+        oid: String,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let parent_rev = format!("{oid}^");
+        let short = oid.chars().take(7).collect::<String>();
+        let path_label = path.clone();
+        self.run_git_write_action(
+            format!("git checkout {short}^ -- {path}"),
+            format!("Reverting {path} to parent of {short}..."),
+            async move {
+                ops::revert_file_to_revision(&repo, &parent_rev, &path).await?;
+                Ok(format!("Restored {path_label} from {short}^"))
+            },
+            cx,
+        );
     }
 
     pub(crate) fn action_open_worktree_terminal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -3356,7 +4729,7 @@ impl GraftWindow {
             CommandId::OpenRepository => self.prompt_open_repository(cx),
             CommandId::Fetch => self.action_fetch(cx),
             CommandId::Pull => self.action_pull(cx),
-            CommandId::Push => self.action_push(cx),
+            CommandId::Push => self.open_push_modal(cx),
             CommandId::Commit => {
                 self.shell.active_left_panel = Some(ToolPanel::Commit);
                 self.shell
@@ -3448,6 +4821,26 @@ impl GraftWindow {
             self.double_shift.reset();
             if self.pending_confirm.is_some() {
                 self.pending_confirm = None;
+                cx.notify();
+                return;
+            }
+            if self.pending_prompt.is_some() {
+                self.pending_prompt = None;
+                cx.notify();
+                return;
+            }
+            if self.pending_reset.is_some() {
+                self.pending_reset = None;
+                cx.notify();
+                return;
+            }
+            if self.pending_push.is_some() {
+                self.pending_push = None;
+                cx.notify();
+                return;
+            }
+            if self.revision_browser.is_some() {
+                self.revision_browser = None;
                 cx.notify();
                 return;
             }
@@ -3587,7 +4980,7 @@ impl GraftWindow {
             return;
         }
         if primary && mods.shift && key == "k" {
-            self.action_push(cx);
+            self.open_push_modal(cx);
             return;
         }
         if primary && !mods.shift && !mods.alt && key == "t" {
@@ -3606,8 +4999,19 @@ impl GraftWindow {
         if primary
             && !mods.shift
             && !mods.alt
+            && key == "s"
+            && let CenterTab::File(ref active_path) = self.active_center_tab
+            && self.file_editor_path.as_deref() == Some(active_path.as_str())
+        {
+            self.save_active_file_editor(cx);
+            return;
+        }
+        if primary
+            && !mods.shift
+            && !mods.alt
             && key == "f"
-            && matches!(self.active_center_tab, CenterTab::File(_))
+            && let CenterTab::File(ref active_path) = self.active_center_tab
+            && self.file_editor_path.as_deref() != Some(active_path.as_str())
         {
             self.file_viewer_find_open = true;
             self.file_viewer_find_input
@@ -3637,7 +5041,11 @@ impl GraftWindow {
             || self.project_picker_open
             || self.branch_picker_open
             || self.settings_open
-            || self.pending_confirm.is_some();
+            || self.pending_confirm.is_some()
+            || self.pending_prompt.is_some()
+            || self.pending_reset.is_some()
+            || self.pending_push.is_some()
+            || self.revision_browser.is_some();
 
         if !input_focused
             && !primary
@@ -3726,12 +5134,12 @@ impl GraftWindow {
         let t = p.tokens;
         div()
             .size_full()
-            .p(px(3.0))
+            .p(p.s(graft_ui_shell::ISLAND_GAP_SIDE_PX))
             .bg(rgb(t.island_frame_bg))
             .child(
                 div()
                     .size_full()
-                    .rounded(px(graft_ui_shell::ISLAND_RADIUS_PX as f32))
+                    .rounded(p.s(graft_ui_shell::ISLAND_RADIUS_PX as f32))
                     .bg(rgb(t.island_bg))
                     .when(!window_active, |el| el.opacity(0.92))
                     .overflow_hidden()
@@ -3823,6 +5231,7 @@ impl GraftWindow {
         let tab_header = IntPanelHeader::new("Git", p)
             .leading_label("Git")
             .active(focused)
+            .window_active(window.is_window_active())
             .tabs(tabs.into_iter().map(|(bp, id, label)| {
                 IntPanelTab::new(id, label, bp == panel).on_click(cx.listener(
                     move |this, _, _, cx| {
@@ -4058,6 +5467,8 @@ impl GraftWindow {
         }
         let file_tabs = self.open_file_tabs.iter().enumerate().map(|(idx, tab)| {
             let is_active = self.active_center_tab == CenterTab::File(tab.rel_path.clone());
+            let is_dirty = self.file_editor_path.as_deref() == Some(tab.rel_path.as_str())
+                && self.file_editor_dirty;
             let path_activate = tab.rel_path.clone();
             let path_close_btn = tab.rel_path.clone();
             let path_middle = tab.rel_path.clone();
@@ -4131,6 +5542,16 @@ impl GraftWindow {
                         }))
                         .child(tab.title.clone()),
                 )
+                .when(is_dirty, |el| {
+                    el.child(
+                        div()
+                            .w(p.s(6.0))
+                            .h(p.s(6.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(t.accent)),
+                    )
+                })
                 .when_some(qualifier, |el, q| {
                     el.child(
                         div()
@@ -4359,11 +5780,26 @@ impl Render for GraftWindow {
                 this.handle_modifiers_changed(ev, window, cx);
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    if this.log_col_drag.is_some() {
+                        this.finish_log_column_drag(cx);
+                    }
+                    if this.commit_details_drag.is_some() {
+                        this.finish_commit_details_drag(cx);
+                    }
+                    if this.diff_split_drag.is_some() {
+                        this.finish_diff_split_drag(cx);
+                    }
+                    return;
+                }
                 if this.log_col_drag.is_some() {
                     this.update_log_column_drag(f32::from(ev.position.x), cx);
                 }
                 if this.commit_details_drag.is_some() {
                     this.update_commit_details_drag(f32::from(ev.position.y), cx);
+                }
+                if this.diff_split_drag.is_some() {
+                    this.update_diff_split_drag(f32::from(ev.position.x), cx);
                 }
             }))
             .on_mouse_up(
@@ -4371,6 +5807,7 @@ impl Render for GraftWindow {
                 cx.listener(|this, _, _, cx| {
                     this.finish_log_column_drag(cx);
                     this.finish_commit_details_drag(cx);
+                    this.finish_diff_split_drag(cx);
                 }),
             )
             .relative()
@@ -4381,6 +5818,9 @@ impl Render for GraftWindow {
             .bg(rgb(t.island_frame_bg))
             .text_color(rgb(t.text_primary))
             .child(self.render_toolbar(&p, cx))
+            .when(has_repo && self.repo_op_state.is_some(), |el| {
+                el.child(self.render_repo_operation_banner(&p, cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -4417,6 +5857,18 @@ impl Render for GraftWindow {
             })
             .when(self.pending_confirm.is_some(), |el| {
                 el.child(self.render_confirm_modal(&p, cx))
+            })
+            .when(self.pending_prompt.is_some(), |el| {
+                el.child(self.render_text_prompt_modal(&p, cx))
+            })
+            .when(self.pending_reset.is_some(), |el| {
+                el.child(self.render_reset_mode_modal(&p, cx))
+            })
+            .when(self.pending_push.is_some(), |el| {
+                el.child(self.render_push_options_modal(&p, cx))
+            })
+            .when(self.revision_browser.is_some(), |el| {
+                el.child(self.render_revision_browser_modal(&p, cx))
             })
             .when(self.log_ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))
@@ -4559,6 +6011,23 @@ impl Render for DetachedDiffWindow {
                     .overflow_hidden()
                     .child(diff_body),
             )
+    }
+}
+
+fn format_revision_blob_preview(bytes: &[u8]) -> String {
+    const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+    if bytes.iter().take(4096).any(|&b| b == 0) {
+        return format!("<Binary file ({} bytes)>", bytes.len());
+    }
+    if bytes.len() > MAX_PREVIEW_BYTES {
+        let mut s = String::from_utf8_lossy(&bytes[..MAX_PREVIEW_BYTES]).into_owned();
+        s.push_str(&format!(
+            "\n\n... truncated ({} total bytes) ...",
+            bytes.len()
+        ));
+        s
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
     }
 }
 

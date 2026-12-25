@@ -80,7 +80,7 @@ impl RenderOnce for IntBadge {
             .flex_shrink_0()
             .when_some(self.border, |el, c| el.border_1().border_color(rgb(c)))
             .text_size(px((11.0 * s).max(9.0)))
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::NORMAL)
             .text_color(rgb(self.fg))
             .child(self.label)
     }
@@ -158,7 +158,7 @@ impl RenderOnce for IntBranchPill {
                     .font_weight(if self.kind == BranchPillKind::Head {
                         FontWeight::SEMIBOLD
                     } else {
-                        FontWeight::MEDIUM
+                        FontWeight::NORMAL
                     })
                     .text_color(rgb(t.text_primary))
                     .child(self.name),
@@ -207,7 +207,7 @@ impl RenderOnce for IntWorktreeBadge {
                     .text_ellipsis()
                     .whitespace_nowrap()
                     .text_size(p.font(11.0))
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(rgb(t.badge_worktree_fg))
                     .child(self.folder),
             )

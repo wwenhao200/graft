@@ -531,14 +531,9 @@ impl GraftWindow {
                             self.commit_panel_tab == 1,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            // TODO: implement IntelliJ Shelf storage
                             this.commit_panel_tab = 1;
-                            this.push_toast(
-                                translate("changes.tab_shelf"),
-                                translate("toast.todo_feature"),
-                                false,
-                                cx,
-                            );
+                            this.load_shelves(cx);
+                            cx.notify();
                         })),
                     )
                     .tab(
@@ -548,14 +543,9 @@ impl GraftWindow {
                             self.commit_panel_tab == 2,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            // TODO: wire full Stash browser tab
                             this.commit_panel_tab = 2;
-                            this.push_toast(
-                                translate("changes.tab_stash"),
-                                translate("toast.todo_feature"),
-                                false,
-                                cx,
-                            );
+                            this.load_stashes(cx);
+                            cx.notify();
                         })),
                     )
                     .on_collapse(
@@ -670,8 +660,245 @@ impl GraftWindow {
                         )
                     }),
             )
-            // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node)
-            .child(
+            // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
+            .when(self.commit_panel_tab == 1, |el| {
+                let shelves = self.shelves.clone();
+                el.child(
+                    div().flex_1().min_h_0().child(
+                        div()
+                            .id("shelf-list-scroll")
+                            .size_full()
+                            .px(p.s(PANEL_PADDING_X_PX as f32))
+                            .py(p.s(PANEL_PADDING_Y_PX as f32))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(6.0))
+                            .child(
+                                IntButton::new(
+                                    "btn-shelf-save-now",
+                                    translate("shelf.shelve_now"),
+                                    p,
+                                )
+                                .compact()
+                                .variant(IntButtonVariant::Secondary)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_text_prompt(
+                                        crate::workbench::PendingTextPrompt::ShelveChanges,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .when(shelves.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .py(p.s(8.0))
+                                        .px(p.s(2.0))
+                                        .text_size(p.font(13.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(translate("shelf.empty")),
+                                )
+                            })
+                            .children(shelves.into_iter().enumerate().map(|(idx, entry)| {
+                                let id_unshelve = entry.id.clone();
+                                let id_delete = entry.id.clone();
+                                let size_kb = (entry.size_bytes + 512) / 1024;
+                                div()
+                                    .id(SharedString::from(format!("shelf-row-{idx}")))
+                                    .w_full()
+                                    .p(p.s(6.0))
+                                    .rounded(p.s(4.0))
+                                    .border_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(p.s(4.0))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(p.s(6.0))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(p.font(12.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(t.text_primary))
+                                                    .truncate()
+                                                    .child(entry.name),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(p.font(11.0))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .child(format!("{} KB", size_kb.max(1))),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(4.0))
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
+                                                        "btn-shelf-unshelve-{idx}"
+                                                    )),
+                                                    translate("shelf.unshelve"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Secondary)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_unshelve(
+                                                        id_unshelve.clone(),
+                                                        true,
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
+                                                        "btn-shelf-delete-{idx}"
+                                                    )),
+                                                    translate("shelf.delete"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Ghost)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_delete_shelf(
+                                                        id_delete.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                            ),
+                                    )
+                            }))
+                            .overflow_scrollbar(),
+                    ),
+                )
+            })
+            .when(self.commit_panel_tab == 2, |el| {
+                let stashes = self.stashes.clone();
+                el.child(
+                    div().flex_1().min_h_0().child(
+                        div()
+                            .id("stash-list-scroll")
+                            .size_full()
+                            .px(p.s(PANEL_PADDING_X_PX as f32))
+                            .py(p.s(PANEL_PADDING_Y_PX as f32))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(4.0))
+                            .when(stashes.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .py(p.s(8.0))
+                                        .px(p.s(2.0))
+                                        .text_size(p.font(13.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(translate("stash.empty")),
+                                )
+                            })
+                            .children(stashes.into_iter().map(|entry| {
+                                let sel_apply = entry.selector.clone();
+                                let sel_pop = entry.selector.clone();
+                                let sel_drop = entry.selector.clone();
+                                div()
+                                    .id(SharedString::from(format!("stash-row-{}", entry.index)))
+                                    .w_full()
+                                    .p(p.s(6.0))
+                                    .rounded(p.s(4.0))
+                                    .border_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(p.s(4.0))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(p.s(6.0))
+                                            .child(
+                                                div()
+                                                    .text_size(p.font(12.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(t.accent))
+                                                    .child(entry.selector.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .truncate()
+                                            .child(entry.message),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(4.0))
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
+                                                        "btn-stash-apply-{}",
+                                                        entry.index
+                                                    )),
+                                                    translate("stash.apply"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Secondary)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_stash_apply(sel_apply.clone(), cx);
+                                                })),
+                                            )
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
+                                                        "btn-stash-pop-{}",
+                                                        entry.index
+                                                    )),
+                                                    translate("stash.pop"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Secondary)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_stash_pop_ref(sel_pop.clone(), cx);
+                                                })),
+                                            )
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
+                                                        "btn-stash-drop-{}",
+                                                        entry.index
+                                                    )),
+                                                    translate("stash.drop"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Ghost)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_stash_drop(sel_drop.clone(), cx);
+                                                })),
+                                            ),
+                                    )
+                            }))
+                            .overflow_scrollbar(),
+                    ),
+                )
+            })
+            .when(self.commit_panel_tab == 0, |el| {
+                el.child(
                 div().flex_1().min_h_0().child(
                     div()
                         .id("changes-list-scroll")
@@ -801,8 +1028,10 @@ impl GraftWindow {
                         .overflow_scrollbar(),
                 ),
             )
+            })
             // Bottom IntelliJ Islands Commit Message Composer (`IntTextArea` 72-col guide + History + `IntSplitButton`)
-            .child(
+            .when(self.commit_panel_tab == 0, |el| {
+                el.child(
                 div()
                     .relative()
                     .border_t_1()
@@ -820,12 +1049,12 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(p.s(6.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(p.s(6.0))
                                     .child(
                                         IntCheckbox::new("chk-commit-amend", amend_state, p)
                                             .label(translate("changes.commit_amend"))
@@ -975,12 +1204,12 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.0))
+                            .gap(p.s(6.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(p.s(6.0))
                                     .child(
                                         IntButton::new(
                                             "btn-commit-now",
@@ -1033,6 +1262,7 @@ impl GraftWindow {
                             ),
                     ),
             )
+            })
             .when(speed_active, |el| {
                 el.child(
                     IntSpeedSearchBar::new(

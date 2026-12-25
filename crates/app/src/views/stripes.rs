@@ -25,7 +25,7 @@ impl GraftWindow {
             (
                 ToolPanel::Project,
                 "proj",
-                "icons/ui/folder.svg",
+                "icons/ui/stripe/project_20x20.svg",
                 translate("panel.project"),
                 false,
                 t.accent,

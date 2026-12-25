@@ -1,8 +1,9 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::CONTROL_RADIUS_PX;
+use crate::components::focus_ring::focus_ring_outlined;
 use crate::components::palette::IntUiPalette;
+use crate::{BUTTON_HEIGHT_COMPACT_PX, BUTTON_HEIGHT_PX, CONTROL_RADIUS_PX};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -32,10 +33,14 @@ impl IntSegmentItem {
     }
 }
 
-/// Compact Int UI mutually-exclusive segmented switcher (`4px` outer radius, `3px` pill items).
+/// Int UI mutually-exclusive segmented switcher (`28px` default / `24px` compact, `4px` radius,
+/// explicit `focused` and `disabled` states with zero-shift `2px` vector focus ring).
 #[derive(IntoElement)]
 pub struct IntSegmentedControl {
     items: Vec<IntSegmentItem>,
+    compact: bool,
+    focused: bool,
+    disabled: bool,
     palette: IntUiPalette,
 }
 
@@ -43,8 +48,31 @@ impl IntSegmentedControl {
     pub fn new(items: Vec<IntSegmentItem>, palette: &IntUiPalette) -> Self {
         Self {
             items,
+            compact: true,
+            focused: false,
+            disabled: false,
             palette: palette.clone(),
         }
+    }
+
+    pub fn default_size(mut self) -> Self {
+        self.compact = false;
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
     }
 }
 
@@ -52,49 +80,103 @@ impl RenderOnce for IntSegmentedControl {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let p = &self.palette;
         let t = p.tokens;
-        // Official Jewel `SegmentedControl` + `SegmentedControlButton` geometry:
-        // `24px` total height, `1px` outer `control_border`, zero double-border trench:
-        // the selected segment overlaps the outer `1px` border (`-1px` margin) cleanly.
+        let height_px = if self.compact {
+            BUTTON_HEIGHT_COMPACT_PX as f32
+        } else {
+            BUTTON_HEIGHT_PX as f32
+        };
+        let text_px = if self.compact { 12.0 } else { 13.0 };
+        let radius_px = CONTROL_RADIUS_PX as f32;
+        let outer_border = if self.disabled {
+            t.disabled_border
+        } else {
+            t.control_border
+        };
+        let disabled = self.disabled;
+
         div()
-            .h(p.s(24.0))
+            .relative()
+            .h(p.s(height_px))
             .flex()
             .items_center()
-            .rounded(p.s(CONTROL_RADIUS_PX as f32))
+            .rounded(p.s(radius_px))
             .border_1()
-            .border_color(rgb(t.control_border))
+            .border_color(rgb(outer_border))
+            .when(self.focused && !disabled, |el| {
+                el.child(focus_ring_outlined(radius_px, t.focus_ring, p))
+            })
             .children(self.items.into_iter().map(|item| {
                 let on_click = item.on_click;
-                div()
+                let mut seg = div()
                     .id(item.id)
-                    .px(p.s(10.0))
+                    .px(p.s(if self.compact { 10.0 } else { 12.0 }))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(p.font(12.0))
+                    .text_size(p.font(text_px))
+                    .font_weight(FontWeight::NORMAL)
                     .whitespace_nowrap()
-                    .cursor_pointer()
+                    .when(!disabled, |el| el.cursor_pointer())
                     .when(item.active, |el| {
-                        el.h(p.s(24.0))
+                        el.h(p.s(height_px))
                             .my(px(-1.0))
                             .mx(px(-1.0))
-                            .rounded(p.s(CONTROL_RADIUS_PX as f32))
-                            .bg(rgb(t.segmented_selected_bg))
+                            .rounded(p.s(radius_px))
+                            .bg(rgb(if disabled {
+                                t.disabled_bg
+                            } else {
+                                t.segmented_selected_bg
+                            }))
                             .border_1()
-                            .border_color(rgb(t.segmented_selected_border))
-                            .text_color(rgb(t.text_primary))
-                            .font_weight(FontWeight::MEDIUM)
+                            .border_color(rgb(if disabled {
+                                t.disabled_border
+                            } else {
+                                t.segmented_selected_border
+                            }))
+                            .text_color(rgb(if disabled {
+                                t.disabled_fg
+                            } else {
+                                t.text_primary
+                            }))
                     })
                     .when(!item.active, |el| {
-                        el.h(p.s(22.0))
+                        el.h(p.s(height_px - 2.0))
                             .rounded(p.s(3.0))
-                            .text_color(rgb(t.text_secondary))
-                            .hover(move |s| {
-                                s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
+                            .text_color(rgb(if disabled {
+                                t.disabled_fg
+                            } else {
+                                t.text_secondary
+                            }))
+                            .when(!disabled, |d| {
+                                d.hover(move |s| {
+                                    s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_primary))
+                                })
+                                .active(move |s| s.bg(rgb(t.pressed_surface)))
                             })
-                            .active(move |s| s.bg(rgb(t.pressed_surface)))
                     })
-                    .on_click(move |ev, window, cx| on_click(ev, window, cx))
-                    .child(item.label)
+                    .child(item.label);
+                if !disabled {
+                    seg = seg.on_click(move |ev, window, cx| on_click(ev, window, cx));
+                }
+                seg
             }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn segmented_control_supports_default_compact_focused_and_disabled() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let ctrl = IntSegmentedControl::new(Vec::new(), &p)
+            .default_size()
+            .focused(true)
+            .disabled(false);
+        assert!(!ctrl.compact);
+        assert!(ctrl.focused);
+        assert!(!ctrl.disabled);
     }
 }

@@ -207,6 +207,10 @@ pub struct IntUiTokens {
     pub hairline_border: u32,
     pub stripe_separator: u32,
     pub control_border: u32,
+    pub control_border_pressed: u32,
+    pub combo_bg: u32,
+    pub disabled_border: u32,
+    pub accent_split_divider: u32,
     pub hover_surface: u32,
     pub pressed_surface: u32,
     pub selected_active: u32,
@@ -300,7 +304,7 @@ impl IntUiTokens {
                 toolbar_bg: r.gray3,
                 island_frame_bg: r.gray3,
                 island_bg: r.gray1,
-                island_border: 0x323438,
+                island_border: r.gray4,
                 island_border_focused: 0x454A54,
                 island_tab_bg: 0x27282E,
                 island_tab_border: r.gray4,
@@ -316,6 +320,10 @@ impl IntUiTokens {
                 hairline_border: r.gray4,
                 stripe_separator: r.gray5,
                 control_border: r.gray6,
+                control_border_pressed: r.gray7,
+                combo_bg: r.gray3,
+                disabled_border: r.gray5,
+                accent_split_divider: 0x83ACFC,
                 hover_surface: r.gray4,
                 pressed_surface: r.gray6,
                 selected_active: r.selection_active,
@@ -420,6 +428,10 @@ impl IntUiTokens {
                 hairline_border: 0xD3D5DB,
                 stripe_separator: r.gray6,
                 control_border: r.gray6,
+                control_border_pressed: r.gray7,
+                combo_bg: r.gray1,
+                disabled_border: r.gray5,
+                accent_split_divider: 0x88ADF7,
                 hover_surface: r.gray4,
                 pressed_surface: r.gray5,
                 selected_active: r.selection_active,
@@ -451,14 +463,14 @@ impl IntUiTokens {
                 danger_fg: 0xFFFFFF,
                 warning: r.yellow,
                 success: r.green,
-                banner_info_bg: 0xEDF3FF,
-                banner_info_border: 0x8CB3F6,
-                banner_warn_bg: 0xFFF7E0,
-                banner_warn_border: 0xE0B341,
-                banner_error_bg: 0xFFF2F3,
-                banner_error_border: 0xE88B95,
-                banner_success_bg: 0xE8F7EC,
-                banner_success_border: 0x7BC690,
+                banner_info_bg: 0xF5F8FE,
+                banner_info_border: 0xC2D6FC,
+                banner_warn_bg: 0xFFFAEB,
+                banner_warn_border: 0xFEE6B1,
+                banner_error_bg: 0xFFF7F7,
+                banner_error_border: 0xFAD4D8,
+                banner_success_bg: 0xF2FCF3,
+                banner_success_border: 0xC5E5CC,
                 column_guide: r.gray4,
                 git_added: r.green,
                 git_modified: r.blue6,
@@ -687,6 +699,11 @@ mod tests {
 
         assert_eq!(dark.window_canvas, 0x1E1F22);
         assert_eq!(dark.panel_surface, 0x2B2D30);
+        assert_eq!(dark.island_border, 0x393B40);
+        assert_eq!(dark.combo_bg, 0x2B2D30);
+        assert_eq!(dark.disabled_border, 0x43454A);
+        assert_eq!(dark.control_border_pressed, 0x6F737A);
+        assert_eq!(dark.accent_split_divider, 0x83ACFC);
         assert_eq!(dark.toolbar_bg, dark.island_frame_bg);
         assert_eq!(dark.island_tab_bg, 0x27282E);
         assert_eq!(dark.island_tab_active_bg, 0x25324D);
@@ -700,6 +717,18 @@ mod tests {
 
         assert_eq!(light.window_canvas, 0xF7F8FA);
         assert_eq!(light.editor_bg, 0xFFFFFF);
+        assert_eq!(light.combo_bg, 0xFFFFFF);
+        assert_eq!(light.disabled_border, 0xDFE1E5);
+        assert_eq!(light.control_border_pressed, 0x818594);
+        assert_eq!(light.accent_split_divider, 0x88ADF7);
+        assert_eq!(light.banner_info_bg, 0xF5F8FE);
+        assert_eq!(light.banner_info_border, 0xC2D6FC);
+        assert_eq!(light.banner_warn_bg, 0xFFFAEB);
+        assert_eq!(light.banner_warn_border, 0xFEE6B1);
+        assert_eq!(light.banner_error_bg, 0xFFF7F7);
+        assert_eq!(light.banner_error_border, 0xFAD4D8);
+        assert_eq!(light.banner_success_bg, 0xF2FCF3);
+        assert_eq!(light.banner_success_border, 0xC5E5CC);
         assert_eq!(light.toolbar_bg, light.island_frame_bg);
         assert_eq!(light.hairline_border, 0xD3D5DB);
         assert_eq!(light.island_tab_active_bg, 0xEDF3FF);

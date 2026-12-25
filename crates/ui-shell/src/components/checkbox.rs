@@ -1,6 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::components::focus_ring::{focus_ring_filled, focus_ring_outlined};
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{CHECKBOX_RADIUS_PX, CHECKBOX_SIZE_PX};
 use gpui_kit::prelude::FluentBuilder;
@@ -101,7 +102,7 @@ impl IntCheckbox {
             if filled {
                 t.disabled_accent_bg
             } else {
-                t.hairline_border
+                t.disabled_border
             }
         } else if filled {
             t.accent
@@ -131,21 +132,15 @@ impl RenderOnce for IntCheckbox {
             t.text_primary
         };
 
-        let focus_halo = vec![BoxShadow {
-            color: rgb(t.focus_ring).into(),
-            offset: point(px(0.0), px(0.0)),
-            blur_radius: px(0.0),
-            spread_radius: px(2.0),
-            inset: false,
-        }];
-
         let p = &self.palette;
         let box_id = SharedString::from(format!("{}-box", self.id));
+        let radius_px = CHECKBOX_RADIUS_PX as f32;
         let indicator = div()
             .id(box_id)
+            .relative()
             .w(p.s(CHECKBOX_SIZE_PX as f32))
             .h(p.s(CHECKBOX_SIZE_PX as f32))
-            .rounded(p.s(CHECKBOX_RADIUS_PX as f32))
+            .rounded(p.s(radius_px))
             .bg(rgb(box_bg))
             .border_1()
             .border_color(rgb(box_border))
@@ -164,7 +159,13 @@ impl RenderOnce for IntCheckbox {
                             .border_color(rgb(t.accent_pressed))
                     })
             })
-            .when(self.focused && !self.disabled, |el| el.shadow(focus_halo))
+            .when(self.focused && !self.disabled, |el| {
+                el.child(if filled {
+                    focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
+                } else {
+                    focus_ring_outlined(radius_px, t.focus_ring, p)
+                })
+            })
             .when(self.state == CheckState::Checked, |el| {
                 el.child(p.icon("icons/ui/check.svg", IconSize::Xs, icon_color))
             })
@@ -182,7 +183,7 @@ impl RenderOnce for IntCheckbox {
             .id(self.id)
             .flex()
             .items_center()
-            .gap(p.s(5.0))
+            .gap(p.s(8.0))
             .flex_shrink_0()
             .when(!self.disabled, |el| el.cursor_pointer())
             .child(indicator)
@@ -221,7 +222,7 @@ mod tests {
         let disabled_unchecked = IntCheckbox::new("cb-2", CheckState::Unchecked, &p).disabled(true);
         let (bg_u, border_u, _) = disabled_unchecked.resolved_colors();
         assert_eq!(bg_u, p.tokens.disabled_bg);
-        assert_eq!(border_u, p.tokens.hairline_border);
+        assert_eq!(border_u, p.tokens.disabled_border);
     }
 
     #[::core::prelude::v1::test]

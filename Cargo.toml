@@ -34,6 +34,7 @@ sha2 = "0.10"
 hex = "0.4"
 tempfile = "3"
 notify = "9.0.1"
+regex = "1"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
 

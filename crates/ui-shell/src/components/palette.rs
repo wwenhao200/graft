@@ -94,6 +94,11 @@ impl IntUiPalette {
         px((base_px * self.ui_scale()).max(9.0))
     }
 
+    /// Scale a UI line height proportionally to `ui_scale`.
+    pub fn line_height(&self, base_px: f32) -> Pixels {
+        self.s(base_px)
+    }
+
     /// Scale a code/editor layout dimension (e.g. diff line height, gutter width) to `code_scale`.
     pub fn code_s_f32(&self, base_px: f32) -> f32 {
         (base_px * self.code_scale()).round()
@@ -109,6 +114,11 @@ impl IntUiPalette {
         px((base_px * self.code_scale()).max(9.0))
     }
 
+    /// Scale a code/editor monospace line height proportionally to `code_scale`.
+    pub fn code_line_height(&self, base_px: f32) -> Pixels {
+        self.code_s(base_px)
+    }
+
     /// Scaled pixel-grid Int UI SVG icon (`IconSize` scaled proportionally to `ui_scale`).
     pub fn icon(&self, path: &'static str, size: IconSize, color: u32) -> Svg {
         svg()
@@ -118,13 +128,17 @@ impl IntUiPalette {
             .flex_shrink_0()
     }
 
-    /// Official Figma Int UI Kit `Popup` drop shadow (`offset (0, 6)`, `20px` blur).
+    /// Official Figma Int UI Kit `Popup` drop shadow (`offset (0, 6)`, `20px` blur, scaled).
     pub fn overlay_shadow(&self) -> Vec<BoxShadow> {
-        let alpha = if self.is_dark() { 0.45 } else { 0.24 };
+        let color = if self.is_dark() {
+            hsla(0.0, 0.0, 0.0, 0.45)
+        } else {
+            rgba(0x91919178).into()
+        };
         vec![BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, alpha),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(20.0),
+            color,
+            offset: point(px(0.0), self.s(6.0)),
+            blur_radius: self.s(20.0),
             spread_radius: px(0.0),
             inset: false,
         }]
@@ -142,6 +156,8 @@ pub enum IconSize {
     Md,
     /// `20×20px` — Left & Right Tool Window Stripe icons (`icons/ui/stripe/*_20x20.svg`).
     Lg,
+    /// `32×32px` — headless Alert semantic status icons (`question`, `warning`, `error`, `info`).
+    Xl,
 }
 
 impl IconSize {
@@ -151,6 +167,7 @@ impl IconSize {
             Self::Sm => 14.0,
             Self::Md => 16.0,
             Self::Lg => 20.0,
+            Self::Xl => 32.0,
         }
     }
 }
@@ -182,5 +199,15 @@ mod tests {
         assert!((p.code_scale() - 1.5).abs() < 1e-4);
         assert_eq!(p.s_f32(24.0), 30.0);
         assert_eq!(p.code_s_f32(20.0), 30.0);
+        assert_eq!(p.line_height(16.0), px(20.0));
+        assert_eq!(p.code_line_height(22.0), px(33.0));
+        assert_eq!(IconSize::Xl.px_f32(), 32.0);
+        assert_eq!(crate::BUTTON_PADDING_X_PX, 12);
+        assert_eq!(crate::DIALOG_FOOTER_HEIGHT_PX, 56);
+        assert_eq!(crate::FORM_GROUP_GAP_PX, 20);
+        assert_eq!(crate::BUTTON_GROUP_GAP_PX, 12);
+        let shadow = p.overlay_shadow();
+        assert_eq!(shadow.len(), 1);
+        assert_eq!(shadow[0].blur_radius, px(25.0));
     }
 }

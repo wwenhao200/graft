@@ -306,7 +306,7 @@ impl GraftWindow {
                                         .icon_color(t.git_added)
                                         .tooltip(translate("toolbar.push"))
                                         .on_click(
-                                            cx.listener(|this, _, _, cx| this.action_push(cx)),
+                                            cx.listener(|this, _, _, cx| this.open_push_modal(cx)),
                                         ),
                                 )
                                 .child(
@@ -840,7 +840,7 @@ impl GraftWindow {
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker_open = false;
-                                this.action_push(cx);
+                                this.open_push_modal(cx);
                             })),
                         )
                         .child(sep_line())
@@ -851,16 +851,12 @@ impl GraftWindow {
                                 translate("popup.new_branch"),
                                 Some(sc_new_branch),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: wire dedicated New Branch modal dialog
-                                this.branch_picker_open = false;
-                                this.shell.active_left_panel = Some(ToolPanel::Worktrees);
-                                this.shell
-                                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Worktrees));
-                                this.push_toast(
-                                    translate("popup.new_branch"),
-                                    translate("toast.todo_feature"),
-                                    false,
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_text_prompt(
+                                    crate::workbench::PendingTextPrompt::NewBranch {
+                                        start_point: None,
+                                    },
+                                    window,
                                     cx,
                                 );
                             })),
@@ -872,13 +868,10 @@ impl GraftWindow {
                                 translate("popup.checkout_tag_rev"),
                                 None,
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                // TODO: wire Checkout Tag or Revision dialog
-                                this.branch_picker_open = false;
-                                this.push_toast(
-                                    translate("popup.checkout_tag_rev"),
-                                    translate("toast.todo_feature"),
-                                    false,
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_text_prompt(
+                                    crate::workbench::PendingTextPrompt::CheckoutRevision,
+                                    window,
                                     cx,
                                 );
                             })),
@@ -1124,7 +1117,7 @@ impl GraftWindow {
                             }))
                         })
                     })
-                    // Tags section (TODO: populate real git tags)
+                    // Tags section (populated from `git tag --sort=-creatordate`)
                     .child(section_header(
                         "tags",
                         translate("popup.tags"),
@@ -1132,14 +1125,55 @@ impl GraftWindow {
                         cx,
                     ))
                     .when(!tags_collapsed, |el| {
-                        el.child(
-                            div()
-                                .pl(p.s(26.0))
-                                .py(p.s(4.0))
-                                .text_size(p.font(12.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(translate("popup.tags_empty")),
-                        )
+                        let filtered_tags: Vec<String> = self
+                            .tags
+                            .iter()
+                            .filter(|tag| {
+                                q.is_empty()
+                                    || tag.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
+                            })
+                            .cloned()
+                            .collect();
+                        if filtered_tags.is_empty() {
+                            el.child(
+                                div()
+                                    .pl(p.s(26.0))
+                                    .py(p.s(4.0))
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(translate("popup.tags_empty")),
+                            )
+                        } else {
+                            el.children(filtered_tags.into_iter().enumerate().map(|(i, tag)| {
+                                let checkout_tag = tag.clone();
+                                div()
+                                    .id(SharedString::from(format!("picker-tag-{i}")))
+                                    .h(p.s(26.0))
+                                    .pl(p.s(22.0))
+                                    .pr(p.s(10.0))
+                                    .mx(p.s(6.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.branch_picker_open = false;
+                                        this.action_checkout_revision(checkout_tag.clone(), cx);
+                                    }))
+                                    .child(p.icon("icons/ui/tag.svg", IconSize::Sm, t.text_muted))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .truncate()
+                                            .child(tag),
+                                    )
+                            }))
+                        }
                     }),
             )
             .into_any_element()
