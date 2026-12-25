@@ -424,10 +424,24 @@ impl GraftWindow {
                     .size_full()
                     .child(
                         uniform_list(
-                            SharedString::from(format!("commit-log-virtual-list-{matched_count}")),
+                            "commit-log-virtual-list",
                             matched_count,
                             cx.processor(
                                 move |this, range: std::ops::Range<usize>, _window, cx| {
+                                    // Infinite scroll: automatically fetch next page when viewport approaches the end
+                                    if this.has_more_commits
+                                        && !this.is_loading_more_commits
+                                        && range.end + 25 >= matched_count
+                                        && (!has_active_filters
+                                            || this.workbench.commits.len() < 4_000)
+                                    {
+                                        cx.spawn(async move |this, cx| {
+                                            let _ = this.update(cx, |v, cx| {
+                                                v.load_more_commits(cx);
+                                            });
+                                        })
+                                        .detach();
+                                    }
                                     let mut items = Vec::with_capacity(range.len());
                                     for vis_idx in range {
                                         let commit_idx = idx_for_list[vis_idx];
@@ -1440,35 +1454,6 @@ impl GraftWindow {
                 )
             })
             .child(div().flex_1().min_h_0().w_full().py(px(3.0)).child(list_el))
-            .when(self.has_more_commits, |el| {
-                let loading = self.is_loading_more_commits;
-                el.child(
-                    div()
-                        .id("commit-log-load-more")
-                        .h(p.s(graft_ui_shell::STATUS_BAR_HEIGHT_PX as f32))
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgb(t.island_bg))
-                        .border_t_1()
-                        .border_color(rgb(t.island_border))
-                        .text_size(p.font(12.0))
-                        .text_color(rgb(if loading { t.text_muted } else { t.accent }))
-                        .when(!loading, |d| {
-                            d.cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.load_more_commits(cx);
-                                }))
-                        })
-                        .child(if loading {
-                            translate("commit_log.loading_more")
-                        } else {
-                            translate("commit_log.load_more")
-                        }),
-                )
-            })
             // Floating Search History dropdown flush under `Text or hash` (IDEA style)
             .when(self.log_search_history_open, |el| {
                 let history = self.log_search_history.clone();
@@ -1476,60 +1461,69 @@ impl GraftWindow {
                 el.child(
                     IntDropdown::menu_panel("log-search-history-popover", 260.0, p)
                         .absolute()
-                        .top(p.s(32.0))
+                        .top(p.s(36.0))
                         .left(p.s(8.0))
                         .w(p.s(260.0))
                         .max_h(p.s(240.0))
+                        .occlude()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .when(history.is_empty(), |menu| {
-                            menu.child(
-                                div()
-                                    .px(p.s(10.0))
-                                    .py(p.s(6.0))
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .child("No recent searches"),
-                            )
-                        })
-                        .children(history.into_iter().enumerate().map(|(idx, item)| {
-                            let q = item.clone();
-                            let active =
-                                self.commit_log_filter_query == item || (query_empty && idx == 0);
+                        .child(
                             div()
-                                .id(SharedString::from(format!("log-search-hist-{idx}")))
+                                .id("log-search-history-scroll")
                                 .w_full()
-                                .h(p.s(26.0))
-                                .px(p.s(10.0))
-                                .rounded(p.s(4.0))
+                                .max_h(p.s(228.0))
                                 .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .when(active, |s| s.bg(rgb(t.selected_active)))
-                                .hover(move |s| s.bg(rgb(t.selected_active)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.commit_log_filter_query = q.clone();
-                                    this.commit_log_filter_input.update(cx, |inp, cx| {
-                                        inp.set_value(q.clone(), window, cx);
-                                    });
-                                    this.log_search_history_open = false;
-                                    cx.notify();
-                                }))
-                                .child(
+                                .flex_col()
+                                .when(history.is_empty(), |menu| {
+                                    menu.child(
+                                        div()
+                                            .px(p.s(10.0))
+                                            .py(p.s(6.0))
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child("No recent searches"),
+                                    )
+                                })
+                                .children(history.into_iter().enumerate().map(|(idx, item)| {
+                                    let q = item.clone();
+                                    let active = self.commit_log_filter_query == item
+                                        || (query_empty && idx == 0);
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(p.font(13.0))
-                                        .text_color(rgb(if active {
-                                            t.text_bright
-                                        } else {
-                                            t.text_primary
+                                        .id(SharedString::from(format!("log-search-hist-{idx}")))
+                                        .w_full()
+                                        .h(p.s(26.0))
+                                        .px(p.s(10.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .when(active, |s| s.bg(rgb(t.selected_active)))
+                                        .hover(move |s| s.bg(rgb(t.selected_active)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.commit_log_filter_query = q.clone();
+                                            this.commit_log_filter_input.update(cx, |inp, cx| {
+                                                inp.set_value(q.clone(), window, cx);
+                                            });
+                                            this.log_search_history_open = false;
+                                            cx.notify();
                                         }))
-                                        .truncate()
-                                        .child(item),
-                                )
-                        }))
-                        .overflow_scrollbar(),
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(p.font(13.0))
+                                                .text_color(rgb(if active {
+                                                    t.text_bright
+                                                } else {
+                                                    t.text_primary
+                                                }))
+                                                .truncate()
+                                                .child(item),
+                                        )
+                                }))
+                                .overflow_scrollbar(),
+                        ),
                 )
             })
             // Floating IntelliJ IDEA Branch filter dropdown menu (Select..., Favorites, Local >, <remote>/... >)
@@ -1881,54 +1875,66 @@ impl GraftWindow {
                             .left(px(454.0))
                             .w(px(232.0))
                             .max_h(px(260.0))
+                            .occlude()
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .children(items.into_iter().enumerate().map(|(bi, bname)| {
-                                let active = self.commit_log_branch_filter.as_deref()
-                                    == Some(bname.as_str());
-                                let select_name = bname.clone();
+                            .child(
                                 div()
-                                    .id(SharedString::from(format!("opt-log-br-sub-item-{bi}")))
+                                    .id("log-branch-submenu-scroll")
                                     .w_full()
-                                    .h(p.s(26.0))
-                                    .px(p.s(10.0))
-                                    .rounded(p.s(4.0))
+                                    .max_h(px(248.0))
                                     .flex()
-                                    .items_center()
-                                    .gap(p.s(6.0))
-                                    .cursor_pointer()
-                                    .when(active, |s| s.bg(rgb(t.selected_active)))
-                                    .hover(move |s| {
-                                        if active {
-                                            s
-                                        } else {
-                                            s.bg(rgb(t.hover_surface))
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.commit_log_current_branch_only = false;
-                                        this.commit_log_branch_filter = Some(select_name.clone());
-                                        this.commit_log_multi_branch_filter.clear();
-                                        this.log_branch_menu_open = false;
-                                        this.log_branch_submenu = None;
-                                        cx.notify();
-                                    }))
-                                    .child(p.icon(
-                                        "icons/ui/branch.svg",
-                                        IconSize::Xs,
-                                        t.text_muted,
-                                    ))
-                                    .child(
+                                    .flex_col()
+                                    .children(items.into_iter().enumerate().map(|(bi, bname)| {
+                                        let active = self.commit_log_branch_filter.as_deref()
+                                            == Some(bname.as_str());
+                                        let select_name = bname.clone();
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(p.font(12.5))
-                                            .text_color(rgb(t.text_primary))
-                                            .truncate()
-                                            .child(bname),
-                                    )
-                            }))
-                            .overflow_scrollbar(),
+                                            .id(SharedString::from(format!(
+                                                "opt-log-br-sub-item-{bi}"
+                                            )))
+                                            .w_full()
+                                            .h(p.s(26.0))
+                                            .px(p.s(10.0))
+                                            .rounded(p.s(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(6.0))
+                                            .cursor_pointer()
+                                            .when(active, |s| s.bg(rgb(t.selected_active)))
+                                            .hover(move |s| {
+                                                if active {
+                                                    s
+                                                } else {
+                                                    s.bg(rgb(t.hover_surface))
+                                                }
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.commit_log_current_branch_only = false;
+                                                this.commit_log_branch_filter =
+                                                    Some(select_name.clone());
+                                                this.commit_log_multi_branch_filter.clear();
+                                                this.log_branch_menu_open = false;
+                                                this.log_branch_submenu = None;
+                                                cx.notify();
+                                            }))
+                                            .child(p.icon(
+                                                "icons/ui/branch.svg",
+                                                IconSize::Xs,
+                                                t.text_muted,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(p.font(12.5))
+                                                    .text_color(rgb(t.text_primary))
+                                                    .truncate()
+                                                    .child(bname),
+                                            )
+                                    }))
+                                    .overflow_scrollbar(),
+                            ),
                     )
                 })
             })
@@ -1946,38 +1952,50 @@ impl GraftWindow {
                         .left(px(340.0))
                         .w(px(210.0))
                         .max_h(px(240.0))
+                        .occlude()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .overflow_scrollbar()
-                        .child(IntDropdown::option_row(
-                            &opt_all,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.commit_log_author_filter = None;
-                                this.log_author_menu_open = false;
-                                cx.notify();
-                            }),
-                        ))
-                        .children(author_options.into_iter().enumerate().map(|(i, author)| {
-                            let selected = self
-                                .commit_log_author_filter
-                                .as_deref()
-                                .is_some_and(|a| a.eq_ignore_ascii_case(&author));
-                            let opt = IntDropdownOption::new(
-                                format!("opt-log-auth-{i}"),
-                                author.clone(),
-                                selected,
-                            );
-                            let chosen = author;
-                            IntDropdown::option_row(
-                                &opt,
-                                p,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.commit_log_author_filter = Some(chosen.clone());
-                                    this.log_author_menu_open = false;
-                                    cx.notify();
-                                }),
-                            )
-                        })),
+                        .child(
+                            div()
+                                .id("log-author-dropdown-scroll")
+                                .w_full()
+                                .max_h(px(228.0))
+                                .flex()
+                                .flex_col()
+                                .child(IntDropdown::option_row(
+                                    &opt_all,
+                                    p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.commit_log_author_filter = None;
+                                        this.log_author_menu_open = false;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .children(author_options.into_iter().enumerate().map(
+                                    |(i, author)| {
+                                        let selected = self
+                                            .commit_log_author_filter
+                                            .as_deref()
+                                            .is_some_and(|a| a.eq_ignore_ascii_case(&author));
+                                        let opt = IntDropdownOption::new(
+                                            format!("opt-log-auth-{i}"),
+                                            author.clone(),
+                                            selected,
+                                        );
+                                        let chosen = author;
+                                        IntDropdown::option_row(
+                                            &opt,
+                                            p,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.commit_log_author_filter =
+                                                    Some(chosen.clone());
+                                                this.log_author_menu_open = false;
+                                                cx.notify();
+                                            }),
+                                        )
+                                    },
+                                ))
+                                .overflow_scrollbar(),
+                        ),
                 )
             })
             // Floating Date range filter dropdown menu

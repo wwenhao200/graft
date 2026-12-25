@@ -1725,7 +1725,14 @@ pub fn max_workers() -> usize {
                                 Ok(())
                             })
                         })??;
-                        settle(180, cx).await;
+                        // Wait for background git load in ephemeral_repo to finish before deleting on Windows
+                        for _ in 0..30 {
+                            let done = view_task.read_with(cx, |v, _| !v.is_loading);
+                            if done {
+                                break;
+                            }
+                            settle(100, cx).await;
+                        }
 
                         // Release OS file-watcher handle so Windows allows deleting the temp repo dir
                         handle.update(cx, |_, _, cx| {
@@ -1733,9 +1740,24 @@ pub fn max_workers() -> usize {
                                 v._fs_watcher = None;
                             });
                         })?;
-                        settle(80, cx).await;
+                        settle(120, cx).await;
 
-                        fs::remove_dir_all(&ephemeral_repo)?;
+                        let mut rm_err = None;
+                        for _ in 0..10 {
+                            match fs::remove_dir_all(&ephemeral_repo) {
+                                Ok(()) => {
+                                    rm_err = None;
+                                    break;
+                                }
+                                Err(err) => {
+                                    rm_err = Some(err);
+                                    settle(100, cx).await;
+                                }
+                            }
+                        }
+                        if let Some(err) = rm_err {
+                            return Err(err.into());
+                        }
                         let ephemeral_str = ephemeral_repo.to_string_lossy().to_string();
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {

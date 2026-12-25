@@ -128,6 +128,8 @@ impl GraftWindow {
                     .child(
                         // Left: Graft Brand Mark aligned directly over Left Stripe + JetBrains Project Widget + Branch Widget + VCS Icons
                         div()
+                            .id("toolbar-left-cluster")
+                            .occlude()
                             .flex()
                             .items_center()
                             .gap(p.s(2.0))
@@ -174,6 +176,9 @@ impl GraftWindow {
                                     .when(!project_picker_active, |el| {
                                         el.hover(move |s| s.bg(rgb(t.hover_surface)))
                                             .active(move |s| s.bg(rgb(t.pressed_surface)))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default();
                                     })
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_project_picker(cx);
@@ -237,6 +242,9 @@ impl GraftWindow {
                                         .when(!picker_active, |el| {
                                             el.hover(move |s| s.bg(rgb(t.hover_surface)))
                                                 .active(move |s| s.bg(rgb(t.pressed_surface)))
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                            window.prevent_default();
                                         })
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_branch_picker(window, cx);
@@ -338,6 +346,8 @@ impl GraftWindow {
                     .child(
                         // Right: Uniform 28×28px IntelliJ Islands utility cluster
                         div()
+                            .id("toolbar-right-cluster")
+                            .occlude()
                             .flex()
                             .items_center()
                             .gap(px(2.0))

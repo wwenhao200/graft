@@ -315,7 +315,11 @@ impl RenderOnce for IntButton {
         if !self.disabled
             && let Some(cb) = self.on_click
         {
-            btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+            btn = btn
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(move |ev, window, cx| cb(ev, window, cx));
         }
 
         btn
@@ -850,7 +854,11 @@ impl RenderOnce for IntIconButton {
         if !self.disabled
             && let Some(cb) = self.on_click
         {
-            btn = btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+            btn = btn
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.prevent_default();
+                })
+                .on_click(move |ev, window, cx| cb(ev, window, cx));
         }
 
         btn
