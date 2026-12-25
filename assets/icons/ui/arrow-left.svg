@@ -1,0 +1,4 @@
+<!-- Copyright 2000-2022 JetBrains s.r.o. and contributors. Use of this source code is governed by the Apache 2.0 license. -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path fill-rule="evenodd" clip-rule="evenodd" d="M6.34645 3.64645C6.54171 3.45118 6.85829 3.45118 7.05355 3.64645C7.24882 3.84171 7.24882 4.15829 7.05355 4.35355L3.9071 7.5L13.5071 7.5C13.7832 7.5 14.0071 7.72386 14.0071 8C14.0071 8.27614 13.7832 8.5 13.5071 8.5L3.90711 8.5L7.05355 11.6464C7.24882 11.8417 7.24882 12.1583 7.05355 12.3536C6.85829 12.5488 6.54171 12.5488 6.34645 12.3536L2.34644 8.35355L1.99289 8L2.34644 7.64645L6.34645 3.64645Z" fill="currentColor"/>
+</svg>

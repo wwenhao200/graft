@@ -690,14 +690,21 @@ impl GraftWindow {
                 2,
                 p,
                 || {
-                    let mut panel = IntDropdown::menu_panel(menu_id, 220.0, p).max_h(p.s(220.0));
+                    let mut list = div()
+                        .id(SharedString::from(format!("{menu_id}-scroll")))
+                        .w_full()
+                        .max_h(p.s(260.0))
+                        .flex()
+                        .flex_col()
+                        .gap(p.s(2.0));
                     for (opt, handler) in options {
-                        panel =
-                            panel.child(IntDropdown::option_row(&opt, p, move |ev, win, app| {
-                                handler(ev, win, app);
-                            }));
+                        list = list.child(IntDropdown::option_row(&opt, p, move |ev, win, app| {
+                            handler(ev, win, app);
+                        }));
                     }
-                    panel.overflow_scrollbar().into_any_element()
+                    IntDropdown::menu_panel(menu_id, 220.0, p)
+                        .child(list.overflow_scrollbar())
+                        .into_any_element()
                 },
             )
             .into_any_element()
@@ -3263,6 +3270,249 @@ impl GraftWindow {
                         })),
                 ]
             }
+            ContextMenuTarget::EditorTab { tab } => {
+                let total_closable = self.open_diff_tabs.len() + self.open_file_tabs.len();
+                let is_closable = !matches!(tab, crate::workbench::CenterTab::GitLog);
+                let has_other_closable = if is_closable {
+                    total_closable > 1
+                } else {
+                    total_closable > 0
+                };
+                let tab_close = tab.clone();
+                let tab_close_others = tab.clone();
+
+                let mut out: Vec<IntMenuItem> = vec![
+                    IntMenuItem::action("ctx-tab-close", translate("context.close_tab"))
+                        .with_shortcut("Ctrl+F4")
+                        .disabled(!is_closable)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            match &tab_close {
+                                crate::workbench::CenterTab::Diff(key) => {
+                                    this.close_center_diff_tab(key, cx);
+                                }
+                                crate::workbench::CenterTab::File(rel_path) => {
+                                    this.close_center_file_tab(rel_path, cx);
+                                }
+                                crate::workbench::CenterTab::GitLog => {}
+                            }
+                        })),
+                    IntMenuItem::action(
+                        "ctx-tab-close-others",
+                        translate("context.close_other_tabs"),
+                    )
+                    .disabled(!has_other_closable)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.close_other_center_tabs(&tab_close_others, cx);
+                    })),
+                    IntMenuItem::action("ctx-tab-close-all", translate("context.close_all_tabs"))
+                        .disabled(total_closable == 0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            this.close_all_center_tabs(cx);
+                        })),
+                ];
+
+                if let crate::workbench::CenterTab::Diff(diff_key) = tab {
+                    let key_separate = diff_key.clone();
+                    out.push(IntMenuItem::Separator);
+                    out.push(
+                        IntMenuItem::action(
+                            "ctx-tab-separate-window",
+                            translate("context.show_diff_separate_window"),
+                        )
+                        .with_icon("icons/ui/external.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            if this.active_center_tab
+                                != crate::workbench::CenterTab::Diff(key_separate.clone())
+                            {
+                                this.activate_center_diff_tab(key_separate.clone(), cx);
+                            }
+                            this.open_diff_in_separate_window(cx);
+                        })),
+                    );
+                }
+
+                out.push(IntMenuItem::Separator);
+                out.push(
+                    IntMenuItem::action(
+                        "ctx-tab-configure",
+                        translate("context.configure_editor_tabs"),
+                    )
+                    .with_icon("icons/ui/settings.svg")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.open_settings_at(crate::workbench::SettingsCategory::Editor, cx);
+                    })),
+                );
+
+                let rel_path_opt: Option<String> = match tab {
+                    crate::workbench::CenterTab::Diff(key) => {
+                        if self.active_center_tab == *tab {
+                            match &self.diff_source {
+                                crate::workbench::DiffSource::WorkingFile { path, .. }
+                                | crate::workbench::DiffSource::CommitFile { path, .. } => {
+                                    Some(path.clone())
+                                }
+                                crate::workbench::DiffSource::None => Some(key.path().to_string()),
+                            }
+                        } else {
+                            Some(key.path().to_string())
+                        }
+                    }
+                    crate::workbench::CenterTab::File(rel_path) => Some(rel_path.clone()),
+                    crate::workbench::CenterTab::GitLog => None,
+                };
+
+                if let Some(rel_path) = rel_path_opt {
+                    let copy_path = rel_path;
+                    out.push(IntMenuItem::Separator);
+                    out.push(
+                        IntMenuItem::action("ctx-tab-copy-path", translate("context.copy_path"))
+                            .with_icon("icons/ui/file.svg")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.copy_to_clipboard(copy_path.clone(), cx);
+                            })),
+                    );
+                }
+                out.push(
+                    IntMenuItem::action(
+                        "ctx-tab-open-in-fm",
+                        translate("context.open_in_file_manager"),
+                    )
+                    .with_icon("icons/ui/folder.svg")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.open_repo_root_in_file_manager(cx);
+                    })),
+                );
+
+                out
+            }
+            ContextMenuTarget::DiffGutter => {
+                vec![
+                    IntMenuItem::action("ctx-diff-gutter-blame", translate("diff.settings.blame"))
+                        .checked(Some(self.diff_show_blame))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            this.diff_show_blame = !this.diff_show_blame;
+                            this.load_diff_blame_if_needed(cx);
+                            cx.notify();
+                        })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-separate",
+                        translate("diff.settings.separate_window"),
+                    )
+                    .with_icon("icons/ui/external.svg")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.open_diff_in_separate_window(cx);
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-all-files",
+                        translate("diff.settings.all_files"),
+                    )
+                    .checked(Some(self.diff_all_files_mode))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_all_files_mode = !this.diff_all_files_mode;
+                        cx.notify();
+                    })),
+                    IntMenuItem::Separator,
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-ignore-ws",
+                        translate("diff.ignore_whitespaces"),
+                    )
+                    .checked(Some(self.diff_options.ignore_whitespace))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
+                        this.recompute_diff();
+                        cx.notify();
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-word-hl",
+                        translate("diff.highlight_words"),
+                    )
+                    .checked(Some(
+                        self.diff_highlight_mode == crate::workbench::DiffHighlightMode::Words,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_highlight_mode = match this.diff_highlight_mode {
+                            crate::workbench::DiffHighlightMode::Words => {
+                                crate::workbench::DiffHighlightMode::Lines
+                            }
+                            _ => crate::workbench::DiffHighlightMode::Words,
+                        };
+                        cx.notify();
+                    })),
+                    IntMenuItem::Separator,
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-show-ws",
+                        translate("diff.settings.show_whitespaces"),
+                    )
+                    .checked(Some(self.diff_show_whitespaces))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_show_whitespaces = !this.diff_show_whitespaces;
+                        cx.notify();
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-line-nums",
+                        translate("diff.settings.show_line_numbers"),
+                    )
+                    .checked(Some(self.diff_show_line_numbers))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_show_line_numbers = !this.diff_show_line_numbers;
+                        cx.notify();
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-indent-guides",
+                        translate("diff.settings.indent_guides"),
+                    )
+                    .checked(Some(self.diff_show_indent_guides))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_show_indent_guides = !this.diff_show_indent_guides;
+                        cx.notify();
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-soft-wrap",
+                        translate("diff.settings.soft_wrap"),
+                    )
+                    .checked(Some(self.diff_soft_wrap))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                        cx.notify();
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-syntax",
+                        translate("diff.settings.highlighting_level"),
+                    )
+                    .checked(Some(self.diff_show_syntax))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_show_syntax = !this.diff_show_syntax;
+                        cx.notify();
+                    })),
+                    IntMenuItem::action(
+                        "ctx-diff-gutter-breadcrumbs",
+                        translate("diff.settings.breadcrumbs"),
+                    )
+                    .checked(Some(self.diff_show_breadcrumbs))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
+                        cx.notify();
+                    })),
+                ]
+            }
         };
 
         IntContextMenu::new("graft-context-menu", p)
@@ -3302,6 +3552,285 @@ impl GraftWindow {
             .bottom(p.s(34.0))
             .right(p.s(52.0))
             .child(el)
+            .into_any_element()
+    }
+
+    /// Interactive IntelliJ-style Git Blame hover popover (selectable, click-to-copy, non-overflowing).
+    pub(crate) fn render_blame_popover(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(pop) = self.diff_blame_popover.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let vp_h = f32::from(vp.height);
+        let card_w = p.s_f32(430.0);
+        let card_h = p.s_f32(195.0);
+        let margin = 12.0_f32;
+        let left = pop
+            .left_px
+            .min((vp_w - card_w - margin).max(margin))
+            .max(margin);
+        let top = pop
+            .top_px
+            .min((vp_h - card_h - margin).max(margin))
+            .max(margin);
+
+        let author_line = if pop.author_email.is_empty() {
+            format!("Author: {}", pop.author)
+        } else {
+            format!("Author: {} {}", pop.author, pop.author_email)
+        };
+        let date_line = format!("Date: {}", pop.date_str);
+        let path_line = format!("Path: {}", pop.path);
+        let summary_display = {
+            let clean = pop.summary.trim().replace(['\r', '\n'], " ");
+            let mut chars = clean.chars();
+            let head: String = chars.by_ref().take(120).collect();
+            if chars.next().is_some() {
+                format!("{head}…")
+            } else {
+                head
+            }
+        };
+
+        let full_copy_text = {
+            let mut lines = vec![
+                format!("commit {}", pop.oid),
+                author_line.clone(),
+                date_line.clone(),
+            ];
+            if !pop.path.is_empty() {
+                lines.push(path_line.clone());
+            }
+            if !pop.summary.is_empty() {
+                lines.push(String::new());
+                lines.push(pop.summary.clone());
+            }
+            lines.join("\n")
+        };
+
+        let oid_copy = pop.oid.clone();
+        let author_copy = if pop.author_email.is_empty() {
+            pop.author.clone()
+        } else {
+            format!("{} {}", pop.author, pop.author_email)
+        };
+        let date_copy = pop.date_str.clone();
+        let path_copy = pop.path.clone();
+        let summary_copy = pop.summary.clone();
+
+        div()
+            .id("blame-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.diff_blame_popover = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.diff_blame_popover = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("blame-popover-card")
+                    .absolute()
+                    .left(px(left))
+                    .top(px(top))
+                    .w(px(card_w))
+                    .px(p.s(12.0))
+                    .py(p.s(10.0))
+                    .rounded(p.s(8.0))
+                    .bg(rgb(t.popover_surface))
+                    .border_1()
+                    .border_color(rgb(t.popup_border))
+                    .shadow(p.overlay_shadow())
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(4.0))
+                    .font_family(p.ui_font.clone())
+                    .text_size(p.font(12.0))
+                    .line_height(p.s(18.0))
+                    .text_color(rgb(t.text_primary))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(p.s(6.0))
+                            .child(
+                                div()
+                                    .id("blame-pop-oid")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(4.0))
+                                    .rounded(p.s(4.0))
+                                    .px(p.s(3.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_to_clipboard(oid_copy.clone(), cx);
+                                    }))
+                                    .child("commit")
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .font_family(p.mono_font.clone())
+                                            .text_color(rgb(t.link))
+                                            .child(pop.oid.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(4.0))
+                                    .child(
+                                        div()
+                                            .id("blame-pop-copy-all")
+                                            .px(p.s(6.0))
+                                            .h(p.s(20.0))
+                                            .rounded(p.s(4.0))
+                                            .border_1()
+                                            .border_color(rgb(t.popup_border))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(p.font(11.0))
+                                            .text_color(rgb(t.text_secondary))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(rgb(t.hover_surface))
+                                                    .text_color(rgb(t.text_bright))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy_to_clipboard(full_copy_text.clone(), cx);
+                                            }))
+                                            .child("Copy"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("blame-pop-close")
+                                            .w(p.s(20.0))
+                                            .h(p.s(20.0))
+                                            .rounded(p.s(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(rgb(t.hover_surface))
+                                                    .text_color(rgb(t.text_bright))
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.diff_blame_popover = None;
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("blame-pop-author")
+                            .w_full()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .rounded(p.s(4.0))
+                            .px(p.s(3.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_to_clipboard(author_copy.clone(), cx);
+                            }))
+                            .child(author_line),
+                    )
+                    .child(
+                        div()
+                            .id("blame-pop-date")
+                            .w_full()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .rounded(p.s(4.0))
+                            .px(p.s(3.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_to_clipboard(date_copy.clone(), cx);
+                            }))
+                            .child(date_line),
+                    )
+                    .when(!pop.path.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .id("blame-pop-path")
+                                .w_full()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .rounded(p.s(4.0))
+                                .px(p.s(3.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_to_clipboard(path_copy.clone(), cx);
+                                }))
+                                .child(path_line),
+                        )
+                    })
+                    .when(!summary_display.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .id("blame-pop-summary")
+                                .w_full()
+                                .mt(p.s(4.0))
+                                .pt(p.s(6.0))
+                                .border_t_1()
+                                .border_color(rgb(t.popup_border))
+                                .rounded(p.s(4.0))
+                                .px(p.s(3.0))
+                                .overflow_hidden()
+                                .text_color(rgb(t.text_bright))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_to_clipboard(summary_copy.clone(), cx);
+                                }))
+                                .child(summary_display),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 }

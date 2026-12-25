@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::components::focus_ring::focus_ring_outlined;
+use crate::components::focus_ring::focus_ring_outlined_bordered;
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{
     BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
@@ -193,7 +193,7 @@ impl RenderOnce for IntTextField {
             .border_1()
             .border_color(rgb(border_col))
             .when_some(ring_col, |el, col| {
-                el.child(focus_ring_outlined(CONTROL_RADIUS_PX as f32, col, p))
+                el.child(focus_ring_outlined_bordered(CONTROL_RADIUS_PX as f32, col, p))
             })
             .flex()
             .items_center()
@@ -366,7 +366,7 @@ impl RenderOnce for IntTextArea {
             .border_1()
             .border_color(rgb(border_col))
             .when(self.focused && !self.disabled, |el| {
-                el.child(focus_ring_outlined(
+                el.child(focus_ring_outlined_bordered(
                     CONTROL_RADIUS_PX as f32,
                     t.focus_ring,
                     p,

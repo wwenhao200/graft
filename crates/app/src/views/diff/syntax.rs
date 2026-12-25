@@ -357,18 +357,7 @@ pub(crate) fn styled_code_line_with_ws(
     }
 }
 
-/// Format a real `git blame --porcelain` gutter label (`YYYY/MM/DD  Author`).
-pub(super) fn format_blame_gutter(
-    blame: &std::collections::HashMap<usize, graft_git_core::ops::BlameLine>,
-    line_no: Option<usize>,
-) -> String {
-    let Some(ln) = line_no else {
-        return String::new();
-    };
-    let Some(entry) = blame.get(&ln) else {
-        return String::new();
-    };
-    let days = entry.timestamp.div_euclid(86_400);
+fn days_to_ymd(days: i64) -> (i64, u64, u64) {
     // Howard Hinnant civil_from_days (UTC YYYY/MM/DD)
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -380,5 +369,30 @@ pub(super) fn format_blame_gutter(
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d)
+}
+
+/// Format a real `git blame --porcelain` gutter label (`YYYY/MM/DD  Author`).
+pub(super) fn format_blame_gutter(
+    blame: &std::collections::HashMap<usize, graft_git_core::ops::BlameLine>,
+    line_no: Option<usize>,
+) -> String {
+    let Some(ln) = line_no else {
+        return String::new();
+    };
+    let Some(entry) = blame.get(&ln) else {
+        return String::new();
+    };
+    let (year, m, d) = days_to_ymd(entry.timestamp.div_euclid(86_400));
     format!("{year:04}/{m:02}/{d:02}  {}", entry.author)
+}
+
+/// Format a blame timestamp as `YYYY/MM/DD HH:MM` for the IDEA-style blame hover tooltip.
+pub(super) fn format_blame_datetime(timestamp: i64) -> String {
+    let days = timestamp.div_euclid(86_400);
+    let secs = timestamp.rem_euclid(86_400);
+    let hour = secs / 3600;
+    let min = (secs % 3600) / 60;
+    let (year, m, d) = days_to_ymd(days);
+    format!("{year:04}/{m:02}/{d:02} {hour:02}:{min:02}")
 }

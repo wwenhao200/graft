@@ -82,7 +82,11 @@ pub struct ShelfEntry {
 pub struct BlameLine {
     pub oid: String,
     pub author: String,
+    #[serde(default)]
+    pub author_email: String,
     pub timestamp: i64,
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -757,24 +761,31 @@ pub async fn blame_file(
 /// Parse `git blame --porcelain` output into 1-based line metadata.
 pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
     let mut result = HashMap::new();
-    let mut commit_meta: HashMap<String, (String, i64)> = HashMap::new();
+    let mut commit_meta: HashMap<String, (String, String, i64, String)> = HashMap::new();
     let mut cur_oid: Option<String> = None;
     let mut cur_line: usize = 0;
     let mut cur_author: Option<String> = None;
+    let mut cur_email: Option<String> = None;
     let mut cur_ts: Option<i64> = None;
+    let mut cur_summary: Option<String> = None;
 
     for line in raw.lines() {
         if line.starts_with('\t') {
             if let Some(oid) = cur_oid.take() {
-                let (author, ts) = if let Some(a) = cur_author.take() {
+                let (author, author_email, ts, summary) = if let Some(a) = cur_author.take() {
+                    let email = cur_email.take().unwrap_or_default();
                     let t = cur_ts.take().unwrap_or(0);
-                    commit_meta.insert(oid.clone(), (a.clone(), t));
-                    (a, t)
+                    let sum = cur_summary.take().unwrap_or_default();
+                    commit_meta.insert(oid.clone(), (a.clone(), email.clone(), t, sum.clone()));
+                    (a, email, t, sum)
                 } else {
+                    cur_email = None;
+                    cur_ts = None;
+                    cur_summary = None;
                     commit_meta
                         .get(&oid)
                         .cloned()
-                        .unwrap_or_else(|| ("Unknown".to_string(), 0))
+                        .unwrap_or_else(|| ("Unknown".to_string(), String::new(), 0, String::new()))
                 };
                 if cur_line > 0 {
                     result.insert(
@@ -782,7 +793,9 @@ pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
                         BlameLine {
                             oid,
                             author,
+                            author_email,
                             timestamp: ts,
+                            summary,
                         },
                     );
                 }
@@ -803,8 +816,12 @@ pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
             }
         } else if let Some(a) = line.strip_prefix("author ") {
             cur_author = Some(a.trim().to_string());
+        } else if let Some(e) = line.strip_prefix("author-mail ") {
+            cur_email = Some(e.trim().to_string());
         } else if let Some(t) = line.strip_prefix("author-time ") {
             cur_ts = t.trim().parse::<i64>().ok();
+        } else if let Some(s) = line.strip_prefix("summary ") {
+            cur_summary = Some(s.trim().to_string());
         }
     }
     result

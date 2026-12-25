@@ -137,6 +137,7 @@ pub(crate) enum DiffHighlightMode {
     None,
 }
 
+#[allow(dead_code)]
 impl DiffHighlightMode {
     pub const ALL: [Self; 3] = [Self::Words, Self::Lines, Self::None];
 
@@ -461,6 +462,10 @@ pub(crate) enum ContextMenuTarget {
     WelcomeGroup {
         group_name: String,
     },
+    EditorTab {
+        tab: CenterTab,
+    },
+    DiffGutter,
 }
 
 /// Active floating Int UI context menu state.
@@ -469,6 +474,19 @@ pub(crate) struct ActiveContextMenu {
     pub left_px: f32,
     pub top_px: f32,
     pub target: ContextMenuTarget,
+}
+
+/// Active interactive IntelliJ-style Git Blame hover popover (selectable & copyable).
+#[derive(Debug, Clone)]
+pub(crate) struct ActiveBlamePopover {
+    pub left_px: f32,
+    pub top_px: f32,
+    pub oid: String,
+    pub author: String,
+    pub author_email: String,
+    pub date_str: String,
+    pub path: String,
+    pub summary: String,
 }
 
 /// Unique identity key for an open Diff tab in the main center editor tab bar.
@@ -602,6 +620,22 @@ pub struct GraftWindow {
     pub(crate) diff_split_ratio: f32,
     /// Active drag state for the Side-by-Side Diff center divider: `(start_x, start_ratio, pane_width_px)`.
     pub(crate) diff_split_drag: Option<(f32, f32, f32)>,
+    /// Horizontal scroll offsets (px) for left/right Side-by-Side Diff code panes.
+    pub(crate) diff_left_scroll_x: f32,
+    pub(crate) diff_right_scroll_x: f32,
+    /// Active drag state for Side-by-Side Diff horizontal scrollbar thumb:
+    /// `(is_right, start_mouse_x, start_scroll_x, max_scroll_x, track_travel_px)`.
+    pub(crate) diff_hscroll_drag: Option<(bool, f32, f32, f32, f32)>,
+    /// Saved `(left_panel, right_panel)` state for double-clicking an editor tab to hide/restore side docks.
+    pub(crate) saved_side_panels: Option<(Option<ToolPanel>, Option<RightPanel>)>,
+    /// Selected line range in the Diff viewer: `(is_right_pane, anchor_row, active_row)`.
+    pub(crate) diff_selected_lines: Option<(bool, usize, usize)>,
+    /// Whether the user is currently dragging to select lines in the Diff viewer.
+    pub(crate) diff_selecting_lines: bool,
+    /// Selected text in the Diff header (commit hash / relative path) for quick `Ctrl+C` copy.
+    pub(crate) diff_selected_header_text: Option<String>,
+    /// Active interactive Git Blame hover popover.
+    pub(crate) diff_blame_popover: Option<ActiveBlamePopover>,
     pub(crate) commit_details_show_description: bool,
     pub(crate) commit_details_show_diff_preview: bool,
     pub(crate) commit_details_view_menu_open: bool,
@@ -1007,12 +1041,15 @@ impl GraftWindow {
             commit_file_pair_cache: VecDeque::with_capacity(16),
             selected_file_path: None,
             selected_agent_id: None,
-            diff_view_mode: DiffViewMode::Unified,
-            diff_options: DiffOptions::default(),
+            diff_view_mode: DiffViewMode::SideBySide,
+            diff_options: DiffOptions {
+                context_lines: 100_000,
+                ..DiffOptions::default()
+            },
             diff_source: DiffSource::None,
             diff_content: DiffContent::Empty,
             diff_syntax_cache: None,
-            diff_collapse_unchanged: true,
+            diff_collapse_unchanged: false,
             diff_show_blame: false,
             diff_blame_lines: HashMap::new(),
             diff_blame_loaded_for: None,
@@ -1035,7 +1072,7 @@ impl GraftWindow {
             diff_show_whitespaces: false,
             diff_show_indent_guides: false,
             diff_show_syntax: true,
-            diff_show_breadcrumbs: true,
+            diff_show_breadcrumbs: false,
             diff_all_files_mode: false,
             diff_soft_wrap: false,
             diff_align_changes: true,
@@ -1046,6 +1083,14 @@ impl GraftWindow {
             commit_details_drag: None,
             diff_split_ratio: initial_diff_split_ratio,
             diff_split_drag: None,
+            diff_left_scroll_x: 0.0,
+            diff_right_scroll_x: 0.0,
+            diff_hscroll_drag: None,
+            saved_side_panels: None,
+            diff_selected_lines: None,
+            diff_selecting_lines: false,
+            diff_selected_header_text: None,
+            diff_blame_popover: None,
             commit_details_show_description: true,
             commit_details_show_diff_preview: false,
             commit_details_view_menu_open: false,
@@ -2239,6 +2284,126 @@ impl GraftWindow {
                     .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
             }
         }
+        cx.notify();
+    }
+
+    /// Close all closable center tabs except `keep` (prompts if a dirty file tab would be closed).
+    pub(crate) fn close_other_center_tabs(&mut self, keep: &CenterTab, cx: &mut Context<Self>) {
+        match keep {
+            CenterTab::Diff(keep_key) => {
+                self.open_diff_tabs.retain(|t| &t.key == keep_key);
+                let dirty_path = if self.file_editor_dirty {
+                    self.file_editor_path.clone()
+                } else {
+                    None
+                };
+                self.open_file_tabs
+                    .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
+                if dirty_path.is_none() {
+                    self.file_editor_path = None;
+                    self.file_editor_loaded_path = None;
+                }
+                self.activate_center_diff_tab(keep_key.clone(), cx);
+                if let Some(dirty) = dirty_path {
+                    self.close_center_file_tab(&dirty, cx);
+                }
+            }
+            CenterTab::File(keep_path) => {
+                self.open_diff_tabs.clear();
+                let dirty_other = if self.file_editor_dirty
+                    && self.file_editor_path.as_deref() != Some(keep_path.as_str())
+                {
+                    self.file_editor_path.clone()
+                } else {
+                    None
+                };
+                self.open_file_tabs.retain(|t| {
+                    t.rel_path == *keep_path
+                        || dirty_other.as_deref() == Some(t.rel_path.as_str())
+                });
+                self.active_center_tab = CenterTab::File(keep_path.clone());
+                self.shell.set_active_pane(ActivePane::DiffOrMerge);
+                cx.notify();
+                if let Some(dirty) = dirty_other {
+                    self.close_center_file_tab(&dirty, cx);
+                }
+            }
+            CenterTab::GitLog => {
+                self.close_all_center_tabs(cx);
+            }
+        }
+    }
+
+    /// Close all closable center Diff and File tabs, returning focus to pinned `Git Log`.
+    pub(crate) fn close_all_center_tabs(&mut self, cx: &mut Context<Self>) {
+        self.open_diff_tabs.clear();
+        let dirty_path = if self.file_editor_dirty {
+            self.file_editor_path.clone()
+        } else {
+            None
+        };
+        self.open_file_tabs
+            .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
+        if dirty_path.is_none() {
+            self.file_editor_path = None;
+            self.file_editor_loaded_path = None;
+            self.active_center_tab = CenterTab::GitLog;
+            self.shell
+                .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
+        }
+        cx.notify();
+        if let Some(dirty) = dirty_path {
+            self.close_center_file_tab(&dirty, cx);
+        }
+    }
+
+    /// Open Settings directly on a specific category (e.g. `SettingsCategory::Editor`).
+    pub(crate) fn open_settings_at(&mut self, category: SettingsCategory, cx: &mut Context<Self>) {
+        self.settings_category = category;
+        if !self.settings_open {
+            self.toggle_settings(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Open the current project repository root directory in the OS file manager (Explorer / Finder).
+    pub(crate) fn open_repo_root_in_file_manager(&mut self, cx: &mut Context<Self>) {
+        let root = self.active_repo_path();
+        let target = std::fs::canonicalize(&root).unwrap_or(root);
+        #[cfg(target_os = "windows")]
+        let target_arg = {
+            let s = target.to_string_lossy();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        };
+        #[cfg(target_os = "windows")]
+        let res = std::process::Command::new("explorer")
+            .arg(target_arg)
+            .spawn();
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").arg(&target).spawn();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(&target).spawn();
+        if let Err(err) = res {
+            self.status_message = format!("Failed to open file manager: {err}");
+            cx.notify();
+        }
+    }
+
+    /// Toggle collapsing/restoring both left and right side docks when double-clicking a center tab.
+    pub(crate) fn toggle_side_panels_for_editor_focus(&mut self, cx: &mut Context<Self>) {
+        if self.shell.active_left_panel.is_some() || self.shell.active_right_panel.is_some() {
+            self.saved_side_panels = Some((
+                self.shell.active_left_panel,
+                self.shell.active_right_panel,
+            ));
+            self.shell.active_left_panel = None;
+            self.shell.active_right_panel = None;
+        } else if let Some((left, right)) = self.saved_side_panels.take() {
+            self.shell.active_left_panel = left;
+            self.shell.active_right_panel = right;
+        }
+        self.persist_state();
         cx.notify();
     }
 
@@ -5705,21 +5870,18 @@ impl GraftWindow {
     }
 
     pub(crate) fn navigate_diff_hunk(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let total = match &self.diff_content {
-            DiffContent::Hunks(hunks) => hunks.len(),
-            _ => 0,
-        };
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        let total = self.compute_diff_change_offsets(&p).len();
         if total == 0 {
             return;
         }
         let next_idx = if delta >= 0 {
-            (self.diff_active_hunk_idx + delta as usize).min(total - 1)
+            (self.diff_active_hunk_idx + delta as usize) % total
         } else {
-            self.diff_active_hunk_idx
-                .saturating_sub(delta.unsigned_abs())
+            let step = delta.unsigned_abs() % total;
+            (self.diff_active_hunk_idx + total - step) % total
         };
         self.diff_active_hunk_idx = next_idx;
-        let p = IntUiPalette::from_theme(Theme::global(cx));
         self.scroll_to_diff_hunk(next_idx, &p);
         cx.notify();
     }
@@ -5754,9 +5916,24 @@ impl GraftWindow {
             mods.control
         };
 
+        // Copy selected Diff header text (hash / path) or selected Diff code lines via Ctrl/Cmd+C
+        if primary
+            && !mods.shift
+            && !mods.alt
+            && key.eq_ignore_ascii_case("c")
+            && let Some(selected_text) = self.extract_selected_diff_text()
+        {
+            self.copy_to_clipboard(selected_text, cx);
+            return;
+        }
+
         // Topmost-only Escape dismissal hierarchy
         if key == "escape" {
             self.double_shift.reset();
+            if self.diff_blame_popover.take().is_some() {
+                cx.notify();
+                return;
+            }
             if self.pending_confirm.is_some() {
                 self.pending_confirm = None;
                 cx.notify();
@@ -6263,12 +6440,34 @@ impl GraftWindow {
                 el.border_color(transparent_black())
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
             })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        this.toggle_side_panels_for_editor_focus(cx);
+                    }
+                }),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.active_center_tab = CenterTab::GitLog;
                 this.shell
                     .set_active_pane(commit_log_pane_id_for(this.shell.git_log_placement));
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_context_menu(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        ContextMenuTarget::EditorTab {
+                            tab: CenterTab::GitLog,
+                        },
+                        cx,
+                    );
+                }),
+            )
             .child(p.icon(
                 "icons/ui/stripe/git_log_20x20.svg",
                 graft_ui_shell::components::IconSize::Sm,
@@ -6300,6 +6499,7 @@ impl GraftWindow {
             let key_activate = tab.key.clone();
             let key_close_btn = tab.key.clone();
             let key_middle = tab.key.clone();
+            let key_ctx = tab.key.clone();
             let needs_qualifier = title_counts.get(tab.title.as_str()).copied().unwrap_or(0) > 1;
             let qualifier = if needs_qualifier {
                 match &tab.key {
@@ -6338,6 +6538,14 @@ impl GraftWindow {
                     el.border_color(transparent_black())
                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                 })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        if ev.click_count >= 2 {
+                            this.toggle_side_panels_for_editor_focus(cx);
+                        }
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.activate_center_diff_tab(key_activate.clone(), cx);
                 }))
@@ -6346,6 +6554,20 @@ impl GraftWindow {
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.close_center_diff_tab(&key_middle, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            ContextMenuTarget::EditorTab {
+                                tab: CenterTab::Diff(key_ctx.clone()),
+                            },
+                            cx,
+                        );
                     }),
                 )
                 .child(p.icon(
@@ -6374,7 +6596,22 @@ impl GraftWindow {
                         } else {
                             t.text_secondary
                         }))
-                        .child(tab.title.clone()),
+                        .child({
+                            let active_name = if is_active {
+                                match &self.diff_source {
+                                    DiffSource::WorkingFile { path, .. }
+                                    | DiffSource::CommitFile { path, .. } => {
+                                        crate::views::changes::split_file_dir_name(path)
+                                            .0
+                                            .to_string()
+                                    }
+                                    DiffSource::None => tab.title.clone(),
+                                }
+                            } else {
+                                tab.title.clone()
+                            };
+                            format!("{}: {active_name}", translate("diff.tab_prefix"))
+                        }),
                 )
                 .when_some(qualifier, |el, q| {
                     el.child(
@@ -6420,6 +6657,7 @@ impl GraftWindow {
             let path_activate = tab.rel_path.clone();
             let path_close_btn = tab.rel_path.clone();
             let path_middle = tab.rel_path.clone();
+            let path_ctx = tab.rel_path.clone();
             let qualifier = if file_title_counts
                 .get(tab.title.as_str())
                 .copied()
@@ -6455,6 +6693,14 @@ impl GraftWindow {
                     el.border_color(transparent_black())
                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                 })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        if ev.click_count >= 2 {
+                            this.toggle_side_panels_for_editor_focus(cx);
+                        }
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.active_center_tab = CenterTab::File(path_activate.clone());
                     this.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -6465,6 +6711,20 @@ impl GraftWindow {
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.close_center_file_tab(&path_middle, cx);
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            ContextMenuTarget::EditorTab {
+                                tab: CenterTab::File(path_ctx.clone()),
+                            },
+                            cx,
+                        );
                     }),
                 )
                 .child(p.icon(
@@ -6538,12 +6798,12 @@ impl GraftWindow {
             .id("center-editor-tab-bar")
             .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
             .w_full()
-            .px(p.s(6.0))
+            .px(p.s(8.0))
             .py(p.s(4.0))
+            .rounded_t(p.s(graft_ui_shell::ISLAND_RADIUS_PX as f32))
             .flex()
             .items_center()
             .gap(p.s(4.0))
-            .bg(rgb(t.island_bg))
             .border_b_1()
             .border_color(rgb(t.island_border))
             .overflow_hidden()
@@ -6726,6 +6986,46 @@ impl Render for GraftWindow {
             }
         };
 
+        let has_modal = self.palette_open
+            || self.settings_open
+            || self.pending_confirm.is_some()
+            || self.pending_prompt.is_some()
+            || self.pending_reset.is_some()
+            || self.pending_push.is_some()
+            || self.pending_rebase.is_some()
+            || self.revision_browser.is_some();
+
+        let workbench_shell = graft_ui_shell::components::TabStopScope::new(
+            has_modal,
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.render_toolbar(&p, cx))
+                .when(has_repo && self.repo_op_state.is_some(), |el| {
+                    el.child(self.render_repo_operation_banner(&p, cx))
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .overflow_hidden()
+                        .when(has_repo, |el| el.child(self.render_left_stripe(&p, cx)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .px(px(if has_repo { 1.0 } else { 0.0 }))
+                                .child(main_area),
+                        )
+                        .when(has_repo, |el| el.child(self.render_right_stripe(&p, cx))),
+                )
+                .when(has_repo, |el| el.child(self.render_status_bar(&p, cx))),
+        );
+
         div()
             .id("graft-root")
             .track_focus(&self.focus_handle)
@@ -6746,6 +7046,12 @@ impl Render for GraftWindow {
                     if this.diff_split_drag.is_some() {
                         this.finish_diff_split_drag(cx);
                     }
+                    if this.diff_hscroll_drag.is_some() {
+                        this.finish_diff_hscroll_drag(cx);
+                    }
+                    if this.diff_selecting_lines {
+                        this.diff_selecting_lines = false;
+                    }
                     return;
                 }
                 if this.log_col_drag.is_some() {
@@ -6757,6 +7063,9 @@ impl Render for GraftWindow {
                 if this.diff_split_drag.is_some() {
                     this.update_diff_split_drag(f32::from(ev.position.x), cx);
                 }
+                if this.diff_hscroll_drag.is_some() {
+                    this.update_diff_hscroll_drag(f32::from(ev.position.x), cx);
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -6764,6 +7073,8 @@ impl Render for GraftWindow {
                     this.finish_log_column_drag(cx);
                     this.finish_commit_details_drag(cx);
                     this.finish_diff_split_drag(cx);
+                    this.finish_diff_hscroll_drag(cx);
+                    this.diff_selecting_lines = false;
                 }),
             )
             .relative()
@@ -6773,29 +7084,7 @@ impl Render for GraftWindow {
             .font_family(p.ui_font.clone())
             .bg(rgb(t.island_frame_bg))
             .text_color(rgb(t.text_primary))
-            .child(self.render_toolbar(&p, cx))
-            .when(has_repo && self.repo_op_state.is_some(), |el| {
-                el.child(self.render_repo_operation_banner(&p, cx))
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .overflow_hidden()
-                    .when(has_repo, |el| el.child(self.render_left_stripe(&p, cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .px(px(if has_repo { 1.0 } else { 0.0 }))
-                            .child(main_area),
-                    )
-                    .when(has_repo, |el| el.child(self.render_right_stripe(&p, cx))),
-            )
-            .when(has_repo, |el| el.child(self.render_status_bar(&p, cx)))
+            .child(workbench_shell)
             .when(self.active_toast.is_some(), |el| {
                 el.child(self.render_toast_overlay(&p, cx))
             })
@@ -6831,6 +7120,9 @@ impl Render for GraftWindow {
             })
             .when(self.log_ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))
+            })
+            .when(self.diff_blame_popover.is_some(), |el| {
+                el.child(self.render_blame_popover(&p, window, cx))
             })
             .when(self.context_menu.is_some(), |el| {
                 el.child(self.render_context_menu(&p, cx))

@@ -8,6 +8,19 @@
 //! and horizontal/vertical behavior remain consistent across every pane.
 
 pub use gpui_kit::component::scroll::{ScrollableElement, Scrollbar, ScrollbarAxis};
+use gpui_kit::*;
 
 /// Alias for the unified Int UI scrollbar overlay element.
 pub type IntScrollbar = Scrollbar;
+
+/// Wrap a stateful `Div` with vertical scrolling bound to an explicit `ScrollHandle`
+/// and a paired `IntScrollbar::vertical(handle)` overlay so programmatic `set_offset(...)`
+/// calls and user scrollbar dragging share the exact same `ScrollHandle`.
+pub fn scrollable_y_with_handle(content: Stateful<Div>, handle: &ScrollHandle) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .child(content.overflow_y_scroll().track_scroll(handle).size_full())
+        .child(IntScrollbar::vertical(handle))
+        .into_any_element()
+}

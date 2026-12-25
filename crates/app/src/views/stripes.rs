@@ -64,20 +64,25 @@ impl GraftWindow {
             ),
         ];
 
-        let bottom_dock_items = [
-            (
-                BottomPanel::Console,
-                "console",
-                "icons/ui/stripe/console_20x20.svg",
-                translate("panel.console"),
-            ),
-            (
-                BottomPanel::Reflog,
-                "reflog",
-                "icons/ui/stripe/reflog_20x20.svg",
-                translate("panel.reflog"),
-            ),
-        ];
+        let bottom_open = self.shell.active_bottom_panel.is_some();
+        let bottom_focused = matches!(self.shell.active_pane, ActivePane::BottomDock(_));
+        let bottom_btn = IntIconButton::new(
+            "stripe-bottom-console",
+            "icons/ui/stripe/console_20x20.svg",
+            p,
+        )
+        .stripe_style()
+        .active(bottom_open && bottom_focused)
+        .selected_inactive(bottom_open && !bottom_focused)
+        .tooltip(translate("panel.console"))
+        .on_click(cx.listener(|this, _, _, cx| {
+            if this.shell.active_bottom_panel.is_some() {
+                this.shell.active_bottom_panel = None;
+            } else {
+                this.shell.toggle_bottom_panel(BottomPanel::Console);
+            }
+            cx.notify();
+        }));
 
         let build_left_btn = |(panel, short, icon_path, tip, has_dot, dot_col): (
             ToolPanel,
@@ -126,26 +131,7 @@ impl GraftWindow {
                     .my(p.s(2.0))
                     .bg(rgb(t.stripe_separator)),
             )
-            .children(
-                bottom_dock_items
-                    .into_iter()
-                    .map(|(panel, short, icon_path, tip)| {
-                        let is_open = self.shell.active_bottom_panel == Some(panel);
-                        let is_focused = self.shell.active_pane == ActivePane::BottomDock(panel);
-                        IntIconButton::new(format!("stripe-bottom-{short}"), icon_path, p)
-                            .stripe_style()
-                            .active(is_open && is_focused)
-                            .selected_inactive(is_open && !is_focused)
-                            .tooltip(tip)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shell.toggle_bottom_panel(panel);
-                                if panel == BottomPanel::Reflog && this.reflog_entries.is_empty() {
-                                    this.reload_reflog(cx);
-                                }
-                                cx.notify();
-                            }))
-                    }),
-            )
+            .child(bottom_btn)
             .into_any_element()
     }
 

@@ -9,9 +9,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_diff_engine::{DiffHunk, DiffLineKind, build_side_by_side_rows};
 use graft_i18n::translate;
-use graft_syntax::detect_language;
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
+    IconSize, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
     IntIconButton, IntListRow, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
@@ -32,7 +31,6 @@ use commit_tree::{
 #[cfg(test)]
 use side_by_side::compute_sbs_divider_bands;
 use side_by_side::{SbsChangeKind, classify_sbs_row};
-use std::path::Path;
 pub(crate) use syntax::{
     DiffSyntaxCache, LineCaptures, build_diff_syntax_cache, highlight_text_lines,
     resolve_captures_style, styled_code_line,
@@ -40,9 +38,9 @@ pub(crate) use syntax::{
 #[cfg(test)]
 use syntax::{compose_line_highlights, format_blame_gutter, visualize_whitespace_with_ranges};
 
-const MAX_DIFF_LINES: usize = 350;
+const MAX_DIFF_LINES: usize = 2_000;
 const DIFF_LINE_HEIGHT_PX: f32 = 20.0;
-const DIFF_DIVIDER_WIDTH_PX: f32 = 20.0;
+const DIFF_DIVIDER_WIDTH_PX: f32 = 4.0;
 const DIFF_OVERVIEW_WIDTH_PX: f32 = 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,10 +106,24 @@ pub(crate) fn author_monogram(author: &str) -> String {
 fn compute_overview_markers(hunks: &[DiffHunk], p: &IntUiPalette) -> Vec<OverviewMarker> {
     let t = p.tokens;
     let mut total_rows = 0usize;
+    let mut emitted_code_rows = 0usize;
+    let mut prev_old_end = 1usize;
     let mut spans: Vec<(usize, usize, u32)> = Vec::new();
 
-    for hunk in hunks {
-        let rows = build_side_by_side_rows(hunk);
+    for (hunk_idx, hunk) in hunks.iter().enumerate() {
+        if emitted_code_rows >= MAX_DIFF_LINES {
+            break;
+        }
+        let skipped = hunk.old_start.saturating_sub(prev_old_end);
+        if hunk_idx > 0 || skipped > 0 {
+            total_rows += 1;
+        }
+        prev_old_end = hunk.old_start + hunk.old_count;
+
+        let mut rows = build_side_by_side_rows(hunk);
+        rows.truncate(MAX_DIFF_LINES.saturating_sub(emitted_code_rows));
+        emitted_code_rows += rows.len();
+
         let base = total_rows;
         let mut i = 0;
         while i < rows.len() {
@@ -130,7 +142,7 @@ fn compute_overview_markers(hunks: &[DiffHunk], p: &IntUiPalette) -> Vec<Overvie
             };
             spans.push((base + start, base + i, col));
         }
-        total_rows += rows.len().max(1);
+        total_rows += rows.len();
     }
 
     let denom = total_rows.max(1) as f32;
@@ -144,33 +156,36 @@ fn compute_overview_markers(hunks: &[DiffHunk], p: &IntUiPalette) -> Vec<Overvie
         .collect()
 }
 
-fn render_overview_stripe(markers: Vec<OverviewMarker>, p: &IntUiPalette) -> AnyElement {
-    let t = p.tokens;
+/// Click-through IntelliJ IDEA overview markers painted directly inside the right
+/// vertical scrollbar track (unified single track, zero double-border seam).
+fn render_overview_stripe(markers: Vec<OverviewMarker>) -> AnyElement {
     div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(2.0))
         .w(px(DIFF_OVERVIEW_WIDTH_PX))
-        .h_full()
-        .flex_shrink_0()
-        .bg(rgb(t.island_bg))
-        .border_l_1()
-        .border_color(rgb(t.diff_gutter_border))
         .child(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     let h = f32::from(bounds.size.height);
-                    if h <= 4.0 {
+                    if h <= 8.0 {
                         return;
                     }
                     let pad = 4.0f32;
                     let usable = (h - pad * 2.0).max(1.0);
                     for m in &markers {
-                        let y0 = pad + m.start_frac * usable;
-                        let mh = ((m.end_frac - m.start_frac) * usable).clamp(4.0, 22.0);
+                        let y0 = (pad + m.start_frac * usable).min(h - pad - 3.0);
+                        let raw_h = ((m.end_frac - m.start_frac) * usable).max(3.0);
+                        let mh = raw_h.min((h - pad - y0).max(3.0));
                         let rect = Bounds {
-                            origin: point(bounds.origin.x + px(2.0), bounds.origin.y + px(y0)),
-                            size: size(px(DIFF_OVERVIEW_WIDTH_PX - 4.0), px(mh)),
+                            origin: point(bounds.origin.x + px(1.0), bounds.origin.y + px(y0)),
+                            size: size(px(DIFF_OVERVIEW_WIDTH_PX - 2.0), px(mh)),
                         };
-                        window.paint_quad(fill(rect, rgb(m.color)));
+                        let mut col: Hsla = rgb(m.color).into();
+                        col.a = 0.85;
+                        window.paint_quad(fill(rect, col));
                     }
                 },
             )
@@ -179,7 +194,11 @@ fn render_overview_stripe(markers: Vec<OverviewMarker>, p: &IntUiPalette) -> Any
         .into_any_element()
 }
 
-fn revision_labels(source: &DiffSource, commit_oid: Option<&str>) -> (String, String) {
+fn revision_labels(
+    source: &DiffSource,
+    commit_oid: Option<&str>,
+    parent_oid: Option<&str>,
+) -> (String, String) {
     match source {
         DiffSource::WorkingFile {
             scope: DiffStagedScope::Unstaged,
@@ -190,13 +209,19 @@ fn revision_labels(source: &DiffSource, commit_oid: Option<&str>) -> (String, St
             ..
         } => (translate("diff.rev_head"), translate("diff.rev_staged")),
         DiffSource::CommitFile { .. } => {
-            let short: String = commit_oid.unwrap_or_default().chars().take(7).collect();
-            let right = if short.is_empty() {
+            let left_short: String = parent_oid.unwrap_or_default().chars().take(8).collect();
+            let right_short: String = commit_oid.unwrap_or_default().chars().take(8).collect();
+            let left = if left_short.is_empty() {
+                translate("diff.rev_parent")
+            } else {
+                left_short
+            };
+            let right = if right_short.is_empty() {
                 translate("diff.rev_commit")
             } else {
-                format!("{} {short}", translate("diff.rev_commit"))
+                right_short
             };
-            (translate("diff.rev_parent"), right)
+            (left, right)
         }
         DiffSource::None => (String::new(), String::new()),
     }
@@ -422,6 +447,7 @@ impl GraftWindow {
                                     p,
                                 )
                                 .compact()
+                                .has_dropdown()
                                 .active(self.commit_details_view_menu_open)
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -960,38 +986,25 @@ impl GraftWindow {
         let t = p.tokens;
         let pane_id = diff_pane_id_for(self.shell.git_log_placement);
 
-        let (subtitle, lang_badge, mm_scope_toggle) = match &self.diff_source {
-            DiffSource::None => (String::new(), None, None),
+        let (subtitle, mm_scope_toggle) = match &self.diff_source {
+            DiffSource::None => (String::new(), None),
             DiffSource::WorkingFile {
                 path,
                 scope,
                 has_both_staged_and_unstaged,
-                new_bytes,
                 ..
             } => {
-                let first_line = std::str::from_utf8(new_bytes)
-                    .ok()
-                    .and_then(|s| s.lines().next());
-                let lang = detect_language(Path::new(path), first_line).display_name();
                 let mm = (*has_both_staged_and_unstaged).then_some((path.clone(), *scope));
-                (path.clone(), Some(lang), mm)
+                (path.clone(), mm)
             }
-            DiffSource::CommitFile {
-                path, new_bytes, ..
-            } => {
-                let first_line = std::str::from_utf8(new_bytes)
-                    .ok()
-                    .and_then(|s| s.lines().next());
-                let lang = detect_language(Path::new(path), first_line).display_name();
-                (path.clone(), Some(lang), None)
-            }
+            DiffSource::CommitFile { path, .. } => (path.clone(), None),
         };
 
-        let (file_title, file_dir) = if subtitle.is_empty() {
-            (translate("diff.title"), None)
+        let file_title = if subtitle.is_empty() {
+            translate("diff.title")
         } else {
-            let (name, dir) = split_file_dir_name(&subtitle);
-            (name.to_string(), dir.map(ToOwned::to_owned))
+            let (name, _) = split_file_dir_name(&subtitle);
+            name.to_string()
         };
 
         let stats = match &self.diff_content {
@@ -1002,8 +1015,15 @@ impl GraftWindow {
             DiffContent::Hunks(hunks) => compute_overview_markers(hunks, p),
             _ => Vec::new(),
         };
-        let (left_rev, right_rev) =
-            revision_labels(&self.diff_source, self.selected_commit_oid.as_deref());
+        let parent_oid = self
+            .selected_commit_details
+            .as_ref()
+            .and_then(|d| d.parents.first().map(String::as_str));
+        let (left_rev, right_rev) = revision_labels(
+            &self.diff_source,
+            self.selected_commit_oid.as_deref(),
+            parent_oid,
+        );
         let unified_active = self.diff_view_mode == DiffViewMode::Unified;
         let ws_active = self.diff_options.ignore_whitespace;
 
@@ -1125,18 +1145,6 @@ impl GraftWindow {
                                         .text_color(rgb(t.text_bright))
                                         .child(tab_label),
                                 )
-                                .when_some(file_dir, |el, dir| {
-                                    el.child(
-                                        div()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_size(p.font(11.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .whitespace_nowrap()
-                                            .child(dir),
-                                    )
-                                })
                                 .child(
                                     IntIconButton::new(
                                         "btn-diff-close-tab",
@@ -1155,9 +1163,6 @@ impl GraftWindow {
                                     )),
                                 ),
                         )
-                    })
-                    .when_some(lang_badge, |el, lang| {
-                        el.child(div().flex_shrink_0().child(IntBadge::neutral(lang, p)))
                     }),
             )
             .when_some(mm_scope_toggle, |el, (path, scope)| {
@@ -1237,6 +1242,20 @@ impl GraftWindow {
                                 .with_priority(3),
                             )
                         }),
+                )
+            })
+            .when(has_file, |el| {
+                el.child(
+                    IntIconButton::new("btn-diff-tab-more", "icons/ui/more-vertical.svg", p)
+                        .toolbar()
+                        .icon_color(t.text_muted)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.diff_settings_menu_open = !this.diff_settings_menu_open;
+                            this.diff_highlight_menu_open = false;
+                            this.diff_scope_menu_open = false;
+                            cx.notify();
+                        })),
                 )
             });
 
@@ -1350,6 +1369,49 @@ impl GraftWindow {
                 )
                 .child(
                     menu_row(
+                        "diff-opt-ignore-ws",
+                        translate("diff.ignore_whitespaces").into(),
+                        Some(ws_active),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
+                        this.recompute_diff();
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    menu_row(
+                        "diff-opt-word-hl",
+                        translate("diff.highlight_words").into(),
+                        Some(
+                            self.diff_highlight_mode == crate::workbench::DiffHighlightMode::Words,
+                        ),
+                        None,
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.diff_highlight_mode = match this.diff_highlight_mode {
+                            crate::workbench::DiffHighlightMode::Words => {
+                                crate::workbench::DiffHighlightMode::Lines
+                            }
+                            _ => crate::workbench::DiffHighlightMode::Words,
+                        };
+                        this.diff_settings_menu_open = false;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .my(p.s(4.0))
+                        .h(px(1.0))
+                        .w_full()
+                        .bg(rgb(t.hairline_border)),
+                )
+                .child(
+                    menu_row(
                         "diff-opt-whitespaces",
                         translate("diff.settings.show_whitespaces").into(),
                         Some(self.diff_show_whitespaces),
@@ -1448,52 +1510,62 @@ impl GraftWindow {
                 )
         });
 
-        let diff_highlight_popup = self.diff_highlight_menu_open.then(|| {
-            let current_mode = self.diff_highlight_mode;
-            IntDropdown::menu_panel("diff-highlight-dropdown-menu", 176.0, p)
-                .w(p.s(176.0))
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .children(
-                    crate::workbench::DiffHighlightMode::ALL
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, mode)| {
-                            let opt = IntDropdownOption::new(
-                                format!("opt-diff-hl-{i}"),
-                                translate(mode.label_key()),
-                                current_mode == mode,
-                            );
-                            IntDropdown::option_row(
-                                &opt,
-                                p,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.diff_highlight_mode = mode;
-                                    this.diff_highlight_menu_open = false;
-                                    cx.notify();
-                                }),
+        enum FileNavTarget {
+            Commit(String, String),
+            Working(String, DiffStagedScope),
+        }
+        let file_nav: Option<(usize, usize, Option<FileNavTarget>, Option<FileNavTarget>)> =
+            match &self.diff_source {
+                DiffSource::CommitFile { path, .. } => {
+                    self.selected_commit_details.as_ref().and_then(|details| {
+                        let total = details.files.len();
+                        let idx = details.files.iter().position(|f| f.path == *path)?;
+                        let prev = idx.checked_sub(1).map(|i| {
+                            FileNavTarget::Commit(
+                                details.oid.clone(),
+                                details.files[i].path.clone(),
                             )
-                        }),
-                )
-        });
+                        });
+                        let next = (idx + 1 < total).then(|| {
+                            FileNavTarget::Commit(
+                                details.oid.clone(),
+                                details.files[idx + 1].path.clone(),
+                            )
+                        });
+                        Some((idx + 1, total, prev, next))
+                    })
+                }
+                DiffSource::WorkingFile { path, scope, .. } => {
+                    self.workbench.active_context().and_then(|ctx| {
+                        let total = ctx.status_entries.len();
+                        let idx = ctx.status_entries.iter().position(|e| e.path == *path)?;
+                        let prev = idx.checked_sub(1).map(|i| {
+                            FileNavTarget::Working(ctx.status_entries[i].path.clone(), *scope)
+                        });
+                        let next = (idx + 1 < total).then(|| {
+                            FileNavTarget::Working(ctx.status_entries[idx + 1].path.clone(), *scope)
+                        });
+                        Some((idx + 1, total, prev, next))
+                    })
+                }
+                DiffSource::None => None,
+            };
+
+        let diff_hunk_count = self.compute_diff_change_offsets(p).len();
 
         let diff_toolbar = has_file.then(|| {
-            let viewer_label = if unified_active {
-                translate("diff.unified")
-            } else {
-                translate("diff.side_by_side")
-            };
-            let ws_label = if ws_active {
-                translate("diff.ignore_whitespaces")
-            } else {
-                translate("diff.do_not_ignore")
-            };
             let sep = || {
                 div()
                     .w(px(1.0))
                     .h(p.s(14.0))
-                    .mx(p.s(2.0))
+                    .mx(p.s(4.0))
                     .bg(rgb(t.hairline_border))
                     .flex_shrink_0()
+            };
+            let diff_count_label = if diff_hunk_count == 1 {
+                "1 difference".to_string()
+            } else {
+                format!("{diff_hunk_count} differences")
             };
 
             div()
@@ -1516,13 +1588,11 @@ impl GraftWindow {
                         .overflow_hidden()
                         .child({
                             let p_nav = p.clone();
-                            IntIconButton::new("btn-diff-prev-change", "icons/ui/chevron-up.svg", p)
+                            IntIconButton::new("btn-diff-prev-change", "icons/ui/arrow-up.svg", p)
                                 .toolbar()
+                                .disabled(diff_hunk_count == 0)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let count = match &this.diff_content {
-                                        DiffContent::Hunks(h) => h.len(),
-                                        _ => 0,
-                                    };
+                                    let count = this.compute_diff_change_offsets(&p_nav).len();
                                     if count > 0 {
                                         this.diff_active_hunk_idx =
                                             if this.diff_active_hunk_idx == 0 {
@@ -1544,16 +1614,14 @@ impl GraftWindow {
                             let p_nav = p.clone();
                             IntIconButton::new(
                                 "btn-diff-next-change",
-                                "icons/ui/chevron-down.svg",
+                                "icons/ui/arrow-down.svg",
                                 p,
                             )
                             .toolbar()
+                            .disabled(diff_hunk_count == 0)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    let count = match &this.diff_content {
-                                        DiffContent::Hunks(h) => h.len(),
-                                        _ => 0,
-                                    };
+                                    let count = this.compute_diff_change_offsets(&p_nav).len();
                                     if count > 0 {
                                         this.diff_active_hunk_idx =
                                             (this.diff_active_hunk_idx + 1) % count;
@@ -1568,25 +1636,77 @@ impl GraftWindow {
                                 },
                             ))
                         })
-                        .when_some(
-                            match &self.diff_content {
-                                DiffContent::Hunks(h) if !h.is_empty() => {
-                                    Some((self.diff_active_hunk_idx.min(h.len() - 1) + 1, h.len()))
-                                }
-                                _ => None,
-                            },
-                            |el, (cur, total)| {
-                                el.child(
+                        .when_some(file_nav, |el, (cur, total, prev_t, next_t)| {
+                            let mut prev_btn = IntIconButton::new(
+                                "btn-diff-prev-file",
+                                "icons/ui/arrow-left.svg",
+                                p,
+                            )
+                            .toolbar()
+                            .disabled(prev_t.is_none());
+                            if let Some(target) = prev_t {
+                                prev_btn =
+                                    prev_btn.on_click(cx.listener(move |this, _, window, cx| {
+                                        match &target {
+                                            FileNavTarget::Commit(oid, path) => {
+                                                this.select_commit_file(
+                                                    oid.clone(),
+                                                    path.clone(),
+                                                    cx,
+                                                );
+                                            }
+                                            FileNavTarget::Working(path, scope) => {
+                                                this.select_working_file(
+                                                    path.clone(),
+                                                    *scope,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    }));
+                            }
+                            let mut next_btn = IntIconButton::new(
+                                "btn-diff-next-file",
+                                "icons/ui/arrow-right.svg",
+                                p,
+                            )
+                            .toolbar()
+                            .disabled(next_t.is_none());
+                            if let Some(target) = next_t {
+                                next_btn =
+                                    next_btn.on_click(cx.listener(move |this, _, window, cx| {
+                                        match &target {
+                                            FileNavTarget::Commit(oid, path) => {
+                                                this.select_commit_file(
+                                                    oid.clone(),
+                                                    path.clone(),
+                                                    cx,
+                                                );
+                                            }
+                                            FileNavTarget::Working(path, scope) => {
+                                                this.select_working_file(
+                                                    path.clone(),
+                                                    *scope,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    }));
+                            }
+                            el.child(sep())
+                                .child(prev_btn)
+                                .child(
                                     div()
-                                        .px(p.s(4.0))
-                                        .font_family(p.mono_font.clone())
-                                        .text_size(p.font(11.0))
-                                        .text_color(rgb(t.text_muted))
+                                        .px(p.s(2.0))
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_secondary))
                                         .whitespace_nowrap()
-                                        .child(format!("{cur}/{total}")),
+                                        .child(format!("{cur}/{total} files")),
                                 )
-                            },
-                        )
+                                .child(next_btn)
+                        })
                         .child(sep())
                         .child(
                             IntIconButton::new(
@@ -1600,69 +1720,84 @@ impl GraftWindow {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_diff_collapse_unchanged(cx);
                             })),
-                        )
-                        .child(
-                            IntDropdown::new("btn-diff-view-mode", viewer_label, p)
-                                .toolbar()
-                                .compact()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_view_mode = match this.diff_view_mode {
-                                        DiffViewMode::Unified => DiffViewMode::SideBySide,
-                                        DiffViewMode::SideBySide => DiffViewMode::Unified,
-                                    };
-                                    cx.notify();
-                                })),
-                        )
-                        .child(sep())
-                        .child(
-                            IntDropdown::new("btn-diff-ws-mode", ws_label, p)
-                                .toolbar()
-                                .compact()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.diff_options.ignore_whitespace =
-                                        !this.diff_options.ignore_whitespace;
-                                    this.recompute_diff();
-                                    cx.notify();
-                                })),
-                        )
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(p.s(8.0))
+                        .flex_shrink_0()
+                        .when(diff_hunk_count > 0, |el| {
+                            el.child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .whitespace_nowrap()
+                                    .child(diff_count_label),
+                            )
+                        })
                         .child(
                             div()
-                                .relative()
+                                .h(p.s(26.0))
+                                .rounded(p.s(4.0))
+                                .border_1()
+                                .border_color(rgb(t.control_border))
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
                                 .child(
-                                    IntDropdown::new(
-                                        "btn-diff-highlight-mode",
-                                        translate(self.diff_highlight_mode.label_key()),
-                                        p,
-                                    )
-                                    .toolbar()
-                                    .compact()
-                                    .open(self.diff_highlight_menu_open)
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.diff_highlight_menu_open =
-                                                !this.diff_highlight_menu_open;
-                                            this.diff_settings_menu_open = false;
-                                            this.diff_scope_menu_open = false;
+                                    div()
+                                        .id("btn-diff-mode-sbs")
+                                        .w(p.s(30.0))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(!unified_active, |el| el.bg(rgb(t.hover_surface)))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.diff_view_mode = DiffViewMode::SideBySide;
                                             cx.notify();
-                                        },
-                                    )),
+                                        }))
+                                        .child(p.icon(
+                                            "icons/ui/diff-side-by-side.svg",
+                                            IconSize::Sm,
+                                            if !unified_active {
+                                                t.text_bright
+                                            } else {
+                                                t.text_secondary
+                                            },
+                                        )),
                                 )
-                                .when_some(diff_highlight_popup, |el, popup| {
-                                    el.child(
-                                        deferred(
-                                            div()
-                                                .absolute()
-                                                .top(p.s(26.0))
-                                                .right_0()
-                                                .occlude()
-                                                .child(popup),
-                                        )
-                                        .with_priority(3),
-                                    )
-                                }),
+                                .child(div().w(px(1.0)).h_full().bg(rgb(t.control_border)))
+                                .child(
+                                    div()
+                                        .id("btn-diff-mode-unified")
+                                        .w(p.s(30.0))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(unified_active, |el| el.bg(rgb(t.hover_surface)))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.diff_view_mode = DiffViewMode::Unified;
+                                            cx.notify();
+                                        }))
+                                        .child(p.icon(
+                                            "icons/ui/diff-unified.svg",
+                                            IconSize::Sm,
+                                            if unified_active {
+                                                t.text_bright
+                                            } else {
+                                                t.text_secondary
+                                            },
+                                        )),
+                                ),
                         )
-                        .child(sep())
                         .child(
                             div()
                                 .relative()
@@ -1673,6 +1808,7 @@ impl GraftWindow {
                                         p,
                                     )
                                     .toolbar()
+                                    .has_dropdown()
                                     .active(self.diff_settings_menu_open)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -1707,7 +1843,7 @@ impl GraftWindow {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .child(header_tab_bar)
+            .when(show_commit_inspector, |el| el.child(header_tab_bar))
             .when_some(diff_toolbar, |el, bar| el.child(bar));
 
         // JetBrains Revision Sub-Header Bar (`24px`, aligned to Side-by-Side or Unified columns)
@@ -1779,7 +1915,13 @@ impl GraftWindow {
                     .items_center()
                     .text_size(p.font(11.0))
                     .flex_shrink_0()
-                    .child(
+                    .child({
+                        let left_rev_sel = self.diff_selected_header_text.as_deref()
+                            == Some(left_rev.as_str());
+                        let left_rev_click = left_rev.clone();
+                        let subtitle_sel = self.diff_selected_header_text.as_deref()
+                            == Some(subtitle.as_str());
+                        let subtitle_click = subtitle.clone();
                         with_split_flex(div(), left_ratio)
                             .min_w_0()
                             .overflow_hidden()
@@ -1791,35 +1933,77 @@ impl GraftWindow {
                             .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
                             .child(
                                 div()
+                                    .id("diff-rev-left-hash")
+                                    .px(p.s(3.0))
+                                    .rounded(p.s(3.0))
+                                    .cursor_text()
                                     .font_family(p.mono_font.clone())
                                     .whitespace_nowrap()
+                                    .when(left_rev_sel, |el| el.bg(rgb(t.selected_active)))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.diff_selected_lines = None;
+                                            this.diff_selected_header_text =
+                                                Some(left_rev_click.clone());
+                                            if ev.click_count >= 2 {
+                                                this.copy_to_clipboard(left_rev_click.clone(), cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
                                     .child(left_rev),
                             )
                             .child(
                                 div()
+                                    .id("diff-rev-rel-path")
                                     .min_w_0()
+                                    .px(p.s(3.0))
+                                    .rounded(p.s(3.0))
+                                    .cursor_text()
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_color(rgb(t.text_muted))
-                                    .child(file_title),
-                            ),
-                    )
+                                    .text_color(rgb(if subtitle_sel {
+                                        t.text_bright
+                                    } else {
+                                        t.text_muted
+                                    }))
+                                    .when(subtitle_sel, |el| el.bg(rgb(t.selected_active)))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.diff_selected_lines = None;
+                                            this.diff_selected_header_text =
+                                                Some(subtitle_click.clone());
+                                            if ev.click_count >= 2 {
+                                                this.copy_to_clipboard(subtitle_click.clone(), cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                                    .child(subtitle),
+                            )
+                    })
                     .child(
                         div()
                             .id("sbs-diff-header-splitter")
                             .w(px(DIFF_DIVIDER_WIDTH_PX))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.island_bg))
-                            .border_x_1()
-                            .border_color(rgb(if dragging_split {
+                            .bg(rgb(if dragging_split {
                                 t.accent
                             } else {
-                                t.diff_gutter_border
+                                t.island_bg
                             }))
                             .cursor_col_resize()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .hover(move |s| s.bg(rgb(t.accent)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -1834,54 +2018,48 @@ impl GraftWindow {
                                         );
                                     }
                                 }),
-                            )
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(p.font(10.0))
-                            .text_color(rgb(if dragging_split {
-                                t.accent
-                            } else {
-                                t.text_muted
-                            }))
-                            .child("⇄"),
+                            ),
                     )
-                    .child(
+                    .child({
+                        let right_rev_sel = self.diff_selected_header_text.as_deref()
+                            == Some(right_rev.as_str());
+                        let right_rev_click = right_rev.clone();
                         with_split_flex(div(), right_ratio)
                             .min_w_0()
                             .overflow_hidden()
                             .px(p.s(10.0))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(p.s(8.0))
+                            .gap(p.s(6.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(t.text_primary))
+                            .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(6.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(t.text_primary))
-                                    .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
-                                    .child(
-                                        div()
-                                            .font_family(p.mono_font.clone())
-                                            .whitespace_nowrap()
-                                            .child(right_rev),
-                                    ),
+                                    .id("diff-rev-right-hash")
+                                    .px(p.s(3.0))
+                                    .rounded(p.s(3.0))
+                                    .cursor_text()
+                                    .font_family(p.mono_font.clone())
+                                    .whitespace_nowrap()
+                                    .when(right_rev_sel, |el| el.bg(rgb(t.selected_active)))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.diff_selected_lines = None;
+                                            this.diff_selected_header_text =
+                                                Some(right_rev_click.clone());
+                                            if ev.click_count >= 2 {
+                                                this.copy_to_clipboard(right_rev_click.clone(), cx);
+                                            } else {
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                                    .child(right_rev),
                             )
-                            .when_some(stat_pills, |el, pills| el.child(pills)),
-                    )
-                    .when(!overview_markers.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .w(px(DIFF_OVERVIEW_WIDTH_PX))
-                                .h_full()
-                                .flex_shrink_0()
-                                .bg(rgb(t.island_bg))
-                                .border_l_1()
-                                .border_color(rgb(t.diff_gutter_border)),
-                        )
                     })
                     .into_any_element()
             }
@@ -2105,32 +2283,51 @@ impl GraftWindow {
                     .min_h_0()
                     .w_full()
                     .flex()
+                    .flex_col()
                     .overflow_hidden()
-                    .child(if is_empty_diff {
+                    .child(
                         div()
+                            .relative()
                             .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(body)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .overflow_hidden()
+                            .child(if is_empty_diff {
                                 div()
-                                    .id("diff-body-scroll")
-                                    .size_full()
-                                    .track_scroll(&self.diff_body_scroll_handle)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
                                     .child(body)
-                                    .overflow_y_scrollbar(),
-                            )
-                            .into_any_element()
-                    })
-                    .when(!overview_markers.is_empty(), |el| {
-                        el.child(render_overview_stripe(overview_markers, p))
-                    }),
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(graft_ui_shell::components::scrollable_y_with_handle(
+                                        div().id("diff-body-scroll").child(body),
+                                        &self.diff_body_scroll_handle,
+                                    ))
+                                    .into_any_element()
+                            })
+                            .when(!overview_markers.is_empty(), |el| {
+                                el.child(render_overview_stripe(overview_markers))
+                            }),
+                    )
+                    .when_some(
+                        if self.diff_view_mode == DiffViewMode::SideBySide {
+                            match &self.diff_content {
+                                DiffContent::Hunks(hunks) => {
+                                    self.render_sbs_hscroll_bar(hunks, p, cx)
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        },
+                        |el, bar| el.child(bar),
+                    ),
             )
             .into_any_element()
     }
@@ -2277,26 +2474,24 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Sleek JetBrains Folded-Context Separator between hunks (replaces raw Git `@@ ... @@` banners).
-    /// Scroll `diff-body-scroll` to the vertical offset of `hunk_idx` in the active diff view.
-    pub(crate) fn scroll_to_diff_hunk(&self, hunk_idx: usize, p: &IntUiPalette) {
+    /// Compute vertical scroll offsets (in pixels) for every contiguous changed block
+    /// across all rendered hunks so `↑` / `↓` jumps between individual differences even
+    /// when unchanged lines are expanded into a single full-file hunk.
+    pub(crate) fn compute_diff_change_offsets(&self, p: &IntUiPalette) -> Vec<f32> {
         let DiffContent::Hunks(hunks) = &self.diff_content else {
-            return;
+            return Vec::new();
         };
-        if hunks.is_empty() {
-            return;
-        }
-        let target = hunk_idx.min(hunks.len() - 1);
-        let line_h = f32::from(p.code_s(DIFF_LINE_HEIGHT_PX));
+        let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
         let sep_h = f32::from(p.code_s(24.0));
         let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
         let is_sbs = self.diff_view_mode == DiffViewMode::SideBySide;
+        let mut offsets = Vec::new();
         let mut y = 0.0f32;
         let mut total_rows = 0usize;
         let mut prev_old_end = 1usize;
 
         for (i, hunk) in hunks.iter().enumerate() {
-            if i == target || total_rows >= MAX_DIFF_LINES {
+            if total_rows >= MAX_DIFF_LINES {
                 break;
             }
             let skipped = hunk.old_start.saturating_sub(prev_old_end);
@@ -2304,17 +2499,88 @@ impl GraftWindow {
                 y += sep_h;
             }
             prev_old_end = hunk.old_start + hunk.old_count;
-            let row_count = if is_sbs {
-                build_side_by_side_rows(hunk).len()
+            let budget = MAX_DIFF_LINES.saturating_sub(total_rows);
+            if is_sbs {
+                let mut rows = build_side_by_side_rows(hunk);
+                rows.truncate(budget);
+                let mut in_change = false;
+                for (row_idx, row) in rows.iter().enumerate() {
+                    let is_chg = classify_sbs_row(row).is_some();
+                    if is_chg && !in_change {
+                        offsets.push((y + (row_idx as f32) * line_h - 2.0 * line_h).max(0.0));
+                    }
+                    in_change = is_chg;
+                }
+                total_rows += rows.len();
+                y += (rows.len() as f32) * line_h;
             } else {
-                hunk.lines.len()
-            };
-            let take = row_count.min(MAX_DIFF_LINES.saturating_sub(total_rows));
-            total_rows += take;
-            y += (take as f32) * line_h;
+                let take = hunk.lines.len().min(budget);
+                let mut in_change = false;
+                for (row_idx, (kind, _)) in hunk.lines.iter().take(take).enumerate() {
+                    let is_chg = matches!(kind, DiffLineKind::Added | DiffLineKind::Removed);
+                    if is_chg && !in_change {
+                        offsets.push((y + (row_idx as f32) * line_h - 2.0 * line_h).max(0.0));
+                    }
+                    in_change = is_chg;
+                }
+                total_rows += take;
+                y += (take as f32) * line_h;
+            }
         }
+        offsets
+    }
+
+    /// Scroll `diff-body-scroll` to the vertical offset of `change_idx` in the active diff view.
+    pub(crate) fn scroll_to_diff_hunk(&self, change_idx: usize, p: &IntUiPalette) {
+        let offsets = self.compute_diff_change_offsets(p);
+        if offsets.is_empty() {
+            return;
+        }
+        let target = change_idx.min(offsets.len() - 1);
         self.diff_body_scroll_handle
-            .set_offset(point(px(0.0), px(-y.max(0.0))));
+            .set_offset(point(px(0.0), px(-offsets[target])));
+    }
+
+    /// Extract the currently selected Diff header text (commit hash / relative path)
+    /// or selected code lines from the active Diff viewer for `Ctrl+C` copy.
+    pub(crate) fn extract_selected_diff_text(&self) -> Option<String> {
+        if let Some(header_text) = self.diff_selected_header_text.as_ref() {
+            return Some(header_text.clone());
+        }
+        let (is_right, a, b) = self.diff_selected_lines?;
+        let lo = a.min(b);
+        let hi = a.max(b);
+        let DiffContent::Hunks(hunks) = &self.diff_content else {
+            return None;
+        };
+        let mut lines_out = Vec::new();
+        let mut global_idx = 0usize;
+        let is_sbs = self.diff_view_mode == DiffViewMode::SideBySide;
+        for hunk in hunks {
+            if global_idx >= MAX_DIFF_LINES {
+                break;
+            }
+            let budget = MAX_DIFF_LINES.saturating_sub(global_idx);
+            if is_sbs {
+                let mut rows = build_side_by_side_rows(hunk);
+                rows.truncate(budget);
+                for row in rows {
+                    if global_idx >= lo && global_idx <= hi {
+                        lines_out.push(if is_right { row.right_text } else { row.left_text });
+                    }
+                    global_idx += 1;
+                }
+            } else {
+                let take = hunk.lines.len().min(budget);
+                for (_, text) in &hunk.lines[..take] {
+                    if global_idx >= lo && global_idx <= hi {
+                        lines_out.push(text.clone());
+                    }
+                    global_idx += 1;
+                }
+            }
+        }
+        (!lines_out.is_empty()).then(|| lines_out.join("\n"))
     }
 
     fn render_folded_separator(
@@ -2644,7 +2910,9 @@ mod tests {
             graft_git_core::ops::BlameLine {
                 oid: "abc1234".into(),
                 author: "Ada".into(),
+                author_email: "<ada@example.com>".into(),
                 timestamp: 1_705_278_600,
+                summary: "initial commit".into(),
             },
         );
         assert_eq!(

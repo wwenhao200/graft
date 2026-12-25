@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::components::focus_ring::{
-    focus_ring_outlined, is_activation_key, keyboard_click_event, use_control_focus_handle,
+    focus_ring_outlined, focus_ring_outlined_bordered, is_activation_key, keyboard_click_event,
+    use_control_focus_handle,
 };
 use crate::components::list_row::IntListRow;
 use crate::components::palette::{IconSize, IntUiPalette};
@@ -264,11 +265,11 @@ impl RenderOnce for IntDropdown {
                 d.border_1().border_color(rgb(border))
             })
             .when(active_focus && (!self.toolbar || is_focused), |d| {
-                d.child(focus_ring_outlined(
-                    CONTROL_RADIUS_PX as f32,
-                    t.focus_ring,
-                    p,
-                ))
+                d.child(if self.toolbar {
+                    focus_ring_outlined(CONTROL_RADIUS_PX as f32, t.focus_ring, p)
+                } else {
+                    focus_ring_outlined_bordered(CONTROL_RADIUS_PX as f32, t.focus_ring, p)
+                })
             })
             .when(!self.disabled, |d| {
                 d.cursor_pointer()

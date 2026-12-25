@@ -21,7 +21,6 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let count = self.console_logs.len();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -47,9 +46,8 @@ impl GraftWindow {
                     .border_color(rgb(t.diff_gutter_border))
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_end()
                     .flex_shrink_0()
-                    .child(IntBadge::neutral(count.to_string(), p))
                     .child(
                         IntButton::new("btn-console-clear", translate("console.clear"), p)
                             .variant(IntButtonVariant::Ghost)

@@ -73,6 +73,7 @@ impl IntPopoverCard {
 
 impl RenderOnce for IntPopoverCard {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        crate::components::focus_ring::set_tab_stops_suppressed(false);
         let t = self.palette.tokens;
         let mut backdrop = div()
             .id(SharedString::from(format!("{}-backdrop", self.id)))
@@ -253,7 +254,19 @@ impl IntModalDialog {
 }
 
 impl RenderOnce for IntModalDialog {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::components::focus_ring::set_tab_stops_suppressed(false);
+        let modal_key = ElementId::Name(SharedString::from(format!("modal-focus-{}", self.id)));
+        let modal_fh = window
+            .use_keyed_state(modal_key, cx, |_, cx| cx.focus_handle().tab_stop(false))
+            .read(cx)
+            .clone();
+        let fh_trap = modal_fh.clone();
+        window.defer(cx, move |window, cx| {
+            if !fh_trap.contains_focused(window, cx) {
+                window.focus(&fh_trap, cx);
+            }
+        });
         let t = self.palette.tokens;
         let scrim = rgba(t.modal_scrim_rgba);
         let close_cb = self.on_close.clone();
@@ -273,6 +286,7 @@ impl RenderOnce for IntModalDialog {
         let card_click_cb = self.on_card_click;
         let mut card = div()
             .id(self.id.clone())
+            .track_focus(&modal_fh)
             .w(p.s(self.width_px))
             .max_w_full()
             .when_some(self.height_px, |el, h| el.h(p.s(h)).max_h_full())
@@ -295,6 +309,7 @@ impl RenderOnce for IntModalDialog {
             let header = div()
                 .h(p.s(32.0))
                 .w_full()
+                .rounded_t(p.s((OVERLAY_RADIUS_PX as f32 - 1.0).max(0.0)))
                 .pl(p.s(if self.header_bar { 12.0 } else { 20.0 }))
                 .pr_0()
                 .when(self.header_bar, |el| {
@@ -532,7 +547,19 @@ impl IntAlertDialog {
 }
 
 impl RenderOnce for IntAlertDialog {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        crate::components::focus_ring::set_tab_stops_suppressed(false);
+        let modal_key = ElementId::Name(SharedString::from(format!("alert-focus-{}", self.id)));
+        let modal_fh = window
+            .use_keyed_state(modal_key, cx, |_, cx| cx.focus_handle().tab_stop(false))
+            .read(cx)
+            .clone();
+        let fh_trap = modal_fh.clone();
+        window.defer(cx, move |window, cx| {
+            if !fh_trap.contains_focused(window, cx) {
+                window.focus(&fh_trap, cx);
+            }
+        });
         let width_px = self.resolved_width_px();
         let p = &self.palette;
         let t = p.tokens;
@@ -560,8 +587,24 @@ impl RenderOnce for IntAlertDialog {
             }
         }
 
+        let close_btn = self.on_cancel.as_ref().map(|cb| {
+            let cb = Rc::clone(cb);
+            div().absolute().top(p.s(6.0)).right(p.s(6.0)).child(
+                IntIconButton::new(
+                    SharedString::from(format!("{}-close", self.id)),
+                    "icons/ui/close.svg",
+                    p,
+                )
+                .compact()
+                .icon_color(t.text_secondary)
+                .on_click(move |ev, window, cx| cb(ev, window, cx)),
+            )
+        });
+
         let card = div()
             .id(self.id.clone())
+            .track_focus(&modal_fh)
+            .relative()
             .w(p.s(width_px))
             .max_w_full()
             .p(p.s(DIALOG_PADDING_X_PX as f32))
@@ -574,6 +617,7 @@ impl RenderOnce for IntAlertDialog {
             .flex_col()
             .gap(p.s(DIALOG_PADDING_Y_PX as f32))
             .on_click(|_, _, cx| cx.stop_propagation())
+            .when_some(close_btn, |el, btn| el.child(btn))
             .child(
                 div()
                     .w_full()

@@ -1891,6 +1891,7 @@ impl GraftWindow {
                                     p,
                                 )
                                 .toolbar()
+                                .has_dropdown()
                                 .active(self.log_presentation_menu_open)
                                 .tooltip(translate("commit_log.presentation_settings"))
                                 .on_click(cx.listener(|this, _, _, cx| {

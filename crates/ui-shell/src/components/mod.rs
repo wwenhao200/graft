@@ -23,12 +23,14 @@ pub use button::{IntButton, IntButtonVariant, IntIconButton, IntLink, IntSplitBu
 pub use checkbox::{CheckState, IntCheckbox};
 pub use context_menu::{IntContextMenu, IntMenuItem};
 pub use dropdown::{IntDropdown, IntDropdownOption};
-pub use focus_ring::{focus_ring_filled, focus_ring_outlined};
+pub use focus_ring::{TabStopScope, focus_ring_filled, focus_ring_outlined};
 pub use input::{IntCodeEditor, IntTextArea, IntTextField};
 pub use list_row::{IntListRow, selection_background, split_highlight_segments};
 pub use overlay::{AlertButtonSlot, IntAlertDialog, IntAlertKind, IntModalDialog, IntPopoverCard};
 pub use palette::{IconSize, IntUiPalette, icon_svg_sized};
 pub use panel_header::{IntPanelHeader, IntPanelTab};
-pub use scroll::{IntScrollbar, ScrollableElement, Scrollbar, ScrollbarAxis};
+pub use scroll::{
+    IntScrollbar, ScrollableElement, Scrollbar, ScrollbarAxis, scrollable_y_with_handle,
+};
 pub use speed_search::IntSpeedSearchBar;
 pub use toast::IntToast;

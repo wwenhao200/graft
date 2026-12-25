@@ -270,6 +270,26 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/ui/arrow-down.svg"),
     ),
     (
+        "icons/ui/arrow-left.svg",
+        include_bytes!("../../../assets/icons/ui/arrow-left.svg"),
+    ),
+    (
+        "icons/ui/arrow-right.svg",
+        include_bytes!("../../../assets/icons/ui/arrow-right.svg"),
+    ),
+    (
+        "icons/ui/diff-side-by-side.svg",
+        include_bytes!("../../../assets/icons/ui/diff-side-by-side.svg"),
+    ),
+    (
+        "icons/ui/diff-unified.svg",
+        include_bytes!("../../../assets/icons/ui/diff-unified.svg"),
+    ),
+    (
+        "icons/ui/dropdown-corner.svg",
+        include_bytes!("../../../assets/icons/ui/dropdown-corner.svg"),
+    ),
+    (
         "icons/ui/stripe/agent_20x20.svg",
         include_bytes!("../../../assets/icons/ui/stripe/agent_20x20.svg"),
     ),
@@ -331,10 +351,15 @@ mod tests {
                 continue;
             }
             assert!(
-                text.contains("JetBrains"),
-                "UI icon {key} must be an official JetBrains Int UI (Apache-2.0) SVG"
+                text.contains("JetBrains") || text.contains("Graft Contributors"),
+                "UI icon {key} must be an official JetBrains Int UI or Graft Contributors (Apache-2.0) SVG"
             );
-            if key.starts_with("icons/ui/stripe/") {
+            if *key == "icons/ui/dropdown-corner.svg" {
+                assert!(
+                    text.contains(r#"viewBox="0 0 5 5""#),
+                    "dropdown corner badge {key} must use 5x5 viewBox"
+                );
+            } else if key.starts_with("icons/ui/stripe/") {
                 assert!(
                     text.contains(r#"viewBox="0 0 20 20""#),
                     "stripe icon {key} must use 20x20 viewBox"

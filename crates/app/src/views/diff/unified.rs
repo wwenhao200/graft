@@ -64,7 +64,7 @@ impl GraftWindow {
 
             let mut old_ln = hunk.old_start;
             let mut new_ln = hunk.new_start;
-            for (kind, text) in &hunk.lines {
+            for (global_row, (kind, text)) in (rendered.len()..).zip(hunk.lines.iter()) {
                 if rendered.len() >= MAX_DIFF_LINES {
                     break;
                 }
@@ -134,6 +134,12 @@ impl GraftWindow {
                 let show_ws = self.diff_show_whitespaces;
                 let soft_wrap = self.diff_soft_wrap;
 
+                let row_selected = match self.diff_selected_lines {
+                    Some((_, a, b)) => global_row >= a.min(b) && global_row <= a.max(b),
+                    None => false,
+                };
+                let text_copy = text.clone();
+
                 // Official JetBrains Unified Diff: Dual Old|New line numbers + 3px vertical VCS bar + clean code margin
                 rendered.push(
                     div()
@@ -144,7 +150,11 @@ impl GraftWindow {
                         .items_center()
                         .font_family(p.mono_font.clone())
                         .text_size(p.code_font(12.0))
-                        .bg(rgb(line_bg))
+                        .bg(rgb(if row_selected {
+                            t.selected_active
+                        } else {
+                            line_bg
+                        }))
                         .child(
                             div()
                                 .w(p.code_s(61.0))
@@ -153,6 +163,18 @@ impl GraftWindow {
                                 .items_center()
                                 .flex_shrink_0()
                                 .bg(rgb(t.diff_gutter_bg))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.open_context_menu(
+                                            f32::from(ev.position.x),
+                                            f32::from(ev.position.y),
+                                            crate::workbench::ContextMenuTarget::DiffGutter,
+                                            cx,
+                                        );
+                                    }),
+                                )
                                 .child(
                                     div()
                                         .w(p.code_s(29.0))
@@ -182,12 +204,46 @@ impl GraftWindow {
                         )
                         .child(
                             div()
+                                .id(SharedString::from(format!("uni-code-{global_row}")))
                                 .flex_1()
                                 .min_w_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .cursor_text()
                                 .pl(p.code_s(10.0))
                                 .pr(p.code_s(16.0))
                                 .when(!soft_wrap, |d| d.whitespace_nowrap())
                                 .text_color(rgb(t.text_primary))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        this.diff_selected_header_text = None;
+                                        this.diff_selected_lines =
+                                            Some((true, global_row, global_row));
+                                        this.diff_selecting_lines = true;
+                                        if ev.click_count >= 2 {
+                                            this.copy_to_clipboard(text_copy.clone(), cx);
+                                        } else {
+                                            cx.notify();
+                                        }
+                                    }),
+                                )
+                                .on_mouse_move(cx.listener(
+                                    move |this, ev: &MouseMoveEvent, _, cx| {
+                                        if this.diff_selecting_lines
+                                            && ev.pressed_button == Some(MouseButton::Left)
+                                            && let Some((side, anchor, active)) =
+                                                this.diff_selected_lines
+                                            && active != global_row
+                                        {
+                                            this.diff_selected_lines =
+                                                Some((side, anchor, global_row));
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
                                 .child(styled_code_line_with_ws(
                                     text,
                                     &syntax_runs,

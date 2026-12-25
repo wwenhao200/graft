@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::components::focus_ring::{
-    focus_ring_filled, focus_ring_outlined, is_activation_key, keyboard_click_event,
+    focus_ring_filled, focus_ring_outlined_bordered, is_activation_key, keyboard_click_event,
     use_control_focus_handle,
 };
 use crate::components::palette::{IconSize, IntUiPalette};
@@ -151,8 +151,7 @@ impl RenderOnce for IntCheckbox {
             .h(p.s(CHECKBOX_SIZE_PX as f32))
             .rounded(p.s(radius_px))
             .bg(rgb(box_bg))
-            .border_1()
-            .border_color(rgb(box_border))
+            .when(!filled, |el| el.border_1().border_color(rgb(box_border)))
             .flex()
             .items_center()
             .justify_center()
@@ -172,7 +171,7 @@ impl RenderOnce for IntCheckbox {
                 el.child(if filled {
                     focus_ring_filled(radius_px, t.focus_ring, t.focus_ring_inner, p)
                 } else {
-                    focus_ring_outlined(radius_px, t.focus_ring, p)
+                    focus_ring_outlined_bordered(radius_px, t.focus_ring, p)
                 })
             })
             .when(self.state == CheckState::Checked, |el| {
