@@ -3,7 +3,6 @@
 
 use crate::views::diff::{LineCaptures, highlight_text_lines, resolve_captures_style};
 use crate::workbench::GraftWindow;
-use gpui_kit::component::input::Editor;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -11,14 +10,15 @@ use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language};
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntButton, IntButtonVariant, IntIconButton, IntSpeedSearchBar,
-    IntTextField, IntUiPalette, ScrollableElement,
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntCodeEditor, IntIconButton, IntScrollbar,
+    IntSpeedSearchBar, IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
     ActivePane, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX, TOOLBAR_ICON_GAP_PX, ToolPanel,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_VIEWER_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_VIEWER_LINES: usize = 2_000;
@@ -351,15 +351,16 @@ fn is_muted_project_dir(name: &str) -> bool {
     )
 }
 
-struct FlattenedProjectRow {
-    name: String,
-    rel_path: String,
-    is_dir: bool,
-    depth: usize,
-    expanded: bool,
+#[derive(Debug, Clone)]
+pub(crate) struct FlattenedProjectRow {
+    pub(crate) name: String,
+    pub(crate) rel_path: String,
+    pub(crate) is_dir: bool,
+    pub(crate) depth: usize,
+    pub(crate) expanded: bool,
 }
 
-fn flatten_project_tree(
+pub(crate) fn flatten_project_tree(
     dir_cache: &HashMap<String, Vec<ProjectFsEntry>>,
     expanded_dirs: &HashSet<String>,
     rel_dir: &str,
@@ -451,10 +452,9 @@ fn change_kind_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
     }
 }
 
-fn build_git_status_tint_maps(
+pub(crate) fn build_git_status_kind_maps(
     entries: &[FileStatusEntry],
-    p: &IntUiPalette,
-) -> (HashMap<String, u32>, HashMap<String, u32>) {
+) -> (HashMap<String, ChangeKind>, HashMap<String, ChangeKind>) {
     let mut file_kinds: HashMap<String, ChangeKind> = HashMap::new();
     let mut dir_kinds: HashMap<String, ChangeKind> = HashMap::new();
 
@@ -489,15 +489,7 @@ fn build_git_status_tint_maps(
         }
     }
 
-    let file_colors = file_kinds
-        .into_iter()
-        .map(|(k, v)| (k, change_kind_color(v, p)))
-        .collect();
-    let dir_colors = dir_kinds
-        .into_iter()
-        .map(|(k, v)| (k, change_kind_color(v, p)))
-        .collect();
-    (file_colors, dir_colors)
+    (file_kinds, dir_kinds)
 }
 
 impl GraftWindow {
@@ -655,24 +647,25 @@ impl GraftWindow {
             .to_string();
         let repo_path_str = repo_path.to_string_lossy().to_string();
 
-        let status_entries = self
-            .workbench
-            .active_context()
-            .map(|c| c.status_entries.as_slice())
-            .unwrap_or(&[]);
-        let (file_git_colors, dir_git_colors) = build_git_status_tint_maps(status_entries, p);
-
-        let mut rows = Vec::new();
-        if self.project_root_expanded {
-            flatten_project_tree(
-                &self.project_dir_cache,
-                &self.project_expanded_dirs,
-                "",
-                1,
-                query_lower.as_deref(),
-                &mut rows,
-            );
-        }
+        let filtered_rows: Option<Vec<FlattenedProjectRow>> = if let Some(ref q) = query_lower {
+            let mut out = Vec::new();
+            if self.project_root_expanded {
+                flatten_project_tree(
+                    &self.project_dir_cache,
+                    &self.project_expanded_dirs,
+                    "",
+                    1,
+                    Some(q.as_str()),
+                    &mut out,
+                );
+            }
+            Some(out)
+        } else {
+            None
+        };
+        let rows_slice: &[FlattenedProjectRow] = filtered_rows
+            .as_deref()
+            .unwrap_or(self.project_flat_rows.as_slice());
 
         let active_file_path = match &self.active_center_tab {
             crate::workbench::CenterTab::File(path) => Some(path.as_str()),
@@ -730,76 +723,18 @@ impl GraftWindow {
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.project_expanded_dirs.clear();
+                            this.rebuild_project_flat_rows();
                             cx.notify();
                         })),
                     ),
             );
 
-        let root_row = div()
-            .id("project-tree-root")
-            .w_full()
-            .h(row_h)
-            .pl(p.s(6.0))
-            .pr(p.s(8.0))
-            .rounded(p.s(4.0))
-            .flex()
-            .items_center()
-            .gap(p.s(5.0))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(t.hover_surface)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.shell.set_active_pane(pane_id);
-                this.project_root_expanded = !this.project_root_expanded;
-                if this.project_root_expanded {
-                    this.ensure_project_dir_loaded("");
-                }
-                cx.notify();
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.shell.set_active_pane(pane_id);
-                    this.open_context_menu(
-                        f32::from(ev.position.x),
-                        f32::from(ev.position.y),
-                        crate::workbench::ContextMenuTarget::ProjectFs {
-                            rel_path: String::new(),
-                            is_dir: true,
-                        },
-                        cx,
-                    );
-                }),
-            )
-            .child(p.icon(
-                if self.project_root_expanded {
-                    "icons/ui/chevron-down.svg"
-                } else {
-                    "icons/ui/chevron-right.svg"
-                },
-                IconSize::Xs,
-                t.text_muted,
-            ))
-            .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_secondary))
-            .child(
-                div()
-                    .text_size(p.font(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(t.text_bright))
-                    .whitespace_nowrap()
-                    .child(repo_name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(p.font(11.0))
-                    .text_color(rgb(t.text_muted))
-                    .truncate()
-                    .child(repo_path_str),
-            );
-
-        let matched_count = rows.len();
+        let matched_count = rows_slice.len();
+        let total_virtual_rows = 1 + matched_count;
+        let rows_for_list: Arc<Vec<FlattenedProjectRow>> = Arc::new(rows_slice.to_vec());
+        let p_list = p.clone();
+        let selected_owned = selected_tree_path.map(ToOwned::to_owned);
+        let root_expanded = self.project_root_expanded;
 
         div()
             .id("project-tool-window")
@@ -814,162 +749,274 @@ impl GraftWindow {
             }))
             .child(header)
             .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("project-tree-scroll")
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        uniform_list(
+                            "project-tree-list",
+                            total_virtual_rows,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                                let t = p_list.tokens;
+                                range
+                                    .map(|virtual_idx| {
+                                        if virtual_idx == 0 {
+                                            return div()
+                                                .id("project-tree-root")
+                                                .w_full()
+                                                .h(row_h)
+                                                .pl(p_list.s(6.0))
+                                                .pr(p_list.s(8.0))
+                                                .rounded(p_list.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p_list.s(5.0))
+                                                .cursor_pointer()
+                                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.shell.set_active_pane(pane_id);
+                                                    this.project_root_expanded =
+                                                        !this.project_root_expanded;
+                                                    if this.project_root_expanded {
+                                                        this.ensure_project_dir_loaded_async(
+                                                            String::new(),
+                                                            cx,
+                                                        );
+                                                    } else {
+                                                        this.rebuild_project_flat_rows();
+                                                        cx.notify();
+                                                    }
+                                                }))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        move |this, ev: &MouseDownEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.shell.set_active_pane(pane_id);
+                                                            this.open_context_menu(
+                                                                f32::from(ev.position.x),
+                                                                f32::from(ev.position.y),
+                                                                crate::workbench::ContextMenuTarget::ProjectFs {
+                                                                    rel_path: String::new(),
+                                                                    is_dir: true,
+                                                                },
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                )
+                                                .child(p_list.icon(
+                                                    if root_expanded {
+                                                        "icons/ui/chevron-down.svg"
+                                                    } else {
+                                                        "icons/ui/chevron-right.svg"
+                                                    },
+                                                    IconSize::Xs,
+                                                    t.text_muted,
+                                                ))
+                                                .child(p_list.icon(
+                                                    "icons/ui/folder.svg",
+                                                    IconSize::Sm,
+                                                    t.text_secondary,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(p_list.font(12.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(t.text_bright))
+                                                        .whitespace_nowrap()
+                                                        .child(repo_name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(p_list.font(11.0))
+                                                        .text_color(rgb(t.text_muted))
+                                                        .truncate()
+                                                        .child(repo_path_str.clone()),
+                                                )
+                                                .into_any_element();
+                                        }
+                                        let idx = virtual_idx - 1;
+                                        let Some(row) = rows_for_list.get(idx) else {
+                                            return div().h(row_h).into_any_element();
+                                        };
+                                        if row.is_dir {
+                                            let indent = p_list.s(6.0 + row.depth as f32 * 14.0);
+                                            let muted_dir = is_muted_project_dir(&row.name);
+                                            let git_tint = this
+                                                .project_git_tint_dirs
+                                                .get(&row.rel_path)
+                                                .copied()
+                                                .map(|k| change_kind_color(k, &p_list));
+                                            let selected =
+                                                selected_owned.as_deref() == Some(row.rel_path.as_str());
+                                            let dir_text_color = git_tint.unwrap_or(if muted_dir {
+                                                t.text_muted
+                                            } else {
+                                                t.text_primary
+                                            });
+                                            let dir_icon_color = git_tint.unwrap_or(t.text_muted);
+                                            let rel = row.rel_path.clone();
+                                            let ctx_rel = row.rel_path.clone();
+                                            div()
+                                                .id(SharedString::from(format!("project-dir-{idx}")))
+                                                .w_full()
+                                                .h(row_h)
+                                                .pl(indent)
+                                                .pr(p_list.s(8.0))
+                                                .rounded(p_list.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p_list.s(5.0))
+                                                .cursor_pointer()
+                                                .when(selected, |s| s.bg(sel_bg))
+                                                .hover(move |s| {
+                                                    if selected {
+                                                        s
+                                                    } else {
+                                                        s.bg(rgb(t.hover_surface))
+                                                    }
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.shell.set_active_pane(pane_id);
+                                                    this.project_selected_path = Some(rel.clone());
+                                                    this.toggle_project_dir(rel.clone(), cx);
+                                                }))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        move |this, ev: &MouseDownEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.shell.set_active_pane(pane_id);
+                                                            this.project_selected_path =
+                                                                Some(ctx_rel.clone());
+                                                            this.open_context_menu(
+                                                                f32::from(ev.position.x),
+                                                                f32::from(ev.position.y),
+                                                                crate::workbench::ContextMenuTarget::ProjectFs {
+                                                                    rel_path: ctx_rel.clone(),
+                                                                    is_dir: true,
+                                                                },
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                )
+                                                .child(p_list.icon(
+                                                    if row.expanded {
+                                                        "icons/ui/chevron-down.svg"
+                                                    } else {
+                                                        "icons/ui/chevron-right.svg"
+                                                    },
+                                                    IconSize::Xs,
+                                                    t.text_muted,
+                                                ))
+                                                .child(p_list.icon(
+                                                    "icons/ui/folder.svg",
+                                                    IconSize::Sm,
+                                                    dir_icon_color,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(p_list.font(12.5))
+                                                        .text_color(rgb(dir_text_color))
+                                                        .truncate()
+                                                        .child(row.name.clone()),
+                                                )
+                                                .into_any_element()
+                                        } else {
+                                            let indent =
+                                                p_list.s(6.0 + row.depth as f32 * 14.0 + 16.0);
+                                            let selected =
+                                                selected_owned.as_deref() == Some(row.rel_path.as_str());
+                                            let file_git_color = this
+                                                .project_git_tint_files
+                                                .get(&row.rel_path)
+                                                .copied()
+                                                .map(|k| change_kind_color(k, &p_list));
+                                            let file_text_color =
+                                                file_git_color.unwrap_or(t.text_primary);
+                                            let file_icon_color =
+                                                file_git_color.unwrap_or(t.text_muted);
+                                            let rel = row.rel_path.clone();
+                                            let ctx_rel = row.rel_path.clone();
+                                            div()
+                                                .id(SharedString::from(format!("project-file-{idx}")))
+                                                .w_full()
+                                                .h(row_h)
+                                                .pl(indent)
+                                                .pr(p_list.s(8.0))
+                                                .rounded(p_list.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p_list.s(6.0))
+                                                .cursor_pointer()
+                                                .when(selected, |s| s.bg(sel_bg))
+                                                .hover(move |s| {
+                                                    if selected {
+                                                        s
+                                                    } else {
+                                                        s.bg(rgb(t.hover_surface))
+                                                    }
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.shell.set_active_pane(pane_id);
+                                                    this.project_selected_path = Some(rel.clone());
+                                                    this.open_project_file_tab(rel.clone(), cx);
+                                                }))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        move |this, ev: &MouseDownEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.shell.set_active_pane(pane_id);
+                                                            this.project_selected_path =
+                                                                Some(ctx_rel.clone());
+                                                            this.open_context_menu(
+                                                                f32::from(ev.position.x),
+                                                                f32::from(ev.position.y),
+                                                                crate::workbench::ContextMenuTarget::ProjectFs {
+                                                                    rel_path: ctx_rel.clone(),
+                                                                    is_dir: false,
+                                                                },
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ),
+                                                )
+                                                .child(p_list.icon(
+                                                    "icons/ui/file.svg",
+                                                    IconSize::Sm,
+                                                    file_icon_color,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(p_list.font(12.5))
+                                                        .text_color(rgb(file_text_color))
+                                                        .truncate()
+                                                        .child(row.name.clone()),
+                                                )
+                                                .into_any_element()
+                                        }
+                                    })
+                                    .collect()
+                            }),
+                        )
                         .size_full()
                         .p(p.s(4.0))
-                        .flex()
-                        .flex_col()
-                        .gap(p.s(1.0))
-                        .child(root_row)
-                        .children(rows.into_iter().enumerate().map(|(idx, row)| {
-                            if row.is_dir {
-                                let indent = p.s(6.0 + row.depth as f32 * 14.0);
-                                let muted_dir = is_muted_project_dir(&row.name);
-                                let git_tint = dir_git_colors.get(&row.rel_path).copied();
-                                let selected = selected_tree_path == Some(row.rel_path.as_str());
-                                let dir_text_color = git_tint.unwrap_or(if muted_dir {
-                                    t.text_muted
-                                } else {
-                                    t.text_primary
-                                });
-                                let dir_icon_color = git_tint.unwrap_or(t.text_muted);
-                                let rel = row.rel_path.clone();
-                                let ctx_rel = row.rel_path.clone();
-                                div()
-                                    .id(SharedString::from(format!("project-dir-{idx}")))
-                                    .w_full()
-                                    .h(row_h)
-                                    .pl(indent)
-                                    .pr(p.s(8.0))
-                                    .rounded(p.s(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(5.0))
-                                    .cursor_pointer()
-                                    .when(selected, |s| s.bg(sel_bg))
-                                    .hover(move |s| {
-                                        if selected {
-                                            s
-                                        } else {
-                                            s.bg(rgb(t.hover_surface))
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.shell.set_active_pane(pane_id);
-                                        this.project_selected_path = Some(rel.clone());
-                                        this.toggle_project_dir(rel.clone(), cx);
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.shell.set_active_pane(pane_id);
-                                            this.project_selected_path = Some(ctx_rel.clone());
-                                            this.open_context_menu(
-                                                f32::from(ev.position.x),
-                                                f32::from(ev.position.y),
-                                                crate::workbench::ContextMenuTarget::ProjectFs {
-                                                    rel_path: ctx_rel.clone(),
-                                                    is_dir: true,
-                                                },
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    .child(p.icon(
-                                        if row.expanded {
-                                            "icons/ui/chevron-down.svg"
-                                        } else {
-                                            "icons/ui/chevron-right.svg"
-                                        },
-                                        IconSize::Xs,
-                                        t.text_muted,
-                                    ))
-                                    .child(p.icon(
-                                        "icons/ui/folder.svg",
-                                        IconSize::Sm,
-                                        dir_icon_color,
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(p.font(12.5))
-                                            .text_color(rgb(dir_text_color))
-                                            .truncate()
-                                            .child(row.name),
-                                    )
-                                    .into_any_element()
-                            } else {
-                                let indent = p.s(6.0 + row.depth as f32 * 14.0 + 16.0);
-                                let selected = selected_tree_path == Some(row.rel_path.as_str());
-                                let file_git_color = file_git_colors.get(&row.rel_path).copied();
-                                let file_text_color = file_git_color.unwrap_or(t.text_primary);
-                                let file_icon_color = file_git_color.unwrap_or(t.text_muted);
-                                let rel = row.rel_path.clone();
-                                let ctx_rel = row.rel_path.clone();
-                                div()
-                                    .id(SharedString::from(format!("project-file-{idx}")))
-                                    .w_full()
-                                    .h(row_h)
-                                    .pl(indent)
-                                    .pr(p.s(8.0))
-                                    .rounded(p.s(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(6.0))
-                                    .cursor_pointer()
-                                    .when(selected, |s| s.bg(sel_bg))
-                                    .hover(move |s| {
-                                        if selected {
-                                            s
-                                        } else {
-                                            s.bg(rgb(t.hover_surface))
-                                        }
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.shell.set_active_pane(pane_id);
-                                        this.project_selected_path = Some(rel.clone());
-                                        this.open_project_file_tab(rel.clone(), cx);
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.shell.set_active_pane(pane_id);
-                                            this.project_selected_path = Some(ctx_rel.clone());
-                                            this.open_context_menu(
-                                                f32::from(ev.position.x),
-                                                f32::from(ev.position.y),
-                                                crate::workbench::ContextMenuTarget::ProjectFs {
-                                                    rel_path: ctx_rel.clone(),
-                                                    is_dir: false,
-                                                },
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    .child(p.icon(
-                                        "icons/ui/file.svg",
-                                        IconSize::Sm,
-                                        file_icon_color,
-                                    ))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(p.font(12.5))
-                                            .text_color(rgb(file_text_color))
-                                            .truncate()
-                                            .child(row.name),
-                                    )
-                                    .into_any_element()
-                            }
-                        }))
-                        .overflow_scrollbar(),
-                ),
+                        .track_scroll(&self.project_tree_scroll_handle),
+                    )
+                    .child(IntScrollbar::vertical(&self.project_tree_scroll_handle)),
             )
             .when(speed_active, |el| {
                 el.child(
@@ -988,7 +1035,40 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Read-only syntax-highlighted file viewer for an open `CenterTab::File(path)` tab.
+    /// Load a text file into `self.file_editor` for read-only viewing (free text selection,
+    /// cursor navigation, and copy) without entering edit mode or jumping scroll on Edit/Done.
+    pub(crate) fn sync_file_editor_for_view(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_text_tab = self
+            .open_file_tabs
+            .iter()
+            .any(|t| t.rel_path == rel_path && matches!(t.content, FileViewerContent::Text { .. }));
+        if !is_text_tab {
+            return;
+        }
+        let root = self.active_repo_path();
+        let Ok((text, uses_crlf)) = read_editable_file(&root, rel_path) else {
+            return;
+        };
+        let lang = detect_language(Path::new(rel_path), text.lines().next())
+            .gpui_language_name()
+            .unwrap_or("text");
+        self.file_editor_syncing = true;
+        self.file_editor.update(cx, |ed, cx| {
+            ed.set_value(text, window, cx);
+            ed.set_highlighter(lang, cx);
+        });
+        self.file_editor_syncing = false;
+        self.file_editor_loaded_path = Some(rel_path.to_string());
+        self.file_editor_crlf = uses_crlf;
+    }
+
+    /// Enter inline edit mode for an open `CenterTab::File(path)` tab, preserving scroll and
+    /// cursor position when the file is already loaded in `self.file_editor`.
     pub(crate) fn enter_file_edit_mode(
         &mut self,
         rel_path: &str,
@@ -1008,26 +1088,29 @@ impl GraftWindow {
             );
             return;
         }
-        let root = self.active_repo_path();
-        let (text, uses_crlf) = match read_editable_file(&root, rel_path) {
-            Ok(res) => res,
-            Err(err) => {
-                self.push_toast(translate("file_viewer.edit_failed"), err, true, cx);
-                return;
-            }
-        };
-        let lang = detect_language(Path::new(rel_path), text.lines().next())
-            .gpui_language_name()
-            .unwrap_or("text");
-        self.file_editor_syncing = true;
-        self.file_editor.update(cx, |ed, cx| {
-            ed.set_value(text, window, cx);
-            ed.set_highlighter(lang, cx);
-        });
-        self.file_editor_syncing = false;
+        if self.file_editor_loaded_path.as_deref() != Some(rel_path) {
+            let root = self.active_repo_path();
+            let (text, uses_crlf) = match read_editable_file(&root, rel_path) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.push_toast(translate("file_viewer.edit_failed"), err, true, cx);
+                    return;
+                }
+            };
+            let lang = detect_language(Path::new(rel_path), text.lines().next())
+                .gpui_language_name()
+                .unwrap_or("text");
+            self.file_editor_syncing = true;
+            self.file_editor.update(cx, |ed, cx| {
+                ed.set_value(text, window, cx);
+                ed.set_highlighter(lang, cx);
+            });
+            self.file_editor_syncing = false;
+            self.file_editor_loaded_path = Some(rel_path.to_string());
+            self.file_editor_crlf = uses_crlf;
+        }
         self.file_editor_path = Some(rel_path.to_string());
         self.file_editor_dirty = false;
-        self.file_editor_crlf = uses_crlf;
         self.file_viewer_find_open = false;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
         self.file_editor.read(cx).focus_handle(cx).focus(window, cx);
@@ -1066,9 +1149,12 @@ impl GraftWindow {
     }
 
     pub(crate) fn exit_file_edit_mode(&mut self, cx: &mut Context<Self>) {
+        if self.file_editor_dirty {
+            // Discard unsaved edits by forcing a fresh reload from disk on the next frame.
+            self.file_editor_loaded_path = None;
+        }
         self.file_editor_path = None;
         self.file_editor_dirty = false;
-        self.file_editor_crlf = false;
         cx.notify();
     }
 
@@ -1090,13 +1176,15 @@ impl GraftWindow {
         let is_editing = self.file_editor_path.as_deref() == Some(tab.rel_path.as_str());
         let is_dirty = is_editing && self.file_editor_dirty;
         let can_edit = matches!(&tab.content, FileViewerContent::Text { .. });
+        let editor_backed = can_edit
+            && (is_editing
+                || self.file_editor_loaded_path.as_deref() == Some(tab.rel_path.as_str()));
         let breadcrumb = tab.rel_path.split('/').collect::<Vec<_>>().join(" › ");
         let path_copy = tab.rel_path.clone();
         let path_wrap = tab.rel_path.clone();
         let path_reload = tab.rel_path.clone();
         let path_select = tab.rel_path.clone();
         let path_edit_btn = tab.rel_path.clone();
-        let path_edit_badge = tab.rel_path.clone();
 
         let selected_line_text: Option<String> = match (&tab.content, selected_line) {
             (FileViewerContent::Text { lines, .. }, Some(ln)) if ln >= 1 => {
@@ -1177,24 +1265,21 @@ impl GraftWindow {
                         )
                         .when_some(copy_text, |el, line_str| {
                             el.child(
-                                div()
-                                    .id("btn-file-viewer-copy-line")
-                                    .h(p.s(20.0))
-                                    .px(p.s(6.0))
-                                    .rounded(p.s(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(p.font(11.0))
-                                    .text_color(rgb(t.text_secondary))
-                                    .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                    .on_click(cx.listener(move |_this, _, _, cx| {
+                                IntButton::new(
+                                    "btn-file-viewer-copy-line",
+                                    translate("file_viewer.copy_line"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Ghost)
+                                .compact()
+                                .on_click(cx.listener(
+                                    move |_this, _, _, cx| {
                                         cx.stop_propagation();
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             line_str.clone(),
                                         ));
-                                    }))
-                                    .child("Copy Line"),
+                                    },
+                                )),
                             )
                         })
                     })
@@ -1225,30 +1310,22 @@ impl GraftWindow {
                             .whitespace_nowrap()
                             .child(line_count_label),
                     )
-                    .when(!is_editing, |el| {
+                    .when(!editor_backed, |el| {
                         let path_wrap = path_wrap.clone();
                         el.child(
-                            div()
-                                .id("btn-file-viewer-wrap")
-                                .h(p.s(20.0))
-                                .px(p.s(6.0))
-                                .rounded(p.s(4.0))
-                                .border_1()
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(p.font(11.0))
-                                .when(soft_wrap, |s| {
-                                    s.bg(rgb(t.island_tab_active_bg))
-                                        .border_color(rgb(t.island_tab_active_border))
-                                        .text_color(rgb(t.text_bright))
-                                })
-                                .when(!soft_wrap, |s| {
-                                    s.border_color(transparent_black())
-                                        .text_color(rgb(t.text_muted))
-                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            IntButton::new(
+                                "btn-file-viewer-wrap",
+                                translate("file_viewer.wrap"),
+                                p,
+                            )
+                            .variant(if soft_wrap {
+                                IntButtonVariant::Secondary
+                            } else {
+                                IntButtonVariant::Ghost
+                            })
+                            .compact()
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(entry) = this
                                         .open_file_tabs
@@ -1258,8 +1335,8 @@ impl GraftWindow {
                                         entry.soft_wrap = !entry.soft_wrap;
                                         cx.notify();
                                     }
-                                }))
-                                .child("Wrap"),
+                                },
+                            )),
                         )
                     })
                     .child(
@@ -1290,6 +1367,11 @@ impl GraftWindow {
                                         this.file_editor_path = None;
                                         this.file_editor_dirty = false;
                                         this.file_editor_crlf = false;
+                                    }
+                                    if this.file_editor_loaded_path.as_deref()
+                                        == Some(path_reload.as_str())
+                                    {
+                                        this.file_editor_loaded_path = None;
                                     }
                                     cx.notify();
                                 }
@@ -1335,14 +1417,14 @@ impl GraftWindow {
                     })
                     .when(!is_editing && can_edit, |el| {
                         let p_btn = path_edit_btn.clone();
-                        let p_badge = path_edit_badge.clone();
                         el.child(
                             IntButton::new(
                                 "btn-file-viewer-edit",
                                 translate("file_viewer.edit"),
                                 p,
                             )
-                            .variant(IntButtonVariant::Secondary)
+                            .variant(IntButtonVariant::Ghost)
+                            .icon("icons/ui/edit.svg")
                             .compact()
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
@@ -1351,23 +1433,14 @@ impl GraftWindow {
                                 },
                             )),
                         )
-                        .child(
-                            div()
-                                .id("badge-file-viewer-readonly")
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.enter_file_edit_mode(&p_badge, window, cx);
-                                }))
-                                .child(IntBadge::neutral(translate("file_viewer.read_only"), p)),
-                        )
+                        .child(IntBadge::neutral(translate("file_viewer.read_only"), p))
                     })
                     .when(!is_editing && !can_edit, |el| {
                         el.child(IntBadge::neutral(translate("file_viewer.read_only"), p))
                     }),
             );
 
-        let body: AnyElement = if is_editing {
+        let body: AnyElement = if editor_backed {
             div()
                 .id("editable-file-editor-body")
                 .flex_1()
@@ -1376,7 +1449,12 @@ impl GraftWindow {
                 .bg(rgb(t.editor_bg))
                 .text_size(p.code_font(12.5))
                 .line_height(p.s(VIEWER_LINE_HEIGHT_PX))
-                .child(Editor::new(&self.file_editor).bordered(false).h_full())
+                .child(
+                    IntCodeEditor::new(&self.file_editor)
+                        .bordered(false)
+                        .readonly(!is_editing)
+                        .h_full(),
+                )
                 .into_any_element()
         } else {
             match &tab.content {

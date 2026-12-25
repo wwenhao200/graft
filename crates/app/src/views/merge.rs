@@ -3,7 +3,6 @@
 
 use crate::views::diff::{highlight_text_lines, resolve_captures_style, styled_code_line};
 use crate::workbench::{GraftWindow, MergeSyntaxCache};
-use gpui_kit::component::input::Editor;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -12,7 +11,7 @@ use graft_i18n::translate;
 use graft_syntax::detect_language;
 use graft_ui_shell::WorkspaceMode;
 use graft_ui_shell::components::{
-    IconSize, IntBadge, IntButton, IntButtonVariant, IntUiPalette, ScrollableElement,
+    IconSize, IntBadge, IntButton, IntButtonVariant, IntCodeEditor, IntUiPalette, ScrollableElement,
 };
 use std::path::Path;
 
@@ -834,7 +833,7 @@ impl GraftWindow {
                                         .line_height(px(line_h))
                                         .bg(rgb(t.island_bg))
                                         .child(
-                                            Editor::new(&self.merge_editor)
+                                            IntCodeEditor::new(&self.merge_editor)
                                                 .bordered(false)
                                                 .h_full(),
                                         ),

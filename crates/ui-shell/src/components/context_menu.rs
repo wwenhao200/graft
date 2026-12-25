@@ -3,6 +3,7 @@
 
 use crate::OVERLAY_RADIUS_PX;
 use crate::components::palette::{IconSize, IntUiPalette};
+use crate::components::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -150,7 +151,7 @@ impl IntContextMenu {
 }
 
 impl RenderOnce for IntContextMenu {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
         let mut backdrop = div()
             .id(SharedString::from(format!("{}-backdrop", self.id)))
@@ -165,6 +166,30 @@ impl RenderOnce for IntContextMenu {
 
         let p = &self.palette;
         let mono_font = p.mono_font.clone();
+        let mut est_height_px = p.s_f32(14.0);
+        for item in &self.items {
+            est_height_px += match item {
+                IntMenuItem::Separator => p.s_f32(9.0),
+                IntMenuItem::Action { .. } => p.s_f32(24.0),
+            };
+        }
+        let est_width_px = p.s_f32(self.min_width_px);
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width).max(320.0);
+        let vp_h = f32::from(vp.height).max(240.0);
+        let margin = 8.0_f32;
+        let max_menu_h = (vp_h - margin * 2.0).max(120.0);
+        let clamped_left = self
+            .left_px
+            .clamp(margin, (vp_w - est_width_px - margin).max(margin));
+        let clamped_top = if self.top_px + est_height_px > vp_h - margin {
+            (self.top_px - est_height_px)
+                .max(margin)
+                .min((vp_h - est_height_px.min(max_menu_h) - margin).max(margin))
+        } else {
+            self.top_px.max(margin)
+        };
+        let needs_scroll = est_height_px > max_menu_h;
         let rows: Vec<AnyElement> = self
             .items
             .into_iter()
@@ -287,25 +312,38 @@ impl RenderOnce for IntContextMenu {
             })
             .collect();
 
-        div().absolute().inset_0().child(backdrop).child(
-            div()
-                .id(self.id)
-                .absolute()
-                .top(p.s(self.top_px))
-                .left(p.s(self.left_px))
-                .min_w(p.s(self.min_width_px))
-                .px(p.s(6.0))
-                .py(p.s(7.0))
-                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
-                .bg(rgb(t.popover_surface))
-                .border_1()
-                .border_color(rgb(t.popup_border))
-                .shadow(p.overlay_shadow())
-                .flex()
-                .flex_col()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .children(rows),
-        )
+        let mut menu_box = div()
+            .id(self.id)
+            .absolute()
+            .top(px(clamped_top))
+            .left(px(clamped_left))
+            .min_w(p.s(self.min_width_px))
+            .px(p.s(6.0))
+            .py(p.s(7.0))
+            .rounded(p.s(OVERLAY_RADIUS_PX as f32))
+            .bg(rgb(t.popover_surface))
+            .border_1()
+            .border_color(rgb(t.popup_border))
+            .shadow(p.overlay_shadow())
+            .flex()
+            .flex_col()
+            .on_click(|_, _, cx| cx.stop_propagation());
+
+        if needs_scroll {
+            menu_box = menu_box.h(px(max_menu_h)).child(
+                div()
+                    .id(SharedString::from("ctx-menu-scroll-body"))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .overflow_y_scrollbar(),
+            );
+        } else {
+            menu_box = menu_box.children(rows);
+        }
+
+        div().absolute().inset_0().child(backdrop).child(menu_box)
     }
 }
 

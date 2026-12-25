@@ -58,8 +58,11 @@ impl GraftWindow {
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex_1()
                     .min_h_0()
+                    .overflow_hidden()
                     .child(
                         div()
                             .id("agents-list-scroll")

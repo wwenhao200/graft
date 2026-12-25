@@ -126,7 +126,7 @@ pub struct AppSettings {
     pub editor_font_family: String,
     #[serde(default = "default_true")]
     pub display_balloon_notifications: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub enable_system_notifications: bool,
 }
 
@@ -166,7 +166,7 @@ impl Default for AppSettings {
             editor_font_size_px: EDITOR_FONT_SIZE_DEFAULT_PX,
             editor_font_family: EDITOR_FONT_FAMILY_DEFAULT.to_string(),
             display_balloon_notifications: true,
-            enable_system_notifications: true,
+            enable_system_notifications: false,
         }
     }
 }
@@ -419,10 +419,12 @@ impl AppState {
         self.diff_split_ratio_permille = self.diff_split_ratio_permille.clamp(180, 820);
     }
 
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn diff_split_ratio(&self) -> f32 {
         (self.diff_split_ratio_permille.clamp(180, 820) as f32) / 1000.0
     }
 
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn set_diff_split_ratio(&mut self, ratio: f32) {
         let clamped = if ratio.is_finite() {
             ratio.clamp(0.18, 0.82)
@@ -433,6 +435,7 @@ impl AppState {
     }
 
     /// Record a Commit Log search query at the front of `log_search_history` (deduplicated, capped at 12).
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub fn record_log_search_history(&mut self, query: &str) {
         let trimmed = query.trim();
         if trimmed.is_empty() {

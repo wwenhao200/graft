@@ -844,9 +844,15 @@ impl GraftWindow {
             .when(self.commit_panel_tab == 2, |el| {
                 let stashes = self.stashes.clone();
                 el.child(
-                    div().flex_1().min_h_0().child(
-                        div()
-                            .id("stash-list-scroll")
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("stash-list-scroll")
                             .size_full()
                             .px(p.s(PANEL_PADDING_X_PX as f32))
                             .py(p.s(PANEL_PADDING_Y_PX as f32))
@@ -1078,7 +1084,13 @@ impl GraftWindow {
             )
             .when(self.commit_panel_tab == 0, |el| {
                 el.child(
-                div().flex_1().min_h_0().child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
                     div()
                         .id("changes-list-scroll")
                         .size_full()
@@ -1204,7 +1216,7 @@ impl GraftWindow {
                                 },
                             )
                         })
-                        .overflow_scrollbar(),
+                        .overflow_y_scrollbar(),
                 ),
             )
             })

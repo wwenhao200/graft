@@ -780,6 +780,7 @@ impl GraftWindow {
                     .child(
                         IntIconButton::new("btn-commit-revert-file", "icons/ui/rollback.svg", p)
                             .compact()
+                            .disabled(self.selected_commit_file.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let (Some(oid), Some(path)) = (
@@ -787,35 +788,22 @@ impl GraftWindow {
                                     this.selected_commit_file.clone(),
                                 ) {
                                     this.action_revert_commit_file(oid, path, cx);
-                                } else {
-                                    this.show_toast(
-                                        IntBannerKind::Info,
-                                        "Revert Selected Changes",
-                                        Some("Select a file in the commit first.".into()),
-                                        cx,
-                                    );
                                 }
                             })),
                     )
                     .child(
                         IntIconButton::new("btn-commit-file-history", "icons/ui/history.svg", p)
                             .compact()
+                            .disabled(self.selected_commit_file.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(path) = this.selected_commit_file.clone() {
                                     this.set_commit_log_path_filter(Some(path.clone()), cx);
                                     this.active_center_tab = crate::workbench::CenterTab::GitLog;
-                                    this.show_toast(
+                                    this.show_balloon_toast(
                                         IntBannerKind::Info,
                                         "File History",
                                         Some(format!("Filtered Git Log by {path}")),
-                                        cx,
-                                    );
-                                } else {
-                                    this.show_toast(
-                                        IntBannerKind::Info,
-                                        "Show File History",
-                                        Some("Select a file in the commit first.".into()),
                                         cx,
                                     );
                                 }
@@ -2431,7 +2419,7 @@ impl GraftWindow {
                             .border_color(rgb(t.hairline_border))
                             .bg(rgb(t.panel_surface))
                             .flex_shrink_0()
-                            .overflow_x_scroll()
+                            .overflow_x_scrollbar()
                             .children(files.into_iter().enumerate().map(|(i, fpath)| {
                                 let is_cur = active_path == Some(fpath.as_str());
                                 let oid_c = oid.clone();
@@ -2490,7 +2478,7 @@ impl GraftWindow {
                             .border_color(rgb(t.hairline_border))
                             .bg(rgb(t.panel_surface))
                             .flex_shrink_0()
-                            .overflow_x_scroll()
+                            .overflow_x_scrollbar()
                             .children(files.into_iter().enumerate().map(
                                 |(i, (fpath, staged_only))| {
                                     let is_cur = active_path == Some(fpath.as_str());

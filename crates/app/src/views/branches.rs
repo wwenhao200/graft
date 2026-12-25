@@ -204,259 +204,269 @@ impl GraftWindow {
             }))
             .child(IntPanelHeader::new(translate("panel.branches"), p).active(pane_active))
             .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("branches-list-scroll")
-                        .size_full()
-                        .p(p.s(4.0))
-                        .flex()
-                        .flex_col()
-                        .gap(p.s(1.0))
-                        // Top entry: HEAD (Current Branch) — plain text, no icon (IDEA style)
-                        .child(
-                            div()
-                                .id("branches-head-current")
-                                .w_full()
-                                .h(row_h)
-                                .pl(p.s(24.0))
-                                .pr(p.s(8.0))
-                                .rounded(p.s(4.0))
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .when(head_filter_selected, |s| s.bg(sel_bg))
-                                .hover(move |s| {
-                                    if head_filter_selected {
-                                        s
-                                    } else {
-                                        s.bg(rgb(t.hover_surface))
-                                    }
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.shell.set_active_pane(pane_id);
-                                    this.commit_log_current_branch_only =
-                                        !this.commit_log_current_branch_only;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.5))
-                                        .text_color(rgb(t.text_primary))
-                                        .truncate()
-                                        .child(translate("branches.head_current")),
-                                ),
-                        )
-                        // Local collapsible section
-                        .child(
-                            div()
-                                .id("branches-sec-local")
-                                .w_full()
-                                .h(row_h)
-                                .pl(p.s(6.0))
-                                .pr(p.s(8.0))
-                                .rounded(p.s(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(p.s(6.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.local_branches_expanded = !this.local_branches_expanded;
-                                    cx.notify();
-                                }))
-                                .child(p.icon(
-                                    if self.local_branches_expanded || speed_active {
-                                        "icons/ui/chevron-down.svg"
-                                    } else {
-                                        "icons/ui/chevron-right.svg"
-                                    },
-                                    IconSize::Xs,
-                                    t.text_muted,
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.5))
-                                        .text_color(rgb(t.text_primary))
-                                        .child(translate("branches.local")),
-                                ),
-                        )
-                        .children(local_rows.into_iter().enumerate().map(|(idx, row)| {
-                            self.render_branch_tree_row(
-                                "local",
-                                idx,
-                                row,
-                                row_h,
-                                pane_id,
-                                active_wt_path,
-                                p,
-                                cx,
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("branches-list-scroll")
+                            .size_full()
+                            .p(p.s(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(1.0))
+                            // Top entry: HEAD (Current Branch) — plain text, no icon (IDEA style)
+                            .child(
+                                div()
+                                    .id("branches-head-current")
+                                    .w_full()
+                                    .h(row_h)
+                                    .pl(p.s(24.0))
+                                    .pr(p.s(8.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .when(head_filter_selected, |s| s.bg(sel_bg))
+                                    .hover(move |s| {
+                                        if head_filter_selected {
+                                            s
+                                        } else {
+                                            s.bg(rgb(t.hover_surface))
+                                        }
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.shell.set_active_pane(pane_id);
+                                        this.commit_log_current_branch_only =
+                                            !this.commit_log_current_branch_only;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .truncate()
+                                            .child(translate("branches.head_current")),
+                                    ),
                             )
-                        }))
-                        // Remote collapsible section
-                        .child(
-                            div()
-                                .id("branches-sec-remote")
-                                .w_full()
-                                .h(row_h)
-                                .pl(p.s(6.0))
-                                .pr(p.s(8.0))
-                                .rounded(p.s(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(p.s(6.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.remote_branches_expanded = !this.remote_branches_expanded;
-                                    cx.notify();
-                                }))
-                                .child(p.icon(
-                                    if self.remote_branches_expanded || speed_active {
-                                        "icons/ui/chevron-down.svg"
-                                    } else {
-                                        "icons/ui/chevron-right.svg"
-                                    },
-                                    IconSize::Xs,
-                                    t.text_muted,
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.5))
-                                        .text_color(rgb(t.text_primary))
-                                        .child(translate("branches.remote")),
-                                ),
-                        )
-                        .children(remote_rows.into_iter().enumerate().map(|(idx, row)| {
-                            self.render_branch_tree_row(
-                                "remote",
-                                idx,
-                                row,
-                                row_h,
-                                pane_id,
-                                active_wt_path,
-                                p,
-                                cx,
+                            // Local collapsible section
+                            .child(
+                                div()
+                                    .id("branches-sec-local")
+                                    .w_full()
+                                    .h(row_h)
+                                    .pl(p.s(6.0))
+                                    .pr(p.s(8.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.local_branches_expanded =
+                                            !this.local_branches_expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if self.local_branches_expanded || speed_active {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("branches.local")),
+                                    ),
                             )
-                        }))
-                        // Tags collapsible section (live Git tags)
-                        .child(
-                            div()
-                                .id("branches-sec-tags")
-                                .w_full()
-                                .h(row_h)
-                                .pl(p.s(6.0))
-                                .pr(p.s(8.0))
-                                .rounded(p.s(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(p.s(6.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.tags_branches_expanded = !this.tags_branches_expanded;
-                                    cx.notify();
-                                }))
-                                .child(p.icon(
-                                    if self.tags_branches_expanded || speed_active {
-                                        "icons/ui/chevron-down.svg"
-                                    } else {
-                                        "icons/ui/chevron-right.svg"
-                                    },
-                                    IconSize::Xs,
-                                    t.text_muted,
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.5))
-                                        .text_color(rgb(t.text_primary))
-                                        .child(translate("branches.tags")),
-                                ),
-                        )
-                        .when(self.tags_branches_expanded || speed_active, |el| {
-                            if tags_filtered.is_empty() {
-                                el.child(
-                                    div()
-                                        .w_full()
-                                        .h(row_h)
-                                        .pl(p.s(36.0))
-                                        .pr(p.s(8.0))
-                                        .flex()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .text_size(p.font(12.0))
-                                                .text_color(rgb(t.text_muted))
-                                                .child(translate("branches.tags_empty")),
-                                        ),
+                            .children(local_rows.into_iter().enumerate().map(|(idx, row)| {
+                                self.render_branch_tree_row(
+                                    "local",
+                                    idx,
+                                    row,
+                                    row_h,
+                                    pane_id,
+                                    active_wt_path,
+                                    p,
+                                    cx,
                                 )
-                            } else {
-                                el.children(tags_filtered.into_iter().enumerate().map(
-                                    |(idx, tag)| {
-                                        let tag_click = tag.clone();
-                                        let tag_ctx = tag.clone();
-                                        let tag_label = tag.clone();
+                            }))
+                            // Remote collapsible section
+                            .child(
+                                div()
+                                    .id("branches-sec-remote")
+                                    .w_full()
+                                    .h(row_h)
+                                    .pl(p.s(6.0))
+                                    .pr(p.s(8.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.remote_branches_expanded =
+                                            !this.remote_branches_expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if self.remote_branches_expanded || speed_active {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("branches.remote")),
+                                    ),
+                            )
+                            .children(remote_rows.into_iter().enumerate().map(|(idx, row)| {
+                                self.render_branch_tree_row(
+                                    "remote",
+                                    idx,
+                                    row,
+                                    row_h,
+                                    pane_id,
+                                    active_wt_path,
+                                    p,
+                                    cx,
+                                )
+                            }))
+                            // Tags collapsible section (live Git tags)
+                            .child(
+                                div()
+                                    .id("branches-sec-tags")
+                                    .w_full()
+                                    .h(row_h)
+                                    .pl(p.s(6.0))
+                                    .pr(p.s(8.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.tags_branches_expanded = !this.tags_branches_expanded;
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if self.tags_branches_expanded || speed_active {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.5))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("branches.tags")),
+                                    ),
+                            )
+                            .when(self.tags_branches_expanded || speed_active, |el| {
+                                if tags_filtered.is_empty() {
+                                    el.child(
                                         div()
                                             .w_full()
-                                            .on_mouse_down(
-                                                MouseButton::Right,
-                                                cx.listener(
-                                                    move |this, ev: &MouseDownEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.shell.set_active_pane(pane_id);
-                                                        this.open_context_menu(
-                                                            f32::from(ev.position.x),
-                                                            f32::from(ev.position.y),
-                                                            ContextMenuTarget::Tag {
-                                                                name: tag_ctx.clone(),
-                                                            },
-                                                            cx,
-                                                        );
-                                                    },
-                                                ),
-                                            )
+                                            .h(row_h)
+                                            .pl(p.s(36.0))
+                                            .pr(p.s(8.0))
+                                            .flex()
+                                            .items_center()
                                             .child(
                                                 div()
-                                                    .id(SharedString::from(format!(
-                                                        "branch-tag-{idx}"
-                                                    )))
-                                                    .w_full()
-                                                    .h(row_h)
-                                                    .pl(p.s(28.0))
-                                                    .pr(p.s(8.0))
-                                                    .rounded(p.s(4.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(p.s(6.0))
-                                                    .cursor_pointer()
-                                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.shell.set_active_pane(pane_id);
-                                                        this.action_checkout_revision(
-                                                            tag_click.clone(),
-                                                            cx,
-                                                        );
-                                                    }))
-                                                    .child(p.icon(
-                                                        "icons/ui/tag.svg",
-                                                        IconSize::Sm,
-                                                        t.text_muted,
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .text_size(p.font(12.5))
-                                                            .text_color(rgb(t.text_primary))
-                                                            .truncate()
-                                                            .child(tag_label),
+                                                    .text_size(p.font(12.0))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .child(translate("branches.tags_empty")),
+                                            ),
+                                    )
+                                } else {
+                                    el.children(tags_filtered.into_iter().enumerate().map(
+                                        |(idx, tag)| {
+                                            let tag_click = tag.clone();
+                                            let tag_ctx = tag.clone();
+                                            let tag_label = tag.clone();
+                                            div()
+                                                .w_full()
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    cx.listener(
+                                                        move |this, ev: &MouseDownEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.shell.set_active_pane(pane_id);
+                                                            this.open_context_menu(
+                                                                f32::from(ev.position.x),
+                                                                f32::from(ev.position.y),
+                                                                ContextMenuTarget::Tag {
+                                                                    name: tag_ctx.clone(),
+                                                                },
+                                                                cx,
+                                                            );
+                                                        },
                                                     ),
-                                            )
-                                    },
-                                ))
-                            }
-                        })
-                        .overflow_scrollbar(),
-                ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "branch-tag-{idx}"
+                                                        )))
+                                                        .w_full()
+                                                        .h(row_h)
+                                                        .pl(p.s(28.0))
+                                                        .pr(p.s(8.0))
+                                                        .rounded(p.s(4.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(p.s(6.0))
+                                                        .cursor_pointer()
+                                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.shell.set_active_pane(pane_id);
+                                                                this.action_checkout_revision(
+                                                                    tag_click.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .child(p.icon(
+                                                            "icons/ui/tag.svg",
+                                                            IconSize::Sm,
+                                                            t.text_muted,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(p.font(12.5))
+                                                                .text_color(rgb(t.text_primary))
+                                                                .truncate()
+                                                                .child(tag_label),
+                                                        ),
+                                                )
+                                        },
+                                    ))
+                                }
+                            })
+                            .overflow_scrollbar(),
+                    ),
             )
             .when(speed_active, |el| {
                 el.child(
@@ -498,7 +508,7 @@ impl GraftWindow {
                 let indent = p.s(6.0 + depth as f32 * 14.0);
                 div()
                     .id(SharedString::from(format!("branch-dir-{scope}-{idx}")))
-                    .w_full()
+                    .min_w_full()
                     .h(row_h)
                     .pl(indent)
                     .pr(p.s(8.0))
@@ -508,6 +518,19 @@ impl GraftWindow {
                     .gap(p.s(5.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.shell.set_active_pane(pane_id);
+                            this.open_context_menu(
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                                ContextMenuTarget::BranchFolder,
+                                cx,
+                            );
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shell.set_active_pane(pane_id);
                         if !this.collapsed_branch_dirs.remove(&key) {
@@ -527,11 +550,9 @@ impl GraftWindow {
                     .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_muted))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
                             .text_size(p.font(12.5))
                             .text_color(rgb(t.text_primary))
-                            .truncate()
+                            .whitespace_nowrap()
                             .child(label),
                     )
                     .into_any_element()
@@ -563,7 +584,7 @@ impl GraftWindow {
                 };
 
                 div()
-                    .w_full()
+                    .min_w_full()
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -583,7 +604,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .id(SharedString::from(format!("branch-leaf-{scope}-{idx}")))
-                            .w_full()
+                            .min_w_full()
                             .h(row_h)
                             .pl(indent)
                             .pr(p.s(8.0))
@@ -600,11 +621,9 @@ impl GraftWindow {
                             .child(p.icon(icon_path, IconSize::Sm, icon_color))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .text_size(p.font(12.5))
                                     .text_color(rgb(t.text_primary))
-                                    .truncate()
+                                    .whitespace_nowrap()
                                     .child(label),
                             )
                             .when_some(occupant_folder, |el, folder| {

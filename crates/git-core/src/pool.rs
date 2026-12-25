@@ -227,69 +227,28 @@ impl GitReadPool {
         Ok((old_bytes, new_bytes))
     }
 
-    /// Read full commit metadata and changed files list (`git show --no-patch` + `git diff-tree`).
+    /// Read full commit metadata and changed files list in a single `git show` subprocess.
     pub async fn read_commit_details(&self, repo: &Path, oid: &str) -> Result<CommitDetails> {
         let _permit = self.semaphore.acquire().await?;
-        let meta_out = run_git(
+        let out = run_git(
             repo,
             &[
                 "show",
-                "--no-patch",
-                "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1f%b",
-                oid,
-            ],
-        )
-        .await?;
-        if !meta_out.success() {
-            bail!("git show metadata failed: {}", meta_out.stderr.trim());
-        }
-        let mut fields = meta_out.stdout.split('\x1f');
-        let full_oid = fields.next().unwrap_or(oid).trim().to_string();
-        let parents = fields
-            .next()
-            .unwrap_or("")
-            .split_whitespace()
-            .map(ToOwned::to_owned)
-            .collect();
-        let author = fields.next().unwrap_or("").trim().to_string();
-        let timestamp = fields
-            .next()
-            .and_then(|s| s.trim().parse::<i64>().ok())
-            .unwrap_or(0);
-        let summary = fields.next().unwrap_or("").trim().to_string();
-        let body = fields.next().unwrap_or("").trim().to_string();
-
-        let files_out = run_git(
-            repo,
-            &[
-                "diff-tree",
                 "--root",
-                "--no-commit-id",
+                "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1f%b%x1e",
                 "--name-status",
-                "-r",
                 "-z",
                 oid,
             ],
         )
         .await?;
-        let files = if files_out.success() {
-            parse_diff_tree_name_status_z(&files_out.stdout)
-        } else {
-            Vec::new()
-        };
-
-        Ok(CommitDetails {
-            oid: full_oid,
-            parents,
-            author,
-            timestamp,
-            summary,
-            body,
-            files,
-        })
+        if !out.success() {
+            bail!("git show metadata failed: {}", out.stderr.trim());
+        }
+        Ok(parse_combined_commit_details(&out.stdout, oid))
     }
 
-    /// Read `(<oid>^:<path>, <oid>:<path>)` full file blobs so commit Diff gets complete Tree-sitter context.
+    /// Read `(<oid>^:<path>, <oid>:<path>)` full file blobs concurrently so commit Diff gets complete Tree-sitter context.
     pub async fn read_commit_file_pair(
         &self,
         repo: &Path,
@@ -298,12 +257,18 @@ impl GitReadPool {
     ) -> Result<(Vec<u8>, Vec<u8>)> {
         let _permit = self.semaphore.acquire().await?;
         let parent_spec = format!("{oid}^:{file_path}");
-        let old_bytes = match run_git_bytes(repo, &["show", &parent_spec]).await {
+        let cur_spec = format!("{oid}:{file_path}");
+        let old_args = ["show", parent_spec.as_str()];
+        let new_args = ["show", cur_spec.as_str()];
+        let (old_res, new_res) = tokio::join!(
+            run_git_bytes(repo, &old_args),
+            run_git_bytes(repo, &new_args),
+        );
+        let old_bytes = match old_res {
             Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
-        let cur_spec = format!("{oid}:{file_path}");
-        let new_bytes = match run_git_bytes(repo, &["show", &cur_spec]).await {
+        let new_bytes = match new_res {
             Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
@@ -436,6 +401,43 @@ fn map_status_code(ch: char) -> Option<ChangeKind> {
         'U' => Some(ChangeKind::Conflicted),
         '?' => Some(ChangeKind::Untracked),
         _ => None,
+    }
+}
+
+/// Parse combined `git show --root --format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1f%b%x1e --name-status -z` output.
+pub fn parse_combined_commit_details(raw: &str, fallback_oid: &str) -> CommitDetails {
+    let (meta_part, files_part) = match raw.split_once('\x1e') {
+        Some((m, f)) => (m, f.trim_start_matches(['\n', '\r', '\0'])),
+        None => (raw, ""),
+    };
+    let mut fields = meta_part.split('\x1f');
+    let full_oid = fields.next().unwrap_or(fallback_oid).trim().to_string();
+    let parents = fields
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .map(ToOwned::to_owned)
+        .collect();
+    let author = fields.next().unwrap_or("").trim().to_string();
+    let timestamp = fields
+        .next()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let summary = fields.next().unwrap_or("").trim().to_string();
+    let body = fields.next().unwrap_or("").trim().to_string();
+    let files = if files_part.is_empty() {
+        Vec::new()
+    } else {
+        parse_diff_tree_name_status_z(files_part)
+    };
+    CommitDetails {
+        oid: full_oid,
+        parents,
+        author,
+        timestamp,
+        summary,
+        body,
+        files,
     }
 }
 

@@ -352,6 +352,28 @@ pub async fn checkout_branch(repo: &Path, branch: &str) -> Result<()> {
     Ok(())
 }
 
+/// Checkout a remote tracking branch (e.g. `origin/feat`) as a local tracking branch (`feat`),
+/// falling back to switching to the existing local branch if it already exists.
+pub async fn checkout_remote_branch(repo: &Path, remote_branch: &str) -> Result<String> {
+    let remote_branch = validate_git_ref_arg("remote branch", remote_branch)?;
+    let local_name = remote_branch
+        .split_once('/')
+        .map(|(_, rest)| rest)
+        .unwrap_or(remote_branch);
+    let track = run_git(repo, &["checkout", "--track", remote_branch]).await?;
+    if track.success() {
+        return Ok(local_name.to_string());
+    }
+    let existing = run_git(repo, &["checkout", local_name]).await?;
+    if existing.success() {
+        return Ok(local_name.to_string());
+    }
+    bail!(
+        "git checkout --track {remote_branch} failed: {}",
+        track.stderr.trim()
+    );
+}
+
 pub async fn stash_push(repo: &Path, message: &str) -> Result<()> {
     let out = run_git(repo, &["stash", "push", "-m", message]).await?;
     if !out.success() {
@@ -1016,6 +1038,20 @@ pub async fn delete_branch(repo: &Path, branch: &str, force: bool) -> Result<()>
     let out = run_git(repo, &["branch", flag, "--", branch]).await?;
     if !out.success() {
         bail!("git branch {flag} {branch} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Delete a remote branch (`git push <remote> --delete <branch>`).
+pub async fn delete_remote_branch(repo: &Path, remote: &str, branch: &str) -> Result<()> {
+    let remote = validate_git_ref_arg("remote name", remote)?;
+    let branch = validate_git_ref_arg("remote branch name", branch)?;
+    let out = run_git(repo, &["push", remote, "--delete", branch]).await?;
+    if !out.success() {
+        bail!(
+            "git push {remote} --delete {branch} failed: {}",
+            out.stderr.trim()
+        );
     }
     Ok(())
 }

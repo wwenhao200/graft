@@ -1619,6 +1619,10 @@ impl GraftWindow {
                 format!("Delete local branch '{name}'?"),
                 translate("context.delete_branch"),
             ),
+            PendingConfirm::DeleteRemoteBranch { full_name, .. } => (
+                format!("Delete remote branch '{full_name}' from remote repository?"),
+                translate("context.delete_remote_branch"),
+            ),
             PendingConfirm::DeleteTag { name } => (
                 format!("Delete local tag '{name}'?"),
                 translate("context.delete_tag"),
@@ -1639,6 +1643,7 @@ impl GraftWindow {
         let (is_wide, alert_kind) = match pending {
             PendingConfirm::DiscardFile { .. }
             | PendingConfirm::DeleteBranch { .. }
+            | PendingConfirm::DeleteRemoteBranch { .. }
             | PendingConfirm::DeleteTag { .. }
             | PendingConfirm::CloseDirtyFileTab { .. }
             | PendingConfirm::DeleteProjectEntry { .. } => (false, IntAlertKind::Warning),
@@ -2726,18 +2731,31 @@ impl GraftWindow {
                 let rename_name = name.clone();
                 let copy_name = name.clone();
                 let delete_name = name.clone();
+                let filter_name = name.clone();
+                let compare_name = name.clone();
+                let push_name = name.clone();
+                let tag_name = name.clone();
+                let wt_name = name.clone();
                 let is_current = self.shell.status.active_branch.as_deref() == Some(name.as_str());
                 let remote = *is_remote;
                 let mut items = vec![
                     IntMenuItem::action(
                         "ctx-branch-checkout",
-                        translate("context.checkout_branch"),
+                        if remote {
+                            translate("context.checkout_remote_branch")
+                        } else {
+                            translate("context.checkout_branch")
+                        },
                     )
                     .with_icon("icons/ui/branch.svg")
                     .disabled(is_current && !remote)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.action_click_branch(checkout_name.clone(), cx);
+                        if remote {
+                            this.action_checkout_remote_branch(checkout_name.clone(), cx);
+                        } else {
+                            this.action_click_branch(checkout_name.clone(), cx);
+                        }
                     })),
                     IntMenuItem::action(
                         "ctx-branch-new-from",
@@ -2754,7 +2772,32 @@ impl GraftWindow {
                             cx,
                         );
                     })),
-                    IntMenuItem::Separator,
+                ];
+                if !remote {
+                    items.push(IntMenuItem::Separator);
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-branch-update",
+                            translate("context.update_branch"),
+                        )
+                        .with_icon("icons/ui/pull.svg")
+                        .disabled(!is_current)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_pull(cx);
+                        })),
+                    );
+                    items.push(
+                        IntMenuItem::action("ctx-branch-push", translate("context.push_branch"))
+                            .with_icon("icons/ui/push.svg")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.open_push_modal_for_branch(push_name.clone(), cx);
+                            })),
+                    );
+                }
+                items.push(IntMenuItem::Separator);
+                items.push(
                     IntMenuItem::action(
                         "ctx-branch-merge",
                         translate("context.merge_into_current"),
@@ -2765,6 +2808,8 @@ impl GraftWindow {
                         this.context_menu = None;
                         this.action_merge_branch(merge_name.clone(), cx);
                     })),
+                );
+                items.push(
                     IntMenuItem::action(
                         "ctx-branch-rebase",
                         translate("context.rebase_current_onto"),
@@ -2775,14 +2820,66 @@ impl GraftWindow {
                         this.context_menu = None;
                         this.action_rebase_onto(rebase_name.clone(), cx);
                     })),
-                ];
+                );
+                items.push(IntMenuItem::Separator);
+                items.push(
+                    IntMenuItem::action(
+                        "ctx-branch-filter-log",
+                        translate("context.filter_log_by_branch"),
+                    )
+                    .with_icon("icons/ui/search.svg")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.action_filter_log_by_branch(filter_name.clone(), cx);
+                    })),
+                );
+                items.push(
+                    IntMenuItem::action(
+                        "ctx-branch-compare",
+                        translate("context.compare_with_current"),
+                    )
+                    .with_icon("icons/ui/diff.svg")
+                    .disabled(is_current && !remote)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.action_compare_commit_with_local(compare_name.clone(), cx);
+                    })),
+                );
                 if !remote {
+                    items.push(
+                        IntMenuItem::action("ctx-branch-tag", translate("context.new_tag_here"))
+                            .with_icon("icons/ui/tag.svg")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.context_menu = None;
+                                this.open_text_prompt(
+                                    crate::workbench::PendingTextPrompt::NewTag {
+                                        target_oid: tag_name.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    );
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-branch-worktree",
+                            translate("context.add_worktree_for_branch"),
+                        )
+                        .with_icon("icons/ui/worktree.svg")
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.context_menu = None;
+                                this.action_add_worktree_for_branch(wt_name.clone(), window, cx);
+                            },
+                        )),
+                    );
                     items.push(IntMenuItem::Separator);
                     items.push(
                         IntMenuItem::action(
                             "ctx-branch-rename",
                             translate("context.rename_branch"),
                         )
+                        .with_icon("icons/ui/edit.svg")
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.context_menu = None;
@@ -2812,6 +2909,7 @@ impl GraftWindow {
                             "ctx-branch-delete",
                             translate("context.delete_branch"),
                         )
+                        .with_icon("icons/ui/trash.svg")
                         .danger()
                         .disabled(is_current)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2822,8 +2920,55 @@ impl GraftWindow {
                             cx.notify();
                         })),
                     );
+                } else if let Some((remote_name, remote_branch)) = delete_name.split_once('/') {
+                    let remote_name = remote_name.to_string();
+                    let remote_branch = remote_branch.to_string();
+                    let full_name = delete_name.clone();
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-branch-delete-remote",
+                            translate("context.delete_remote_branch"),
+                        )
+                        .with_icon("icons/ui/trash.svg")
+                        .danger()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.pending_confirm = Some(PendingConfirm::DeleteRemoteBranch {
+                                remote: remote_name.clone(),
+                                branch: remote_branch.clone(),
+                                full_name: full_name.clone(),
+                            });
+                            cx.notify();
+                        })),
+                    );
                 }
                 items
+            }
+            ContextMenuTarget::BranchFolder => {
+                vec![
+                    IntMenuItem::action("ctx-bfolder-expand", translate("context.expand_all"))
+                        .with_icon("icons/ui/chevron-down.svg")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            this.collapsed_branch_dirs.clear();
+                            cx.notify();
+                        })),
+                    IntMenuItem::action("ctx-bfolder-collapse", translate("context.collapse_all"))
+                        .with_icon("icons/ui/collapse-all.svg")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            let mut dirs = std::collections::HashSet::new();
+                            for b in &this.workbench.branches {
+                                let scope = if b.is_remote { "rem" } else { "loc" };
+                                let parts: Vec<&str> = b.name.split('/').collect();
+                                for d in 1..parts.len() {
+                                    dirs.insert(format!("{scope}:{}", parts[..d].join("/")));
+                                }
+                            }
+                            this.collapsed_branch_dirs = dirs;
+                            cx.notify();
+                        })),
+                ]
             }
             ContextMenuTarget::Tag { name } => {
                 let checkout_tag = name.clone();
@@ -3128,14 +3273,9 @@ impl GraftWindow {
             }
         };
 
-        let clamped_top = if items.len() > 10 {
-            menu.top_px.min(180.0)
-        } else {
-            menu.top_px
-        };
         IntContextMenu::new("graft-context-menu", p)
-            .position(menu.left_px, clamped_top)
-            .min_width(if items.len() > 10 { 280.0 } else { 210.0 })
+            .position(menu.left_px, menu.top_px)
+            .min_width(if items.len() > 10 { 260.0 } else { 220.0 })
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.context_menu = None;
                 cx.notify();

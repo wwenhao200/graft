@@ -25,7 +25,7 @@ pub use checkbox::{CheckState, IntCheckbox};
 pub use context_menu::{IntContextMenu, IntMenuItem};
 pub use dropdown::{IntDropdown, IntDropdownOption};
 pub use focus_ring::{focus_ring_filled, focus_ring_outlined};
-pub use input::{IntTextArea, IntTextField};
+pub use input::{IntCodeEditor, IntTextArea, IntTextField};
 pub use list_row::{IntListRow, selection_background, split_highlight_segments};
 pub use overlay::{AlertButtonSlot, IntAlertDialog, IntAlertKind, IntModalDialog, IntPopoverCard};
 pub use palette::{IconSize, IntUiPalette, icon_svg_sized};

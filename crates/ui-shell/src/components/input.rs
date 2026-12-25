@@ -7,6 +7,7 @@ use crate::{
     BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
     CONTROL_RADIUS_PX, INPUT_HEIGHT_PX,
 };
+pub use gpui_kit::component::input::Editor as IntCodeEditor;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;

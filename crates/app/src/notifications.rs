@@ -8,13 +8,16 @@
 //! (no elevation required) so Windows Action Center displays "Graft" as the sender.
 
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const APP_USER_MODEL_ID: &str = "dev.graft.app";
 
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const APP_DISPLAY_NAME: &str = "Graft";
 
 /// Escape XML text content for WinRT `ToastGeneric` payload.
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 fn escape_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -33,6 +36,7 @@ fn escape_xml(input: &str) -> String {
 
 /// Build a valid WinRT `ToastGeneric` XML document for Windows 10/11 Action Center.
 #[cfg(any(target_os = "windows", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn build_toast_xml(title: &str, body: Option<&str>) -> String {
     let title_esc = escape_xml(title.trim());
     let body_node = match body.map(str::trim).filter(|s| !s.is_empty()) {

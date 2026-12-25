@@ -207,6 +207,11 @@ pub(crate) enum PendingConfirm {
     DeleteBranch {
         name: String,
     },
+    DeleteRemoteBranch {
+        remote: String,
+        branch: String,
+        full_name: String,
+    },
     DeleteTag {
         name: String,
     },
@@ -437,6 +442,7 @@ pub(crate) enum ContextMenuTarget {
         name: String,
         is_remote: bool,
     },
+    BranchFolder,
     Tag {
         name: String,
     },
@@ -550,6 +556,9 @@ pub struct GraftWindow {
     pub(crate) selected_commit_oid: Option<String>,
     pub(crate) selected_commit_details: Option<CommitDetails>,
     pub(crate) selected_commit_file: Option<String>,
+    pub(crate) commit_details_cache: VecDeque<(String, CommitDetails)>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) commit_file_pair_cache: VecDeque<((String, String), (Vec<u8>, Vec<u8>))>,
     pub(crate) selected_file_path: Option<String>,
     pub(crate) selected_agent_id: Option<String>,
     pub(crate) diff_view_mode: DiffViewMode,
@@ -604,6 +613,10 @@ pub struct GraftWindow {
     pub(crate) project_root_expanded: bool,
     pub(crate) project_expanded_dirs: HashSet<String>,
     pub(crate) project_dir_cache: HashMap<String, Vec<crate::views::project_files::ProjectFsEntry>>,
+    pub(crate) project_flat_rows: Vec<crate::views::project_files::FlattenedProjectRow>,
+    pub(crate) project_git_tint_files: HashMap<String, graft_git_core::pool::ChangeKind>,
+    pub(crate) project_git_tint_dirs: HashMap<String, graft_git_core::pool::ChangeKind>,
+    pub(crate) project_tree_scroll_handle: UniformListScrollHandle,
     pub(crate) project_selected_path: Option<String>,
     pub(crate) file_viewer_find_open: bool,
     pub(crate) file_viewer_find_query: String,
@@ -643,6 +656,7 @@ pub struct GraftWindow {
     pub(crate) file_editor: Entity<EditorState>,
     pub(crate) file_editor_syncing: bool,
     pub(crate) file_editor_path: Option<String>,
+    pub(crate) file_editor_loaded_path: Option<String>,
     pub(crate) file_editor_dirty: bool,
     pub(crate) file_editor_crlf: bool,
 
@@ -986,6 +1000,8 @@ impl GraftWindow {
             selected_commit_oid: None,
             selected_commit_details: None,
             selected_commit_file: None,
+            commit_details_cache: VecDeque::with_capacity(32),
+            commit_file_pair_cache: VecDeque::with_capacity(16),
             selected_file_path: None,
             selected_agent_id: None,
             diff_view_mode: DiffViewMode::Unified,
@@ -1038,6 +1054,10 @@ impl GraftWindow {
             project_root_expanded: true,
             project_expanded_dirs: HashSet::new(),
             project_dir_cache: HashMap::new(),
+            project_flat_rows: Vec::new(),
+            project_git_tint_files: HashMap::new(),
+            project_git_tint_dirs: HashMap::new(),
+            project_tree_scroll_handle: UniformListScrollHandle::new(),
             project_selected_path: None,
             file_viewer_find_open: false,
             file_viewer_find_query: String::new(),
@@ -1069,6 +1089,7 @@ impl GraftWindow {
             file_editor,
             file_editor_syncing: false,
             file_editor_path: None,
+            file_editor_loaded_path: None,
             file_editor_dirty: false,
             file_editor_crlf: false,
             project_picker_open: false,
@@ -1326,6 +1347,32 @@ impl GraftWindow {
             .unwrap_or(0);
         self.shell.status.blocked_agents = counts.blocked;
         self.shell.status.done_agents = counts.done;
+        self.rebuild_project_git_tint_cache();
+    }
+
+    pub(crate) fn rebuild_project_git_tint_cache(&mut self) {
+        let entries = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.as_slice())
+            .unwrap_or(&[]);
+        let (files, dirs) = crate::views::project_files::build_git_status_kind_maps(entries);
+        self.project_git_tint_files = files;
+        self.project_git_tint_dirs = dirs;
+    }
+
+    pub(crate) fn rebuild_project_flat_rows(&mut self) {
+        self.project_flat_rows.clear();
+        if self.project_root_expanded {
+            crate::views::project_files::flatten_project_tree(
+                &self.project_dir_cache,
+                &self.project_expanded_dirs,
+                "",
+                1,
+                None,
+                &mut self.project_flat_rows,
+            );
+        }
     }
 
     pub(crate) fn persist_settings(&self) {
@@ -1568,6 +1615,131 @@ impl GraftWindow {
         .detach();
     }
 
+    fn compute_diff_payload(
+        path: &str,
+        old_bytes: &[u8],
+        new_bytes: &[u8],
+        options: DiffOptions,
+    ) -> (DiffContent, Option<crate::views::diff::DiffSyntaxCache>) {
+        if is_binary_or_non_utf8(old_bytes) || is_binary_or_non_utf8(new_bytes) {
+            return (DiffContent::Binary, None);
+        }
+        let old_text = String::from_utf8_lossy(old_bytes);
+        let new_text = String::from_utf8_lossy(new_bytes);
+        if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
+            return (DiffContent::LfsPointer, None);
+        }
+        let hunks = build_unified_hunks(&old_text, &new_text, options);
+        if hunks.is_empty() {
+            (DiffContent::Empty, None)
+        } else {
+            let lang = detect_language(Path::new(path), new_text.lines().next());
+            let syntax = Some(crate::views::diff::build_diff_syntax_cache(
+                &old_text, &new_text, lang,
+            ));
+            (DiffContent::Hunks(hunks), syntax)
+        }
+    }
+
+    fn cache_commit_details(&mut self, oid: String, details: CommitDetails) {
+        if let Some(pos) = self
+            .commit_details_cache
+            .iter()
+            .position(|(k, _)| k == &oid)
+        {
+            self.commit_details_cache.remove(pos);
+        }
+        if self.commit_details_cache.len() >= 32 {
+            self.commit_details_cache.pop_front();
+        }
+        self.commit_details_cache.push_back((oid, details));
+    }
+
+    fn cache_commit_file_pair(&mut self, key: (String, String), pair: (Vec<u8>, Vec<u8>)) {
+        // Respect the <100 MB RSS budget by skipping oversized blobs from the LRU cache.
+        if pair.0.len() + pair.1.len() > 512 * 1024 {
+            return;
+        }
+        if let Some(pos) = self
+            .commit_file_pair_cache
+            .iter()
+            .position(|(k, _)| k == &key)
+        {
+            self.commit_file_pair_cache.remove(pos);
+        }
+        if self.commit_file_pair_cache.len() >= 16 {
+            self.commit_file_pair_cache.pop_front();
+        }
+        self.commit_file_pair_cache.push_back((key, pair));
+    }
+
+    fn load_commit_file_diff_async(
+        &mut self,
+        oid: String,
+        path: String,
+        req_seq: u64,
+        sync_tab: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let cached_pair = self
+            .commit_file_pair_cache
+            .iter()
+            .find(|((k_oid, k_path), _)| k_oid == &oid && k_path == &path)
+            .map(|(_, pair)| pair.clone());
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let diff_options = self.diff_options;
+        let oid_bg = oid.clone();
+        let path_bg = path.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = run_bg(&bg_rt, async move {
+                let (pair, was_cached) = match cached_pair {
+                    Some(p) => (p, true),
+                    None => (
+                        pool.read_commit_file_pair(&repo, &oid_bg, &path_bg)
+                            .await
+                            .unwrap_or_default(),
+                        false,
+                    ),
+                };
+                let (content, syntax) =
+                    Self::compute_diff_payload(&path_bg, &pair.0, &pair.1, diff_options);
+                (pair, was_cached, content, syntax)
+            })
+            .await
+            .ok();
+
+            let _ = this.update(cx, |view, cx| {
+                if view.diff_request_seq != req_seq {
+                    return;
+                }
+                if let Some((pair, was_cached, content, syntax)) = result {
+                    if !was_cached {
+                        view.cache_commit_file_pair((oid.clone(), path.clone()), pair.clone());
+                    }
+                    view.diff_source = DiffSource::CommitFile {
+                        path: path.clone(),
+                        old_bytes: pair.0,
+                        new_bytes: pair.1,
+                    };
+                    view.diff_content = content;
+                    view.diff_syntax_cache = syntax;
+                    if view.diff_show_blame {
+                        view.load_diff_blame_if_needed(cx);
+                    }
+                    if sync_tab {
+                        let tab_key = DiffTabKey::CommitFile { oid, path };
+                        view.sync_diff_tab_cache(&tab_key);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn select_commit(&mut self, oid: String, cx: &mut Context<Self>) {
         let short = &oid[..oid.len().min(8)];
         crate::logging::record_breadcrumb(format!("select_commit oid={short}"));
@@ -1575,25 +1747,61 @@ impl GraftWindow {
         let req_seq = self.diff_request_seq;
         self.selected_commit_oid = Some(oid.clone());
         self.selected_file_path = None;
+        self.commit_trailers_expanded = false;
+        self.collapsed_commit_file_dirs.clear();
         self.shell
             .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
         if self.shell.git_log_placement == GitLogPlacement::MainCenter {
             self.shell.active_right_panel = Some(RightPanel::Diff);
         }
+
+        // Phase 0 (0ms): check bounded LRU cache first, else populate instant preliminary metadata
+        // from the already-loaded CommitNode so the right-side header renders immediately.
+        if let Some(cached) = self
+            .commit_details_cache
+            .iter()
+            .find(|(k, _)| k == &oid)
+            .map(|(_, d)| d.clone())
+        {
+            let first_file = cached.files.first().map(|f| f.path.clone());
+            self.selected_commit_details = Some(cached);
+            self.selected_commit_file = first_file.clone();
+            if let Some(path) = first_file {
+                self.load_commit_file_diff_async(oid, path, req_seq, false, cx);
+            } else {
+                self.diff_source = DiffSource::None;
+                self.diff_content = DiffContent::Empty;
+                self.diff_syntax_cache = None;
+                self.diff_blame_lines.clear();
+                self.diff_blame_loaded_for = None;
+            }
+            cx.notify();
+            return;
+        }
+
+        if let Some(node) = self.workbench.commits.iter().find(|n| n.oid == oid) {
+            self.selected_commit_details = Some(CommitDetails {
+                oid: node.oid.clone(),
+                parents: node.parents.clone(),
+                author: node.author.clone(),
+                timestamp: node.timestamp,
+                summary: node.summary.clone(),
+                body: String::new(),
+                files: Vec::new(),
+            });
+            self.selected_commit_file = None;
+            cx.notify();
+        }
+
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
+        let oid_bg = oid.clone();
 
+        // Phase 1: single-process `git show` for metadata + changed files list; paints immediately.
         cx.spawn(async move |this, cx| {
-            let outcome = run_bg(&bg_rt, async move {
-                let details = pool.read_commit_details(&repo, &oid).await.ok()?;
-                let first_file = details.files.first().map(|f| f.path.clone());
-                let pair = if let Some(ref p) = first_file {
-                    pool.read_commit_file_pair(&repo, &oid, p).await.ok()
-                } else {
-                    None
-                };
-                Some((details, first_file, pair))
+            let details = run_bg(&bg_rt, async move {
+                pool.read_commit_details(&repo, &oid_bg).await.ok()
             })
             .await
             .ok()
@@ -1603,19 +1811,14 @@ impl GraftWindow {
                 if view.diff_request_seq != req_seq {
                     return;
                 }
-                if let Some((details, first_file, pair)) = outcome {
+                if let Some(details) = details {
+                    let first_file = details.files.first().map(|f| f.path.clone());
+                    view.cache_commit_details(oid.clone(), details.clone());
                     view.selected_commit_details = Some(details);
-                    view.commit_trailers_expanded = false;
-                    view.collapsed_commit_file_dirs.clear();
                     view.selected_commit_file = first_file.clone();
-                    if let (Some(path), Some((old_bytes, new_bytes))) = (first_file, pair) {
-                        view.diff_source = DiffSource::CommitFile {
-                            path,
-                            old_bytes,
-                            new_bytes,
-                        };
-                        view.recompute_diff();
-                        view.load_diff_blame_if_needed(cx);
+                    if let Some(path) = first_file {
+                        // Phase 2: concurrent blob fetch + off-UI-thread diff & Tree-sitter parse.
+                        view.load_commit_file_diff_async(oid, path, req_seq, false, cx);
                     } else {
                         view.diff_source = DiffSource::None;
                         view.diff_content = DiffContent::Empty;
@@ -1634,39 +1837,7 @@ impl GraftWindow {
         self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
         let req_seq = self.diff_request_seq;
         self.selected_commit_file = Some(path.clone());
-        let repo = self.active_repo_path();
-        let pool = self.pool.clone();
-        let bg_rt = Arc::clone(&self.bg_rt);
-        let oid_bg = oid.clone();
-        let path_bg = path.clone();
-        cx.spawn(async move |this, cx| {
-            let pair = run_bg(&bg_rt, async move {
-                pool.read_commit_file_pair(&repo, &oid_bg, &path_bg)
-                    .await
-                    .unwrap_or_default()
-            })
-            .await
-            .unwrap_or_default();
-            let _ = this.update(cx, |view, cx| {
-                if view.diff_request_seq != req_seq {
-                    return;
-                }
-                let tab_key = DiffTabKey::CommitFile {
-                    oid,
-                    path: path.clone(),
-                };
-                view.diff_source = DiffSource::CommitFile {
-                    path,
-                    old_bytes: pair.0,
-                    new_bytes: pair.1,
-                };
-                view.recompute_diff();
-                view.load_diff_blame_if_needed(cx);
-                view.sync_diff_tab_cache(&tab_key);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.load_commit_file_diff_async(oid, path, req_seq, true, cx);
     }
 
     pub(crate) fn select_working_file(
@@ -1682,6 +1853,8 @@ impl GraftWindow {
         self.selected_commit_oid = None;
         self.selected_commit_details = None;
         self.selected_commit_file = None;
+        self.commit_details_cache.clear();
+        self.commit_file_pair_cache.clear();
         if self.shell.git_log_placement == GitLogPlacement::MainCenter {
             self.shell.active_right_panel = Some(RightPanel::Diff);
         }
@@ -1901,6 +2074,39 @@ impl GraftWindow {
         let root = self.active_repo_path();
         let entries = crate::views::project_files::scan_project_dir(&root, rel_dir);
         self.project_dir_cache.insert(rel_dir.to_string(), entries);
+        self.rebuild_project_flat_rows();
+    }
+
+    pub(crate) fn ensure_project_dir_loaded_async(
+        &mut self,
+        rel_dir: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo || self.project_dir_cache.contains_key(&rel_dir) {
+            self.rebuild_project_flat_rows();
+            cx.notify();
+            return;
+        }
+        let root = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let dir_bg = rel_dir.clone();
+        cx.spawn(async move |this, cx| {
+            let entries = run_bg(&bg_rt, async move {
+                crate::views::project_files::scan_project_dir(&root, &dir_bg)
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                view.project_dir_cache.insert(rel_dir, entries);
+                view.rebuild_project_flat_rows();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn refresh_project_tree(&mut self, cx: &mut Context<Self>) {
@@ -1908,23 +2114,42 @@ impl GraftWindow {
             return;
         }
         let root = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
         let dirs_to_reload: Vec<String> = std::iter::once(String::new())
             .chain(self.project_expanded_dirs.iter().cloned())
             .collect();
-        self.project_dir_cache.clear();
-        for dir in dirs_to_reload {
-            let entries = crate::views::project_files::scan_project_dir(&root, &dir);
-            self.project_dir_cache.insert(dir, entries);
-        }
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let scanned = run_bg(&bg_rt, async move {
+                let mut map = HashMap::with_capacity(dirs_to_reload.len());
+                for dir in dirs_to_reload {
+                    let entries = crate::views::project_files::scan_project_dir(&root, &dir);
+                    map.insert(dir, entries);
+                }
+                map
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                view.project_dir_cache = scanned;
+                view.rebuild_project_flat_rows();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn toggle_project_dir(&mut self, rel_dir: String, cx: &mut Context<Self>) {
         if !self.project_expanded_dirs.remove(&rel_dir) {
-            self.ensure_project_dir_loaded(&rel_dir);
-            self.project_expanded_dirs.insert(rel_dir);
+            self.project_expanded_dirs.insert(rel_dir.clone());
+            self.ensure_project_dir_loaded_async(rel_dir, cx);
+        } else {
+            self.rebuild_project_flat_rows();
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Open a deduplicated read-only syntax-highlighted file tab in the center editor tab bar.
@@ -1936,11 +2161,30 @@ impl GraftWindow {
             return;
         }
         let root = self.active_repo_path();
-        let tab = crate::views::project_files::load_readonly_file_tab(&root, &rel_path);
-        self.open_file_tabs.push(tab);
-        self.active_center_tab = CenterTab::File(rel_path);
-        self.shell.set_active_pane(ActivePane::DiffOrMerge);
-        cx.notify();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let rel_bg = rel_path.clone();
+        cx.spawn(async move |this, cx| {
+            let tab = run_bg(&bg_rt, async move {
+                crate::views::project_files::load_readonly_file_tab(&root, &rel_bg)
+            })
+            .await
+            .ok();
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                if let Some(tab) = tab {
+                    if !view.open_file_tabs.iter().any(|t| t.rel_path == rel_path) {
+                        view.open_file_tabs.push(tab);
+                    }
+                    view.active_center_tab = CenterTab::File(rel_path);
+                    view.shell.set_active_pane(ActivePane::DiffOrMerge);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Close a closable file tab; prompts if the tab has unsaved edits in the inline editor.
@@ -1968,6 +2212,9 @@ impl GraftWindow {
             self.file_editor_path = None;
             self.file_editor_dirty = false;
             self.file_editor_crlf = false;
+        }
+        if self.file_editor_loaded_path.as_deref() == Some(rel_path) {
+            self.file_editor_loaded_path = None;
         }
         if self.active_center_tab == CenterTab::File(rel_path.to_string()) {
             if let Some(next_file) = self
@@ -2614,6 +2861,8 @@ impl GraftWindow {
         self.selected_commit_oid = None;
         self.selected_commit_details = None;
         self.selected_commit_file = None;
+        self.commit_details_cache.clear();
+        self.commit_file_pair_cache.clear();
         self.selected_file_path = None;
         self.selected_agent_id = None;
         self.diff_source = DiffSource::None;
@@ -2635,10 +2884,14 @@ impl GraftWindow {
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
         self.file_editor_path = None;
+        self.file_editor_loaded_path = None;
         self.file_editor_dirty = false;
         self.file_editor_crlf = false;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
+        self.project_flat_rows.clear();
+        self.project_git_tint_files.clear();
+        self.project_git_tint_dirs.clear();
         self.ensure_project_dir_loaded("");
         self.active_center_tab = CenterTab::GitLog;
         self.active_merge = None;
@@ -2688,6 +2941,8 @@ impl GraftWindow {
         self.selected_commit_oid = None;
         self.selected_commit_details = None;
         self.selected_commit_file = None;
+        self.commit_details_cache.clear();
+        self.commit_file_pair_cache.clear();
         self.selected_file_path = None;
         self.selected_agent_id = None;
         self.diff_source = DiffSource::None;
@@ -2709,6 +2964,7 @@ impl GraftWindow {
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
         self.file_editor_path = None;
+        self.file_editor_loaded_path = None;
         self.file_editor_dirty = false;
         self.file_editor_crlf = false;
         self.project_expanded_dirs.clear();
@@ -2821,6 +3077,17 @@ impl GraftWindow {
         body: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.show_toast_inner(kind, title.into(), body, false, cx);
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn show_system_toast(
+        &mut self,
+        kind: graft_ui_shell::components::IntBannerKind,
+        title: impl Into<String>,
+        body: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.show_toast_inner(kind, title.into(), body, true, cx);
     }
 
@@ -2905,8 +3172,8 @@ impl GraftWindow {
     ) {
         self.close_transient_popovers();
         self.context_menu = Some(ActiveContextMenu {
-            left_px: left_px.clamp(8.0, 1180.0),
-            top_px: top_px.clamp(44.0, 660.0),
+            left_px,
+            top_px,
             target,
         });
         cx.notify();
@@ -3749,6 +4016,13 @@ impl GraftWindow {
             PendingConfirm::DeleteBranch { name } => {
                 self.action_delete_branch(name, false, cx);
             }
+            PendingConfirm::DeleteRemoteBranch {
+                remote,
+                branch,
+                full_name: _,
+            } => {
+                self.action_delete_remote_branch(remote, branch, cx);
+            }
             PendingConfirm::DeleteTag { name } => {
                 self.action_delete_tag(name, cx);
             }
@@ -3830,6 +4104,85 @@ impl GraftWindow {
             },
             cx,
         );
+    }
+
+    pub(crate) fn action_delete_remote_branch(
+        &mut self,
+        remote: String,
+        branch: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let r = remote.clone();
+        let b = branch.clone();
+        self.run_git_write_action(
+            format!("git push {remote} --delete {branch}"),
+            format!("Deleting remote branch '{remote}/{branch}'..."),
+            async move {
+                ops::delete_remote_branch(&repo, &r, &b).await?;
+                Ok(format!("Deleted remote branch '{r}/{b}'"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_checkout_remote_branch(
+        &mut self,
+        remote_branch: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let rb = remote_branch.clone();
+        self.run_git_write_action(
+            format!("git checkout --track {remote_branch}"),
+            format!("Checking out '{remote_branch}'..."),
+            async move {
+                let local = ops::checkout_remote_branch(&repo, &rb).await?;
+                Ok(format!(
+                    "Checked out local branch '{local}' tracking '{rb}'"
+                ))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn open_push_modal_for_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        self.close_transient_popovers();
+        let remote = self
+            .remotes
+            .first()
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| "origin".to_string());
+        self.pending_push = Some(PendingPushModal {
+            remote,
+            branch,
+            force_with_lease: false,
+            push_tags: false,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn action_filter_log_by_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        self.commit_log_current_branch_only = false;
+        self.commit_log_multi_branch_filter.clear();
+        self.commit_log_branch_filter = Some(branch);
+        self.active_center_tab = CenterTab::GitLog;
+        cx.notify();
+    }
+
+    pub(crate) fn action_add_worktree_for_branch(
+        &mut self,
+        branch: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shell.active_left_panel = Some(ToolPanel::Worktrees);
+        self.shell
+            .set_active_pane(ActivePane::LeftDock(ToolPanel::Worktrees));
+        self.worktree_branch_input.update(cx, |inp, cx| {
+            inp.set_value(branch, window, cx);
+        });
+        self.action_create_worktree(window, cx);
     }
 
     pub(crate) fn action_delete_tag(&mut self, tag: String, cx: &mut Context<Self>) {
@@ -4567,6 +4920,10 @@ impl GraftWindow {
                                 }
                                 if self.file_editor_path.as_deref() == Some(old_rel.as_str()) {
                                     self.file_editor_path = Some(value.clone());
+                                }
+                                if self.file_editor_loaded_path.as_deref() == Some(old_rel.as_str())
+                                {
+                                    self.file_editor_loaded_path = Some(value.clone());
                                 }
                             }
                             self.refresh_project_tree(cx);
@@ -6263,6 +6620,15 @@ impl Render for GraftWindow {
         if self.last_window_title != desired_title {
             window.set_window_title(&desired_title);
             self.last_window_title = desired_title;
+        }
+
+        if has_repo
+            && self.shell.workspace_mode == WorkspaceMode::Workbench
+            && let CenterTab::File(active_file_path) = self.active_center_tab.clone()
+            && self.file_editor_loaded_path.as_deref() != Some(active_file_path.as_str())
+            && !self.file_editor_dirty
+        {
+            self.sync_file_editor_for_view(&active_file_path, window, cx);
         }
 
         let window_active = window.is_window_active();

@@ -192,14 +192,16 @@ impl RenderOnce for IntListRow {
         let has_hover_actions = !self.hover_actions.is_empty();
         let group_name = SharedString::from(format!("int-row-{}", self.id));
 
-        let has_secondary = self.secondary.is_some();
+        let _has_secondary = self.secondary.is_some();
         let label_el = self.label.map(|text| {
             let segments = split_highlight_segments(&text, &self.label_highlights);
             let mut container = div()
                 .flex()
                 .items_center()
-                .when(has_secondary, |el| el.flex_shrink_0())
+                .min_w_0()
+                .flex_shrink(1.0)
                 .overflow_hidden()
+                .text_ellipsis()
                 .whitespace_nowrap()
                 .text_size(px(self.palette.base_font_size))
                 .text_color(rgb(text_col));
@@ -226,6 +228,8 @@ impl RenderOnce for IntListRow {
             .group(group_name.clone())
             .h(p.s(self.height_px))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .pl(px(left_pad))
             .pr(p.s(6.0))
             .flex()
@@ -282,11 +286,10 @@ impl RenderOnce for IntListRow {
                     .when(has_hover_actions, |el| {
                         el.child(
                             div()
-                                .flex()
+                                .hidden()
                                 .items_center()
                                 .gap(p.s(2.0))
-                                .opacity(0.0)
-                                .group_hover(group_name, |s| s.opacity(1.0))
+                                .group_hover(group_name, |s| s.flex())
                                 .children(self.hover_actions),
                         )
                     })
