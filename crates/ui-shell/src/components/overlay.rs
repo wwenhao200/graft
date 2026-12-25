@@ -255,11 +255,7 @@ impl IntModalDialog {
 impl RenderOnce for IntModalDialog {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
-        let scrim = if self.palette.is_dark() {
-            hsla(0.0, 0.0, 0.0, 0.48)
-        } else {
-            hsla(0.0, 0.0, 0.0, 0.22)
-        };
+        let scrim = rgba(t.modal_scrim_rgba);
         let close_cb = self.on_close.clone();
 
         let mut close_btn = IntIconButton::new(

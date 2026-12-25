@@ -364,7 +364,7 @@ impl GraftWindow {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(p.s(4.0))
                         .child(
                             IntCheckbox::new(format!("chk-file-{idx}"), check, p).on_click(
                                 cx.listener(move |this, _, window, cx| {
@@ -1143,7 +1143,7 @@ impl GraftWindow {
                             .when(self.changes_group_expanded, |d| {
                                 d.child(
                                     div()
-                                        .pl(px(10.0))
+                                        .pl(p.s(10.0))
                                         .flex()
                                         .flex_col()
                                         .gap(px(1.0))
@@ -1195,7 +1195,7 @@ impl GraftWindow {
                                 |d| {
                                     d.child(
                                         div()
-                                            .pl(px(10.0))
+                                            .pl(p.s(10.0))
                                             .flex()
                                             .flex_col()
                                             .gap(px(1.0))
@@ -1265,7 +1265,7 @@ impl GraftWindow {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(p.s(6.0))
                                     .flex_shrink_0()
                                     .when(staged_any_count > 0, |el| {
                                         el.child(
@@ -1303,7 +1303,7 @@ impl GraftWindow {
                         el.child(
                             IntDropdown::menu_panel("commit-history-popover", 0.0, p)
                                 .w_full()
-                                .max_h(px(150.0))
+                                .max_h(p.s(150.0))
                                 .on_click(|_, _, cx| cx.stop_propagation())
                                 .overflow_scrollbar()
                                 .when(commit_history_items.is_empty(), |d| {
@@ -1534,7 +1534,7 @@ impl GraftWindow {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(p.s(4.0))
                                 .child(p.icon(
                                     if expanded {
                                         "icons/ui/chevron-down.svg"

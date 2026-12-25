@@ -49,6 +49,20 @@ pub const ISLAND_GAP_SIDE_PX: f32 = 2.0;
 pub const ISLAND_INACTIVE_ALPHA: f32 = 0.44;
 pub const ICON_SIZE_PX: u32 = 16;
 
+/// Standard Int UI 4px-grid spacing and radius tokens (logical pixels).
+pub const SPACE_2XS_PX: f32 = 2.0;
+pub const SPACE_XS_PX: f32 = 4.0;
+pub const SPACE_SM_PX: f32 = 6.0;
+pub const SPACE_MD_PX: f32 = 8.0;
+pub const SPACE_LG_PX: f32 = 12.0;
+pub const SPACE_XL_PX: f32 = 16.0;
+pub const SPACE_2XL_PX: f32 = 20.0;
+pub const RADIUS_XS_PX: f32 = 2.0;
+pub const RADIUS_SM_PX: f32 = 4.0;
+pub const RADIUS_MD_PX: f32 = 6.0;
+pub const RADIUS_LG_PX: f32 = 8.0;
+pub const RADIUS_ISLAND_PX: f32 = 10.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPanel {
     Project,

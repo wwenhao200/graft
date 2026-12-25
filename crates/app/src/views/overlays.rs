@@ -442,48 +442,53 @@ impl GraftWindow {
                     .items_center()
                     .justify_between()
                     .gap(p.s(graft_ui_shell::CONTROL_GAP_PX as f32))
-                    .child(div().h_full().flex().items_center().gap(px(14.0)).children(
-                        SearchEverywhereScope::ALL_TABS.into_iter().map(|tab| {
-                            let active = self.palette_scope == tab;
-                            div()
-                                .id(SharedString::from(format!("se-tab-{tab:?}")))
-                                .relative()
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .text_size(p.font(13.0))
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(rgb(if active {
-                                    t.text_bright
-                                } else {
-                                    t.text_secondary
-                                }))
-                                .hover(move |s| s.text_color(rgb(t.text_primary)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.palette_scope = tab;
-                                    this.palette_selected_idx = 0;
-                                    cx.notify();
-                                }))
-                                .child(scope_label(tab))
-                                .when(active, |el| {
-                                    el.child(
-                                        div()
-                                            .absolute()
-                                            .bottom_0()
-                                            .left_0()
-                                            .right_0()
-                                            .h(px(2.0))
-                                            .rounded_t(px(2.0))
-                                            .bg(rgb(t.accent)),
-                                    )
-                                })
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(14.0))
+                            .children(SearchEverywhereScope::ALL_TABS.into_iter().map(|tab| {
+                                let active = self.palette_scope == tab;
+                                div()
+                                    .id(SharedString::from(format!("se-tab-{tab:?}")))
+                                    .relative()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(p.font(13.0))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if active {
+                                        t.text_bright
+                                    } else {
+                                        t.text_secondary
+                                    }))
+                                    .hover(move |s| s.text_color(rgb(t.text_primary)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.palette_scope = tab;
+                                        this.palette_selected_idx = 0;
+                                        cx.notify();
+                                    }))
+                                    .child(scope_label(tab))
+                                    .when(active, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .bottom_0()
+                                                .left_0()
+                                                .right_0()
+                                                .h(p.s(2.0))
+                                                .rounded_t(p.s(2.0))
+                                                .bg(rgb(t.accent)),
+                                        )
+                                    })
+                            })),
+                    )
                     .child(
                         IntCheckbox::new("chk-se-remotes", remotes_check, p)
                             .label(translate("palette.include_remotes"))
@@ -533,7 +538,7 @@ impl GraftWindow {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(6.0))
+                    .gap(p.s(6.0))
                     .child(
                         div()
                             .text_size(p.font(13.0))
@@ -554,8 +559,8 @@ impl GraftWindow {
             } else {
                 div()
                     .id("palette-list-scroll")
-                    .max_h(px(360.0))
-                    .p(px(6.0))
+                    .max_h(p.s(360.0))
+                    .p(p.s(6.0))
                     .flex()
                     .flex_col()
                     .gap(px(1.0))
@@ -1199,7 +1204,7 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(p.s(12.0))
                     .child(form_row(
                         translate("settings.git_log_placement"),
                         placement_ctrl,
@@ -1474,10 +1479,10 @@ impl GraftWindow {
                                     div()
                                         .id("settings-left-nav-scroll")
                                         .size_full()
-                                        .px(px(6.0))
+                                        .px(p.s(6.0))
                                         .flex()
                                         .flex_col()
-                                        .gap(px(2.0))
+                                        .gap(p.s(2.0))
                                         .children(visible_categories.into_iter().map(|cat| {
                                             let selected = cat == active_cat;
                                             IntListRow::new(format!("set-cat-{cat:?}"), p)
@@ -1543,7 +1548,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(p.s(8.0))
                             .child(btn_cancel)
                             .child(btn_apply)
                             .child(btn_ok)
@@ -1551,7 +1556,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(p.s(8.0))
                             .child(btn_ok)
                             .child(btn_cancel)
                             .child(btn_apply)
@@ -1793,142 +1798,95 @@ impl GraftWindow {
             ),
         ];
 
-        div()
-            .id("reset-mode-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+        IntModalDialog::new("reset-mode-dialog", translate("reset_modal.title"), p)
+            .width(460.0)
+            .dismiss_on_backdrop(true)
+            .on_close(cx.listener(|this, _, _, cx| {
                 this.pending_reset = None;
                 cx.notify();
             }))
-            .child(
+            .body(
                 div()
-                    .id("reset-mode-dialog")
-                    .w(p.s(460.0))
-                    .rounded(p.s(10.0))
-                    .bg(rgb(t.panel_surface))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .p(p.s(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(p.s(12.0))
-                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(p.s(2.0))
-                            .child(
-                                div()
-                                    .text_size(p.font(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(translate("reset_modal.title")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .truncate()
-                                    .child(format!("{short_ref} · {}", modal.summary)),
-                            ),
-                    )
-                    .child(
-                        div().flex().flex_col().gap(p.s(6.0)).children(
-                            options
-                                .into_iter()
-                                .enumerate()
-                                .map(|(idx, (mode, label, desc))| {
-                                    let active = selected_mode == mode;
-                                    let is_hard = mode == graft_git_core::ops::ResetMode::Hard;
-                                    div()
-                                        .id(SharedString::from(format!("reset-mode-opt-{idx}")))
-                                        .w_full()
-                                        .px(p.s(10.0))
-                                        .py(p.s(8.0))
-                                        .rounded(p.s(6.0))
-                                        .border_1()
-                                        .cursor_pointer()
-                                        .when(active, |s| {
-                                            s.bg(rgb(t.selected_inactive)).border_color(rgb(
-                                                if is_hard { t.danger } else { t.accent },
-                                            ))
-                                        })
-                                        .when(!active, |s| {
-                                            s.border_color(rgb(t.hairline_border))
-                                                .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(m) = this.pending_reset.as_mut() {
-                                                m.mode = mode;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(p.s(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(p.font(12.5))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(if is_hard && active {
-                                                    t.danger
-                                                } else {
-                                                    t.text_bright
-                                                }))
-                                                .child(label),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(p.font(11.5))
-                                                .text_color(rgb(t.text_muted))
-                                                .child(desc),
-                                        )
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(p.s(8.0))
-                            .child(
-                                IntButton::new("btn-reset-cancel", translate("dialog.cancel"), p)
-                                    .variant(IntButtonVariant::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_reset = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                IntButton::new(
-                                    "btn-reset-confirm",
-                                    translate("reset_modal.confirm"),
-                                    p,
-                                )
-                                .variant(if selected_mode == graft_git_core::ops::ResetMode::Hard {
-                                    IntButtonVariant::Danger
-                                } else {
-                                    IntButtonVariant::Primary
+                    .text_size(p.font(12.0))
+                    .text_color(rgb(t.text_muted))
+                    .truncate()
+                    .child(format!("{short_ref} · {}", modal.summary)),
+            )
+            .body(
+                div().flex().flex_col().gap(p.s(6.0)).children(
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (mode, label, desc))| {
+                            let active = selected_mode == mode;
+                            let is_hard = mode == graft_git_core::ops::ResetMode::Hard;
+                            div()
+                                .id(SharedString::from(format!("reset-mode-opt-{idx}")))
+                                .w_full()
+                                .px(p.s(10.0))
+                                .py(p.s(8.0))
+                                .rounded(p.s(6.0))
+                                .border_1()
+                                .cursor_pointer()
+                                .when(active, |s| {
+                                    s.bg(rgb(t.selected_inactive)).border_color(rgb(if is_hard {
+                                        t.danger
+                                    } else {
+                                        t.accent
+                                    }))
                                 })
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.pending_reset = None;
-                                        this.action_reset_with_mode(
-                                            target_ref_exec.clone(),
-                                            selected_mode,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            ),
-                    ),
+                                .when(!active, |s| {
+                                    s.border_color(rgb(t.hairline_border))
+                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = this.pending_reset.as_mut() {
+                                        m.mode = mode;
+                                        cx.notify();
+                                    }
+                                }))
+                                .flex()
+                                .flex_col()
+                                .gap(p.s(2.0))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if is_hard && active {
+                                            t.danger
+                                        } else {
+                                            t.text_bright
+                                        }))
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font(11.5))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(desc),
+                                )
+                        }),
+                ),
+            )
+            .footer(
+                IntButton::new("btn-reset-cancel", translate("dialog.cancel"), p)
+                    .variant(IntButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_reset = None;
+                        cx.notify();
+                    })),
+            )
+            .footer(
+                IntButton::new("btn-reset-confirm", translate("reset_modal.confirm"), p)
+                    .variant(if selected_mode == graft_git_core::ops::ResetMode::Hard {
+                        IntButtonVariant::Danger
+                    } else {
+                        IntButtonVariant::Primary
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pending_reset = None;
+                        this.action_reset_with_mode(target_ref_exec.clone(), selected_mode, cx);
+                    })),
             )
             .into_any_element()
     }
@@ -1953,234 +1911,137 @@ impl GraftWindow {
             self.remotes.iter().map(|(n, _)| n.clone()).collect()
         };
 
-        div()
-            .id("push-options-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+        IntModalDialog::new("push-options-dialog", translate("push_modal.title"), p)
+            .width(420.0)
+            .dismiss_on_backdrop(true)
+            .on_close(cx.listener(|this, _, _, cx| {
                 this.pending_push = None;
                 cx.notify();
             }))
-            .child(
+            .body(
                 div()
-                    .id("push-options-dialog")
-                    .w(p.s(420.0))
-                    .rounded(p.s(10.0))
-                    .bg(rgb(t.panel_surface))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .p(p.s(16.0))
                     .flex()
-                    .flex_col()
-                    .gap(p.s(12.0))
-                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                    .items_center()
+                    .justify_between()
+                    .gap(p.s(8.0))
                     .child(
                         div()
-                            .text_size(p.font(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_bright))
-                            .child(translate("push_modal.title")),
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_secondary))
+                            .child(translate("push_modal.remote")),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(p.s(8.0))
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(translate("push_modal.remote")),
-                            )
-                            .child(div().flex().items_center().gap(p.s(6.0)).children(
-                                remotes_list.into_iter().enumerate().map(|(idx, r_name)| {
-                                    let active = r_name == remote_val;
-                                    let r_pick = r_name.clone();
-                                    div()
-                                        .id(SharedString::from(format!("push-remote-opt-{idx}")))
-                                        .px(p.s(8.0))
-                                        .py(p.s(3.0))
-                                        .rounded(p.s(4.0))
-                                        .border_1()
-                                        .cursor_pointer()
-                                        .text_size(p.font(12.0))
-                                        .when(active, |s| {
-                                            s.bg(rgb(t.selected_inactive))
-                                                .border_color(rgb(t.accent))
-                                                .text_color(rgb(t.text_bright))
-                                        })
-                                        .when(!active, |s| {
-                                            s.border_color(rgb(t.hairline_border))
-                                                .text_color(rgb(t.text_secondary))
-                                                .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(m) = this.pending_push.as_mut() {
-                                                m.remote = r_pick.clone();
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(r_name)
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(translate("push_modal.branch")),
-                            )
-                            .child(
-                                div()
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_bright))
-                                    .child(branch_val.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("push-opt-force-lease")
-                            .px(p.s(8.0))
-                            .py(p.s(6.0))
-                            .rounded(p.s(5.0))
-                            .cursor_pointer()
-                            .hover(move |h| h.bg(rgb(t.hover_surface)))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(8.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(m) = this.pending_push.as_mut() {
-                                    m.force_with_lease = !m.force_with_lease;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .w(p.s(14.0))
-                                    .h(p.s(14.0))
-                                    .rounded(p.s(3.0))
-                                    .border_1()
-                                    .border_color(rgb(if force_lease {
-                                        t.accent
-                                    } else {
-                                        t.control_border
-                                    }))
-                                    .when(force_lease, |s| s.bg(rgb(t.accent)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(force_lease, |s| {
-                                        s.child(p.icon(
-                                            "icons/ui/check.svg",
-                                            IconSize::Xs,
-                                            t.accent_fg,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .child(translate("push_modal.force_with_lease")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("push-opt-tags")
-                            .px(p.s(8.0))
-                            .py(p.s(6.0))
-                            .rounded(p.s(5.0))
-                            .cursor_pointer()
-                            .hover(move |h| h.bg(rgb(t.hover_surface)))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(8.0))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(m) = this.pending_push.as_mut() {
-                                    m.push_tags = !m.push_tags;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .w(p.s(14.0))
-                                    .h(p.s(14.0))
-                                    .rounded(p.s(3.0))
-                                    .border_1()
-                                    .border_color(rgb(if push_tags {
-                                        t.accent
-                                    } else {
-                                        t.control_border
-                                    }))
-                                    .when(push_tags, |s| s.bg(rgb(t.accent)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(push_tags, |s| {
-                                        s.child(p.icon(
-                                            "icons/ui/check.svg",
-                                            IconSize::Xs,
-                                            t.accent_fg,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .child(translate("push_modal.push_tags")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(p.s(8.0))
-                            .child(
-                                IntButton::new("btn-push-cancel", translate("dialog.cancel"), p)
-                                    .variant(IntButtonVariant::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_push = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                IntButton::new(
-                                    "btn-push-confirm",
-                                    translate("push_modal.confirm"),
-                                    p,
-                                )
-                                .variant(if force_lease {
-                                    IntButtonVariant::Danger
-                                } else {
-                                    IntButtonVariant::Primary
+                    .child(div().flex().items_center().gap(p.s(6.0)).children(
+                        remotes_list.into_iter().enumerate().map(|(idx, r_name)| {
+                            let active = r_name == remote_val;
+                            let r_pick = r_name.clone();
+                            div()
+                                .id(SharedString::from(format!("push-remote-opt-{idx}")))
+                                .px(p.s(8.0))
+                                .py(p.s(3.0))
+                                .rounded(p.s(4.0))
+                                .border_1()
+                                .cursor_pointer()
+                                .text_size(p.font(12.0))
+                                .when(active, |s| {
+                                    s.bg(rgb(t.selected_inactive))
+                                        .border_color(rgb(t.accent))
+                                        .text_color(rgb(t.text_bright))
                                 })
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.pending_push = None;
-                                        this.action_push_with_options(
-                                            remote_val.clone(),
-                                            branch_val.clone(),
-                                            force_lease,
-                                            push_tags,
-                                            cx,
-                                        );
-                                    },
-                                )),
-                            ),
+                                .when(!active, |s| {
+                                    s.border_color(rgb(t.hairline_border))
+                                        .text_color(rgb(t.text_secondary))
+                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = this.pending_push.as_mut() {
+                                        m.remote = r_pick.clone();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(r_name)
+                        }),
+                    )),
+            )
+            .body(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_secondary))
+                            .child(translate("push_modal.branch")),
+                    )
+                    .child(
+                        div()
+                            .font_family(p.mono_font.clone())
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_bright))
+                            .child(branch_val.clone()),
                     ),
+            )
+            .body(
+                IntCheckbox::new(
+                    "push-opt-force-lease",
+                    if force_lease {
+                        CheckState::Checked
+                    } else {
+                        CheckState::Unchecked
+                    },
+                    p,
+                )
+                .label(translate("push_modal.force_with_lease"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(m) = this.pending_push.as_mut() {
+                        m.force_with_lease = !m.force_with_lease;
+                        cx.notify();
+                    }
+                })),
+            )
+            .body(
+                IntCheckbox::new(
+                    "push-opt-tags",
+                    if push_tags {
+                        CheckState::Checked
+                    } else {
+                        CheckState::Unchecked
+                    },
+                    p,
+                )
+                .label(translate("push_modal.push_tags"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(m) = this.pending_push.as_mut() {
+                        m.push_tags = !m.push_tags;
+                        cx.notify();
+                    }
+                })),
+            )
+            .footer(
+                IntButton::new("btn-push-cancel", translate("dialog.cancel"), p)
+                    .variant(IntButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_push = None;
+                        cx.notify();
+                    })),
+            )
+            .footer(
+                IntButton::new("btn-push-confirm", translate("push_modal.confirm"), p)
+                    .variant(if force_lease {
+                        IntButtonVariant::Danger
+                    } else {
+                        IntButtonVariant::Primary
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pending_push = None;
+                        this.action_push_with_options(
+                            remote_val.clone(),
+                            branch_val.clone(),
+                            force_lease,
+                            push_tags,
+                            cx,
+                        );
+                    })),
             )
             .into_any_element()
     }
@@ -2197,225 +2058,182 @@ impl GraftWindow {
         let t = p.tokens;
         let entries = modal.entries.clone();
         let total = entries.len();
-        div()
-            .id("interactive-rebase-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.pending_rebase = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .id("interactive-rebase-dialog")
-                    .w(p.s(560.0))
-                    .max_h(p.s(460.0))
-                    .rounded(p.s(10.0))
-                    .bg(rgb(t.panel_surface))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .p(p.s(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(p.s(10.0))
-                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(p.s(2.0))
-                            .child(
-                                div()
-                                    .text_size(p.font(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(translate("rebase_modal.title")),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(11.5))
-                                    .text_color(rgb(t.text_muted))
-                                    .child(translate("rebase_modal.subtitle")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("interactive-rebase-list")
-                            .flex_1()
-                            .min_h(p.s(120.0))
-                            .max_h(p.s(300.0))
-                            .flex()
-                            .flex_col()
-                            .gap(p.s(4.0))
-                            .overflow_scrollbar()
-                            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
-                                let badge_color = match entry.action {
-                                    graft_git_core::ops::RebaseAction::Pick => t.accent,
-                                    graft_git_core::ops::RebaseAction::Squash => t.git_added,
-                                    graft_git_core::ops::RebaseAction::Fixup => t.warning,
-                                    graft_git_core::ops::RebaseAction::Drop => t.danger,
-                                };
-                                let is_dropped =
-                                    entry.action == graft_git_core::ops::RebaseAction::Drop;
-                                div()
-                                    .id(SharedString::from(format!("rebase-plan-row-{idx}")))
-                                    .w_full()
-                                    .px(p.s(8.0))
-                                    .py(p.s(5.0))
-                                    .rounded(p.s(5.0))
-                                    .border_1()
-                                    .border_color(rgb(t.hairline_border))
-                                    .bg(rgb(t.editor_bg))
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(8.0))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "rebase-action-pill-{idx}"
-                                            )))
-                                            .w(p.s(56.0))
-                                            .py(p.s(2.0))
-                                            .rounded(p.s(4.0))
-                                            .border_1()
-                                            .border_color(rgb(badge_color))
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .font_family(p.mono_font.clone())
-                                            .text_size(p.font(11.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(badge_color))
-                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(m) = this.pending_rebase.as_mut()
-                                                    && let Some(item) = m.entries.get_mut(idx)
-                                                {
-                                                    let mut next = item.action.next_cycle();
-                                                    if idx == 0
-                                                        && matches!(
-                                                            next,
-                                                            graft_git_core::ops::RebaseAction::Squash
-                                                                | graft_git_core::ops::RebaseAction::Fixup
-                                                        )
-                                                    {
-                                                        next = graft_git_core::ops::RebaseAction::Drop;
-                                                    }
-                                                    item.action = next;
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child(entry.action.as_keyword()),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(p.mono_font.clone())
-                                            .text_size(p.font(11.5))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(entry.short_oid),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(p.font(12.0))
-                                            .text_color(rgb(if is_dropped {
-                                                t.text_muted
-                                            } else {
-                                                t.text_primary
-                                            }))
-                                            .truncate()
-                                            .child(entry.summary),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(p.s(2.0))
-                                            .flex_shrink_0()
-                                            .child(
-                                                IntIconButton::new(
-                                                    SharedString::from(format!(
-                                                        "rebase-move-up-{idx}"
-                                                    )),
-                                                    "icons/ui/chevron-up.svg",
-                                                    p,
-                                                )
-                                                .compact()
-                                                .disabled(idx == 0)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(m) = this.pending_rebase.as_mut()
-                                                        && idx > 0
-                                                        && idx < m.entries.len()
-                                                    {
-                                                        m.entries.swap(idx - 1, idx);
-                                                        if matches!(
-                                                            m.entries[0].action,
-                                                            graft_git_core::ops::RebaseAction::Squash
-                                                                | graft_git_core::ops::RebaseAction::Fixup
-                                                        ) {
-                                                            m.entries[0].action =
-                                                                graft_git_core::ops::RebaseAction::Pick;
-                                                        }
-                                                        cx.notify();
-                                                    }
-                                                })),
+        IntModalDialog::new(
+            "interactive-rebase-dialog",
+            translate("rebase_modal.title"),
+            p,
+        )
+        .width(560.0)
+        .dismiss_on_backdrop(true)
+        .on_close(cx.listener(|this, _, _, cx| {
+            this.pending_rebase = None;
+            cx.notify();
+        }))
+        .body(
+            div()
+                .text_size(p.font(11.5))
+                .text_color(rgb(t.text_muted))
+                .child(translate("rebase_modal.subtitle")),
+        )
+        .body(
+            div()
+                .id("interactive-rebase-list")
+                .w_full()
+                .min_h(p.s(120.0))
+                .max_h(p.s(300.0))
+                .flex()
+                .flex_col()
+                .gap(p.s(4.0))
+                .overflow_scrollbar()
+                .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                    let badge_color = match entry.action {
+                        graft_git_core::ops::RebaseAction::Pick => t.accent,
+                        graft_git_core::ops::RebaseAction::Squash => t.git_added,
+                        graft_git_core::ops::RebaseAction::Fixup => t.warning,
+                        graft_git_core::ops::RebaseAction::Drop => t.danger,
+                    };
+                    let is_dropped = entry.action == graft_git_core::ops::RebaseAction::Drop;
+                    div()
+                        .id(SharedString::from(format!("rebase-plan-row-{idx}")))
+                        .w_full()
+                        .px(p.s(8.0))
+                        .py(p.s(5.0))
+                        .rounded(p.s(5.0))
+                        .border_1()
+                        .border_color(rgb(t.hairline_border))
+                        .bg(rgb(t.editor_bg))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(8.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("rebase-action-pill-{idx}")))
+                                .w(p.s(56.0))
+                                .py(p.s(2.0))
+                                .rounded(p.s(4.0))
+                                .border_1()
+                                .border_color(rgb(badge_color))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .font_family(p.mono_font.clone())
+                                .text_size(p.font(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(badge_color))
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = this.pending_rebase.as_mut()
+                                        && let Some(item) = m.entries.get_mut(idx)
+                                    {
+                                        let mut next = item.action.next_cycle();
+                                        if idx == 0
+                                            && matches!(
+                                                next,
+                                                graft_git_core::ops::RebaseAction::Squash
+                                                    | graft_git_core::ops::RebaseAction::Fixup
                                             )
-                                            .child(
-                                                IntIconButton::new(
-                                                    SharedString::from(format!(
-                                                        "rebase-move-down-{idx}"
-                                                    )),
-                                                    "icons/ui/chevron-down.svg",
-                                                    p,
-                                                )
-                                                .compact()
-                                                .disabled(idx + 1 >= total)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if let Some(m) = this.pending_rebase.as_mut()
-                                                        && idx + 1 < m.entries.len()
-                                                    {
-                                                        m.entries.swap(idx, idx + 1);
-                                                        cx.notify();
-                                                    }
-                                                })),
-                                            ),
-                                    )
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(p.s(8.0))
-                            .child(
-                                IntButton::new("btn-rebase-cancel", translate("dialog.cancel"), p)
-                                    .variant(IntButtonVariant::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_rebase = None;
+                                        {
+                                            next = graft_git_core::ops::RebaseAction::Drop;
+                                        }
+                                        item.action = next;
                                         cx.notify();
-                                    })),
-                            )
-                            .child(
-                                IntButton::new(
-                                    "btn-rebase-start",
-                                    translate("rebase_modal.start"),
-                                    p,
+                                    }
+                                }))
+                                .child(entry.action.as_keyword()),
+                        )
+                        .child(
+                            div()
+                                .font_family(p.mono_font.clone())
+                                .text_size(p.font(11.5))
+                                .text_color(rgb(t.text_muted))
+                                .child(entry.short_oid),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(if is_dropped {
+                                    t.text_muted
+                                } else {
+                                    t.text_primary
+                                }))
+                                .truncate()
+                                .child(entry.summary),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(p.s(2.0))
+                                .flex_shrink_0()
+                                .child(
+                                    IntIconButton::new(
+                                        SharedString::from(format!("rebase-move-up-{idx}")),
+                                        "icons/ui/chevron-up.svg",
+                                        p,
+                                    )
+                                    .compact()
+                                    .disabled(idx == 0)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(m) = this.pending_rebase.as_mut()
+                                                && idx > 0
+                                                && idx < m.entries.len()
+                                            {
+                                                m.entries.swap(idx - 1, idx);
+                                                if matches!(
+                                                    m.entries[0].action,
+                                                    graft_git_core::ops::RebaseAction::Squash
+                                                        | graft_git_core::ops::RebaseAction::Fixup
+                                                ) {
+                                                    m.entries[0].action =
+                                                        graft_git_core::ops::RebaseAction::Pick;
+                                                }
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
                                 )
-                                .variant(IntButtonVariant::Primary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.action_run_interactive_rebase(cx);
-                                })),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                                .child(
+                                    IntIconButton::new(
+                                        SharedString::from(format!("rebase-move-down-{idx}")),
+                                        "icons/ui/chevron-down.svg",
+                                        p,
+                                    )
+                                    .compact()
+                                    .disabled(idx + 1 >= total)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(m) = this.pending_rebase.as_mut()
+                                                && idx + 1 < m.entries.len()
+                                            {
+                                                m.entries.swap(idx, idx + 1);
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                ),
+                        )
+                })),
+        )
+        .footer(
+            IntButton::new("btn-rebase-cancel", translate("dialog.cancel"), p)
+                .variant(IntButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pending_rebase = None;
+                    cx.notify();
+                })),
+        )
+        .footer(
+            IntButton::new("btn-rebase-start", translate("rebase_modal.start"), p)
+                .variant(IntButtonVariant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.action_run_interactive_rebase(cx);
+                })),
+        )
+        .into_any_element()
     }
 
     /// Reusable IntelliJ Islands single-input dialog for New Branch / New Tag / Checkout Revision.
@@ -2521,77 +2339,38 @@ impl GraftWindow {
             ),
         };
 
-        div()
-            .id("text-prompt-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+        let mut dialog = IntModalDialog::new("text-prompt-dialog", title, p)
+            .width(400.0)
+            .dismiss_on_backdrop(true)
+            .on_close(cx.listener(|this, _, _, cx| {
                 this.pending_prompt = None;
                 cx.notify();
-            }))
-            .child(
+            }));
+        if let Some(sub) = subtitle {
+            dialog = dialog.body(
                 div()
-                    .id("text-prompt-dialog")
-                    .w(p.s(400.0))
-                    .p(p.s(16.0))
-                    .rounded(p.s(8.0))
-                    .bg(rgb(t.popover_surface))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .shadow(p.overlay_shadow())
-                    .flex()
-                    .flex_col()
-                    .gap(p.s(12.0))
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(p.s(4.0))
-                            .child(
-                                div()
-                                    .text_size(p.font(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(title),
-                            )
-                            .when_some(subtitle, |el, sub| {
-                                el.child(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .font_family(p.mono_font.clone())
-                                        .text_color(rgb(t.text_muted))
-                                        .child(sub),
-                                )
-                            }),
-                    )
-                    .child(IntTextField::new("text-prompt-input-wrap", p).input(&self.prompt_input))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(p.s(8.0))
-                            .child(
-                                IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
-                                    .variant(IntButtonVariant::Secondary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_prompt = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                IntButton::new("btn-prompt-confirm", confirm_label, p)
-                                    .variant(IntButtonVariant::Primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.submit_pending_prompt(cx);
-                                    })),
-                            ),
-                    ),
+                    .text_size(p.font(12.0))
+                    .font_family(p.mono_font.clone())
+                    .text_color(rgb(t.text_muted))
+                    .child(sub),
+            );
+        }
+        dialog
+            .body(IntTextField::new("text-prompt-input-wrap", p).input(&self.prompt_input))
+            .footer(
+                IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
+                    .variant(IntButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_prompt = None;
+                        cx.notify();
+                    })),
+            )
+            .footer(
+                IntButton::new("btn-prompt-confirm", confirm_label, p)
+                    .variant(IntButtonVariant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.submit_pending_prompt(cx);
+                    })),
             )
             .into_any_element()
     }
@@ -2615,122 +2394,56 @@ impl GraftWindow {
         let selected_file = rb.selected_file.clone();
         let preview_text = rb.preview_text.clone();
 
-        div()
-            .id("revision-browser-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000088))
-            .flex()
-            .items_center()
-            .justify_center()
-            .on_click(cx.listener(|this, _, _, cx| {
+        IntModalDialog::new("revision-browser-dialog", title, p)
+            .width(820.0)
+            .height(540.0)
+            .header_bar(true)
+            .flush_body()
+            .dismiss_on_backdrop(true)
+            .on_close(cx.listener(|this, _, _, cx| {
                 this.revision_browser = None;
                 cx.notify();
             }))
-            .child(
+            .body(
                 div()
-                    .id("revision-browser-dialog")
-                    .w(p.s(820.0))
-                    .h(p.s(540.0))
-                    .rounded(p.s(8.0))
-                    .bg(rgb(t.popover_surface))
-                    .border_1()
-                    .border_color(rgb(t.popup_border))
-                    .shadow(p.overlay_shadow())
+                    .flex_1()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .h(p.s(36.0))
-                            .px(p.s(12.0))
-                            .border_b_1()
+                            .id("rev-browser-file-list")
+                            .w(p.s(260.0))
+                            .h_full()
+                            .border_r_1()
                             .border_color(rgb(t.hairline_border))
+                            .p(p.s(6.0))
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(p.font(13.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(title),
-                            )
-                            .child(
-                                IntButton::new(
-                                    "btn-rev-browser-close",
-                                    translate("dialog.cancel"),
-                                    p,
-                                )
-                                .compact()
-                                .variant(IntButtonVariant::Ghost)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.revision_browser = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
+                            .flex_col()
+                            .gap(p.s(2.0))
+                            .children(files.into_iter().enumerate().map(|(i, fpath)| {
+                                let active = selected_file.as_deref() == Some(fpath.as_str());
+                                let pick = fpath.clone();
+                                IntListRow::new(SharedString::from(format!("rev-file-{i}")), p)
+                                    .selected(active, true)
+                                    .label(fpath)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_revision_browser_file(pick.clone(), cx);
+                                    }))
+                            }))
+                            .overflow_scrollbar(),
                     )
                     .child(
                         div()
+                            .id("rev-browser-preview")
                             .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .child(
-                                div()
-                                    .id("rev-browser-file-list")
-                                    .w(p.s(260.0))
-                                    .h_full()
-                                    .border_r_1()
-                                    .border_color(rgb(t.hairline_border))
-                                    .p(p.s(6.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(p.s(2.0))
-                                    .children(files.into_iter().enumerate().map(|(i, fpath)| {
-                                        let active =
-                                            selected_file.as_deref() == Some(fpath.as_str());
-                                        let pick = fpath.clone();
-                                        div()
-                                            .id(SharedString::from(format!("rev-file-{i}")))
-                                            .w_full()
-                                            .h(p.s(24.0))
-                                            .px(p.s(8.0))
-                                            .rounded(p.s(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .when(active, |d| d.bg(rgb(t.selected_active)))
-                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                            .text_size(p.font(12.0))
-                                            .text_color(rgb(if active {
-                                                t.text_bright
-                                            } else {
-                                                t.text_primary
-                                            }))
-                                            .truncate()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.select_revision_browser_file(pick.clone(), cx);
-                                            }))
-                                            .child(fpath)
-                                    }))
-                                    .overflow_scrollbar(),
-                            )
-                            .child(
-                                div()
-                                    .id("rev-browser-preview")
-                                    .flex_1()
-                                    .h_full()
-                                    .p(p.s(10.0))
-                                    .bg(rgb(t.editor_bg))
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(p.code_font(12.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .child(preview_text)
-                                    .overflow_scrollbar(),
-                            ),
+                            .h_full()
+                            .p(p.s(10.0))
+                            .bg(rgb(t.editor_bg))
+                            .font_family(p.mono_font.clone())
+                            .text_size(p.code_font(12.0))
+                            .text_color(rgb(t.text_primary))
+                            .child(preview_text)
+                            .overflow_scrollbar(),
                     ),
             )
             .into_any_element()
@@ -3454,8 +3167,8 @@ impl GraftWindow {
         }
         div()
             .absolute()
-            .bottom(px(34.0))
-            .right(px(52.0))
+            .bottom(p.s(34.0))
+            .right(p.s(52.0))
             .child(el)
             .into_any_element()
     }

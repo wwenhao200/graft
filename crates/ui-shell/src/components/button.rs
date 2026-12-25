@@ -815,8 +815,14 @@ impl RenderOnce for IntIconButton {
             })
             .when(!self.disabled && !self.active && self.dialog_close, |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0xC42B1C)).text_color(rgb(0xFFFFFF)))
-                    .active(|s| s.bg(rgb(0xA82417)).text_color(rgb(0xFFFFFF)))
+                    .hover(move |s| {
+                        s.bg(rgb(t.dialog_close_hover_bg))
+                            .text_color(rgb(t.dialog_close_hover_fg))
+                    })
+                    .active(move |s| {
+                        s.bg(rgb(t.dialog_close_pressed_bg))
+                            .text_color(rgb(t.dialog_close_hover_fg))
+                    })
             })
             .when(!self.disabled && !self.active && !self.dialog_close, |el| {
                 el.cursor_pointer()

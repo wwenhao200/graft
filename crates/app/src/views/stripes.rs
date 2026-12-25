@@ -121,9 +121,9 @@ impl GraftWindow {
             .child(div().flex_1())
             .child(
                 div()
-                    .w(px(16.0))
+                    .w(p.s(16.0))
                     .h(px(1.0))
-                    .my(px(2.0))
+                    .my(p.s(2.0))
                     .bg(rgb(t.stripe_separator)),
             )
             .children(
@@ -253,18 +253,18 @@ impl GraftWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(p.s(6.0))
                     .min_w_0()
                     .overflow_hidden()
                     .child(if has_repo {
                         div()
                             .id("status-repo-crumb")
-                            .px(px(5.0))
+                            .px(p.s(5.0))
                             .py(px(1.0))
-                            .rounded(px(4.0))
+                            .rounded(p.s(4.0))
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(p.s(5.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -281,12 +281,12 @@ impl GraftWindow {
                     } else {
                         div()
                             .id("status-open-repo")
-                            .px(px(5.0))
+                            .px(p.s(5.0))
                             .py(px(1.0))
-                            .rounded(px(4.0))
+                            .rounded(p.s(4.0))
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
+                            .gap(p.s(5.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -314,7 +314,7 @@ impl GraftWindow {
                     .when(
                         has_repo || self.status_message != translate("project.no_repo"),
                         |el| {
-                            el.child(div().px(px(2.0)).text_color(rgb(t.text_muted)).child("·"))
+                            el.child(div().px(p.s(2.0)).text_color(rgb(t.text_muted)).child("·"))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -329,14 +329,16 @@ impl GraftWindow {
                     .when(is_busy, |el| {
                         el.child(
                             div()
-                                .w(px(96.0))
-                                .h(px(3.0))
-                                .ml(px(4.0))
+                                .w(p.s(96.0))
+                                .h(p.s(3.0))
+                                .ml(p.s(4.0))
                                 .rounded_full()
                                 .bg(rgb(t.hover_surface))
                                 .overflow_hidden()
                                 .flex_shrink_0()
-                                .child(div().w(px(44.0)).h_full().rounded_full().bg(rgb(t.accent))),
+                                .child(
+                                    div().w(p.s(44.0)).h_full().rounded_full().bg(rgb(t.accent)),
+                                ),
                         )
                     }),
             )
@@ -344,7 +346,7 @@ impl GraftWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(p.s(4.0))
                     .flex_shrink_0()
                     .when(has_repo, |el| {
                         el.when(
@@ -354,12 +356,12 @@ impl GraftWindow {
                                 el.child(
                                     div()
                                         .id("status-agents-pill")
-                                        .px(px(6.0))
+                                        .px(p.s(6.0))
                                         .py(px(1.0))
-                                        .rounded(px(4.0))
+                                        .rounded(p.s(4.0))
                                         .flex()
                                         .items_center()
-                                        .gap(px(5.0))
+                                        .gap(p.s(5.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -378,33 +380,33 @@ impl GraftWindow {
                                         ))
                                         .child(
                                             div()
-                                                .w(px(6.0))
-                                                .h(px(6.0))
+                                                .w(p.s(6.0))
+                                                .h(p.s(6.0))
                                                 .rounded_full()
                                                 .bg(rgb(t.agent_blocked)),
                                         )
                                         .child(format!("{}", self.shell.status.blocked_agents))
                                         .child(
                                             div()
-                                                .w(px(6.0))
-                                                .h(px(6.0))
+                                                .w(p.s(6.0))
+                                                .h(p.s(6.0))
                                                 .rounded_full()
                                                 .bg(rgb(t.agent_done)),
                                         )
                                         .child(format!("{}", self.shell.status.done_agents)),
                                 )
-                                .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                                .child(div().w(px(1.0)).h(p.s(11.0)).bg(rgb(t.hairline_border)))
                             },
                         )
                         .child(
                             div()
                                 .id("status-branch-trigger")
-                                .px(px(6.0))
+                                .px(p.s(6.0))
                                 .py(px(1.0))
-                                .rounded(px(4.0))
+                                .rounded(p.s(4.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(p.s(4.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -417,13 +419,13 @@ impl GraftWindow {
                                 ))
                                 .child(div().text_color(rgb(t.text_primary)).child(branch)),
                         )
-                        .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
+                        .child(div().w(px(1.0)).h(p.s(11.0)).bg(rgb(t.hairline_border)))
                         .child(
                             div()
                                 .id("status-worktrees-pill")
-                                .px(px(5.0))
+                                .px(p.s(5.0))
                                 .py(px(1.0))
-                                .rounded(px(4.0))
+                                .rounded(p.s(4.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -442,9 +444,9 @@ impl GraftWindow {
                         .child(
                             div()
                                 .id("status-dirty-pill")
-                                .px(px(5.0))
+                                .px(p.s(5.0))
                                 .py(px(1.0))
-                                .rounded(px(4.0))
+                                .rounded(p.s(4.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -464,11 +466,11 @@ impl GraftWindow {
                                     self.shell.status.dirty_files
                                 )),
                         )
-                        .child(div().w(px(1.0)).h(px(11.0)).bg(rgb(t.hairline_border)))
-                        .child(div().px(px(4.0)).text_color(rgb(t.text_muted)).child("LF"))
+                        .child(div().w(px(1.0)).h(p.s(11.0)).bg(rgb(t.hairline_border)))
+                        .child(div().px(p.s(4.0)).text_color(rgb(t.text_muted)).child("LF"))
                         .child(
                             div()
-                                .px(px(4.0))
+                                .px(p.s(4.0))
                                 .text_color(rgb(t.text_muted))
                                 .child("UTF-8"),
                         )

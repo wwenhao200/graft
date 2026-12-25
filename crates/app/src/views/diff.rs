@@ -3193,14 +3193,10 @@ impl GraftWindow {
                     String::new()
                 };
                 let blame_bg = |line_no: Option<usize>, is_changed: bool| -> u32 {
-                    if !p.is_dark() {
-                        return if is_changed { 0xD7E6F9 } else { 0xEEF1F6 };
-                    }
-                    match (is_changed, line_no.unwrap_or(0) % 3) {
-                        (true, _) => 0x263B59,
-                        (false, 0) => 0x222938,
-                        (false, 1) => 0x252D3F,
-                        _ => 0x202633,
+                    if is_changed {
+                        t.blame_gutter_changed
+                    } else {
+                        t.blame_gutter_bands[line_no.unwrap_or(0) % t.blame_gutter_bands.len()]
                     }
                 };
                 let show_blame = self.diff_show_blame;

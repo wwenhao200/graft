@@ -130,13 +130,8 @@ impl IntUiPalette {
 
     /// Official Figma Int UI Kit `Popup` drop shadow (`offset (0, 6)`, `20px` blur, scaled).
     pub fn overlay_shadow(&self) -> Vec<BoxShadow> {
-        let color = if self.is_dark() {
-            hsla(0.0, 0.0, 0.0, 0.45)
-        } else {
-            rgba(0x91919178).into()
-        };
         vec![BoxShadow {
-            color,
+            color: rgba(self.tokens.overlay_shadow_rgba).into(),
             offset: point(px(0.0), self.s(6.0)),
             blur_radius: self.s(20.0),
             spread_radius: px(0.0),

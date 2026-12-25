@@ -91,8 +91,8 @@ impl GraftWindow {
         let sep = || {
             div()
                 .w(px(1.0))
-                .h(px(16.0))
-                .mx(px(4.0))
+                .h(p.s(16.0))
+                .mx(p.s(4.0))
                 .bg(rgb(t.stripe_separator))
         };
         let project_picker_active = self.project_picker_open;
@@ -351,7 +351,7 @@ impl GraftWindow {
                                 .occlude()
                                 .flex()
                                 .items_center()
-                                .gap(px(2.0))
+                                .gap(p.s(2.0))
                                 .child(
                                     IntIconButton::new("btn-dock", "icons/ui/dock.svg", p)
                                         .main_toolbar()
@@ -474,7 +474,7 @@ impl GraftWindow {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(p.s(8.0))
                 .cursor_pointer()
                 .when(is_current, |el| el.bg(rgb(t.selected_active)))
                 .when(!is_current, |el| {
@@ -495,7 +495,7 @@ impl GraftWindow {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(p.s(8.0))
                         .overflow_hidden()
                         .when(is_missing, |el| el.opacity(0.58))
                         .child(
@@ -525,7 +525,7 @@ impl GraftWindow {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(p.s(6.0))
                                         .overflow_hidden()
                                         .child(
                                             div()
@@ -544,9 +544,9 @@ impl GraftWindow {
                                         .when(is_missing, |el| {
                                             el.child(
                                                 div()
-                                                    .px(px(4.0))
+                                                    .px(p.s(4.0))
                                                     .py(px(1.0))
-                                                    .rounded(px(3.0))
+                                                    .rounded(p.s(3.0))
                                                     .bg(rgb(t.hover_surface))
                                                     .border_1()
                                                     .border_color(rgb(t.hairline_border))
@@ -571,7 +571,7 @@ impl GraftWindow {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.0))
+                                            .gap(p.s(4.0))
                                             .child(p.icon(
                                                 "icons/ui/branch.svg",
                                                 IconSize::Xs,
@@ -594,7 +594,7 @@ impl GraftWindow {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(p.s(4.0))
                         .flex_shrink_0()
                         .when(!is_current, |el| {
                             el.child(
@@ -657,7 +657,7 @@ impl GraftWindow {
                     .rounded(p.s(4.0))
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(p.s(5.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -719,10 +719,10 @@ impl GraftWindow {
             }))
             .child(
                 div()
-                    .p(px(8.0))
+                    .p(p.s(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(p.s(2.0))
                     .child(
                         IntListRow::new("project-picker-new", p)
                             .height(28)
@@ -776,8 +776,8 @@ impl GraftWindow {
                     .when_some(current_repo_str, |el, cur_path| {
                         el.child(
                             div()
-                                .mx(px(4.0))
-                                .my(px(4.0))
+                                .mx(p.s(4.0))
+                                .my(p.s(4.0))
                                 .h(px(1.0))
                                 .bg(rgb(t.hairline_border)),
                         )
@@ -800,8 +800,8 @@ impl GraftWindow {
                     })
                     .child(
                         div()
-                            .mx(px(4.0))
-                            .my(px(4.0))
+                            .mx(p.s(4.0))
+                            .my(p.s(4.0))
                             .h(px(1.0))
                             .bg(rgb(t.hairline_border)),
                     )
@@ -825,10 +825,10 @@ impl GraftWindow {
                     } else {
                         div()
                             .id("project-picker-recent-scroll")
-                            .max_h(px(320.0))
+                            .max_h(p.s(320.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(p.s(2.0))
                             .overflow_scrollbar()
                             .children(recent_items)
                             .into_any_element()

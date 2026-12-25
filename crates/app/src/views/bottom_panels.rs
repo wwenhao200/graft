@@ -65,7 +65,7 @@ impl GraftWindow {
                     div()
                         .id("git-console-scroll")
                         .size_full()
-                        .py(px(4.0))
+                        .py(p.s(4.0))
                         .flex()
                         .flex_col()
                         .font_family(p.mono_font.clone())
@@ -73,7 +73,7 @@ impl GraftWindow {
                         .when(self.console_logs.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .p(px(10.0))
+                                    .p(p.s(10.0))
                                     .font_family(p.ui_font.clone())
                                     .text_color(rgb(t.text_muted))
                                     .child(translate("console.empty")),
@@ -86,7 +86,7 @@ impl GraftWindow {
                                 .border_b_1()
                                 .border_color(rgb(t.diff_gutter_border))
                                 .flex()
-                                .child(div().w(px(2.0)).flex_shrink_0().bg(rgb(if entry.ok {
+                                .child(div().w(p.s(2.0)).flex_shrink_0().bg(rgb(if entry.ok {
                                     t.diff_add_gutter
                                 } else {
                                     t.danger
@@ -99,18 +99,18 @@ impl GraftWindow {
                                         .py(p.s(5.0))
                                         .flex()
                                         .flex_col()
-                                        .gap(px(2.0))
+                                        .gap(p.s(2.0))
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .justify_between()
-                                                .gap(px(8.0))
+                                                .gap(p.s(8.0))
                                                 .child(
                                                     div()
                                                         .flex()
                                                         .items_center()
-                                                        .gap(px(8.0))
+                                                        .gap(p.s(8.0))
                                                         .min_w_0()
                                                         .overflow_hidden()
                                                         .child(
@@ -148,7 +148,7 @@ impl GraftWindow {
                                         )
                                         .child(
                                             div()
-                                                .pl(px(30.0))
+                                                .pl(p.s(30.0))
                                                 .text_color(rgb(if entry.ok {
                                                     t.text_secondary
                                                 } else {
@@ -228,7 +228,7 @@ impl GraftWindow {
                     div()
                         .id("reflog-scroll")
                         .size_full()
-                        .p(px(4.0))
+                        .p(p.s(4.0))
                         .flex()
                         .flex_col()
                         .gap(px(1.0))
@@ -295,7 +295,7 @@ impl GraftWindow {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(8.0))
+                                        .gap(p.s(8.0))
                                         .child(
                                             div()
                                                 .text_size(p.font(12.0))

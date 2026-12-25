@@ -131,7 +131,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(p.s(4.0))
                             .child(
                                 IntListRow::new("welcome-nav-projects", p)
                                     .height(32)
@@ -155,7 +155,7 @@ impl GraftWindow {
                     ),
             )
             .child(
-                div().px(px(2.0)).child(
+                div().px(p.s(2.0)).child(
                     IntIconButton::new("btn-welcome-all-settings", "icons/ui/settings.svg", p)
                         .main_toolbar()
                         .tooltip(translate("welcome.all_settings"))
@@ -213,7 +213,7 @@ impl GraftWindow {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(p.s(8.0))
                                 .flex_shrink_0()
                                 .child(
                                     IntButton::new(
@@ -434,7 +434,7 @@ impl GraftWindow {
                                                         div()
                                                             .flex()
                                                             .items_center()
-                                                            .gap(px(6.0))
+                                                            .gap(p.s(6.0))
                                                             .overflow_hidden()
                                                             .child(
                                                                 div()
@@ -482,7 +482,7 @@ impl GraftWindow {
                                                                 div()
                                                                     .flex()
                                                                     .items_center()
-                                                                    .gap(px(4.0))
+                                                                    .gap(p.s(4.0))
                                                                     .child(p.icon(
                                                                         "icons/ui/branch.svg",
                                                                         IconSize::Xs,
@@ -508,7 +508,7 @@ impl GraftWindow {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.0))
+                                            .gap(p.s(4.0))
                                             .flex_shrink_0()
                                             .when(!is_missing, |el| {
                                                 el.opacity(0.0)
@@ -578,7 +578,7 @@ impl GraftWindow {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .gap(px(6.0))
+                                        .gap(p.s(6.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -602,7 +602,7 @@ impl GraftWindow {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(6.0))
+                                                .gap(p.s(6.0))
                                                 .child(p.icon(
                                                     if is_expanded {
                                                         "icons/ui/chevron-down.svg"
@@ -697,7 +697,7 @@ impl GraftWindow {
                                         .size_full()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(2.0))
+                                        .gap(p.s(2.0))
                                         .children(list_items)
                                         .overflow_scrollbar(),
                                 )

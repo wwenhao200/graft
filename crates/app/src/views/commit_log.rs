@@ -522,7 +522,7 @@ impl GraftWindow {
                                                 s = s.child(
                                                     div()
                                                         .when(is_match, |el| {
-                                                            el.rounded(px(3.0))
+                                                            el.rounded(p_cloned.s(3.0))
                                                                 .bg(rgb(tt.speed_search_match_bg))
                                                                 .text_color(rgb(tt.text_bright))
                                                                 .font_weight(FontWeight::SEMIBOLD)
@@ -536,7 +536,7 @@ impl GraftWindow {
                                         let row = div()
                             .w_full()
                             .h(px(row_h))
-                            .px(px(4.0))
+                            .px(p_cloned.s(4.0))
                             .flex()
                             .items_center()
                             .child(
@@ -545,11 +545,11 @@ impl GraftWindow {
                                     .h_full()
                                     .flex_1()
                                     .min_w_0()
-                                    .px(px(6.0))
-                                    .rounded(px(4.0))
+                                    .px(p_cloned.s(6.0))
+                                    .rounded(p_cloned.s(4.0))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(p_cloned.s(8.0))
                                     .cursor_pointer()
                                     .when_some(row_bg, |el, bg| el.bg(rgb(bg)))
                                     .when(row_bg.is_none(), |el| {
@@ -698,7 +698,7 @@ impl GraftWindow {
                                         el.child(
                                             div()
                                                 .w(px(author_col_px + 6.0))
-                                                .pl(px(10.0))
+                                                .pl(p_cloned.s(10.0))
                                                 .flex_shrink_0()
                                                 .overflow_hidden()
                                                 .text_ellipsis()
@@ -774,7 +774,7 @@ impl GraftWindow {
 
         let bottom_branch_rail = grouped_branches.map(|grouped| {
             div()
-                .w(px(210.0))
+                .w(p.s(210.0))
                 .h_full()
                 .flex_shrink_0()
                 .border_r_1()
@@ -787,10 +787,10 @@ impl GraftWindow {
                         div()
                             .id("bottom-log-branches-scroll")
                             .size_full()
-                            .p(px(6.0))
+                            .p(p.s(6.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(p.s(2.0))
                             .child(
                                 div()
                                     .h(p.s(22.0))
@@ -885,7 +885,7 @@ impl GraftWindow {
             let is_dragging = dragging_col == Some(col);
             div()
                 .id(id)
-                .w(px(6.0))
+                .w(p.s(6.0))
                 .h_full()
                 .flex()
                 .items_center()
@@ -913,7 +913,7 @@ impl GraftWindow {
                 .child(
                     div()
                         .w(px(if is_dragging { 2.0 } else { 1.0 }))
-                        .h(px(12.0))
+                        .h(p.s(12.0))
                         .bg(rgb(if is_dragging {
                             t.accent
                         } else {
@@ -1417,7 +1417,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .w(px(author_col_px))
-                                        .pl(px(4.0))
+                                        .pl(p.s(4.0))
                                         .flex_shrink_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1430,7 +1430,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .w(px(date_col_px))
-                                        .pl(px(4.0))
+                                        .pl(p.s(4.0))
                                         .flex_shrink_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1443,7 +1443,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .w(px(hash_col_px))
-                                        .pl(px(4.0))
+                                        .pl(p.s(4.0))
                                         .flex_shrink_0()
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -1453,7 +1453,14 @@ impl GraftWindow {
                         }),
                 )
             })
-            .child(div().flex_1().min_h_0().w_full().py(px(3.0)).child(list_el))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .py(p.s(3.0))
+                    .child(list_el),
+            )
             // Floating Search History dropdown flush under `Text or hash` (IDEA style)
             .when(self.log_search_history_open, |el| {
                 let history = self.log_search_history.clone();
@@ -1871,17 +1878,17 @@ impl GraftWindow {
                     el2.child(
                         IntDropdown::menu_panel("log-branch-submenu", 232.0, p)
                             .absolute()
-                            .top(px(140.0))
-                            .left(px(454.0))
-                            .w(px(232.0))
-                            .max_h(px(260.0))
+                            .top(p.s(140.0))
+                            .left(p.s(454.0))
+                            .w(p.s(232.0))
+                            .max_h(p.s(260.0))
                             .occlude()
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(
                                 div()
                                     .id("log-branch-submenu-scroll")
                                     .w_full()
-                                    .max_h(px(248.0))
+                                    .max_h(p.s(248.0))
                                     .flex()
                                     .flex_col()
                                     .children(items.into_iter().enumerate().map(|(bi, bname)| {
@@ -1948,17 +1955,17 @@ impl GraftWindow {
                 el.child(
                     IntDropdown::menu_panel("log-author-dropdown-menu", 210.0, p)
                         .absolute()
-                        .top(px(36.0))
-                        .left(px(340.0))
-                        .w(px(210.0))
-                        .max_h(px(240.0))
+                        .top(p.s(36.0))
+                        .left(p.s(340.0))
+                        .w(p.s(210.0))
+                        .max_h(p.s(240.0))
                         .occlude()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             div()
                                 .id("log-author-dropdown-scroll")
                                 .w_full()
-                                .max_h(px(228.0))
+                                .max_h(p.s(228.0))
                                 .flex()
                                 .flex_col()
                                 .child(IntDropdown::option_row(
@@ -2307,19 +2314,19 @@ impl GraftWindow {
                     .top(px(top_px))
                     .left(px(left_px))
                     .w(px(pop_w))
-                    .max_h(px(260.0))
-                    .p(px(8.0))
-                    .gap(px(4.0))
+                    .max_h(p.s(260.0))
+                    .p(p.s(8.0))
+                    .gap(p.s(4.0))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .w_full()
-                            .px(px(4.0))
-                            .py(px(2.0))
+                            .px(p.s(4.0))
+                            .py(p.s(2.0))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
+                            .gap(p.s(8.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -2354,10 +2361,10 @@ impl GraftWindow {
                         div()
                             .id("log-ref-overflow-list")
                             .w_full()
-                            .max_h(px(210.0))
+                            .max_h(p.s(210.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(p.s(2.0))
                             .children(ordered.into_iter().enumerate().map(|(i, tag)| {
                                 let bname = tag.name.clone();
                                 IntListRow::new(format!("overflow-ref-row-{i}"), p)

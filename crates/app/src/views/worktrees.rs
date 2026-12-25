@@ -71,12 +71,12 @@ impl GraftWindow {
             // Inline Create Worktree form
             .child(
                 div()
-                    .p(px(8.0))
+                    .p(p.s(8.0))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(p.s(6.0))
                     .flex_shrink_0()
                     .child(
                         div().flex_1().min_w_0().child(
@@ -106,10 +106,10 @@ impl GraftWindow {
                     div()
                         .id("worktrees-list-scroll")
                         .size_full()
-                        .p(px(4.0))
+                        .p(p.s(4.0))
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(p.s(2.0))
                         .children(filtered.into_iter().map(|(idx, wt)| {
                             let active = idx == self.workbench.active_worktree_idx;
                             let label = wt

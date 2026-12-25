@@ -307,7 +307,7 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
-                                            .w(px(3.0))
+                                            .w(p.s(3.0))
                                             .h_full()
                                             .when_some(bar_col, |el, col| el.bg(rgb(col))),
                                     ),
@@ -369,18 +369,18 @@ impl GraftWindow {
                         div()
                             .absolute()
                             .top(px(top_l))
-                            .left(px(3.0))
-                            .right(px(3.0))
+                            .left(p.s(3.0))
+                            .right(p.s(3.0))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(2.0))
+                            .gap(p.s(2.0))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("m-accept-left-{cid}")))
-                                    .w(px(17.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(p.s(17.0))
+                                    .h(p.s(18.0))
+                                    .rounded(p.s(3.0))
                                     .when(chunk.resolution == Resolution::AcceptLeft, |el| {
                                         el.bg(rgb(t.accent))
                                     })
@@ -412,9 +412,9 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("m-ignore-left-{cid}")))
-                                    .w(px(15.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(p.s(15.0))
+                                    .h(p.s(18.0))
+                                    .rounded(p.s(3.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -442,18 +442,18 @@ impl GraftWindow {
                         div()
                             .absolute()
                             .top(px(top_r))
-                            .left(px(3.0))
-                            .right(px(3.0))
+                            .left(p.s(3.0))
+                            .right(p.s(3.0))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .gap(px(2.0))
+                            .gap(p.s(2.0))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("m-accept-right-{cid}")))
-                                    .w(px(17.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(p.s(17.0))
+                                    .h(p.s(18.0))
+                                    .rounded(p.s(3.0))
                                     .when(chunk.resolution == Resolution::AcceptRight, |el| {
                                         el.bg(rgb(t.accent))
                                     })
@@ -485,9 +485,9 @@ impl GraftWindow {
                             .child(if is_true_conflict {
                                 div()
                                     .id(SharedString::from(format!("m-accept-both-{cid}")))
-                                    .w(px(15.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(p.s(15.0))
+                                    .h(p.s(18.0))
+                                    .rounded(p.s(3.0))
                                     .when(
                                         chunk.resolution == Resolution::AcceptBothLeftFirst,
                                         |el| el.bg(rgb(t.accent)),
@@ -522,9 +522,9 @@ impl GraftWindow {
                             } else {
                                 div()
                                     .id(SharedString::from(format!("m-ignore-right-{cid}")))
-                                    .w(px(15.0))
-                                    .h(px(18.0))
-                                    .rounded(px(3.0))
+                                    .w(p.s(15.0))
+                                    .h(p.s(18.0))
+                                    .rounded(p.s(3.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -579,7 +579,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(p.s(8.0))
                             .min_w_0()
                             .overflow_hidden()
                             .child(
@@ -631,7 +631,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(p.s(6.0))
                             .flex_shrink_0()
                             .child(
                                 IntButton::new(
@@ -720,11 +720,11 @@ impl GraftWindow {
                             .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(p.s(6.0))
                             .child(
                                 div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
+                                    .w(p.s(6.0))
+                                    .h(p.s(6.0))
                                     .rounded_full()
                                     .bg(rgb(t.diff_mod_gutter)),
                             )
@@ -732,7 +732,7 @@ impl GraftWindow {
                     )
                     .child(
                         div()
-                            .w(px(40.0))
+                            .w(p.s(40.0))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(t.island_bg))
@@ -745,14 +745,20 @@ impl GraftWindow {
                             .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(p.s(6.0))
                             .text_color(rgb(t.text_bright))
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(t.accent)))
+                            .child(
+                                div()
+                                    .w(p.s(6.0))
+                                    .h(p.s(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(t.accent)),
+                            )
                             .child(translate("merge.result_header")),
                     )
                     .child(
                         div()
-                            .w(px(40.0))
+                            .w(p.s(40.0))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(t.island_bg))
@@ -765,11 +771,11 @@ impl GraftWindow {
                             .px(p.s(graft_ui_shell::PANEL_PADDING_X_PX as f32))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(p.s(6.0))
                             .child(
                                 div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
+                                    .w(p.s(6.0))
+                                    .h(p.s(6.0))
                                     .rounded_full()
                                     .bg(rgb(t.diff_add_gutter)),
                             )
@@ -797,7 +803,7 @@ impl GraftWindow {
                                                 div()
                                                     .min_w_full()
                                                     .h_full()
-                                                    .py(px(6.0))
+                                                    .py(p.s(6.0))
                                                     .flex()
                                                     .flex_col()
                                                     .children(left_chunk_cards),
@@ -809,7 +815,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .relative()
-                                        .w(px(40.0))
+                                        .w(p.s(40.0))
                                         .h_full()
                                         .flex_shrink_0()
                                         .bg(rgb(t.island_bg))
@@ -837,7 +843,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .relative()
-                                        .w(px(40.0))
+                                        .w(p.s(40.0))
                                         .h_full()
                                         .flex_shrink_0()
                                         .bg(rgb(t.island_bg))
@@ -856,7 +862,7 @@ impl GraftWindow {
                                                 div()
                                                     .min_w_full()
                                                     .h_full()
-                                                    .py(px(6.0))
+                                                    .py(p.s(6.0))
                                                     .flex()
                                                     .flex_col()
                                                     .children(right_chunk_cards),

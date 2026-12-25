@@ -64,10 +64,10 @@ impl GraftWindow {
                         div()
                             .id("agents-list-scroll")
                             .size_full()
-                            .p(px(4.0))
+                            .p(p.s(4.0))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(p.s(2.0))
                             .when(filtered.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -101,8 +101,8 @@ impl GraftWindow {
                                     .selected(selected, pane_active)
                                     .leading(
                                         div()
-                                            .w(px(7.0))
-                                            .h(px(7.0))
+                                            .w(p.s(7.0))
+                                            .h(p.s(7.0))
                                             .rounded_full()
                                             .bg(rgb(state_col))
                                             .flex_shrink_0(),
@@ -125,12 +125,12 @@ impl GraftWindow {
                     // CLI Presets section
                     .child(
                         div()
-                            .p(px(8.0))
+                            .p(p.s(8.0))
                             .border_t_1()
                             .border_color(rgb(t.hairline_border))
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(p.s(4.0))
                             .flex_shrink_0()
                             .child(
                                 div()
@@ -247,10 +247,10 @@ impl GraftWindow {
                     div()
                         .id("agent-log-scroll")
                         .size_full()
-                        .p(px(10.0))
+                        .p(p.s(10.0))
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
+                        .gap(p.s(2.0))
                         .font_family(p.mono_font.clone())
                         .text_size(p.code_font(12.0))
                         .children(
@@ -267,19 +267,19 @@ impl GraftWindow {
                 let aid_send = aid;
                 el.child(
                     div()
-                        .p(px(8.0))
+                        .p(p.s(8.0))
                         .border_t_1()
                         .border_color(rgb(t.island_border))
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
+                        .gap(p.s(6.0))
                         .flex_shrink_0()
                         .when(is_running, |bar| {
                             bar.child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(p.s(6.0))
                                     .child(
                                         IntButton::new(
                                             "btn-agent-approve",
@@ -324,7 +324,7 @@ impl GraftWindow {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(p.s(6.0))
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         IntTextField::new("agent-stdin-field", p)
