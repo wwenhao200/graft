@@ -166,7 +166,7 @@ impl RenderOnce for IntContextMenu {
 
         let p = &self.palette;
         let mono_font = p.mono_font.clone();
-        let mut est_height_px = p.s_f32(14.0);
+        let mut est_height_px = p.s_f32(16.0);
         for item in &self.items {
             est_height_px += match item {
                 IntMenuItem::Separator => p.s_f32(9.0),
@@ -195,7 +195,6 @@ impl RenderOnce for IntContextMenu {
             .into_iter()
             .map(|item| match item {
                 IntMenuItem::Separator => div()
-                    .mx(p.s(12.0))
                     .my(p.s(4.0))
                     .h(px(1.0))
                     .bg(rgb(t.hairline_border))
@@ -236,7 +235,7 @@ impl RenderOnce for IntContextMenu {
                         .id(id)
                         .h(p.s(24.0))
                         .w_full()
-                        .px(p.s(10.0))
+                        .px(p.s(8.0))
                         .rounded(p.s(4.0))
                         .flex()
                         .items_center()
@@ -282,7 +281,7 @@ impl RenderOnce for IntContextMenu {
                                     el.child(
                                         div()
                                             .font_family(mono_font.clone())
-                                            .text_size(p.font(11.0))
+                                            .text_size(p.font(13.0))
                                             .text_color(rgb(if disabled {
                                                 t.disabled_fg
                                             } else {
@@ -319,8 +318,8 @@ impl RenderOnce for IntContextMenu {
             .top(px(clamped_top))
             .left(px(clamped_left))
             .min_w(p.s(self.min_width_px))
-            .px(p.s(6.0))
-            .py(p.s(7.0))
+            .px(p.s(12.0))
+            .py(p.s(8.0))
             .rounded(p.s(OVERLAY_RADIUS_PX as f32))
             .bg(rgb(t.popover_surface))
             .border_1()

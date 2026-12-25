@@ -109,14 +109,39 @@ impl IntUiPalette {
         self.font(13.0)
     }
 
-    /// Semantic Int UI section heading font (`15px` scaled) — modal & dialog headers.
+    /// Semantic Int UI section heading font (`16px` scaled — official UI `H2`, `16 / 20`).
     pub fn font_heading(&self) -> Pixels {
-        self.font(15.0)
+        self.font(16.0)
     }
 
-    /// Semantic Int UI page title font (`18px` scaled) — Welcome & empty-state titles.
+    /// Semantic Int UI page title font (`20px` scaled — official UI `H1`, `20 / 24`).
     pub fn font_title(&self) -> Pixels {
-        self.font(18.0)
+        self.font(20.0)
+    }
+
+    /// Official Int UI `Default` / `Medium` UI line height (`16px` scaled).
+    pub fn line_height_body(&self) -> Pixels {
+        self.s(16.0)
+    }
+
+    /// Official Int UI `Paragraph` line height (`18px` scaled).
+    pub fn line_height_paragraph(&self) -> Pixels {
+        self.s(18.0)
+    }
+
+    /// Official Int UI `H2` line height (`20px` scaled).
+    pub fn line_height_h2(&self) -> Pixels {
+        self.s(20.0)
+    }
+
+    /// Official Int UI `H1` line height (`24px` scaled).
+    pub fn line_height_h1(&self) -> Pixels {
+        self.s(24.0)
+    }
+
+    /// Official Int UI `Editor` (`JetBrains Mono`) line height (`22px` code-scaled).
+    pub fn line_height_editor(&self) -> Pixels {
+        px((22.0 * self.code_scale()).round())
     }
 
     /// Scale a UI line height proportionally to `ui_scale`.

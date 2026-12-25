@@ -119,16 +119,16 @@ impl IntButton {
         let t = self.palette.tokens;
         let is_dark = self.palette.is_dark();
         if self.disabled {
-            let border = match self.variant {
+            let bg = match self.variant {
                 IntButtonVariant::Ghost => None,
-                _ => Some(t.disabled_border),
+                _ => Some(t.disabled_bg),
             };
             return ResolvedButtonStyle {
-                bg: None,
+                bg,
                 hover_bg: t.disabled_bg,
                 pressed_bg: t.disabled_bg,
                 fg: t.disabled_fg,
-                border,
+                border: None,
                 hover_border: None,
                 pressed_border: None,
             };

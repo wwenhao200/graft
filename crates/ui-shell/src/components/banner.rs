@@ -153,7 +153,7 @@ impl RenderOnce for IntBanner {
         div()
             .w_full()
             .px(p.s(12.0))
-            .py(p.s(8.0))
+            .py(p.s(12.0))
             .when(!self.docked, |el| {
                 el.rounded(p.s(OVERLAY_RADIUS_PX as f32))
                     .border_1()

@@ -109,7 +109,7 @@ impl IntCheckbox {
         } else if self.focused {
             t.focus_ring
         } else {
-            t.control_border
+            t.checkbox_border
         };
         let icon_color = if self.disabled {
             t.disabled_fg
