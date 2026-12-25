@@ -138,7 +138,7 @@ impl IntDropdown {
     }
 
     /// Build a standardized IntelliJ Islands ComboBox popup container (`8px` radius, `4px` pad,
-    /// `popup_bg` fill, `popup_border` stroke, soft elevation shadow).
+    /// `popup_bg` fill, `popup_border` stroke, soft elevation shadow, occluded & click-isolated).
     pub fn menu_panel(
         id: impl Into<ElementId>,
         min_width_px: f32,
@@ -154,9 +154,37 @@ impl IntDropdown {
             .border_1()
             .border_color(rgb(t.popup_border))
             .shadow(palette.overlay_shadow())
+            .occlude()
+            .on_click(|_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(palette.s(2.0))
+    }
+
+    /// Anchor a deferred floating popover/dropdown panel directly to its trigger element,
+    /// guaranteeing consistent `.relative()` hosting, `.occlude()`, and z-priority across views.
+    pub fn anchored_popover(
+        trigger: impl IntoElement,
+        open: bool,
+        align_right: bool,
+        offset_y_px: f32,
+        priority: usize,
+        palette: &IntUiPalette,
+        build_panel: impl FnOnce() -> AnyElement,
+    ) -> Div {
+        div()
+            .relative()
+            .flex_shrink_0()
+            .child(trigger)
+            .when(open, |el| {
+                let mut host = div().absolute().top(palette.s(offset_y_px)).occlude();
+                host = if align_right {
+                    host.right_0()
+                } else {
+                    host.left_0()
+                };
+                el.child(deferred(host.child(build_panel())).with_priority(priority))
+            })
     }
 
     /// Build a clean IntelliJ Islands ComboBox option row (`26px` height, `5px` radius,
@@ -170,7 +198,10 @@ impl IntDropdown {
             .height(26)
             .selected(option.selected, true)
             .label(option.label.clone())
-            .on_click(on_select)
+            .on_click(move |ev, window, cx| {
+                cx.stop_propagation();
+                on_select(ev, window, cx);
+            })
     }
 }
 
@@ -234,6 +265,9 @@ impl RenderOnce for IntDropdown {
                 d.cursor_pointer()
                     .when(self.toolbar, |d| {
                         d.hover(move |s| s.bg(rgb(t.hover_surface)))
+                    })
+                    .when(!self.toolbar && !active_focus, |d| {
+                        d.hover(move |s| s.border_color(rgb(t.segmented_selected_border)))
                     })
                     .active(move |s| s.bg(rgb(t.pressed_surface)))
             })

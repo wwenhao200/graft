@@ -205,7 +205,7 @@ impl RenderOnce for IntListRow {
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .text_size(px(self.palette.base_font_size))
+                .text_size(self.palette.font(13.0))
                 .text_color(rgb(text_col));
             for (seg, is_match) in segments {
                 container = container.child(

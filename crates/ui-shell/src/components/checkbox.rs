@@ -173,8 +173,8 @@ impl RenderOnce for IntCheckbox {
                 el.child(
                     div()
                         .w(p.s(8.0))
-                        .h(px(2.0))
-                        .rounded(px(1.0))
+                        .h(p.s(2.0))
+                        .rounded(p.s(1.0))
                         .bg(rgb(icon_color)),
                 )
             });
@@ -190,7 +190,7 @@ impl RenderOnce for IntCheckbox {
             .when_some(self.label, |el, text| {
                 el.child(
                     div()
-                        .text_size(px(p.base_font_size))
+                        .text_size(p.font(13.0))
                         .text_color(rgb(label_color))
                         .child(text),
                 )

@@ -670,45 +670,37 @@ impl GraftWindow {
                          options: Vec<DropdownOptionItem>,
                          cx: &mut Context<Self>| {
             let is_open = open_dd == Some(dd_kind);
-            div()
-                .relative()
-                .child(
-                    IntDropdown::new(trigger_id, selected_label, p)
-                        .min_width(220.0)
-                        .open(is_open)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.settings_open_dropdown =
-                                if this.settings_open_dropdown == Some(dd_kind) {
-                                    None
-                                } else {
-                                    Some(dd_kind)
-                                };
-                            cx.notify();
-                        })),
-                )
-                .when(is_open, |el| {
-                    let mut panel = IntDropdown::menu_panel(menu_id, 220.0, p)
-                        .max_h(p.s(220.0))
-                        .on_click(|_, _, cx| cx.stop_propagation());
+            IntDropdown::anchored_popover(
+                IntDropdown::new(trigger_id, selected_label, p)
+                    .min_width(220.0)
+                    .open(is_open)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.settings_open_dropdown =
+                            if this.settings_open_dropdown == Some(dd_kind) {
+                                None
+                            } else {
+                                Some(dd_kind)
+                            };
+                        cx.notify();
+                    })),
+                is_open,
+                false,
+                32.0,
+                2,
+                p,
+                || {
+                    let mut panel = IntDropdown::menu_panel(menu_id, 220.0, p).max_h(p.s(220.0));
                     for (opt, handler) in options {
                         panel =
                             panel.child(IntDropdown::option_row(&opt, p, move |ev, win, app| {
                                 handler(ev, win, app);
                             }));
                     }
-                    el.child(
-                        deferred(
-                            div()
-                                .absolute()
-                                .top(p.s(32.0))
-                                .left_0()
-                                .child(panel.overflow_scrollbar()),
-                        )
-                        .with_priority(2),
-                    )
-                })
-                .into_any_element()
+                    panel.overflow_scrollbar().into_any_element()
+                },
+            )
+            .into_any_element()
         };
 
         let right_body: AnyElement = match active_cat {

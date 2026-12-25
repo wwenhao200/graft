@@ -20,8 +20,8 @@ use graft_ui_shell::components::{
     IntIconButton, IntListRow, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
-    CONTROL_GAP_PX, OVERLAY_RADIUS_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX,
-    PANEL_TOOLBAR_HEIGHT_PX, TOOLBAR_ICON_GAP_PX,
+    CONTROL_GAP_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX, PANEL_TOOLBAR_HEIGHT_PX,
+    TOOLBAR_ICON_GAP_PX,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
@@ -752,20 +752,8 @@ impl GraftWindow {
             let show_desc = self.commit_details_show_description;
             let show_preview = self.commit_details_show_diff_preview;
 
-            div()
-                .id("commit-view-options-popover")
-                .on_click(|_, _, cx| cx.stop_propagation())
+            IntDropdown::menu_panel("commit-view-options-popover", 212.0, p)
                 .w(p.s(212.0))
-                .py(p.s(5.0))
-                .px(p.s(4.0))
-                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
-                .bg(rgb(t.popover_surface))
-                .border_1()
-                .border_color(rgb(t.island_border))
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(p.s(1.0))
                 .child(
                     div()
                         .px(p.s(10.0))
@@ -1793,19 +1781,8 @@ impl GraftWindow {
                     })
             };
 
-            div()
-                .id("diff-settings-popover-card")
+            IntDropdown::menu_panel("diff-settings-popover-card", 264.0, p)
                 .w(p.s(264.0))
-                .p(p.s(4.0))
-                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
-                .bg(rgb(t.popover_surface))
-                .border_1()
-                .border_color(rgb(t.popup_border))
-                .shadow(p.overlay_shadow())
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     menu_row(
                         "diff-opt-blame",

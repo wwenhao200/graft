@@ -2127,6 +2127,26 @@ mod tests {
                     ".text_size(px(",
                     "use p.font(...) or p.code_font(...) instead of raw .text_size(px(...))",
                 ),
+                (
+                    ".shadow_lg(",
+                    "use p.overlay_shadow() or ui-shell popover components instead of raw .shadow_lg()",
+                ),
+                (
+                    ".shadow_md(",
+                    "use p.overlay_shadow() or ui-shell popover components instead of raw .shadow_md()",
+                ),
+                (
+                    "rgb(0x",
+                    "use IntUiTokens from palette instead of hardcoded hex rgb(0x...)",
+                ),
+                (
+                    ".font_family(\"",
+                    "use p.ui_font or p.mono_font instead of hardcoded .font_family(\"...\")",
+                ),
+                (
+                    "svg().path(",
+                    "use p.icon(path, IconSize::..., color) instead of raw svg().path(...)",
+                ),
             ] {
                 assert!(
                     !code_before_tests.contains(needle),

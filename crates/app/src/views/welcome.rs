@@ -22,24 +22,24 @@ use std::path::{Path, PathBuf};
 struct DragWelcomeProject {
     repo_path: String,
     label: String,
-    font_size: Pixels,
-    bg: u32,
-    border: u32,
-    fg: u32,
+    palette: IntUiPalette,
 }
 
 impl Render for DragWelcomeProject {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = &self.palette;
+        let t = p.tokens;
         div()
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(6.0))
-            .bg(rgb(self.bg))
+            .px(p.s(10.0))
+            .py(p.s(5.0))
+            .rounded(p.s(6.0))
+            .bg(rgb(t.popover_surface))
             .border_1()
-            .border_color(rgb(self.border))
-            .text_size(self.font_size)
+            .border_color(rgb(t.accent))
+            .shadow(p.overlay_shadow())
+            .text_size(p.font(12.0))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(self.fg))
+            .text_color(rgb(t.text_bright))
             .child(self.label.clone())
     }
 }
@@ -397,10 +397,7 @@ impl GraftWindow {
                                 let drag_payload = DragWelcomeProject {
                                     repo_path: repo_str.clone(),
                                     label: folder_name.clone(),
-                                    font_size: p.font(12.0),
-                                    bg: t.popover_surface,
-                                    border: t.accent,
-                                    fg: t.text_bright,
+                                    palette: p.clone(),
                                 };
 
                                 div()
@@ -792,27 +789,28 @@ impl GraftWindow {
                                  options: Vec<WelcomeDropdownItem>,
                                  cx: &mut Context<Self>| {
                     let is_open = open_dd == Some(dd_kind);
-                    div()
-                        .relative()
-                        .child(
-                            IntDropdown::new(trigger_id, selected_label, p)
-                                .min_width(220.0)
-                                .open(is_open)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.welcome_open_dropdown =
-                                        if this.welcome_open_dropdown == Some(dd_kind) {
-                                            None
-                                        } else {
-                                            Some(dd_kind)
-                                        };
-                                    cx.notify();
-                                })),
-                        )
-                        .when(is_open, |el| {
-                            let mut panel = IntDropdown::menu_panel(menu_id, 220.0, p)
-                                .max_h(p.s(220.0))
-                                .on_click(|_, _, cx| cx.stop_propagation());
+                    IntDropdown::anchored_popover(
+                        IntDropdown::new(trigger_id, selected_label, p)
+                            .min_width(220.0)
+                            .open(is_open)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.welcome_open_dropdown =
+                                    if this.welcome_open_dropdown == Some(dd_kind) {
+                                        None
+                                    } else {
+                                        Some(dd_kind)
+                                    };
+                                cx.notify();
+                            })),
+                        is_open,
+                        false,
+                        32.0,
+                        2,
+                        p,
+                        || {
+                            let mut panel =
+                                IntDropdown::menu_panel(menu_id, 220.0, p).max_h(p.s(220.0));
                             for (opt, handler) in options {
                                 panel = panel.child(IntDropdown::option_row(
                                     &opt,
@@ -822,19 +820,10 @@ impl GraftWindow {
                                     },
                                 ));
                             }
-                            el.child(
-                                deferred(
-                                    div()
-                                        .absolute()
-                                        .top(p.s(32.0))
-                                        .left_0()
-                                        .occlude()
-                                        .child(panel.overflow_scrollbar()),
-                                )
-                                .with_priority(2),
-                            )
-                        })
-                        .into_any_element()
+                            panel.overflow_scrollbar().into_any_element()
+                        },
+                    )
+                    .into_any_element()
                 };
 
                 let pref_row = |label: String, control: AnyElement| {

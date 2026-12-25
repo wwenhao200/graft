@@ -314,6 +314,7 @@ impl RenderOnce for IntContextMenu {
 
         let mut menu_box = div()
             .id(self.id)
+            .occlude()
             .absolute()
             .top(px(clamped_top))
             .left(px(clamped_left))
