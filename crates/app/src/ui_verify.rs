@@ -1782,7 +1782,200 @@ pub fn max_workers() -> usize {
                                 Ok(())
                             })
                         })??;
-                        settle(150, cx).await;
+                        settle(350, cx).await;
+
+                        // === L3 Scenario 12: Real Pointer Hover, Click, Right-Click & Scroll Interaction Sweep ===
+                        // Exercises real GPUI hitboxes, hover/group_hover styles, prepaint/paint invariants,
+                        // context menus, and scroll containers across every workbench surface.
+                        let dispatch_move = |window: &mut Window, cx: &mut App, x: f32, y: f32| {
+                            let _ = window.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: point(px(x), px(y)),
+                                    pressed_button: None,
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        };
+                        let dispatch_click = |window: &mut Window,
+                                              cx: &mut App,
+                                              x: f32,
+                                              y: f32,
+                                              button: MouseButton| {
+                            let pos = point(px(x), px(y));
+                            let _ = window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button,
+                                    position: pos,
+                                    modifiers: Modifiers::default(),
+                                    click_count: 1,
+                                    first_mouse: false,
+                                }),
+                                cx,
+                            );
+                            let _ = window.dispatch_event(
+                                PlatformInput::MouseUp(MouseUpEvent {
+                                    button,
+                                    position: pos,
+                                    modifiers: Modifiers::default(),
+                                    click_count: 1,
+                                }),
+                                cx,
+                            );
+                        };
+                        let dispatch_scroll =
+                            |window: &mut Window, cx: &mut App, x: f32, y: f32, dx: f32, dy: f32| {
+                                let _ = window.dispatch_event(
+                                    PlatformInput::Scroll(ScrollEvent {
+                                        position: point(px(x), px(y)),
+                                        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                                        modifiers: Modifiers::default(),
+                                        touch_phase: TouchPhase::Moved,
+                                        source: ScrollSource::default(),
+                                    }),
+                                    cx,
+                                );
+                            };
+
+                        // 12a. Top toolbar hover sweep
+                        for x in [120.0_f32, 260.0, 420.0, 560.0, 1180.0, 1280.0] {
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, x, 20.0);
+                            })?;
+                            settle(24, cx).await;
+                        }
+
+                        // 12b. Left dock Commit panel: hover every IntListRow, left-click, right-click, scroll
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.shell.active_left_panel = Some(ToolPanel::Commit);
+                                cx.notify();
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        for y in [140.0_f32, 168.0, 196.0, 224.0, 252.0, 280.0, 320.0] {
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 140.0, y);
+                            })?;
+                            settle(24, cx).await;
+                        }
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_click(window, cx, 140.0, 196.0, MouseButton::Left);
+                            dispatch_scroll(window, cx, 140.0, 220.0, 0.0, -80.0);
+                            dispatch_click(window, cx, 140.0, 196.0, MouseButton::Right);
+                        })?;
+                        settle(60, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 180.0, 220.0);
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                            });
+                        })?;
+                        settle(40, cx).await;
+
+                        // 12c. Left dock Branches panel: hover rows, right-click menu hover, dual-axis scroll
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.shell.active_left_panel = Some(ToolPanel::Branches);
+                                cx.notify();
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        for y in [140.0_f32, 168.0, 196.0, 224.0, 252.0, 280.0] {
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 140.0, y);
+                            })?;
+                            settle(24, cx).await;
+                        }
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_scroll(window, cx, 140.0, 220.0, -40.0, -60.0);
+                            dispatch_click(window, cx, 140.0, 168.0, MouseButton::Right);
+                        })?;
+                        settle(60, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 190.0, 200.0);
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                            });
+                        })?;
+                        settle(40, cx).await;
+
+                        // 12d. Left dock Project panel: hover virtualized uniform_list rows & scroll
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.shell.active_left_panel = Some(ToolPanel::Project);
+                                cx.notify();
+                            });
+                        })?;
+                        settle(100, cx).await;
+                        for y in [140.0_f32, 168.0, 196.0, 224.0, 252.0] {
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 140.0, y);
+                            })?;
+                            settle(24, cx).await;
+                        }
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_scroll(window, cx, 140.0, 200.0, 0.0, -80.0);
+                        })?;
+                        settle(40, cx).await;
+
+                        // 12e. Center Git Log + Right Commit Details/Diff hover, click & scroll sweep
+                        for y in [160.0_f32, 192.0, 224.0, 256.0] {
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 560.0, y);
+                            })?;
+                            settle(24, cx).await;
+                        }
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_click(window, cx, 560.0, 192.0, MouseButton::Left);
+                            dispatch_scroll(window, cx, 560.0, 220.0, 0.0, -100.0);
+                        })?;
+                        settle(120, cx).await;
+                        for y in [150.0_f32, 190.0, 230.0, 270.0, 360.0, 460.0] {
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 1140.0, y);
+                            })?;
+                            settle(24, cx).await;
+                        }
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_scroll(window, cx, 1140.0, 420.0, 0.0, -120.0);
+                        })?;
+                        settle(40, cx).await;
+
+                        // 12f. File Viewer readonly -> Edit -> Done scroll-preservation & hover sweep
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_project_file_tab("src/new_panel.rs".to_string(), cx);
+                            });
+                        })?;
+                        settle(160, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 640.0, 220.0);
+                            dispatch_scroll(window, cx, 640.0, 240.0, 0.0, -60.0);
+                            view_task.update(cx, |v, cx| {
+                                v.enter_file_edit_mode("src/new_panel.rs", window, cx);
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 660.0, 220.0);
+                            view_task.update(cx, |v, cx| {
+                                v.exit_file_edit_mode(cx);
+                                if v.file_editor_path.is_some() {
+                                    return Err(anyhow!(
+                                        "exit_file_edit_mode did not clear file_editor_path"
+                                    ));
+                                }
+                                if v.file_editor_loaded_path.as_deref() != Some("src/new_panel.rs")
+                                {
+                                    return Err(anyhow!(
+                                        "clean Done must keep file_editor_loaded_path to preserve scroll"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(60, cx).await;
 
                         Ok(())
                     }
@@ -1856,5 +2049,91 @@ mod tests {
         assert!(base.contains("8080"));
         assert!(local.contains("8443") && local.contains("/v2/local"));
         assert!(remote.contains("8080") && remote.contains("/v2/remote"));
+    }
+
+    #[core::prelude::v1::test]
+    fn ui_and_gpui_safety_guardrails() {
+        let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root");
+        let crates_dir = workspace_root.join("crates");
+        let views_dir = workspace_root.join("crates/app/src/views");
+
+        fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        // 1. Prevent GPUI 0.3 `must call prepaint before paint` panic:
+        //    never pair `.hidden()` with `.group_hover(` in any crate.
+        let mut all_rs = Vec::new();
+        collect_rs_files(&crates_dir, &mut all_rs);
+        for file in &all_rs {
+            let src = fs::read_to_string(file).expect("read rs");
+            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            if code_before_tests.contains(".hidden()")
+                && code_before_tests.contains(".group_hover(")
+            {
+                panic!(
+                    "GPUI prepaint/paint hazard in {}: `.hidden()` combined with `.group_hover(` causes `must call prepaint before paint` panic. Use `.opacity(0.0).group_hover(..., |s| s.opacity(1.0))` instead.",
+                    file.display()
+                );
+            }
+        }
+
+        // 2. Enforce AGENTS.md §5 ui-shell & typography guardrails in crates/app/src/views/.
+        let mut view_rs = Vec::new();
+        collect_rs_files(&views_dir, &mut view_rs);
+        assert!(!view_rs.is_empty(), "expected view source files");
+        for file in &view_rs {
+            let src = fs::read_to_string(file).expect("read view rs");
+            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            for (needle, reason) in [
+                (
+                    "gpui_kit::component::input",
+                    "import IntTextField/IntTextArea/IntCodeEditor from graft_ui_shell::components",
+                ),
+                (
+                    "gpui_kit::component::scroll",
+                    "import ScrollableElement/IntScrollbar from graft_ui_shell::components",
+                ),
+                (
+                    ".overflow_scroll(",
+                    "use .overflow_scrollbar() instead of raw .overflow_scroll()",
+                ),
+                (
+                    ".overflow_x_scroll(",
+                    "use .overflow_x_scrollbar() instead of raw .overflow_x_scroll()",
+                ),
+                (
+                    ".overflow_y_scroll(",
+                    "use .overflow_y_scrollbar() instead of raw .overflow_y_scroll()",
+                ),
+                (
+                    "icon_svg_sized(",
+                    "use p.icon(path, IconSize::..., color) instead of icon_svg_sized()",
+                ),
+                (
+                    ".text_size(px(",
+                    "use p.font(...) or p.code_font(...) instead of raw .text_size(px(...))",
+                ),
+            ] {
+                assert!(
+                    !code_before_tests.contains(needle),
+                    "AGENTS.md guardrail violation in {}: found `{needle}` — {reason}",
+                    file.display()
+                );
+            }
+        }
     }
 }
