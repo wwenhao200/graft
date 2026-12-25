@@ -1,0 +1,384 @@
+// Copyright 2026 Graft Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Syntax highlighting, word-diff highlight composition, whitespace visualization, and blame gutter helpers.
+
+use gpui_kit::component::theme::Theme;
+use gpui_kit::*;
+use graft_diff_engine::InlineSpan;
+use graft_syntax::{LanguageId, should_highlight};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::sync::LazyLock;
+use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::util::LinesWithEndings;
+
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
+
+pub(crate) type LineCaptures = Vec<(Range<usize>, &'static str)>;
+
+/// Cached per-line capture spans for the active diff view (immediately dropped on file switch).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DiffSyntaxCache {
+    pub old_lines: Vec<LineCaptures>,
+    pub new_lines: Vec<LineCaptures>,
+}
+
+fn find_syntax(lang: LanguageId) -> Option<&'static SyntaxReference> {
+    let name = lang.gpui_language_name()?;
+    let syntaxes = &*SYNTAX_SET;
+    let candidates: &[&str] = match name {
+        "rust" => &["rs", "Rust"],
+        "typescript" => &["ts", "tsx", "TypeScript"],
+        "javascript" => &["js", "jsx", "JavaScript"],
+        "python" => &["py", "Python"],
+        "java" => &["java", "Java"],
+        "go" => &["go", "Go"],
+        "c" => &["c", "C"],
+        "cpp" => &["cpp", "C++"],
+        "html" => &["html", "HTML"],
+        "css" => &["css", "CSS"],
+        "json" => &["json", "JSON"],
+        "yaml" => &["yaml", "yml", "YAML"],
+        "toml" => &["toml", "TOML"],
+        "markdown" => &["md", "Markdown"],
+        "bash" => &["sh", "bash", "Bourne Again Shell (bash)"],
+        "kotlin" => &["kt", "Kotlin"],
+        other => &[other],
+    };
+    candidates.iter().find_map(|c| {
+        syntaxes
+            .find_syntax_by_extension(c)
+            .or_else(|| syntaxes.find_syntax_by_token(c))
+            .or_else(|| syntaxes.find_syntax_by_name(c))
+    })
+}
+
+fn map_textmate_scope(scope: Scope) -> Option<&'static str> {
+    let s = scope.build_string();
+    let is =
+        |prefix: &str| s == prefix || s.strip_prefix(prefix).is_some_and(|r| r.starts_with('.'));
+    if is("punctuation.definition.string")
+        || is("punctuation.definition.comment")
+        || is("meta")
+        || is("source")
+        || is("text")
+    {
+        return None;
+    }
+    if is("comment.block.documentation") || is("comment.line.documentation") {
+        Some("comment.doc")
+    } else if is("comment") {
+        Some("comment")
+    } else if is("constant.character.escape") {
+        Some("string.escape")
+    } else if is("string.regexp") {
+        Some("string.regex")
+    } else if is("string") {
+        Some("string")
+    } else if is("constant.numeric") {
+        Some("number")
+    } else if is("constant.language.boolean") {
+        Some("boolean")
+    } else if is("constant") || is("support.constant") {
+        Some("constant")
+    } else if is("keyword.operator") {
+        Some("operator")
+    } else if is("keyword.control.import") || is("meta.preprocessor") {
+        Some("preproc")
+    } else if is("keyword") || is("storage.modifier") {
+        Some("keyword")
+    } else if is("storage.type") {
+        if [
+            "class",
+            "enum",
+            "function",
+            "impl",
+            "interface",
+            "module",
+            "namespace",
+            "struct",
+            "trait",
+            "type",
+            "let",
+            "var",
+            "const",
+        ]
+        .iter()
+        .any(|w| s.contains(w))
+        {
+            Some("keyword")
+        } else {
+            Some("type")
+        }
+    } else if is("entity.name.function") || is("support.function") {
+        Some("function")
+    } else if is("entity.name.type")
+        || is("entity.name.class")
+        || is("entity.name.struct")
+        || is("entity.name.enum")
+        || is("entity.name.trait")
+        || is("support.type")
+    {
+        Some("type")
+    } else if is("entity.name.tag") {
+        Some("tag")
+    } else if is("entity.other.attribute-name") {
+        Some("attribute")
+    } else if is("variable.other.member") || is("variable.other.property") {
+        Some("property")
+    } else if is("variable.language") {
+        Some("variable.special")
+    } else if is("punctuation") {
+        Some("punctuation")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCaptures> {
+    if text.is_empty() || !should_highlight(text) {
+        return Vec::new();
+    }
+    let Some(syntax) = find_syntax(lang) else {
+        return Vec::new();
+    };
+    let syntaxes = &*SYNTAX_SET;
+    let mut parser = ParseState::new(syntax);
+    let mut scopes = ScopeStack::new();
+    let mut scope_cache: HashMap<Scope, Option<&'static str>> = HashMap::new();
+    let mut result = Vec::new();
+
+    for raw_line in LinesWithEndings::from(text) {
+        let trimmed_len = raw_line.trim_end_matches(['\r', '\n']).len();
+        let mut line_caps: LineCaptures = Vec::new();
+        if let Ok(ops) = parser.parse_line(raw_line, syntaxes) {
+            let mut cursor = 0usize;
+            for (idx, op) in ops {
+                let end = idx.min(trimmed_len);
+                if end > cursor
+                    && let Some(cap) = scopes.as_slice().iter().rev().find_map(|sc| {
+                        *scope_cache
+                            .entry(*sc)
+                            .or_insert_with(|| map_textmate_scope(*sc))
+                    })
+                {
+                    if let Some(last) = line_caps.last_mut()
+                        && last.1 == cap
+                        && last.0.end == cursor
+                    {
+                        last.0.end = end;
+                    } else {
+                        line_caps.push((cursor..end, cap));
+                    }
+                }
+                let _ = scopes.apply(&op);
+                cursor = idx.min(trimmed_len);
+            }
+            if trimmed_len > cursor
+                && let Some(cap) = scopes.as_slice().iter().rev().find_map(|sc| {
+                    *scope_cache
+                        .entry(*sc)
+                        .or_insert_with(|| map_textmate_scope(*sc))
+                })
+            {
+                if let Some(last) = line_caps.last_mut()
+                    && last.1 == cap
+                    && last.0.end == cursor
+                {
+                    last.0.end = trimmed_len;
+                } else {
+                    line_caps.push((cursor..trimmed_len, cap));
+                }
+            }
+        }
+        result.push(line_caps);
+    }
+    result
+}
+
+pub(crate) fn build_diff_syntax_cache(
+    old_text: &str,
+    new_text: &str,
+    lang: LanguageId,
+) -> DiffSyntaxCache {
+    DiffSyntaxCache {
+        old_lines: highlight_text_lines(old_text, lang),
+        new_lines: highlight_text_lines(new_text, lang),
+    }
+}
+
+/// Merge syntax foreground runs with translucent word-diff background spans into sorted,
+/// non-overlapping GPUI `StyledText` highlight runs.
+pub(crate) fn compose_line_highlights(
+    line_len: usize,
+    syntax_runs: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+    word_bg: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let clamped_syntax = syntax_runs.iter().filter_map(|(r, st)| {
+        let s = r.start.min(line_len);
+        let e = r.end.min(line_len);
+        (e > s).then_some((s..e, *st))
+    });
+    let changed_words = word_spans.iter().filter_map(|sp| {
+        if !sp.changed {
+            return None;
+        }
+        let s = sp.range.start.min(line_len);
+        let e = sp.range.end.min(line_len);
+        (e > s).then_some((
+            s..e,
+            HighlightStyle {
+                background_color: Some(word_bg),
+                ..Default::default()
+            },
+        ))
+    });
+    combine_highlights(clamped_syntax, changed_words).collect()
+}
+
+pub(crate) fn resolve_captures_style(
+    caps: &[(Range<usize>, &'static str)],
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    caps.iter()
+        .filter_map(|(range, name)| {
+            theme
+                .highlight_theme
+                .style(name)
+                .map(|st| (range.clone(), st))
+        })
+        .collect()
+}
+
+pub(super) fn resolve_line_syntax(
+    cache: Option<&DiffSyntaxCache>,
+    is_new: bool,
+    line_no_1based: Option<usize>,
+    theme: &Theme,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let (Some(cache), Some(ln)) = (cache, line_no_1based) else {
+        return Vec::new();
+    };
+    let lines = if is_new {
+        &cache.new_lines
+    } else {
+        &cache.old_lines
+    };
+    let Some(caps) = lines.get(ln.saturating_sub(1)) else {
+        return Vec::new();
+    };
+    resolve_captures_style(caps, theme)
+}
+
+pub(crate) fn styled_code_line(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+    word_bg: Hsla,
+) -> AnyElement {
+    styled_code_line_with_ws(text, syntax, word_spans, word_bg, false)
+}
+
+/// Remap byte ranges when replacing `' '` with `'·'` and `'\t'` with `"→   "` for visible whitespace mode.
+#[allow(clippy::type_complexity)]
+pub(crate) fn visualize_whitespace_with_ranges(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+) -> (String, Vec<(Range<usize>, HighlightStyle)>, Vec<InlineSpan>) {
+    let mut byte_map = vec![0usize; text.len() + 1];
+    let mut out = String::with_capacity(text.len() + 16);
+    for (idx, ch) in text.char_indices() {
+        byte_map[idx] = out.len();
+        match ch {
+            ' ' => out.push('·'),
+            '\t' => out.push_str("→   "),
+            other => out.push(other),
+        }
+        let next = idx + ch.len_utf8();
+        for slot in &mut byte_map[idx + 1..next] {
+            *slot = out.len();
+        }
+    }
+    byte_map[text.len()] = out.len();
+
+    let map_pos = |pos: usize| byte_map[pos.min(text.len())];
+    let mapped_syn = syntax
+        .iter()
+        .filter_map(|(r, st)| {
+            let s = map_pos(r.start);
+            let e = map_pos(r.end);
+            (s < e).then_some((s..e, *st))
+        })
+        .collect();
+    let mapped_words = word_spans
+        .iter()
+        .filter_map(|sp| {
+            let s = map_pos(sp.range.start);
+            let e = map_pos(sp.range.end);
+            (s < e).then_some(InlineSpan {
+                range: s..e,
+                changed: sp.changed,
+            })
+        })
+        .collect();
+    (out, mapped_syn, mapped_words)
+}
+
+pub(crate) fn styled_code_line_with_ws(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+    word_bg: Hsla,
+    show_whitespaces: bool,
+) -> AnyElement {
+    if show_whitespaces && !text.is_empty() {
+        let (vis, mapped_syn, mapped_words) =
+            visualize_whitespace_with_ranges(text, syntax, word_spans);
+        let runs = compose_line_highlights(vis.len(), &mapped_syn, &mapped_words, word_bg);
+        return if runs.is_empty() {
+            div().child(vis).into_any_element()
+        } else {
+            StyledText::new(vis)
+                .with_highlights(runs)
+                .into_any_element()
+        };
+    }
+    let display = if text.is_empty() { " " } else { text };
+    let runs = compose_line_highlights(display.len(), syntax, word_spans, word_bg);
+    if runs.is_empty() {
+        div().child(display.to_string()).into_any_element()
+    } else {
+        StyledText::new(display.to_string())
+            .with_highlights(runs)
+            .into_any_element()
+    }
+}
+
+/// Format a real `git blame --porcelain` gutter label (`YYYY/MM/DD  Author`).
+pub(super) fn format_blame_gutter(
+    blame: &std::collections::HashMap<usize, graft_git_core::ops::BlameLine>,
+    line_no: Option<usize>,
+) -> String {
+    let Some(ln) = line_no else {
+        return String::new();
+    };
+    let Some(entry) = blame.get(&ln) else {
+        return String::new();
+    };
+    let days = entry.timestamp.div_euclid(86_400);
+    // Howard Hinnant civil_from_days (UTC YYYY/MM/DD)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}/{m:02}/{d:02}  {}", entry.author)
+}

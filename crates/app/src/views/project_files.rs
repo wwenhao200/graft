@@ -825,7 +825,7 @@ impl GraftWindow {
                                                 ))
                                                 .child(
                                                     div()
-                                                        .text_size(p_list.font(12.5))
+                                                        .text_size(p_list.font_body())
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(rgb(t.text_bright))
                                                         .whitespace_nowrap()
@@ -926,7 +926,7 @@ impl GraftWindow {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .text_size(p_list.font(12.5))
+                                                        .text_size(p_list.font_body())
                                                         .text_color(rgb(dir_text_color))
                                                         .truncate()
                                                         .child(row.name.clone()),
@@ -1001,7 +1001,7 @@ impl GraftWindow {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .text_size(p_list.font(12.5))
+                                                        .text_size(p_list.font_body())
                                                         .text_color(rgb(file_text_color))
                                                         .truncate()
                                                         .child(row.name.clone()),
@@ -1238,7 +1238,7 @@ impl GraftWindow {
                     .rounded(p.s(4.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
-                    .text_size(p.font(11.5))
+                    .text_size(p.font(11.0))
                     .text_color(rgb(t.text_secondary))
                     .truncate()
                     .on_click(cx.listener(move |_this, _, _, cx| {
@@ -1447,7 +1447,7 @@ impl GraftWindow {
                 .min_h_0()
                 .size_full()
                 .bg(rgb(t.editor_bg))
-                .text_size(p.code_font(12.5))
+                .text_size(p.code_font(12.0))
                 .line_height(p.s(VIEWER_LINE_HEIGHT_PX))
                 .child(
                     IntCodeEditor::new(&self.file_editor)
@@ -1471,7 +1471,7 @@ impl GraftWindow {
                     .child(p.icon("icons/ui/file.svg", IconSize::Lg, t.text_muted))
                     .child(
                         div()
-                            .text_size(p.font(12.5))
+                            .text_size(p.font(12.0))
                             .text_color(rgb(t.text_muted))
                             .child(format!(
                                 "Binary or oversized file ({:.1} KB) — preview skipped.",
@@ -1488,7 +1488,7 @@ impl GraftWindow {
                     .items_center()
                     .justify_center()
                     .p(p.s(20.0))
-                    .text_size(p.font(12.5))
+                    .text_size(p.font(12.0))
                     .text_color(rgb(t.danger))
                     .child(msg.clone())
                     .into_any_element(),
@@ -1501,8 +1501,8 @@ impl GraftWindow {
                     let digits = (*total_lines).max(1).to_string().len();
                     let gutter_w = p.s((digits as f32 * 8.0 + 24.0).max(42.0));
                     let line_h = p.s(VIEWER_LINE_HEIGHT_PX);
-                    let code_font_px = p.font(12.5);
-                    let gutter_font_px = p.font(11.5);
+                    let code_font_px = p.code_font(12.0);
+                    let gutter_font_px = p.font(11.0);
 
                     let rows = lines.iter().enumerate().map(|(idx, line)| {
                         let line_no = idx + 1;
@@ -1623,7 +1623,7 @@ impl GraftWindow {
                                             div()
                                                 .px(p.s(16.0))
                                                 .py(p.s(8.0))
-                                                .text_size(p.font(11.5))
+                                                .text_size(p.font(11.0))
                                                 .text_color(rgb(t.text_muted))
                                                 .child(format!(
                                                     "Showing first {MAX_VIEWER_LINES} of {total_lines} lines (read-only preview)."

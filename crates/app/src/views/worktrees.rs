@@ -135,7 +135,7 @@ impl GraftWindow {
                                         .gap(p.s(4.0))
                                         .child(
                                             div()
-                                                .text_size(p.font(12.5))
+                                                .text_size(p.font(12.0))
                                                 .text_color(rgb(t.text_muted))
                                                 .child(if speed_active {
                                                     "No matching linked worktrees"
@@ -146,7 +146,7 @@ impl GraftWindow {
                                         .when(!speed_active, |empty| {
                                             empty.child(
                                                 div()
-                                                    .text_size(p.font(11.5))
+                                                    .text_size(p.font(11.0))
                                                     .text_color(rgb(t.text_muted))
                                                     .child(
                                                         "Enter a branch name above to create one",

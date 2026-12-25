@@ -12,9 +12,8 @@ use graft_diff_engine::{
     DiffHunk, DiffLineKind, InlineSpan, SideBySideRow, build_side_by_side_rows,
     compute_inline_diff_spans,
 };
-use graft_git_core::pool::{ChangeKind, CommitFileChange};
 use graft_i18n::translate;
-use graft_syntax::{LanguageId, detect_language, should_highlight};
+use graft_syntax::detect_language;
 use graft_ui_shell::components::{
     IconSize, IntBadge, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
     IntIconButton, IntListRow, IntUiPalette, ScrollableElement,
@@ -23,28 +22,29 @@ use graft_ui_shell::{
     CONTROL_GAP_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX, PANEL_TOOLBAR_HEIGHT_PX,
     TOOLBAR_ICON_GAP_PX,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ops::Range;
+mod commit_tree;
+mod syntax;
+
+pub(crate) use commit_tree::split_commit_body_and_trailers;
+use commit_tree::{
+    CommitFileTreeRow, build_commit_file_module_tree, build_commit_file_tree,
+    collect_commit_file_dir_keys, commit_change_code, commit_change_color,
+    flatten_commit_file_tree,
+};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::LazyLock;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
-use syntect::util::LinesWithEndings;
+pub(crate) use syntax::{
+    DiffSyntaxCache, LineCaptures, build_diff_syntax_cache, highlight_text_lines,
+    resolve_captures_style, styled_code_line, styled_code_line_with_ws,
+};
+#[cfg(test)]
+use syntax::{compose_line_highlights, visualize_whitespace_with_ranges};
+use syntax::{format_blame_gutter, resolve_line_syntax};
 
 const MAX_DIFF_LINES: usize = 350;
 const DIFF_LINE_HEIGHT_PX: f32 = 20.0;
 const DIFF_DIVIDER_WIDTH_PX: f32 = 20.0;
 const DIFF_OVERVIEW_WIDTH_PX: f32 = 10.0;
-
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-
-pub(crate) type LineCaptures = Vec<(Range<usize>, &'static str)>;
-
-/// Cached per-line capture spans for the active diff view (immediately dropped on file switch).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct DiffSyntaxCache {
-    pub old_lines: Vec<LineCaptures>,
-    pub new_lines: Vec<LineCaptures>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiffStats {
@@ -279,388 +279,6 @@ fn render_overview_stripe(markers: Vec<OverviewMarker>, p: &IntUiPalette) -> Any
             .size_full(),
         )
         .into_any_element()
-}
-
-fn find_syntax(lang: LanguageId) -> Option<&'static SyntaxReference> {
-    let name = lang.gpui_language_name()?;
-    let syntaxes = &*SYNTAX_SET;
-    let candidates: &[&str] = match name {
-        "rust" => &["rs", "Rust"],
-        "typescript" => &["ts", "tsx", "TypeScript"],
-        "javascript" => &["js", "jsx", "JavaScript"],
-        "python" => &["py", "Python"],
-        "java" => &["java", "Java"],
-        "go" => &["go", "Go"],
-        "c" => &["c", "C"],
-        "cpp" => &["cpp", "C++"],
-        "html" => &["html", "HTML"],
-        "css" => &["css", "CSS"],
-        "json" => &["json", "JSON"],
-        "yaml" => &["yaml", "yml", "YAML"],
-        "toml" => &["toml", "TOML"],
-        "markdown" => &["md", "Markdown"],
-        "bash" => &["sh", "bash", "Bourne Again Shell (bash)"],
-        "kotlin" => &["kt", "Kotlin"],
-        other => &[other],
-    };
-    candidates.iter().find_map(|c| {
-        syntaxes
-            .find_syntax_by_extension(c)
-            .or_else(|| syntaxes.find_syntax_by_token(c))
-            .or_else(|| syntaxes.find_syntax_by_name(c))
-    })
-}
-
-fn map_textmate_scope(scope: Scope) -> Option<&'static str> {
-    let s = scope.build_string();
-    let is =
-        |prefix: &str| s == prefix || s.strip_prefix(prefix).is_some_and(|r| r.starts_with('.'));
-    if is("punctuation.definition.string")
-        || is("punctuation.definition.comment")
-        || is("meta")
-        || is("source")
-        || is("text")
-    {
-        return None;
-    }
-    if is("comment.block.documentation") || is("comment.line.documentation") {
-        Some("comment.doc")
-    } else if is("comment") {
-        Some("comment")
-    } else if is("constant.character.escape") {
-        Some("string.escape")
-    } else if is("string.regexp") {
-        Some("string.regex")
-    } else if is("string") {
-        Some("string")
-    } else if is("constant.numeric") {
-        Some("number")
-    } else if is("constant.language.boolean") {
-        Some("boolean")
-    } else if is("constant") || is("support.constant") {
-        Some("constant")
-    } else if is("keyword.operator") {
-        Some("operator")
-    } else if is("keyword.control.import") || is("meta.preprocessor") {
-        Some("preproc")
-    } else if is("keyword") || is("storage.modifier") {
-        Some("keyword")
-    } else if is("storage.type") {
-        if [
-            "class",
-            "enum",
-            "function",
-            "impl",
-            "interface",
-            "module",
-            "namespace",
-            "struct",
-            "trait",
-            "type",
-            "let",
-            "var",
-            "const",
-        ]
-        .iter()
-        .any(|w| s.contains(w))
-        {
-            Some("keyword")
-        } else {
-            Some("type")
-        }
-    } else if is("entity.name.function") || is("support.function") {
-        Some("function")
-    } else if is("entity.name.type")
-        || is("entity.name.class")
-        || is("entity.name.struct")
-        || is("entity.name.enum")
-        || is("entity.name.trait")
-        || is("support.type")
-    {
-        Some("type")
-    } else if is("entity.name.tag") {
-        Some("tag")
-    } else if is("entity.other.attribute-name") {
-        Some("attribute")
-    } else if is("variable.other.member") || is("variable.other.property") {
-        Some("property")
-    } else if is("variable.language") {
-        Some("variable.special")
-    } else if is("punctuation") {
-        Some("punctuation")
-    } else {
-        None
-    }
-}
-
-pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCaptures> {
-    if text.is_empty() || !should_highlight(text) {
-        return Vec::new();
-    }
-    let Some(syntax) = find_syntax(lang) else {
-        return Vec::new();
-    };
-    let syntaxes = &*SYNTAX_SET;
-    let mut parser = ParseState::new(syntax);
-    let mut scopes = ScopeStack::new();
-    let mut scope_cache: HashMap<Scope, Option<&'static str>> = HashMap::new();
-    let mut result = Vec::new();
-
-    for raw_line in LinesWithEndings::from(text) {
-        let trimmed_len = raw_line.trim_end_matches(['\r', '\n']).len();
-        let mut line_caps: LineCaptures = Vec::new();
-        if let Ok(ops) = parser.parse_line(raw_line, syntaxes) {
-            let mut cursor = 0usize;
-            for (idx, op) in ops {
-                let end = idx.min(trimmed_len);
-                if end > cursor
-                    && let Some(cap) = scopes.as_slice().iter().rev().find_map(|sc| {
-                        *scope_cache
-                            .entry(*sc)
-                            .or_insert_with(|| map_textmate_scope(*sc))
-                    })
-                {
-                    if let Some(last) = line_caps.last_mut()
-                        && last.1 == cap
-                        && last.0.end == cursor
-                    {
-                        last.0.end = end;
-                    } else {
-                        line_caps.push((cursor..end, cap));
-                    }
-                }
-                let _ = scopes.apply(&op);
-                cursor = idx.min(trimmed_len);
-            }
-            if trimmed_len > cursor
-                && let Some(cap) = scopes.as_slice().iter().rev().find_map(|sc| {
-                    *scope_cache
-                        .entry(*sc)
-                        .or_insert_with(|| map_textmate_scope(*sc))
-                })
-            {
-                if let Some(last) = line_caps.last_mut()
-                    && last.1 == cap
-                    && last.0.end == cursor
-                {
-                    last.0.end = trimmed_len;
-                } else {
-                    line_caps.push((cursor..trimmed_len, cap));
-                }
-            }
-        }
-        result.push(line_caps);
-    }
-    result
-}
-
-pub(crate) fn build_diff_syntax_cache(
-    old_text: &str,
-    new_text: &str,
-    lang: LanguageId,
-) -> DiffSyntaxCache {
-    DiffSyntaxCache {
-        old_lines: highlight_text_lines(old_text, lang),
-        new_lines: highlight_text_lines(new_text, lang),
-    }
-}
-
-/// Merge syntax foreground runs with translucent word-diff background spans into sorted,
-/// non-overlapping GPUI `StyledText` highlight runs.
-pub(crate) fn compose_line_highlights(
-    line_len: usize,
-    syntax_runs: &[(Range<usize>, HighlightStyle)],
-    word_spans: &[InlineSpan],
-    word_bg: Hsla,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let clamped_syntax = syntax_runs.iter().filter_map(|(r, st)| {
-        let s = r.start.min(line_len);
-        let e = r.end.min(line_len);
-        (e > s).then_some((s..e, *st))
-    });
-    let changed_words = word_spans.iter().filter_map(|sp| {
-        if !sp.changed {
-            return None;
-        }
-        let s = sp.range.start.min(line_len);
-        let e = sp.range.end.min(line_len);
-        (e > s).then_some((
-            s..e,
-            HighlightStyle {
-                background_color: Some(word_bg),
-                ..Default::default()
-            },
-        ))
-    });
-    combine_highlights(clamped_syntax, changed_words).collect()
-}
-
-pub(crate) fn resolve_captures_style(
-    caps: &[(Range<usize>, &'static str)],
-    theme: &Theme,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    caps.iter()
-        .filter_map(|(range, name)| {
-            theme
-                .highlight_theme
-                .style(name)
-                .map(|st| (range.clone(), st))
-        })
-        .collect()
-}
-
-fn resolve_line_syntax(
-    cache: Option<&DiffSyntaxCache>,
-    is_new: bool,
-    line_no_1based: Option<usize>,
-    theme: &Theme,
-) -> Vec<(Range<usize>, HighlightStyle)> {
-    let (Some(cache), Some(ln)) = (cache, line_no_1based) else {
-        return Vec::new();
-    };
-    let lines = if is_new {
-        &cache.new_lines
-    } else {
-        &cache.old_lines
-    };
-    let Some(caps) = lines.get(ln.saturating_sub(1)) else {
-        return Vec::new();
-    };
-    resolve_captures_style(caps, theme)
-}
-
-pub(crate) fn styled_code_line(
-    text: &str,
-    syntax: &[(Range<usize>, HighlightStyle)],
-    word_spans: &[InlineSpan],
-    word_bg: Hsla,
-) -> AnyElement {
-    styled_code_line_with_ws(text, syntax, word_spans, word_bg, false)
-}
-
-/// Remap byte ranges when replacing `' '` with `'·'` and `'\t'` with `"→   "` for visible whitespace mode.
-#[allow(clippy::type_complexity)]
-pub(crate) fn visualize_whitespace_with_ranges(
-    text: &str,
-    syntax: &[(Range<usize>, HighlightStyle)],
-    word_spans: &[InlineSpan],
-) -> (String, Vec<(Range<usize>, HighlightStyle)>, Vec<InlineSpan>) {
-    let mut byte_map = vec![0usize; text.len() + 1];
-    let mut out = String::with_capacity(text.len() + 16);
-    for (idx, ch) in text.char_indices() {
-        byte_map[idx] = out.len();
-        match ch {
-            ' ' => out.push('·'),
-            '\t' => out.push_str("→   "),
-            other => out.push(other),
-        }
-        let next = idx + ch.len_utf8();
-        for slot in &mut byte_map[idx + 1..next] {
-            *slot = out.len();
-        }
-    }
-    byte_map[text.len()] = out.len();
-
-    let map_pos = |pos: usize| byte_map[pos.min(text.len())];
-    let mapped_syn = syntax
-        .iter()
-        .filter_map(|(r, st)| {
-            let s = map_pos(r.start);
-            let e = map_pos(r.end);
-            (s < e).then_some((s..e, *st))
-        })
-        .collect();
-    let mapped_words = word_spans
-        .iter()
-        .filter_map(|sp| {
-            let s = map_pos(sp.range.start);
-            let e = map_pos(sp.range.end);
-            (s < e).then_some(InlineSpan {
-                range: s..e,
-                changed: sp.changed,
-            })
-        })
-        .collect();
-    (out, mapped_syn, mapped_words)
-}
-
-pub(crate) fn styled_code_line_with_ws(
-    text: &str,
-    syntax: &[(Range<usize>, HighlightStyle)],
-    word_spans: &[InlineSpan],
-    word_bg: Hsla,
-    show_whitespaces: bool,
-) -> AnyElement {
-    if show_whitespaces && !text.is_empty() {
-        let (vis, mapped_syn, mapped_words) =
-            visualize_whitespace_with_ranges(text, syntax, word_spans);
-        let runs = compose_line_highlights(vis.len(), &mapped_syn, &mapped_words, word_bg);
-        return if runs.is_empty() {
-            div().child(vis).into_any_element()
-        } else {
-            StyledText::new(vis)
-                .with_highlights(runs)
-                .into_any_element()
-        };
-    }
-    let display = if text.is_empty() { " " } else { text };
-    let runs = compose_line_highlights(display.len(), syntax, word_spans, word_bg);
-    if runs.is_empty() {
-        div().child(display.to_string()).into_any_element()
-    } else {
-        StyledText::new(display.to_string())
-            .with_highlights(runs)
-            .into_any_element()
-    }
-}
-
-/// Format a real `git blame --porcelain` gutter label (`YYYY/MM/DD  Author`).
-fn format_blame_gutter(
-    blame: &std::collections::HashMap<usize, graft_git_core::ops::BlameLine>,
-    line_no: Option<usize>,
-) -> String {
-    let Some(ln) = line_no else {
-        return String::new();
-    };
-    let Some(entry) = blame.get(&ln) else {
-        return String::new();
-    };
-    let days = entry.timestamp.div_euclid(86_400);
-    // Howard Hinnant civil_from_days (UTC YYYY/MM/DD)
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}/{m:02}/{d:02}  {}", entry.author)
-}
-
-fn commit_change_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
-    let t = p.tokens;
-    match kind {
-        ChangeKind::Added => t.git_added,
-        ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::Copied => t.git_modified,
-        ChangeKind::Deleted => t.git_deleted,
-        ChangeKind::Conflicted => t.git_conflict,
-        ChangeKind::Untracked => t.git_untracked,
-    }
-}
-
-fn commit_change_code(kind: ChangeKind) -> &'static str {
-    match kind {
-        ChangeKind::Added => "A",
-        ChangeKind::Modified => "M",
-        ChangeKind::Deleted => "D",
-        ChangeKind::Renamed => "R",
-        ChangeKind::Copied => "C",
-        ChangeKind::Conflicted => "U",
-        ChangeKind::Untracked => "?",
-    }
 }
 
 fn revision_labels(source: &DiffSource, commit_oid: Option<&str>) -> (String, String) {
@@ -1253,7 +871,7 @@ impl GraftWindow {
                                         ))
                                         .child(
                                             div()
-                                                .text_size(p.font(11.5))
+                                                .text_size(p.font(11.0))
                                                 .text_color(rgb(t.text_secondary))
                                                 .child(if trailers_expanded {
                                                     format!("Hide {trailer_count} trailers")
@@ -1277,7 +895,7 @@ impl GraftWindow {
                                             .children(trailers.iter().cloned().map(|line| {
                                                 div()
                                                     .w_full()
-                                                    .text_size(p.font(11.5))
+                                                    .text_size(p.font(11.0))
                                                     .text_color(rgb(t.text_muted))
                                                     .child(line)
                                             })),
@@ -1295,7 +913,7 @@ impl GraftWindow {
                                 .children(trailers.into_iter().map(|line| {
                                     div()
                                         .w_full()
-                                        .text_size(p.font(11.5))
+                                        .text_size(p.font(11.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(line)
                                 })),
@@ -1338,14 +956,14 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(p.font(11.5))
+                                    .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_secondary))
                                     .child(details.author.clone()),
                             )
                             .child(div().text_color(rgb(t.text_muted)).child("·"))
                             .child(
                                 div()
-                                    .text_size(p.font(11.5))
+                                    .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(format!(
                                         "{} {}",
@@ -2411,7 +2029,7 @@ impl GraftWindow {
                         }
                         els.push(
                             div()
-                                .text_size(p.font(11.5))
+                                .text_size(p.font(11.0))
                                 .text_color(rgb(if is_last {
                                     t.text_primary
                                 } else {
@@ -2474,7 +2092,7 @@ impl GraftWindow {
                                     .cursor_pointer()
                                     .when(is_cur, |d| d.bg(rgb(t.selected_active)))
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .text_size(p.font(11.5))
+                                    .text_size(p.font(11.0))
                                     .text_color(rgb(if is_cur {
                                         t.text_bright
                                     } else {
@@ -2533,7 +2151,7 @@ impl GraftWindow {
                                         .cursor_pointer()
                                         .when(is_cur, |d| d.bg(rgb(t.selected_active)))
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                        .text_size(p.font(11.5))
+                                        .text_size(p.font(11.0))
                                         .text_color(rgb(if is_cur {
                                             t.text_bright
                                         } else {
@@ -3568,194 +3186,6 @@ impl GraftWindow {
 
         div().w_full().flex().flex_col().children(sections)
     }
-}
-
-#[derive(Default)]
-struct CommitFileTreeNode<'a> {
-    dirs: BTreeMap<String, CommitFileTreeNode<'a>>,
-    files: Vec<(String, &'a CommitFileChange)>,
-}
-
-impl<'a> CommitFileTreeNode<'a> {
-    fn insert(&mut self, change: &'a CommitFileChange) {
-        let parts: Vec<&str> = change.path.split('/').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
-            return;
-        }
-        let mut cursor = self;
-        for dir in &parts[..parts.len() - 1] {
-            cursor = cursor.dirs.entry((*dir).to_string()).or_default();
-        }
-        cursor
-            .files
-            .push((parts[parts.len() - 1].to_string(), change));
-    }
-
-    fn total_files(&self) -> usize {
-        self.files.len() + self.dirs.values().map(Self::total_files).sum::<usize>()
-    }
-}
-
-enum CommitFileTreeRow<'a> {
-    Dir {
-        key: String,
-        label: String,
-        file_count: usize,
-        depth: usize,
-        expanded: bool,
-    },
-    File {
-        label: String,
-        change: &'a CommitFileChange,
-        depth: usize,
-    },
-}
-
-fn build_commit_file_tree<'a>(files: &'a [CommitFileChange]) -> CommitFileTreeNode<'a> {
-    let mut root = CommitFileTreeNode::default();
-    for change in files {
-        root.insert(change);
-    }
-    root
-}
-
-/// Group changed commit files by workspace/Cargo module (`crates/<pkg>` -> `<pkg>`,
-/// `packages/<pkg>` -> `<pkg>`, otherwise top-level directory or `<root>`).
-fn build_commit_file_module_tree<'a>(files: &'a [CommitFileChange]) -> CommitFileTreeNode<'a> {
-    let mut root = CommitFileTreeNode::default();
-    for change in files {
-        let normalized = change.path.replace('\\', "/");
-        let parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
-        let (module_name, rel_name) = match parts.as_slice() {
-            ["crates" | "packages" | "apps" | "libs", pkg, rest @ ..] if !rest.is_empty() => {
-                ((*pkg).to_string(), rest.join("/"))
-            }
-            [dir, rest @ ..] if !rest.is_empty() => ((*dir).to_string(), rest.join("/")),
-            _ => ("<root>".to_string(), normalized),
-        };
-        let entry = root.dirs.entry(module_name).or_default();
-        entry.files.push((rel_name, change));
-    }
-    root
-}
-
-fn flatten_commit_file_tree<'a>(
-    node: &CommitFileTreeNode<'a>,
-    prefix: &str,
-    depth: usize,
-    collapsed: &HashSet<String>,
-    out: &mut Vec<CommitFileTreeRow<'a>>,
-) {
-    for (dir_name, child) in &node.dirs {
-        let key = if prefix.is_empty() {
-            dir_name.clone()
-        } else {
-            format!("{prefix}/{dir_name}")
-        };
-        let expanded = !collapsed.contains(&key);
-        out.push(CommitFileTreeRow::Dir {
-            key: key.clone(),
-            label: dir_name.clone(),
-            file_count: child.total_files(),
-            depth,
-            expanded,
-        });
-        if expanded {
-            flatten_commit_file_tree(child, &key, depth + 1, collapsed, out);
-        }
-    }
-
-    let mut files: Vec<&(String, &'a CommitFileChange)> = node.files.iter().collect();
-    files.sort_by(|(a, _), (b, _)| a.cmp(b));
-    for (label, change) in files {
-        out.push(CommitFileTreeRow::File {
-            label: label.clone(),
-            change,
-            depth,
-        });
-    }
-}
-
-fn collect_commit_file_dir_keys(files: &[CommitFileChange]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut seen = HashSet::new();
-    for f in files {
-        let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
-        let mut acc = String::new();
-        for dir in parts.iter().take(parts.len().saturating_sub(1)) {
-            if !acc.is_empty() {
-                acc.push('/');
-            }
-            acc.push_str(dir);
-            if seen.insert(acc.clone()) {
-                keys.push(acc.clone());
-            }
-        }
-    }
-    keys
-}
-
-fn is_git_trailer_line(line: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "signed-off-by:",
-        "co-authored-by:",
-        "reviewed-by:",
-        "acked-by:",
-        "tested-by:",
-        "reported-by:",
-        "suggested-by:",
-        "fixes:",
-        "change-id:",
-        "reviewed-on:",
-    ];
-    let lower = line.trim_start().to_ascii_lowercase();
-    PREFIXES.iter().any(|p| lower.starts_with(p))
-}
-
-/// Split a commit body into readable main prose and trailing Git trailers
-/// (e.g. `Signed-off-by:`, `Co-authored-by:`) so long trailer walls can be folded cleanly.
-pub(crate) fn split_commit_body_and_trailers(body: &str) -> (String, Vec<String>) {
-    let raw_lines: Vec<&str> = body.lines().collect();
-    let mut main_lines: Vec<&str> = Vec::new();
-    let mut trailers: Vec<String> = Vec::new();
-    let mut in_trailers = false;
-
-    for line in raw_lines {
-        let trimmed = line.trim();
-        if is_git_trailer_line(trimmed) {
-            in_trailers = true;
-            trailers.push(trimmed.to_string());
-        } else if in_trailers {
-            if trimmed.is_empty() {
-                continue;
-            }
-            // Continuation line of a wrapped trailer (e.g. `<email@domain.com>`).
-            if let Some(last) = trailers.last_mut()
-                && (trimmed.starts_with('<') || line.starts_with(' ') || line.starts_with('\t'))
-            {
-                last.push(' ');
-                last.push_str(trimmed);
-            } else {
-                in_trailers = false;
-                main_lines.push(line);
-            }
-        } else {
-            main_lines.push(line);
-        }
-    }
-
-    // Trim trailing blank lines and standalone separator lines (`----------`) above folded trailers.
-    while let Some(last) = main_lines.last() {
-        let t = last.trim();
-        if t.is_empty() || (!trailers.is_empty() && t.len() >= 3 && t.chars().all(|c| c == '-')) {
-            main_lines.pop();
-        } else {
-            break;
-        }
-    }
-
-    let main_body = main_lines.join("\n").trim().to_string();
-    (main_body, trailers)
 }
 
 #[cfg(test)]

@@ -2147,6 +2147,22 @@ mod tests {
                     "svg().path(",
                     "use p.icon(path, IconSize::..., color) instead of raw svg().path(...)",
                 ),
+                (
+                    ".font(10.5)",
+                    "use integer IntelliJ type scale (11/12/13/15/18) instead of fractional 10.5px",
+                ),
+                (
+                    ".font(11.5)",
+                    "use integer IntelliJ type scale (11/12/13/15/18) instead of fractional 11.5px",
+                ),
+                (
+                    ".font(12.5)",
+                    "use integer IntelliJ type scale (11/12/13/15/18) instead of fractional 12.5px",
+                ),
+                (
+                    ".code_font(12.5)",
+                    "use integer code type scale (11/12/13) instead of fractional 12.5px",
+                ),
             ] {
                 assert!(
                     !code_before_tests.contains(needle),

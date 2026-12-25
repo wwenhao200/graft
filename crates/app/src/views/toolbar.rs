@@ -1391,7 +1391,7 @@ impl GraftWindow {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .truncate()
                                             .child(tag),

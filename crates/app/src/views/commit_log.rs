@@ -1065,7 +1065,7 @@ impl GraftWindow {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .text_size(p.font(11.5))
+                                                .text_size(p.font(11.0))
                                                 .text_color(rgb(if regex_invalid {
                                                     t.danger
                                                 } else if self.commit_log_filter_regex {
@@ -1101,7 +1101,7 @@ impl GraftWindow {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .text_size(p.font(11.5))
+                                                .text_size(p.font(11.0))
                                                 .text_color(rgb(if self.commit_log_filter_case {
                                                     t.text_bright
                                                 } else {
@@ -2114,7 +2114,7 @@ impl GraftWindow {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
                                         .child("Select..."),
                                 ),
@@ -2168,7 +2168,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
                                         .child("HEAD"),
                                 ),
@@ -2209,7 +2209,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
                                         .truncate()
                                         .child(cur_branch_for_row),
@@ -2251,7 +2251,7 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .truncate()
                                             .child(remote_ref),
@@ -2293,7 +2293,7 @@ impl GraftWindow {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
                                         .child(translate("branches.local")),
                                 )
@@ -2331,7 +2331,7 @@ impl GraftWindow {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
                                         .child(format!("{rem}/...")),
                                 )
@@ -2377,7 +2377,7 @@ impl GraftWindow {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
                                         .child(translate("commit_log.filter_branch_all")),
                                 ),
@@ -2459,7 +2459,7 @@ impl GraftWindow {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(p.font(12.5))
+                                                    .text_size(p.font(12.0))
                                                     .text_color(rgb(t.text_primary))
                                                     .truncate()
                                                     .child(bname),

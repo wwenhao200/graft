@@ -246,7 +246,7 @@ impl GraftWindow {
                                     }))
                                     .child(
                                         div()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .truncate()
                                             .child(translate("branches.head_current")),
@@ -282,7 +282,7 @@ impl GraftWindow {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .child(translate("branches.local")),
                                     ),
@@ -329,7 +329,7 @@ impl GraftWindow {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .child(translate("branches.remote")),
                                     ),
@@ -375,7 +375,7 @@ impl GraftWindow {
                                     ))
                                     .child(
                                         div()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .child(translate("branches.tags")),
                                     ),
@@ -476,7 +476,7 @@ impl GraftWindow {
                                                             div()
                                                                 .flex_1()
                                                                 .min_w_0()
-                                                                .text_size(p.font(12.5))
+                                                                .text_size(p.font(12.0))
                                                                 .text_color(rgb(t.text_primary))
                                                                 .truncate()
                                                                 .child(tag_label),
@@ -571,7 +571,7 @@ impl GraftWindow {
                     .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_muted))
                     .child(
                         div()
-                            .text_size(p.font(12.5))
+                            .text_size(p.font(12.0))
                             .text_color(rgb(t.text_primary))
                             .whitespace_nowrap()
                             .child(label),
@@ -675,7 +675,7 @@ impl GraftWindow {
                             .child(p.icon(icon_path, IconSize::Sm, icon_color))
                             .child(
                                 div()
-                                    .text_size(p.font(12.5))
+                                    .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_primary))
                                     .whitespace_nowrap()
                                     .child(label),

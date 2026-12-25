@@ -1847,7 +1847,7 @@ impl GraftWindow {
                                 .gap(p.s(2.0))
                                 .child(
                                     div()
-                                        .text_size(p.font(12.5))
+                                        .text_size(p.font(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(if is_hard && active {
                                             t.danger
@@ -1858,7 +1858,7 @@ impl GraftWindow {
                                 )
                                 .child(
                                     div()
-                                        .text_size(p.font(11.5))
+                                        .text_size(p.font(11.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(desc),
                                 )
@@ -2068,7 +2068,7 @@ impl GraftWindow {
         }))
         .body(
             div()
-                .text_size(p.font(11.5))
+                .text_size(p.font(11.0))
                 .text_color(rgb(t.text_muted))
                 .child(translate("rebase_modal.subtitle")),
         )
@@ -2142,7 +2142,7 @@ impl GraftWindow {
                         .child(
                             div()
                                 .font_family(p.mono_font.clone())
-                                .text_size(p.font(11.5))
+                                .text_size(p.font(11.0))
                                 .text_color(rgb(t.text_muted))
                                 .child(entry.short_oid),
                         )

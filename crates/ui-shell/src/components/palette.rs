@@ -94,6 +94,31 @@ impl IntUiPalette {
         px((base_px * self.ui_scale()).max(9.0))
     }
 
+    /// Semantic Int UI caption font (`11px` scaled) — badges, timestamps, secondary metadata.
+    pub fn font_caption(&self) -> Pixels {
+        self.font(11.0)
+    }
+
+    /// Semantic Int UI small UI font (`12px` scaled) — compact rows, subtitles, toolbar pills.
+    pub fn font_sm(&self) -> Pixels {
+        self.font(12.0)
+    }
+
+    /// Semantic Int UI default body font (`13px` scaled) — primary controls, lists, menus.
+    pub fn font_body(&self) -> Pixels {
+        self.font(13.0)
+    }
+
+    /// Semantic Int UI section heading font (`15px` scaled) — modal & dialog headers.
+    pub fn font_heading(&self) -> Pixels {
+        self.font(15.0)
+    }
+
+    /// Semantic Int UI page title font (`18px` scaled) — Welcome & empty-state titles.
+    pub fn font_title(&self) -> Pixels {
+        self.font(18.0)
+    }
+
     /// Scale a UI line height proportionally to `ui_scale`.
     pub fn line_height(&self, base_px: f32) -> Pixels {
         self.s(base_px)

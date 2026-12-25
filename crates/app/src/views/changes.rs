@@ -764,7 +764,7 @@ impl GraftWindow {
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .text_size(p.font(12.5))
+                                                    .text_size(p.font(12.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(t.text_primary))
                                                     .truncate()
@@ -901,7 +901,7 @@ impl GraftWindow {
                                     )
                                     .child(
                                         div()
-                                            .text_size(p.font(12.5))
+                                            .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .truncate()
                                             .child(entry.message),
@@ -1021,7 +1021,7 @@ impl GraftWindow {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(p.font(11.5))
+                                            .text_size(p.font(11.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(t.text_bright))
                                             .truncate()
@@ -1061,7 +1061,7 @@ impl GraftWindow {
                                                 .rounded(p.s(3.0))
                                                 .bg(rgb(t.hover_surface))
                                                 .font_family(p.mono_font.clone())
-                                                .text_size(p.font(10.5))
+                                                .text_size(p.font(11.0))
                                                 .text_color(rgb(t.text_secondary))
                                                 .child(f)
                                         })),
