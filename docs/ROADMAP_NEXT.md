@@ -8,7 +8,7 @@ This document captures the remaining feature gaps after completing the initial `
 - **Diff Viewer:** Side-by-Side & Unified modes, draggable center splitter (`18%–82%` + double-click 50/50 reset), hunk navigation & stage/unstage/revert, word/line/none highlight modes, visible whitespaces, soft-wrap, align changes, and live `git blame --porcelain` gutter.
 - **File Editor:** Project tree viewer, syntax-highlighted preview, in-file find, click-to-edit (`Edit` button, read-only badge click, or double-click line), `Ctrl+S`/`Cmd+S` save with CRLF preservation, path-traversal protection, dirty tab indicator, and automatic repo status refresh.
 - **Branches, Tags, Stash & Shelf:** Grouped local/remote branch tree with worktree badges, live Git tags section, branch context menu (`checkout`, `new branch from here`, `merge`, `rebase`, `rename`, `delete`), Stash browser (`apply`/`pop`/`drop`), and local Shelf patch storage.
-- **Verification:** `check-i18n.py` (376 keys), `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 100 unit/integration tests, and L3 live GPUI `--verify-ui` passing.
+- **Verification:** `check-i18n.py` (390 keys), `cargo clippy --workspace --all-targets --all-features -- -D warnings` (0 warnings), 100 unit/integration tests, and L3 live GPUI `--verify-ui` passing.
 
 ## 2. Prioritized Feature Gaps
 
@@ -20,9 +20,9 @@ This document captures the remaining feature gaps after completing the initial `
 - [ ] **P0-5: Line-Level Staging & Editable Right Pane in Diff** — Fine-grained line staging patches and direct editing on the working-tree side of Side-by-Side Diff.
 
 ### P1 — Editor, Diff & Tool Window Polish
-- [ ] **P1-1: File Editor Polish & Project Tree CRUD** — Unsaved-changes confirmation on dirty tab close/repo switch, in-editor Find/Replace, live soft-wrap toggle in edit mode, and right-click Create/Rename/Delete in Project Explorer.
-- [ ] **P1-2: Diff Persistence & Advanced Views** — Persist `diff_split_ratio` in `AppState`, clickable expandable folded unchanged regions, stacked multi-file continuous diff scroll, and detached Diff window.
-- [ ] **P1-3: Stash & Shelf File-Level Preview + Partial Shelve** — Inspect files/diffs inside a Stash or Shelf entry before applying, and shelve only checked files.
+- [x] **P1-1: File Editor Dirty-Tab Guard & Project Tree CRUD** — Unsaved-changes confirmation on dirty tab close (`CloseDirtyFileTab`), and right-click Create File / Create Folder / Rename / Delete in Project Explorer with `.git` & path-traversal protection. (Follow-up: in-editor Find/Replace & live soft-wrap toggle in edit mode.)
+- [x] **P1-2: Diff Split Ratio Persistence** — Persist `diff_split_ratio` in `AppState` (`diff_split_ratio_permille`, clamped `0.18..=0.82`). (Follow-up: clickable expandable folded unchanged regions & stacked multi-file continuous diff scroll in M3.)
+- [x] **P1-3: Stash & Shelf File-Level Preview + Partial Shelve** — Inspect files and unified patch previews inside any Stash (`git stash show -p`) or Shelf entry before applying/unshelving, and shelve only staged/checked files (`Shelve Staged`).
 - [ ] **P1-4: Commit Panel Enhancements** — Auto-populate `HEAD` commit message on Amend toggle; add `Sign-off`, `GPG Sign`, and `Bypass Hooks (--no-verify)` options.
 
 ### P2 — Advanced Git, UI Regression & Release Engineering
@@ -34,6 +34,6 @@ This document captures the remaining feature gaps after completing the initial `
 ## 3. Phased Execution Plan
 
 1. **M1 (Completed):** P0-2 (Conflict Recovery Banner) + P0-1 (4-Mode Reset Dialog) + P0-3 (Push Options & Remote Selection) + unit/integration tests + code review.
-2. **M2 (Next):** P1-1 (Dirty-tab guard & Project CRUD) + P1-2 (`diff_split_ratio` persistence) + P1-3 (Stash/Shelf preview & partial shelve).
-3. **M3:** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
+2. **M2 (Completed):** P1-1 (Dirty-tab guard & Project CRUD) + P1-2 (`diff_split_ratio` persistence) + P1-3 (Stash/Shelf preview & partial shelve).
+3. **M3 (Next):** P0-4 (Visual Interactive Rebase) + P1-4 (Commit Amend autofill & options) + P1-2 (Expandable folded diff blocks).
 4. **M4:** P2-3 (Expanded L3 UI verification) + P2-4 (Clean release build & final regression).

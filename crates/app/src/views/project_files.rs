@@ -106,10 +106,74 @@ pub(crate) fn resolve_repo_file_path(repo_root: &Path, rel_path: &str) -> Result
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(format!("Unsafe file path: {rel_path}"));
             }
+            Component::Normal(seg) if seg == ".git" => {
+                return Err("Access to .git directory is not allowed".to_string());
+            }
             Component::CurDir | Component::Normal(_) => {}
         }
     }
     Ok(repo_root.join(rel))
+}
+
+/// Create a new empty file at `repo_root / rel_path` (creates parent dirs, refuses overwrite).
+pub(crate) fn create_project_file(repo_root: &Path, rel_path: &str) -> Result<(), String> {
+    let full = resolve_repo_file_path(repo_root, rel_path)?;
+    if full.exists() {
+        return Err(format!("Path already exists: {rel_path}"));
+    }
+    if let Some(parent) = full.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {e}"))?;
+    }
+    std::fs::write(&full, b"").map_err(|e| format!("Failed to create file: {e}"))
+}
+
+/// Create a new directory at `repo_root / rel_path` (refuses if already exists).
+pub(crate) fn create_project_dir(repo_root: &Path, rel_path: &str) -> Result<(), String> {
+    let full = resolve_repo_file_path(repo_root, rel_path)?;
+    if full.exists() {
+        return Err(format!("Path already exists: {rel_path}"));
+    }
+    std::fs::create_dir_all(&full).map_err(|e| format!("Failed to create folder: {e}"))
+}
+
+/// Rename or move a file or folder inside `repo_root` (refuses overwrite or traversal).
+pub(crate) fn rename_project_entry(
+    repo_root: &Path,
+    old_rel: &str,
+    new_rel: &str,
+) -> Result<(), String> {
+    let src = resolve_repo_file_path(repo_root, old_rel)?;
+    let dst = resolve_repo_file_path(repo_root, new_rel)?;
+    if !src.exists() {
+        return Err(format!("Source path does not exist: {old_rel}"));
+    }
+    if dst.exists() {
+        return Err(format!("Target path already exists: {new_rel}"));
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {e}"))?;
+    }
+    std::fs::rename(&src, &dst).map_err(|e| format!("Failed to rename: {e}"))
+}
+
+/// Delete a file or directory inside `repo_root` (blocks repo root, `.git`, and traversal).
+pub(crate) fn delete_project_entry(
+    repo_root: &Path,
+    rel_path: &str,
+    is_dir: bool,
+) -> Result<(), String> {
+    let full = resolve_repo_file_path(repo_root, rel_path)?;
+    if full == repo_root {
+        return Err("Cannot delete repository root".to_string());
+    }
+    if !full.exists() {
+        return Err(format!("Path does not exist: {rel_path}"));
+    }
+    if is_dir {
+        std::fs::remove_dir_all(&full).map_err(|e| format!("Failed to delete folder: {e}"))
+    } else {
+        std::fs::remove_file(&full).map_err(|e| format!("Failed to delete file: {e}"))
+    }
 }
 
 /// Read an editable UTF-8 text file from the repository, returning `(lf_normalized_text, uses_crlf)`.
@@ -691,6 +755,22 @@ impl GraftWindow {
                 }
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.shell.set_active_pane(pane_id);
+                    this.open_context_menu(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        crate::workbench::ContextMenuTarget::ProjectFs {
+                            rel_path: String::new(),
+                            is_dir: true,
+                        },
+                        cx,
+                    );
+                }),
+            )
             .child(p.icon(
                 if self.project_root_expanded {
                     "icons/ui/chevron-down.svg"
@@ -756,6 +836,7 @@ impl GraftWindow {
                                 });
                                 let dir_icon_color = git_tint.unwrap_or(t.text_muted);
                                 let rel = row.rel_path.clone();
+                                let ctx_rel = row.rel_path.clone();
                                 div()
                                     .id(SharedString::from(format!("project-dir-{idx}")))
                                     .w_full()
@@ -780,6 +861,23 @@ impl GraftWindow {
                                         this.project_selected_path = Some(rel.clone());
                                         this.toggle_project_dir(rel.clone(), cx);
                                     }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.shell.set_active_pane(pane_id);
+                                            this.project_selected_path = Some(ctx_rel.clone());
+                                            this.open_context_menu(
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                crate::workbench::ContextMenuTarget::ProjectFs {
+                                                    rel_path: ctx_rel.clone(),
+                                                    is_dir: true,
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
                                     .child(p.icon(
                                         if row.expanded {
                                             "icons/ui/chevron-down.svg"
@@ -811,6 +909,7 @@ impl GraftWindow {
                                 let file_text_color = file_git_color.unwrap_or(t.text_primary);
                                 let file_icon_color = file_git_color.unwrap_or(t.text_muted);
                                 let rel = row.rel_path.clone();
+                                let ctx_rel = row.rel_path.clone();
                                 div()
                                     .id(SharedString::from(format!("project-file-{idx}")))
                                     .w_full()
@@ -835,6 +934,23 @@ impl GraftWindow {
                                         this.project_selected_path = Some(rel.clone());
                                         this.open_project_file_tab(rel.clone(), cx);
                                     }))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            this.shell.set_active_pane(pane_id);
+                                            this.project_selected_path = Some(ctx_rel.clone());
+                                            this.open_context_menu(
+                                                f32::from(ev.position.x),
+                                                f32::from(ev.position.y),
+                                                crate::workbench::ContextMenuTarget::ProjectFs {
+                                                    rel_path: ctx_rel.clone(),
+                                                    is_dir: false,
+                                                },
+                                                cx,
+                                            );
+                                        }),
+                                    )
                                     .child(p.icon("icons/ui/file.svg", IconSize::Sm, file_icon_color))
                                     .child(
                                         div()
@@ -1635,6 +1751,17 @@ mod tests {
         let bin_path = tmp.join("bin.dat");
         std::fs::write(&bin_path, b"\x00\x01\x02").unwrap();
         assert!(read_editable_file(&tmp, "bin.dat").is_err());
+
+        // Project FS CRUD helpers & .git guard
+        assert!(create_project_file(&tmp, ".git/evil").is_err());
+        create_project_dir(&tmp, "notes").unwrap();
+        create_project_file(&tmp, "notes/todo.txt").unwrap();
+        assert!(create_project_file(&tmp, "notes/todo.txt").is_err());
+        rename_project_entry(&tmp, "notes/todo.txt", "notes/done.txt").unwrap();
+        assert!(tmp.join("notes/done.txt").exists());
+        delete_project_entry(&tmp, "notes/done.txt", false).unwrap();
+        delete_project_entry(&tmp, "notes", true).unwrap();
+        assert!(!tmp.join("notes").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

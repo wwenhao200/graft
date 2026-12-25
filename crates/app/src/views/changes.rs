@@ -663,6 +663,12 @@ impl GraftWindow {
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
             .when(self.commit_panel_tab == 1, |el| {
                 let shelves = self.shelves.clone();
+                let staged_paths: Vec<String> = entries
+                    .iter()
+                    .filter(|e| e.staged.is_some())
+                    .map(|e| e.path.clone())
+                    .collect();
+                let staged_count = staged_paths.len();
                 el.child(
                     div().flex_1().min_h_0().child(
                         div()
@@ -674,20 +680,52 @@ impl GraftWindow {
                             .flex_col()
                             .gap(p.s(6.0))
                             .child(
-                                IntButton::new(
-                                    "btn-shelf-save-now",
-                                    translate("shelf.shelve_now"),
-                                    p,
-                                )
-                                .compact()
-                                .variant(IntButtonVariant::Secondary)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_text_prompt(
-                                        crate::workbench::PendingTextPrompt::ShelveChanges,
-                                        window,
-                                        cx,
-                                    );
-                                })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .child(
+                                        IntButton::new(
+                                            "btn-shelf-save-now",
+                                            translate("shelf.shelve_now"),
+                                            p,
+                                        )
+                                        .compact()
+                                        .variant(IntButtonVariant::Secondary)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_text_prompt(
+                                                crate::workbench::PendingTextPrompt::ShelveChanges {
+                                                    paths: Vec::new(),
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .when(staged_count > 0, |row| {
+                                        let partial_paths = staged_paths.clone();
+                                        row.child(
+                                            IntButton::new(
+                                                "btn-shelf-save-staged",
+                                                format!(
+                                                    "{} ({staged_count})",
+                                                    translate("shelf.shelve_checked")
+                                                ),
+                                                p,
+                                            )
+                                            .compact()
+                                            .variant(IntButtonVariant::Ghost)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.open_text_prompt(
+                                                    crate::workbench::PendingTextPrompt::ShelveChanges {
+                                                        paths: partial_paths.clone(),
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                    }),
                             )
                             .when(shelves.is_empty(), |d| {
                                 d.child(
@@ -701,6 +739,8 @@ impl GraftWindow {
                             })
                             .children(shelves.into_iter().enumerate().map(|(idx, entry)| {
                                 let id_unshelve = entry.id.clone();
+                                let id_preview = entry.id.clone();
+                                let name_preview = entry.name.clone();
                                 let id_delete = entry.id.clone();
                                 let size_kb = (entry.size_bytes + 512) / 1024;
                                 div()
@@ -763,6 +803,24 @@ impl GraftWindow {
                                             .child(
                                                 IntButton::new(
                                                     SharedString::from(format!(
+                                                        "btn-shelf-preview-{idx}"
+                                                    )),
+                                                    translate("shelf.preview"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Ghost)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.load_shelf_preview(
+                                                        id_preview.clone(),
+                                                        name_preview.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
                                                         "btn-shelf-delete-{idx}"
                                                     )),
                                                     translate("shelf.delete"),
@@ -806,6 +864,7 @@ impl GraftWindow {
                                 )
                             })
                             .children(stashes.into_iter().map(|entry| {
+                                let sel_preview = entry.selector.clone();
                                 let sel_apply = entry.selector.clone();
                                 let sel_pop = entry.selector.clone();
                                 let sel_drop = entry.selector.clone();
@@ -879,6 +938,24 @@ impl GraftWindow {
                                             .child(
                                                 IntButton::new(
                                                     SharedString::from(format!(
+                                                        "btn-stash-preview-{}",
+                                                        entry.index
+                                                    )),
+                                                    translate("stash.preview"),
+                                                    p,
+                                                )
+                                                .compact()
+                                                .variant(IntButtonVariant::Ghost)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.load_stash_preview(
+                                                        sel_preview.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
                                                         "btn-stash-drop-{}",
                                                         entry.index
                                                     )),
@@ -897,6 +974,108 @@ impl GraftWindow {
                     ),
                 )
             })
+            .when(
+                (self.commit_panel_tab == 1 || self.commit_panel_tab == 2)
+                    && self.patch_preview.is_some(),
+                |el| {
+                    let preview = self.patch_preview.clone().unwrap();
+                    let snippet: String = preview
+                        .patch
+                        .lines()
+                        .take(40)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let body = if snippet.trim().is_empty() {
+                        translate("shelf.preview_empty")
+                    } else {
+                        snippet
+                    };
+                    el.child(
+                        div()
+                            .id("patch-preview-drawer")
+                            .w_full()
+                            .h(p.s(190.0))
+                            .border_t_1()
+                            .border_color(rgb(t.hairline_border))
+                            .bg(rgb(t.editor_bg))
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .h(p.s(26.0))
+                                    .px(p.s(8.0))
+                                    .border_b_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(p.s(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(p.font(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(t.text_bright))
+                                            .truncate()
+                                            .child(format!(
+                                                "{} ({})",
+                                                preview.title,
+                                                preview.files.len()
+                                            )),
+                                    )
+                                    .child(
+                                        IntIconButton::new(
+                                            "btn-close-patch-preview",
+                                            "icons/ui/close.svg",
+                                            p,
+                                        )
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.patch_preview = None;
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                            .when(!preview.files.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .px(p.s(8.0))
+                                        .py(p.s(4.0))
+                                        .border_b_1()
+                                        .border_color(rgb(t.hairline_border))
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(p.s(4.0))
+                                        .children(preview.files.into_iter().take(6).map(|f| {
+                                            div()
+                                                .px(p.s(5.0))
+                                                .py(p.s(1.0))
+                                                .rounded(p.s(3.0))
+                                                .bg(rgb(t.hover_surface))
+                                                .font_family(p.mono_font.clone())
+                                                .text_size(p.font(10.5))
+                                                .text_color(rgb(t.text_secondary))
+                                                .child(f)
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("patch-preview-body")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p(p.s(6.0))
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .overflow_scrollbar()
+                                    .child(body),
+                            ),
+                    )
+                },
+            )
             .when(self.commit_panel_tab == 0, |el| {
                 el.child(
                 div().flex_1().min_h_0().child(

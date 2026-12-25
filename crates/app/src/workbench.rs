@@ -210,6 +210,20 @@ pub(crate) enum PendingConfirm {
     DeleteTag {
         name: String,
     },
+    CloseDirtyFileTab {
+        rel_path: String,
+    },
+    DeleteProjectEntry {
+        rel_path: String,
+        is_dir: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PatchPreviewState {
+    pub(crate) title: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) patch: String,
 }
 
 #[derive(Debug, Clone)]
@@ -243,9 +257,12 @@ pub(crate) enum PendingTextPrompt {
     CheckoutRevision,
     FilterByPath,
     FilterByBranches,
-    ShelveChanges,
+    ShelveChanges { paths: Vec<String> },
     EditCommitMessage { current_summary: String },
     RenameBranch { old_name: String },
+    NewProjectFile { parent_dir: String },
+    NewProjectFolder { parent_dir: String },
+    RenameProjectEntry { old_rel: String, is_dir: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -419,6 +436,10 @@ pub(crate) enum ContextMenuTarget {
         is_staged: bool,
         is_untracked: bool,
     },
+    ProjectFs {
+        rel_path: String,
+        is_dir: bool,
+    },
 }
 
 /// Active floating Int UI context menu state.
@@ -529,6 +550,7 @@ pub struct GraftWindow {
     pub(crate) diff_highlight_menu_open: bool,
     pub(crate) stashes: Vec<ops::StashEntry>,
     pub(crate) shelves: Vec<ops::ShelfEntry>,
+    pub(crate) patch_preview: Option<PatchPreviewState>,
     pub(crate) tags: Vec<String>,
     pub(crate) pending_prompt: Option<PendingTextPrompt>,
     pub(crate) pending_reset: Option<PendingResetModal>,
@@ -892,6 +914,7 @@ impl GraftWindow {
         .detach();
 
         let initial_log_search_history = state.log_search_history.clone();
+        let initial_diff_split_ratio = state.diff_split_ratio();
         let mut view = Self {
             repo_root,
             has_valid_repo,
@@ -961,6 +984,7 @@ impl GraftWindow {
             diff_highlight_menu_open: false,
             stashes: Vec::new(),
             shelves: Vec::new(),
+            patch_preview: None,
             tags: Vec::new(),
             pending_prompt: None,
             pending_reset: None,
@@ -980,7 +1004,7 @@ impl GraftWindow {
             diff_active_hunk_idx: 0,
             commit_details_height_px: 200.0,
             commit_details_drag: None,
-            diff_split_ratio: 0.5,
+            diff_split_ratio: initial_diff_split_ratio,
             diff_split_drag: None,
             commit_details_show_description: true,
             commit_details_show_diff_preview: false,
@@ -1245,6 +1269,7 @@ impl GraftWindow {
         self.state.right_dock_width_px = self.shell.docks.right_width_px;
         self.state.bottom_dock_height_px = self.shell.docks.bottom_height_px;
         self.state.log_search_history = self.log_search_history.clone();
+        self.state.set_diff_split_ratio(self.diff_split_ratio);
         let _ = save_json_atomic(&self.state_path, &self.state);
     }
 
@@ -1878,8 +1903,19 @@ impl GraftWindow {
         cx.notify();
     }
 
-    /// Close a closable read-only file tab; switch to an adjacent tab or back to pinned `Git Log`.
+    /// Close a closable file tab; prompts if the tab has unsaved edits in the inline editor.
     pub(crate) fn close_center_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
+        if self.file_editor_path.as_deref() == Some(rel_path) && self.file_editor_dirty {
+            self.pending_confirm = Some(PendingConfirm::CloseDirtyFileTab {
+                rel_path: rel_path.to_string(),
+            });
+            cx.notify();
+            return;
+        }
+        self.force_close_center_file_tab(rel_path, cx);
+    }
+
+    pub(crate) fn force_close_center_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
         let Some(idx) = self.open_file_tabs.iter().position(|t| t.rel_path == rel_path) else {
             return;
         };
@@ -2813,6 +2849,7 @@ impl GraftWindow {
 
     pub(crate) fn finish_diff_split_drag(&mut self, cx: &mut Context<Self>) {
         if self.diff_split_drag.take().is_some() {
+            self.persist_state();
             cx.notify();
         }
     }
@@ -2820,6 +2857,7 @@ impl GraftWindow {
     pub(crate) fn reset_diff_split_ratio(&mut self, cx: &mut Context<Self>) {
         self.diff_split_ratio = 0.5;
         self.diff_split_drag = None;
+        self.persist_state();
         cx.notify();
     }
 
@@ -3518,6 +3556,25 @@ impl GraftWindow {
             PendingConfirm::DeleteTag { name } => {
                 self.action_delete_tag(name, cx);
             }
+            PendingConfirm::CloseDirtyFileTab { rel_path } => {
+                self.force_close_center_file_tab(&rel_path, cx);
+            }
+            PendingConfirm::DeleteProjectEntry { rel_path, is_dir } => {
+                let root = self.active_repo_path();
+                match crate::views::project_files::delete_project_entry(&root, &rel_path, is_dir) {
+                    Ok(()) => {
+                        if !is_dir {
+                            self.force_close_center_file_tab(&rel_path, cx);
+                        }
+                        self.push_toast(translate("context.delete"), rel_path, false, cx);
+                        self.refresh_project_tree(cx);
+                        self.reload_repo(cx);
+                    }
+                    Err(err) => {
+                        self.push_toast(translate("context.delete"), err, true, cx);
+                    }
+                }
+            }
         }
     }
 
@@ -3906,18 +3963,104 @@ impl GraftWindow {
         .detach();
     }
 
-    pub(crate) fn action_shelve_changes(&mut self, name: String, cx: &mut Context<Self>) {
+    pub(crate) fn action_shelve_changes(
+        &mut self,
+        name: String,
+        paths: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
         let repo = self.active_repo_path();
         let label = name.clone();
+        let scope_label = if paths.is_empty() {
+            format!("shelf save '{name}'")
+        } else {
+            format!("shelf save '{name}' ({} file(s))", paths.len())
+        };
         self.run_git_write_action(
-            format!("shelf save '{name}'"),
+            scope_label,
             format!("Shelving changes as '{name}'..."),
             async move {
-                let entry = ops::shelve_changes(&repo, &name).await?;
+                let entry = ops::shelve_selected_paths(&repo, &name, &paths).await?;
                 Ok(format!("Shelved '{}' ({} bytes)", label, entry.size_bytes))
             },
             cx,
         );
+    }
+
+    pub(crate) fn load_shelf_preview(
+        &mut self,
+        id: String,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move { ops::read_shelf_patch(&repo, &id).await })
+                .await
+                .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(patch) => {
+                        let files = ops::parse_patch_file_paths(&patch);
+                        view.patch_preview = Some(PatchPreviewState {
+                            title,
+                            files,
+                            patch,
+                        });
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        view.push_toast(translate("shelf.preview"), err.to_string(), true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn load_stash_preview(&mut self, selector: String, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let title = selector.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::stash_show_patch(&repo, &selector).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(patch) => {
+                        let files = ops::parse_patch_file_paths(&patch);
+                        view.patch_preview = Some(PatchPreviewState {
+                            title,
+                            files,
+                            patch,
+                        });
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        view.push_toast(translate("stash.preview"), err.to_string(), true, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn action_unshelve(&mut self, id: String, remove_after: bool, cx: &mut Context<Self>) {
@@ -3996,12 +4139,23 @@ impl GraftWindow {
             PendingTextPrompt::FilterByBranches => {
                 translate("dialog.prompt.filter_branches_placeholder")
             }
-            PendingTextPrompt::ShelveChanges => translate("dialog.prompt.shelve_placeholder"),
+            PendingTextPrompt::ShelveChanges { .. } => {
+                translate("dialog.prompt.shelve_placeholder")
+            }
             PendingTextPrompt::EditCommitMessage { .. } => {
                 translate("dialog.prompt.edit_commit_msg_placeholder")
             }
             PendingTextPrompt::RenameBranch { .. } => {
                 translate("dialog.prompt.rename_branch_placeholder")
+            }
+            PendingTextPrompt::NewProjectFile { .. } => {
+                translate("dialog.prompt.new_file_placeholder")
+            }
+            PendingTextPrompt::NewProjectFolder { .. } => {
+                translate("dialog.prompt.new_folder_placeholder")
+            }
+            PendingTextPrompt::RenameProjectEntry { .. } => {
+                translate("dialog.prompt.rename_entry_placeholder")
             }
         };
         let initial_value = match &prompt {
@@ -4013,6 +4167,7 @@ impl GraftWindow {
             }
             PendingTextPrompt::EditCommitMessage { current_summary } => current_summary.clone(),
             PendingTextPrompt::RenameBranch { old_name } => old_name.clone(),
+            PendingTextPrompt::RenameProjectEntry { old_rel, .. } => old_rel.clone(),
             _ => String::new(),
         };
         self.pending_prompt = Some(prompt);
@@ -4141,8 +4296,8 @@ impl GraftWindow {
                 self.commit_log_multi_branch_filter = branches;
                 cx.notify();
             }
-            PendingTextPrompt::ShelveChanges => {
-                self.action_shelve_changes(value, cx);
+            PendingTextPrompt::ShelveChanges { paths } => {
+                self.action_shelve_changes(value, paths, cx);
             }
             PendingTextPrompt::EditCommitMessage { .. } => {
                 self.action_amend_commit_message(value, cx);
@@ -4150,6 +4305,82 @@ impl GraftWindow {
             PendingTextPrompt::RenameBranch { old_name } => {
                 if value != old_name {
                     self.action_rename_branch(old_name, value, cx);
+                }
+            }
+            PendingTextPrompt::NewProjectFile { parent_dir } => {
+                let rel = if parent_dir.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{parent_dir}/{value}")
+                };
+                match crate::views::project_files::create_project_file(&repo, &rel) {
+                    Ok(()) => {
+                        if !parent_dir.is_empty() {
+                            self.project_expanded_dirs.insert(parent_dir);
+                        }
+                        self.refresh_project_tree(cx);
+                        self.open_project_file_tab(rel.clone(), cx);
+                        self.push_toast(translate("context.new_file"), rel, false, cx);
+                        self.reload_repo(cx);
+                    }
+                    Err(err) => {
+                        self.push_toast(translate("context.new_file"), err, true, cx);
+                    }
+                }
+            }
+            PendingTextPrompt::NewProjectFolder { parent_dir } => {
+                let rel = if parent_dir.is_empty() {
+                    value.clone()
+                } else {
+                    format!("{parent_dir}/{value}")
+                };
+                match crate::views::project_files::create_project_dir(&repo, &rel) {
+                    Ok(()) => {
+                        if !parent_dir.is_empty() {
+                            self.project_expanded_dirs.insert(parent_dir);
+                        }
+                        self.project_expanded_dirs.insert(rel.clone());
+                        self.refresh_project_tree(cx);
+                        self.push_toast(translate("context.new_folder"), rel, false, cx);
+                    }
+                    Err(err) => {
+                        self.push_toast(translate("context.new_folder"), err, true, cx);
+                    }
+                }
+            }
+            PendingTextPrompt::RenameProjectEntry { old_rel, is_dir } => {
+                if value != old_rel {
+                    match crate::views::project_files::rename_project_entry(&repo, &old_rel, &value)
+                    {
+                        Ok(()) => {
+                            if !is_dir {
+                                if let Some(tab) =
+                                    self.open_file_tabs.iter_mut().find(|t| t.rel_path == old_rel)
+                                {
+                                    *tab = crate::views::project_files::load_readonly_file_tab(
+                                        &repo, &value,
+                                    );
+                                }
+                                if self.active_center_tab == CenterTab::File(old_rel.clone()) {
+                                    self.active_center_tab = CenterTab::File(value.clone());
+                                }
+                                if self.file_editor_path.as_deref() == Some(old_rel.as_str()) {
+                                    self.file_editor_path = Some(value.clone());
+                                }
+                            }
+                            self.refresh_project_tree(cx);
+                            self.push_toast(
+                                translate("context.rename"),
+                                format!("{old_rel} -> {value}"),
+                                false,
+                                cx,
+                            );
+                            self.reload_repo(cx);
+                        }
+                        Err(err) => {
+                            self.push_toast(translate("context.rename"), err, true, cx);
+                        }
+                    }
                 }
             }
         }

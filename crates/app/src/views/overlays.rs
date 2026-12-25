@@ -1614,12 +1614,22 @@ impl GraftWindow {
                 format!("Delete local tag '{name}'?"),
                 translate("context.delete_tag"),
             ),
+            PendingConfirm::CloseDirtyFileTab { rel_path } => (
+                format!("{} '{rel_path}'?", translate("confirm.close_dirty_tab")),
+                translate("confirm.discard_and_close"),
+            ),
+            PendingConfirm::DeleteProjectEntry { rel_path, .. } => (
+                format!("{} '{rel_path}'?", translate("confirm.delete_project_entry")),
+                translate("context.delete"),
+            ),
         };
 
         let (is_wide, alert_kind) = match pending {
             PendingConfirm::DiscardFile { .. }
             | PendingConfirm::DeleteBranch { .. }
-            | PendingConfirm::DeleteTag { .. } => (false, IntAlertKind::Warning),
+            | PendingConfirm::DeleteTag { .. }
+            | PendingConfirm::CloseDirtyFileTab { .. }
+            | PendingConfirm::DeleteProjectEntry { .. } => (false, IntAlertKind::Warning),
             PendingConfirm::ForceRemoveWorktree { .. } => (true, IntAlertKind::Warning),
             PendingConfirm::ResetHard { .. } | PendingConfirm::DropCommit { .. } => {
                 (true, IntAlertKind::Error)
@@ -2205,9 +2215,13 @@ impl GraftWindow {
                 None,
                 translate("dialog.prompt.apply"),
             ),
-            crate::workbench::PendingTextPrompt::ShelveChanges => (
+            crate::workbench::PendingTextPrompt::ShelveChanges { paths } => (
                 translate("shelf.shelve_now"),
-                None,
+                if paths.is_empty() {
+                    None
+                } else {
+                    Some(format!("Shelving {} staged file(s)", paths.len()))
+                },
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::EditCommitMessage { .. } => (
@@ -2218,6 +2232,29 @@ impl GraftWindow {
             crate::workbench::PendingTextPrompt::RenameBranch { old_name } => (
                 translate("context.rename_branch"),
                 Some(format!("Current name: {old_name}")),
+                translate("dialog.prompt.rename"),
+            ),
+            crate::workbench::PendingTextPrompt::NewProjectFile { parent_dir } => (
+                translate("context.new_file"),
+                if parent_dir.is_empty() {
+                    None
+                } else {
+                    Some(format!("Parent folder: {parent_dir}"))
+                },
+                translate("dialog.prompt.create"),
+            ),
+            crate::workbench::PendingTextPrompt::NewProjectFolder { parent_dir } => (
+                translate("context.new_folder"),
+                if parent_dir.is_empty() {
+                    None
+                } else {
+                    Some(format!("Parent folder: {parent_dir}"))
+                },
+                translate("dialog.prompt.create"),
+            ),
+            crate::workbench::PendingTextPrompt::RenameProjectEntry { old_rel, .. } => (
+                translate("context.rename"),
+                Some(format!("Current path: {old_rel}")),
                 translate("dialog.prompt.rename"),
             ),
         };
@@ -2916,6 +2953,90 @@ impl GraftWindow {
                             cx.notify();
                         })),
                 ]
+            }
+            ContextMenuTarget::ProjectFs { rel_path, is_dir } => {
+                let is_root = rel_path.is_empty();
+                let dir_target = if *is_dir {
+                    rel_path.clone()
+                } else {
+                    rel_path
+                        .rsplit_once('/')
+                        .map(|(p, _)| p.to_string())
+                        .unwrap_or_default()
+                };
+                let new_file_dir = dir_target.clone();
+                let new_folder_dir = dir_target;
+                let rename_rel = rel_path.clone();
+                let delete_rel = rel_path.clone();
+                let copy_rel = rel_path.clone();
+                let entry_is_dir = *is_dir;
+                let mut out = vec![
+                    IntMenuItem::action("ctx-proj-new-file", translate("context.new_file"))
+                        .with_icon("icons/ui/plus.svg")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_text_prompt(
+                                crate::workbench::PendingTextPrompt::NewProjectFile {
+                                    parent_dir: new_file_dir.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                    IntMenuItem::action("ctx-proj-new-folder", translate("context.new_folder"))
+                        .with_icon("icons/ui/folder.svg")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_text_prompt(
+                                crate::workbench::PendingTextPrompt::NewProjectFolder {
+                                    parent_dir: new_folder_dir.clone(),
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
+                ];
+                if !is_root {
+                    out.push(IntMenuItem::Separator);
+                    out.push(
+                        IntMenuItem::action("ctx-proj-rename", translate("context.rename"))
+                            .with_icon("icons/ui/file.svg")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.context_menu = None;
+                                this.open_text_prompt(
+                                    crate::workbench::PendingTextPrompt::RenameProjectEntry {
+                                        old_rel: rename_rel.clone(),
+                                        is_dir: entry_is_dir,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    );
+                    out.push(
+                        IntMenuItem::action("ctx-proj-copy-path", translate("context.copy_path"))
+                            .with_icon("icons/ui/file.svg")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.copy_to_clipboard(copy_rel.clone(), cx);
+                            })),
+                    );
+                    out.push(IntMenuItem::Separator);
+                    out.push(
+                        IntMenuItem::action("ctx-proj-delete", translate("context.delete"))
+                            .with_icon("icons/ui/trash.svg")
+                            .danger()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.context_menu = None;
+                                this.pending_confirm = Some(PendingConfirm::DeleteProjectEntry {
+                                    rel_path: delete_rel.clone(),
+                                    is_dir: entry_is_dir,
+                                });
+                                cx.notify();
+                            })),
+                    );
+                }
+                out
             }
         };
 

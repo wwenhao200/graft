@@ -398,6 +398,37 @@ pub async fn stash_drop(repo: &Path, selector: &str) -> Result<()> {
     Ok(())
 }
 
+/// Inspect the unified patch of a stash entry without applying it.
+pub async fn stash_show_patch(repo: &Path, selector: &str) -> Result<String> {
+    let selector = validate_git_ref_arg("stash selector", selector)?;
+    let out = run_git(repo, &["stash", "show", "-p", "--include-untracked", selector]).await?;
+    if out.success() {
+        return Ok(out.stdout);
+    }
+    let fallback = run_git(repo, &["stash", "show", "-p", selector]).await?;
+    if !fallback.success() {
+        bail!("git stash show failed: {}", fallback.stderr.trim());
+    }
+    Ok(fallback.stdout)
+}
+
+/// Extract unique modified file paths from a unified `git diff` / patch string.
+pub fn parse_patch_file_paths(patch: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ")
+            && let Some((_, b_part)) = rest.split_once(" b/")
+        {
+            let p = b_part.trim().trim_matches('"').to_string();
+            if !p.is_empty() && seen.insert(p.clone()) {
+                paths.push(p);
+            }
+        }
+    }
+    paths
+}
+
 /// Resolve the local IntelliJ-style Shelf directory inside the repository's Git common dir.
 async fn shelf_dir(repo: &Path) -> Result<PathBuf> {
     let out = run_git(repo, &["rev-parse", "--git-common-dir"]).await?;
@@ -533,6 +564,88 @@ pub async fn unshelve_entry(repo: &Path, id: &str, remove_after: bool) -> Result
         let _ = std::fs::remove_file(&patch_path);
     }
     Ok(())
+}
+
+/// Shelve only the specified tracked paths into `<git-common-dir>/graft-shelf/`
+/// and restore only those paths to HEAD, leaving other working-tree changes intact.
+/// When `paths` is empty, delegates to `shelve_changes` for all tracked changes.
+pub async fn shelve_selected_paths(
+    repo: &Path,
+    name: &str,
+    paths: &[String],
+) -> Result<ShelfEntry> {
+    if paths.is_empty() {
+        return shelve_changes(repo, name).await;
+    }
+    let mut diff_args: Vec<&str> = vec!["diff", "HEAD", "--"];
+    for p in paths {
+        diff_args.push(p.as_str());
+    }
+    let diff_out = run_git(repo, &diff_args).await?;
+    let patch = if diff_out.success() {
+        diff_out.stdout
+    } else {
+        let mut fallback_args: Vec<&str> = vec!["diff", "--"];
+        for p in paths {
+            fallback_args.push(p.as_str());
+        }
+        let fallback = run_git(repo, &fallback_args).await?;
+        if !fallback.success() {
+            bail!("git diff failed: {}", fallback.stderr.trim());
+        }
+        fallback.stdout
+    };
+    if patch.trim().is_empty() {
+        bail!("No tracked changes in selected files to shelve");
+    }
+    let dir = shelf_dir(repo).await?;
+    std::fs::create_dir_all(&dir)?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let slug = sanitize_shelf_slug(name);
+    let mut id = format!("{ts}-{slug}");
+    let mut patch_path = dir.join(format!("{id}.patch"));
+    let mut suffix = 1u32;
+    while patch_path.exists() {
+        id = format!("{ts}-{slug}-{suffix}");
+        patch_path = dir.join(format!("{id}.patch"));
+        suffix += 1;
+    }
+    std::fs::write(&patch_path, patch.as_bytes())?;
+
+    // Unstage and revert only the shelved paths back to HEAD.
+    let mut checkout_args: Vec<&str> = vec!["checkout", "HEAD", "--"];
+    for p in paths {
+        checkout_args.push(p.as_str());
+    }
+    let checkout = run_git(repo, &checkout_args).await?;
+    if !checkout.success() {
+        let _ = std::fs::remove_file(&patch_path);
+        bail!(
+            "git checkout HEAD after partial shelve failed: {}",
+            checkout.stderr.trim()
+        );
+    }
+    Ok(ShelfEntry {
+        id,
+        name: slug.replace('_', " "),
+        created_at: ts,
+        size_bytes: patch.len() as u64,
+    })
+}
+
+/// Read the raw unified patch text of a shelved entry for previewing before unshelving.
+pub async fn read_shelf_patch(repo: &Path, id: &str) -> Result<String> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        bail!("Invalid shelf entry id");
+    }
+    let patch_path = shelf_dir(repo).await?.join(format!("{id}.patch"));
+    if !patch_path.exists() {
+        bail!("Shelf entry '{id}' not found");
+    }
+    Ok(std::fs::read_to_string(&patch_path)?)
 }
 
 /// Delete a shelved patch entry permanently.
@@ -1528,5 +1641,34 @@ filename main.rs
             .await
             .unwrap();
         assert_eq!(detect_repo_operation_state(dir.path()).await, None);
+
+        // Partial shelve & patch preview + stash show patch
+        fs::write(dir.path().join("code.rs"), "fn a() {}\nfn b() { /* keep */ }\n").unwrap();
+        fs::write(dir.path().join("conflict.txt"), "partial-shelve-me\n").unwrap();
+        let partial = shelve_selected_paths(
+            dir.path(),
+            "only conflict",
+            &["conflict.txt".to_string()],
+        )
+        .await
+        .unwrap();
+        let shelf_patch = read_shelf_patch(dir.path(), &partial.id).await.unwrap();
+        assert_eq!(
+            parse_patch_file_paths(&shelf_patch),
+            vec!["conflict.txt".to_string()]
+        );
+        // Untouched file remains modified, shelved file reverted to HEAD
+        assert!(fs::read_to_string(dir.path().join("code.rs"))
+            .unwrap()
+            .contains("/* keep */"));
+        assert!(!fs::read_to_string(dir.path().join("conflict.txt"))
+            .unwrap()
+            .contains("partial-shelve-me"));
+        delete_shelf_entry(dir.path(), &partial.id).await.unwrap();
+
+        stash_push(dir.path(), "preview-stash").await.unwrap();
+        let st_patch = stash_show_patch(dir.path(), "stash@{0}").await.unwrap();
+        assert_eq!(parse_patch_file_paths(&st_patch), vec!["code.rs".to_string()]);
+        stash_drop(dir.path(), "stash@{0}").await.unwrap();
     }
 }

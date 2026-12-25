@@ -246,6 +246,12 @@ pub struct AppState {
     pub log_col_hash_px: u32,
     #[serde(default)]
     pub log_search_history: Vec<String>,
+    #[serde(default = "default_diff_split_ratio_permille")]
+    pub diff_split_ratio_permille: u32,
+}
+
+fn default_diff_split_ratio_permille() -> u32 {
+    500
 }
 
 #[cfg(any(feature = "gui", test))]
@@ -297,6 +303,20 @@ impl AppState {
         self.set_log_col_author_px(self.log_col_author_px);
         self.set_log_col_date_px(self.log_col_date_px);
         self.set_log_col_hash_px(self.log_col_hash_px);
+        self.diff_split_ratio_permille = self.diff_split_ratio_permille.clamp(180, 820);
+    }
+
+    pub fn diff_split_ratio(&self) -> f32 {
+        (self.diff_split_ratio_permille.clamp(180, 820) as f32) / 1000.0
+    }
+
+    pub fn set_diff_split_ratio(&mut self, ratio: f32) {
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.18, 0.82)
+        } else {
+            0.5
+        };
+        self.diff_split_ratio_permille = (clamped * 1000.0).round() as u32;
     }
 
     /// Record a Commit Log search query at the front of `log_search_history` (deduplicated, capped at 12).
@@ -327,6 +347,7 @@ impl Default for AppState {
             log_col_date_px: LOG_COL_DATE_DEFAULT_PX,
             log_col_hash_px: LOG_COL_HASH_DEFAULT_PX,
             log_search_history: Vec::new(),
+            diff_split_ratio_permille: 500,
         }
     }
 }
@@ -459,6 +480,19 @@ mod tests {
         assert_eq!(out_of_range.ui_zoom_percent, UI_ZOOM_MAX_PERCENT);
         assert_eq!(out_of_range.ui_font_size_px, UI_FONT_SIZE_MIN_PX);
         assert_eq!(out_of_range.editor_font_size_px, EDITOR_FONT_SIZE_MAX_PX);
+
+        // AppState diff_split_ratio persistence & clamping
+        let state_path = dir.path().join("state.json");
+        let mut st = AppState::default();
+        assert!((st.diff_split_ratio() - 0.5).abs() < 1e-6);
+        st.set_diff_split_ratio(0.64);
+        save_json_atomic(&state_path, &st).expect("save state");
+        let loaded_st = load_or_default_state(&state_path);
+        assert!((loaded_st.diff_split_ratio() - 0.64).abs() < 1e-3);
+        st.set_diff_split_ratio(0.05);
+        assert!((st.diff_split_ratio() - 0.18).abs() < 1e-6);
+        st.set_diff_split_ratio(0.99);
+        assert!((st.diff_split_ratio() - 0.82).abs() < 1e-6);
     }
 
     #[test]
