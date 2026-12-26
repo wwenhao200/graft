@@ -53,7 +53,9 @@ pub fn redact(input: &str) -> String {
             let idx = start + rel;
             let name_start = idx + prefix.len();
             let name_end = out[name_start..]
-                .find(|c: char| c == '/' || c.is_whitespace() || matches!(c, '"' | '\'' | ':' | ')'))
+                .find(|c: char| {
+                    c == '/' || c.is_whitespace() || matches!(c, '"' | '\'' | ':' | ')')
+                })
                 .map(|off| name_start + off)
                 .unwrap_or(out.len());
             if name_end > name_start {
@@ -200,7 +202,10 @@ mod tests {
             "bob",
             "carol",
         ] {
-            assert!(!cleaned.contains(leaked), "leaked `{leaked}` in `{cleaned}`");
+            assert!(
+                !cleaned.contains(leaked),
+                "leaked `{leaked}` in `{cleaned}`"
+            );
         }
         assert!(cleaned.contains("Bearer [REDACTED]"));
         assert!(cleaned.contains("bearer [REDACTED]"));

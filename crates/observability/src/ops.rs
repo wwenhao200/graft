@@ -94,10 +94,7 @@ impl OpTracker {
     }
 
     pub fn startup_milestones(&self) -> StartupMilestones {
-        self.startup
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.startup.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     pub fn mark_init_ms(&self, ms: u64) -> Option<TelemetryEvent> {
@@ -143,7 +140,11 @@ mod tests {
     #[test]
     fn emits_only_above_threshold_or_failure() {
         let tracker = OpTracker::new();
-        assert!(tracker.record_op(OpCategory::Git, "status", 40, true, None).is_none());
+        assert!(
+            tracker
+                .record_op(OpCategory::Git, "status", 40, true, None)
+                .is_none()
+        );
         let slow = tracker
             .record_op(OpCategory::Git, "log", 350, true, Some(500))
             .expect("slow git op");
@@ -160,13 +161,7 @@ mod tests {
         let failed = tracker
             .record_op(OpCategory::Git, "fetch", 15, false, None)
             .expect("failed git op");
-        assert!(matches!(
-            failed,
-            TelemetryEvent::SlowOp {
-                ok: false,
-                ..
-            }
-        ));
+        assert!(matches!(failed, TelemetryEvent::SlowOp { ok: false, .. }));
         assert_eq!(tracker.recent_slow_ops().len(), 2);
         assert_eq!(tracker.recent_slow_ops()[0].name, "fetch");
     }

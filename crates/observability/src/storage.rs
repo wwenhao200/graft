@@ -59,11 +59,11 @@ impl LocalJsonlStore {
     }
 
     fn rotate_if_needed(&self) {
-        if let Ok(meta) = fs::metadata(&self.metrics_path) {
-            if meta.len() >= self.max_bytes {
-                let _ = fs::remove_file(&self.prev_path);
-                let _ = fs::rename(&self.metrics_path, &self.prev_path);
-            }
+        if let Ok(meta) = fs::metadata(&self.metrics_path)
+            && meta.len() >= self.max_bytes
+        {
+            let _ = fs::remove_file(&self.prev_path);
+            let _ = fs::rename(&self.metrics_path, &self.prev_path);
         }
     }
 }
@@ -85,12 +85,11 @@ fn prune_old_metrics(logs_dir: &Path) {
         if name_str == "metrics.jsonl" {
             continue;
         }
-        if let Ok(meta) = entry.metadata() {
-            if let Ok(modified) = meta.modified() {
-                if now.duration_since(modified).unwrap_or_default() > max_age {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
+        if let Ok(meta) = entry.metadata()
+            && let Ok(modified) = meta.modified()
+            && now.duration_since(modified).unwrap_or_default() > max_age
+        {
+            let _ = fs::remove_file(entry.path());
         }
     }
 }
@@ -301,8 +300,11 @@ mod tests {
             "=== GRAFT CRASH REPORT ===\ntoken=topsecret\n",
         )
         .expect("write crash");
-        fs::write(dir.path().join("metrics.jsonl"), "{\"kind\":\"session_start\"}\n")
-            .expect("write metrics");
+        fs::write(
+            dir.path().join("metrics.jsonl"),
+            "{\"kind\":\"session_start\"}\n",
+        )
+        .expect("write metrics");
 
         let out_zip = dir.path().join("bundle.zip");
         let count = export_diagnostic_bundle(dir.path(), &out_zip, "{\"app\":\"graft\"}")

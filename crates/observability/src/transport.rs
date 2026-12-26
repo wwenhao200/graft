@@ -4,14 +4,14 @@
 //! Reserved server-submission transport layer: bounded local outbox queue + pluggable `RemoteTransport`.
 
 use crate::privacy::redact;
-use crate::schema::{TelemetryEnvelope, SCHEMA_VERSION};
+use crate::schema::{SCHEMA_VERSION, TelemetryEnvelope};
 use crate::session::now_unix_ms;
 use anyhow::Result;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 pub const DEFAULT_OUTBOX_MAX_BYTES: u64 = 10 * 1024 * 1024;
@@ -202,12 +202,11 @@ impl LocalOutboxQueue {
     fn prune_expired(&self) {
         let now = SystemTime::now();
         for (path, _) in self.sorted_batch_files() {
-            if let Ok(meta) = fs::metadata(&path) {
-                if let Ok(modified) = meta.modified() {
-                    if now.duration_since(modified).unwrap_or_default() > self.max_age {
-                        let _ = fs::remove_file(&path);
-                    }
-                }
+            if let Ok(meta) = fs::metadata(&path)
+                && let Ok(modified) = meta.modified()
+                && now.duration_since(modified).unwrap_or_default() > self.max_age
+            {
+                let _ = fs::remove_file(&path);
             }
         }
     }
@@ -284,7 +283,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let queue = LocalOutboxQueue::new(dir.path(), 100_000, 3600);
         for i in 0..3 {
-            let p = dir.path().join(format!("batch-000000000000{i}-000001.jsonl"));
+            let p = dir
+                .path()
+                .join(format!("batch-000000000000{i}-000001.jsonl"));
             let line = serde_json::to_string(&sample_envelope(i)).expect("ser");
             fs::write(p, format!("{line}\n")).expect("write batch");
         }

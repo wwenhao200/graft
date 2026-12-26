@@ -151,8 +151,14 @@ pub fn sample_process_rss_mb() -> u32 {
         }
         unsafe {
             let mut info = std::mem::zeroed::<MachTaskBasicInfo>();
-            let mut count = (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
-            let kr = task_info(mach_task_self(), MACH_TASK_BASIC_INFO, &mut info, &mut count);
+            let mut count =
+                (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
+            let kr = task_info(
+                mach_task_self(),
+                MACH_TASK_BASIC_INFO,
+                &mut info,
+                &mut count,
+            );
             if kr == KERN_SUCCESS {
                 (info.resident_size / (1024 * 1024)) as u32
             } else {
@@ -176,7 +182,10 @@ mod tests {
         let tracker = MemoryTracker::new();
         let (snap, evt) = tracker.record_sample();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
-        assert!(snap.current_rss_mb > 0, "expected RSS > 0 MiB on Windows/macOS");
+        assert!(
+            snap.current_rss_mb > 0,
+            "expected RSS > 0 MiB on Windows/macOS"
+        );
         assert!(snap.peak_rss_mb >= snap.current_rss_mb);
         assert!(matches!(evt, TelemetryEvent::MemorySample { .. }));
     }

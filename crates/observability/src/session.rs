@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const INSTALL_ID_FILE: &str = "install.id";
@@ -38,11 +38,22 @@ pub fn generate_id(prefix: &str) -> String {
     let b = hasher.finalize();
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0], b[1], b[2], b[3],
-        b[4], b[5],
-        b[6] & 0x0f, b[7],
-        (b[8] & 0x3f) | 0x80, b[9],
-        b[10], b[11], b[12], b[13], b[14], b[15]
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6] & 0x0f,
+        b[7],
+        (b[8] & 0x3f) | 0x80,
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
     )
 }
 
@@ -113,20 +124,19 @@ impl SessionManager {
         let mut stats = load_json_or_default::<SessionStats>(&stats_path);
         let mut unclean_exit: Option<UncleanExitInfo> = None;
 
-        if let Ok(raw) = fs::read_to_string(&active_path) {
-            if let Ok(prev) = serde_json::from_str::<ActiveSessionMarker>(&raw) {
-                if !is_pid_alive(prev.pid) {
-                    stats.unclean_exits = stats.unclean_exits.saturating_add(1);
-                    unclean_exit = Some(UncleanExitInfo {
-                        prev_session_id: prev.session_id,
-                        prev_version: prev.app_version,
-                        started_at_ms: prev.started_at_ms,
-                        last_heartbeat_at_ms: prev.last_heartbeat_at_ms,
-                        last_active_view: prev.last_active_view,
-                        last_rss_mb: prev.last_rss_mb,
-                    });
-                }
-            }
+        if let Ok(raw) = fs::read_to_string(&active_path)
+            && let Ok(prev) = serde_json::from_str::<ActiveSessionMarker>(&raw)
+            && !is_pid_alive(prev.pid)
+        {
+            stats.unclean_exits = stats.unclean_exits.saturating_add(1);
+            unclean_exit = Some(UncleanExitInfo {
+                prev_session_id: prev.session_id,
+                prev_version: prev.app_version,
+                started_at_ms: prev.started_at_ms,
+                last_heartbeat_at_ms: prev.last_heartbeat_at_ms,
+                last_active_view: prev.last_active_view,
+                last_rss_mb: prev.last_rss_mb,
+            });
         }
 
         stats.total_sessions = stats.total_sessions.saturating_add(1);
@@ -171,10 +181,7 @@ impl SessionManager {
     }
 
     pub fn stats(&self) -> SessionStats {
-        self.stats
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.stats.lock().map(|g| g.clone()).unwrap_or_default()
     }
 
     /// Update the active session heartbeat on disk with the latest view name and memory usage.
@@ -256,18 +263,14 @@ fn write_json_best_effort<T: Serialize>(path: &Path, value: &T) {
         let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_name = format!(
             "{}.{}.{}.tmp",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("graft"),
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("graft"),
             std::process::id(),
             seq
         );
         let tmp = path.with_file_name(tmp_name);
-        if fs::write(&tmp, text.as_bytes()).is_ok() {
-            if fs::rename(&tmp, path).is_err() {
-                let _ = fs::write(path, text.as_bytes());
-                let _ = fs::remove_file(&tmp);
-            }
+        if fs::write(&tmp, text.as_bytes()).is_ok() && fs::rename(&tmp, path).is_err() {
+            let _ = fs::write(path, text.as_bytes());
+            let _ = fs::remove_file(&tmp);
         }
     }
 }

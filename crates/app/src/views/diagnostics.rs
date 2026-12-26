@@ -186,9 +186,18 @@ impl GraftWindow {
                 let max_bucket = snap.frame.buckets.iter().copied().max().unwrap_or(1).max(1);
                 let startup_line = format!(
                     "Startup: init={}ms  first_frame={}ms  repo_ready={}ms  |  Total frames: {}  Dropped(>16.7ms): {}  Freezes(warn/severe): {}/{}",
-                    snap.startup.init_ms.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
-                    snap.startup.first_frame_ms.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
-                    snap.startup.first_repo_ready_ms.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string()),
+                    snap.startup
+                        .init_ms
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    snap.startup
+                        .first_frame_ms
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
+                    snap.startup
+                        .first_repo_ready_ms
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "-".to_string()),
                     snap.frame.total_frames,
                     snap.frame.dropped_count,
                     snap.warning_freeze_count,
@@ -428,24 +437,19 @@ impl GraftWindow {
                 .into_any_element(),
         };
 
-        let export_btn = IntButton::new(
-            "diag-export-btn",
-            translate("diagnostics.export_bundle"),
-            p,
-        )
-        .variant(IntButtonVariant::Primary)
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.export_diagnostics_bundle(cx);
-        }));
+        let export_btn =
+            IntButton::new("diag-export-btn", translate("diagnostics.export_bundle"), p)
+                .variant(IntButtonVariant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.export_diagnostics_bundle(cx);
+                }));
 
-        let open_logs_btn = IntButton::new(
-            "diag-open-logs-btn",
-            translate("diagnostics.open_logs"),
-            p,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.open_logs_folder(cx);
-        }));
+        let open_logs_btn =
+            IntButton::new("diag-open-logs-btn", translate("diagnostics.open_logs"), p).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.open_logs_folder(cx);
+                }),
+            );
 
         let copy_btn = IntButton::new(
             "diag-copy-summary-btn",
@@ -456,14 +460,10 @@ impl GraftWindow {
             this.copy_diagnostics_summary(cx);
         }));
 
-        let close_btn = IntButton::new(
-            "diag-close-btn",
-            translate("diagnostics.close"),
-            p,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.close_diagnostics(cx);
-        }));
+        let close_btn = IntButton::new("diag-close-btn", translate("diagnostics.close"), p)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_diagnostics(cx);
+            }));
 
         IntModalDialog::new("diagnostics-modal", translate("diagnostics.title"), p)
             .title_icon(p.icon("icons/ui/info.svg", IconSize::Sm, t.accent))

@@ -159,7 +159,9 @@ impl FreezeWatchdog {
     /// to prove the UI thread is responsive.
     pub fn ack_main_thread(&self) {
         let now_rel = self.shared.started.elapsed().as_millis() as u64;
-        self.shared.last_ack_rel_ms.store(now_rel, Ordering::Release);
+        self.shared
+            .last_ack_rel_ms
+            .store(now_rel, Ordering::Release);
         self.shared.armed.store(true, Ordering::Release);
     }
 
@@ -198,10 +200,10 @@ impl FreezeWatchdog {
             *guard = true;
             self.shared.stop_cvar.notify_all();
         }
-        if let Ok(mut guard) = self.handle.lock() {
-            if let Some(h) = guard.take() {
-                let _ = h.join();
-            }
+        if let Ok(mut guard) = self.handle.lock()
+            && let Some(h) = guard.take()
+        {
+            let _ = h.join();
         }
     }
 }
@@ -241,7 +243,12 @@ mod tests {
         wd.stop();
 
         let captured = events.lock().expect("events lock");
-        assert_eq!(captured.len(), 2, "expected 1 warning + 1 severe, got {:?}", *captured);
+        assert_eq!(
+            captured.len(),
+            2,
+            "expected 1 warning + 1 severe, got {:?}",
+            *captured
+        );
         assert_eq!(captured[0].severity, FreezeSeverity::Warning);
         assert_eq!(captured[1].severity, FreezeSeverity::Severe);
         assert_eq!(captured[0].active_view, "diff_viewer");

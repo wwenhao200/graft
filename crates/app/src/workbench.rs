@@ -9648,8 +9648,7 @@ impl GraftWindow {
                 self.push_toast(translate("diagnostics.title"), msg, false, cx);
             }
             Err(err) => {
-                let msg = translate("diagnostics.export_failed")
-                    .replace("{err}", &err.to_string());
+                let msg = translate("diagnostics.export_failed").replace("{err}", &err.to_string());
                 self.push_toast(translate("diagnostics.title"), msg, true, cx);
             }
         }

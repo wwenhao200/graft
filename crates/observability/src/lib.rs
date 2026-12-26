@@ -18,14 +18,14 @@ use crate::memory::{MemorySnapshot, MemoryTracker};
 use crate::ops::{OpTracker, SlowOpRecord, StartupMilestones};
 use crate::privacy::redact;
 use crate::schema::{AppMetadata, OpCategory, TelemetryEnvelope, TelemetryEvent};
-use crate::session::{generate_id, now_unix_ms, SessionManager, SessionStats, UncleanExitInfo};
+use crate::session::{SessionManager, SessionStats, UncleanExitInfo, generate_id, now_unix_ms};
 use crate::storage::{
-    export_diagnostic_bundle, list_crash_logs, CrashLogEntry, LocalJsonlStore,
-    DEFAULT_MAX_METRICS_BYTES,
+    CrashLogEntry, DEFAULT_MAX_METRICS_BYTES, LocalJsonlStore, export_diagnostic_bundle,
+    list_crash_logs,
 };
 use crate::transport::{
-    LocalOutboxQueue, NoopTransport, RemoteTransport, DEFAULT_OUTBOX_MAX_AGE_SECS,
-    DEFAULT_OUTBOX_MAX_BYTES,
+    DEFAULT_OUTBOX_MAX_AGE_SECS, DEFAULT_OUTBOX_MAX_BYTES, LocalOutboxQueue, NoopTransport,
+    RemoteTransport,
 };
 use crate::watchdog::{FreezeEvent, FreezeWatchdog, WatchdogConfig};
 use anyhow::Result;
@@ -108,7 +108,7 @@ impl Default for DiagnosticsSnapshot {
 }
 
 enum WorkerMsg {
-    Event(TelemetryEnvelope),
+    Event(Box<TelemetryEnvelope>),
     Shutdown,
 }
 
@@ -188,7 +188,7 @@ pub fn init(config: ObservabilityConfig) {
                     breadcrumbs: crumbs,
                 },
             );
-            let _ = wd_tx.try_send(WorkerMsg::Event(env));
+            let _ = wd_tx.try_send(WorkerMsg::Event(Box::new(env)));
         });
 
         let _ = memory.record_sample();
@@ -354,7 +354,7 @@ impl ObservabilityRuntime {
             self.session.metadata(),
             event,
         );
-        let _ = self.tx.try_send(WorkerMsg::Event(env));
+        let _ = self.tx.try_send(WorkerMsg::Event(Box::new(env)));
     }
 }
 
@@ -377,19 +377,19 @@ pub fn shutdown() {
         peak_rss_mb: mem_snap.peak_rss_mb,
     });
     let _ = rt.tx.send(WorkerMsg::Shutdown);
-    if let Ok(mut guard) = rt.worker_handle.lock() {
-        if let Some(h) = guard.take() {
-            let _ = h.join();
-        }
+    if let Ok(mut guard) = rt.worker_handle.lock()
+        && let Some(h) = guard.take()
+    {
+        let _ = h.join();
     }
     rt.session.finish_clean();
 }
 
 pub fn record_frame_ms(duration_ms: f64) {
-    if let Some(rt) = RUNTIME.get() {
-        if rt.local_enabled.load(Ordering::Relaxed) {
-            rt.frames.record_frame_ms(duration_ms);
-        }
+    if let Some(rt) = RUNTIME.get()
+        && rt.local_enabled.load(Ordering::Relaxed)
+    {
+        rt.frames.record_frame_ms(duration_ms);
     }
 }
 
@@ -419,7 +419,10 @@ pub fn record_op(
         if !rt.local_enabled.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(evt) = rt.ops.record_op(category, name, duration_ms, ok, item_count) {
+        if let Some(evt) = rt
+            .ops
+            .record_op(category, name, duration_ms, ok, item_count)
+        {
             rt.emit(evt);
         }
     }
@@ -443,7 +446,12 @@ pub fn record_breadcrumb(event: impl AsRef<str>) {
 pub fn recent_breadcrumbs() -> Vec<String> {
     RUNTIME
         .get()
-        .and_then(|rt| rt.breadcrumbs.lock().ok().map(|q| q.iter().cloned().collect()))
+        .and_then(|rt| {
+            rt.breadcrumbs
+                .lock()
+                .ok()
+                .map(|q| q.iter().cloned().collect())
+        })
         .unwrap_or_default()
 }
 
@@ -483,10 +491,10 @@ pub fn record_panic(location: &str, message: &str, thread: &str) {
 }
 
 pub fn mark_init_ms(ms: u64) {
-    if let Some(rt) = RUNTIME.get() {
-        if let Some(evt) = rt.ops.mark_init_ms(ms) {
-            rt.emit(evt);
-        }
+    if let Some(rt) = RUNTIME.get()
+        && let Some(evt) = rt.ops.mark_init_ms(ms)
+    {
+        rt.emit(evt);
     }
 }
 
@@ -509,18 +517,18 @@ pub fn mark_first_repo_ready_now() {
 }
 
 pub fn mark_first_frame_ms(ms: u64) {
-    if let Some(rt) = RUNTIME.get() {
-        if let Some(evt) = rt.ops.mark_first_frame_ms(ms) {
-            rt.emit(evt);
-        }
+    if let Some(rt) = RUNTIME.get()
+        && let Some(evt) = rt.ops.mark_first_frame_ms(ms)
+    {
+        rt.emit(evt);
     }
 }
 
 pub fn mark_first_repo_ready_ms(ms: u64) {
-    if let Some(rt) = RUNTIME.get() {
-        if let Some(evt) = rt.ops.mark_first_repo_ready_ms(ms) {
-            rt.emit(evt);
-        }
+    if let Some(rt) = RUNTIME.get()
+        && let Some(evt) = rt.ops.mark_first_repo_ready_ms(ms)
+    {
+        rt.emit(evt);
     }
 }
 
@@ -571,13 +579,13 @@ pub fn update_remote_config(
     upload_crashes: bool,
     upload_performance: bool,
 ) {
-    if let Some(rt) = RUNTIME.get() {
-        if let Ok(mut g) = rt.remote.lock() {
-            g.enabled = enabled;
-            g.endpoint = endpoint;
-            g.upload_crashes = upload_crashes;
-            g.upload_performance = upload_performance;
-        }
+    if let Some(rt) = RUNTIME.get()
+        && let Ok(mut g) = rt.remote.lock()
+    {
+        g.enabled = enabled;
+        g.endpoint = endpoint;
+        g.upload_crashes = upload_crashes;
+        g.upload_performance = upload_performance;
     }
 }
 
