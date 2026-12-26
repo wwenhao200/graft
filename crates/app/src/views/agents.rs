@@ -75,7 +75,8 @@ impl GraftWindow {
                             })
                             .children(filtered.into_iter().enumerate().map(|(idx, tab)| {
                                 let id = tab.id.clone();
-                                let selected = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
+                                let selected =
+                                    self.active_center_tab == CenterTab::Terminal(tab.id.clone());
                                 let state_col = Self::agent_state_color(tab.state, p);
                                 let hl = if speed_active {
                                     self.shell.speed_search.match_ranges(&tab.title)
@@ -116,10 +117,8 @@ impl GraftWindow {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.active_center_tab = CenterTab::Terminal(id.clone());
                                         this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                                        if let Some(target) = this
-                                            .open_terminal_tabs
-                                            .iter()
-                                            .find(|t| t.id == id)
+                                        if let Some(target) =
+                                            this.open_terminal_tabs.iter().find(|t| t.id == id)
                                         {
                                             target.focus_handle.focus(window, cx);
                                         }

@@ -184,12 +184,7 @@ impl GraftWindow {
         cx.notify();
     }
 
-    pub(crate) fn toggle_terminal_launcher(
-        &mut self,
-        x: f32,
-        y: f32,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn toggle_terminal_launcher(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         self.terminal_launcher_open = !self.terminal_launcher_open;
         if self.terminal_launcher_open {
             self.terminal_launcher_pos = (x, y);
@@ -424,7 +419,10 @@ impl GraftWindow {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    if let Some(t) = this.open_terminal_tabs.iter().find(|t| t.id == tab_id_click)
+                    if let Some(t) = this
+                        .open_terminal_tabs
+                        .iter()
+                        .find(|t| t.id == tab_id_click)
                     {
                         t.focus_handle.focus(window, cx);
                     }

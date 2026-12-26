@@ -6918,106 +6918,110 @@ impl GraftWindow {
                 )
         });
 
-        let terminal_tabs = self.open_terminal_tabs.iter().enumerate().map(|(idx, tab)| {
-            let is_active = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
-            let tab_id_activate = tab.id.clone();
-            let tab_id_close = tab.id.clone();
-            let tab_id_ctx = tab.id.clone();
-            let state_dot = Self::agent_state_color(tab.state, p);
+        let terminal_tabs = self
+            .open_terminal_tabs
+            .iter()
+            .enumerate()
+            .map(|(idx, tab)| {
+                let is_active = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
+                let tab_id_activate = tab.id.clone();
+                let tab_id_close = tab.id.clone();
+                let tab_id_ctx = tab.id.clone();
+                let state_dot = Self::agent_state_color(tab.state, p);
 
-            div()
-                .id(SharedString::from(format!("center-tab-term-{idx}")))
-                .relative()
-                .h(p.s(26.0))
-                .px(p.s(9.0))
-                .rounded(p.s(6.0))
-                .border_1()
-                .flex()
-                .items_center()
-                .gap(p.s(6.0))
-                .flex_shrink_0()
-                .cursor_pointer()
-                .when(is_active, |el| {
-                    el.bg(rgb(active_tab_bg))
-                        .border_color(rgb(active_tab_border))
-                })
-                .when(!is_active, |el| {
-                    el.border_color(transparent_black())
-                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.active_center_tab = CenterTab::Terminal(tab_id_activate.clone());
-                    this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                    if let Some(t) = this
-                        .open_terminal_tabs
-                        .iter()
-                        .find(|t| t.id == tab_id_activate)
-                    {
-                        t.focus_handle.focus(window, cx);
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.open_context_menu(
-                            f32::from(ev.position.x),
-                            f32::from(ev.position.y),
-                            ContextMenuTarget::EditorTab {
-                                tab: CenterTab::Terminal(tab_id_ctx.clone()),
-                            },
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    div()
-                        .w(p.s(6.0))
-                        .h(p.s(6.0))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .bg(rgb(state_dot)),
-                )
-                .child(
-                    div()
-                        .text_size(p.font(13.0))
-                        .font_weight(if is_active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if is_active {
-                            t.text_bright
-                        } else {
-                            t.text_secondary
-                        }))
-                        .whitespace_nowrap()
-                        .child(tab.title.clone()),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("center-tab-term-close-{idx}")))
-                        .w(p.s(18.0))
-                        .h(p.s(18.0))
-                        .rounded(p.s(4.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                div()
+                    .id(SharedString::from(format!("center-tab-term-{idx}")))
+                    .relative()
+                    .h(p.s(26.0))
+                    .px(p.s(9.0))
+                    .rounded(p.s(6.0))
+                    .border_1()
+                    .flex()
+                    .items_center()
+                    .gap(p.s(6.0))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .when(is_active, |el| {
+                        el.bg(rgb(active_tab_bg))
+                            .border_color(rgb(active_tab_border))
+                    })
+                    .when(!is_active, |el| {
+                        el.border_color(transparent_black())
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.active_center_tab = CenterTab::Terminal(tab_id_activate.clone());
+                        this.shell.set_active_pane(ActivePane::DiffOrMerge);
+                        if let Some(t) = this
+                            .open_terminal_tabs
+                            .iter()
+                            .find(|t| t.id == tab_id_activate)
+                        {
+                            t.focus_handle.focus(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.close_center_terminal_tab(&tab_id_close, cx);
-                        }))
-                        .child(p.icon(
-                            "icons/ui/close.svg",
-                            graft_ui_shell::components::IconSize::Xs,
-                            t.text_muted,
-                        )),
-                )
-        });
+                            this.open_context_menu(
+                                f32::from(ev.position.x),
+                                f32::from(ev.position.y),
+                                ContextMenuTarget::EditorTab {
+                                    tab: CenterTab::Terminal(tab_id_ctx.clone()),
+                                },
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(p.s(6.0))
+                            .h(p.s(6.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(state_dot)),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.font(13.0))
+                            .font_weight(if is_active {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if is_active {
+                                t.text_bright
+                            } else {
+                                t.text_secondary
+                            }))
+                            .whitespace_nowrap()
+                            .child(tab.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("center-tab-term-close-{idx}")))
+                            .w(p.s(18.0))
+                            .h(p.s(18.0))
+                            .rounded(p.s(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_center_terminal_tab(&tab_id_close, cx);
+                            }))
+                            .child(p.icon(
+                                "icons/ui/close.svg",
+                                graft_ui_shell::components::IconSize::Xs,
+                                t.text_muted,
+                            )),
+                    )
+            });
 
         let launcher_plus_btn = div()
             .id("center-tab-terminal-plus")

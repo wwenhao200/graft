@@ -55,11 +55,10 @@ impl LocalPtyHandle {
             .master
             .try_clone_reader()
             .map_err(|e| io::Error::other(format!("pty clone reader failed: {e}")))?;
-        let writer = Arc::new(Mutex::new(Some(
-            pair.master
-                .take_writer()
-                .map_err(|e| io::Error::other(format!("pty take writer failed: {e}")))?,
-        )));
+        let writer =
+            Arc::new(Mutex::new(Some(pair.master.take_writer().map_err(
+                |e| io::Error::other(format!("pty take writer failed: {e}")),
+            )?)));
         let reader_writer = writer.clone();
 
         let (tx, rx) = mpsc::channel();

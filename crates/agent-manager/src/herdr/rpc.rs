@@ -140,10 +140,7 @@ pub fn parse_terminal_info(value: &Value) -> Option<TerminalInfo> {
         .and_then(Value::as_str)
         .and_then(AgentState::from_protocol_str)
         .unwrap_or(AgentState::Idle);
-    let alive = value
-        .get("alive")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
+    let alive = value.get("alive").and_then(Value::as_bool).unwrap_or(true);
     let command = value
         .get("command")
         .and_then(Value::as_str)
@@ -196,7 +193,9 @@ pub fn parse_runtime_event(note: &RpcNotification) -> Option<AgentRuntimeEvent> 
             let target = note.params.get("terminal").unwrap_or(&note.params);
             parse_terminal_info(target).map(AgentRuntimeEvent::TerminalUpdated)
         }
-        "snapshot" => Some(AgentRuntimeEvent::Snapshot(parse_terminal_list(&note.params))),
+        "snapshot" => Some(AgentRuntimeEvent::Snapshot(parse_terminal_list(
+            &note.params,
+        ))),
         _ => None,
     }
 }
@@ -263,14 +262,14 @@ mod tests {
         assert!(line.ends_with('\n'));
         assert!(line.contains("\"method\":\"terminal.list\""));
 
-        let resp_msg =
-            parse_wire_message(r#"{"jsonrpc":"2.0","id":7,"result":{"terminals":[]}}"#)
-                .expect("parse response");
+        let resp_msg = parse_wire_message(r#"{"jsonrpc":"2.0","id":7,"result":{"terminals":[]}}"#)
+            .expect("parse response");
         assert!(matches!(resp_msg, RpcWireMessage::Response(r) if r.id == 7));
 
-        let note_msg =
-            parse_wire_message(r#"{"jsonrpc":"2.0","method":"events","params":{"type":"events_lost"}}"#)
-                .expect("parse notification");
+        let note_msg = parse_wire_message(
+            r#"{"jsonrpc":"2.0","method":"events","params":{"type":"events_lost"}}"#,
+        )
+        .expect("parse notification");
         match note_msg {
             RpcWireMessage::Notification(n) => {
                 assert_eq!(parse_runtime_event(&n), Some(AgentRuntimeEvent::EventsLost));

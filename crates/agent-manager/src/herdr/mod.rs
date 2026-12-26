@@ -51,10 +51,7 @@ impl HerdrCoreRuntime {
     }
 
     /// Construct with a custom `RpcTransport` (used for testing or custom IPC transports).
-    pub fn with_transport(
-        transport: Arc<dyn RpcTransport>,
-        binary_path: Option<PathBuf>,
-    ) -> Self {
+    pub fn with_transport(transport: Arc<dyn RpcTransport>, binary_path: Option<PathBuf>) -> Self {
         Self {
             binary_path,
             transport: Some(transport),
@@ -274,11 +271,7 @@ mod tests {
         runtime.resize("t1", 120, 36).expect("resize");
         runtime.kill("t1").expect("kill");
 
-        let called: Vec<String> = mock
-            .recorded_calls()
-            .into_iter()
-            .map(|(m, _)| m)
-            .collect();
+        let called: Vec<String> = mock.recorded_calls().into_iter().map(|(m, _)| m).collect();
         assert_eq!(
             called,
             vec![

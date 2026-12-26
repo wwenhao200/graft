@@ -164,10 +164,7 @@ impl MockRpcTransport {
     }
 
     pub fn recorded_calls(&self) -> Vec<(String, Value)> {
-        self.calls
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.calls.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 

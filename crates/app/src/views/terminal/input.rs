@@ -99,10 +99,7 @@ mod tests {
             encode_keystroke(&ks("c", None, Modifiers::control())),
             Some(vec![0x03])
         );
-        assert_eq!(
-            encode_keystroke(&ks("v", None, Modifiers::control())),
-            None
-        );
+        assert_eq!(encode_keystroke(&ks("v", None, Modifiers::control())), None);
         assert_eq!(
             encode_keystroke(&ks("a", Some("你"), Modifiers::none())),
             Some("你".as_bytes().to_vec())
