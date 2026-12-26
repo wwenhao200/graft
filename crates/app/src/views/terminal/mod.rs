@@ -5,7 +5,7 @@ pub mod emulator;
 pub mod input;
 
 use crate::views::terminal::emulator::{
-    TerminalEmulator, TerminalLink, TerminalLinkTarget, TerminalSnapshot,
+    TerminalCursorShape, TerminalEmulator, TerminalLink, TerminalLinkTarget, TerminalSnapshot,
 };
 use crate::views::terminal::input::encode_keystroke;
 use crate::workbench::{CenterTab, GraftWindow};
@@ -726,23 +726,48 @@ impl Render for TerminalPaneView {
                     for run in runs {
                         let x = origin_x + cell_w * run.start_col as f32;
                         let w = cell_w * run.cell_count.max(1) as f32;
-                        if run.is_cursor {
-                            let rect = Bounds::new(point(x, y), size(w, cell_h));
-                            if focused {
-                                window.paint_quad(fill(rect, rgb(cursor_bg)));
-                            } else {
-                                window.paint_quad(quad(
-                                    rect,
-                                    Corners::default(),
-                                    Hsla::transparent_black(),
-                                    Edges::all(px(1.0)),
-                                    rgb(cursor_bg),
-                                    BorderStyle::Solid,
-                                ));
-                            }
-                        } else if let Some(bg) = run.bg {
+                        let solid_block_cursor = run.is_cursor
+                            && focused
+                            && snap.cursor_shape == TerminalCursorShape::Block;
+                        if !solid_block_cursor && let Some(bg) = run.bg {
                             let rect = Bounds::new(point(x, y), size(w, cell_h));
                             window.paint_quad(fill(rect, rgb(bg)));
+                        }
+                        if run.is_cursor {
+                            let rect = Bounds::new(point(x, y), size(w, cell_h));
+                            match (focused, snap.cursor_shape) {
+                                (true, TerminalCursorShape::Block) => {
+                                    window.paint_quad(fill(rect, rgb(cursor_bg)));
+                                }
+                                (true, TerminalCursorShape::Beam) => {
+                                    window.paint_quad(fill(
+                                        Bounds::new(point(x, y), size(px(2.0), cell_h)),
+                                        rgb(cursor_bg),
+                                    ));
+                                }
+                                (true, TerminalCursorShape::Underline) => {
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x, y + cell_h - px(2.0)),
+                                            size(w, px(2.0)),
+                                        ),
+                                        rgb(cursor_bg),
+                                    ));
+                                }
+                                (_, TerminalCursorShape::HollowBlock)
+                                | (false, TerminalCursorShape::Block)
+                                | (false, TerminalCursorShape::Beam)
+                                | (false, TerminalCursorShape::Underline) => {
+                                    window.paint_quad(quad(
+                                        rect,
+                                        Corners::default(),
+                                        Hsla::transparent_black(),
+                                        Edges::all(px(1.0)),
+                                        rgb(cursor_bg),
+                                        BorderStyle::Solid,
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -802,7 +827,10 @@ impl Render for TerminalPaneView {
                         if run.text.is_empty() || run.text.bytes().all(|b| b == b' ') {
                             continue;
                         }
-                        let fg_color = if run.is_cursor && focused {
+                        let fg_color = if run.is_cursor
+                            && focused
+                            && snap.cursor_shape == TerminalCursorShape::Block
+                        {
                             rgb(term_bg)
                         } else {
                             rgb(run.fg)

@@ -2,30 +2,34 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::herdr::rpc::{
-    RpcRequest, RpcWireMessage, build_terminal_attach_params, build_terminal_resize_params,
-    parse_wire_message,
+    FRAME_CLOSE, FRAME_CREDIT, FRAME_DATA, FRAME_RESIZE, FRAME_SIZE_CONTROL, HELLO_FRAMED_LINE,
+    RpcRequest, RpcWireMessage, build_terminal_attach_params, encode_frame, parse_wire_message,
+    read_frame,
 };
+use crate::osc7501::extract_latest_state;
 use crate::runtime::{AttachHandle, TerminalAttachChunk};
 use crate::state::AgentState;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-/// Live bidirectional `terminal.attach` session connected to a `herdr-core` PTY.
+const INITIAL_STREAM_CREDIT: u32 = 1024 * 1024;
+
+/// Live bidirectional `terminal.attach` session connected to a `herdr-core` PTY
+/// using the official framed binary protocol from `herdrdev/herdr-app`.
 ///
-/// Streams raw VT/ANSI output bytes and `RESIZE` notifications on a background thread and invokes
-/// `wakeup` immediately on every chunk (zero idle UI polling).
+/// Streams raw VT/ANSI output bytes, `SIZE_CONTROL` resize frames, and `CLOSE` events on a
+/// background reader thread while refilling flow-control `CREDIT` frames and invoking `wakeup`
+/// immediately on every chunk (zero idle UI polling).
 pub struct HerdrAttachHandle {
-    terminal_id: String,
+    channel: u32,
     child: Child,
-    stdin: Option<ChildStdin>,
+    writer_tx: Option<Sender<Vec<u8>>>,
     rx: Receiver<TerminalAttachChunk>,
-    next_id: AtomicU64,
 }
 
 impl HerdrAttachHandle {
@@ -59,63 +63,163 @@ impl HerdrAttachHandle {
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("hc attach stdout unavailable"))?;
+        let mut reader = BufReader::new(stdout);
 
+        // 1. Framed hello handshake.
+        stdin.write_all(HELLO_FRAMED_LINE.as_bytes())?;
+        stdin.flush()?;
+        let mut hello_line = String::new();
+        if reader.read_line(&mut hello_line)? == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "hc connect closed stdout before hello reply",
+            ));
+        }
+        let hello_val: Value = serde_json::from_str(hello_line.trim())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if let Some(err) = hello_val.get("error") {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other(format!("herdr-core refused hello: {err}")));
+        }
+
+        // 2. Call `terminal.attach` on channel 0 to allocate the binary stream channel.
         let attach_req = RpcRequest::new(
             1,
             "terminal.attach",
             build_terminal_attach_params(&terminal_id, cols, rows),
         );
-        stdin.write_all(attach_req.to_ndjson_line()?.as_bytes())?;
+        let req_bytes = serde_json::to_vec(&attach_req)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        stdin.write_all(&encode_frame(0, FRAME_DATA, &req_bytes))?;
         stdin.flush()?;
 
-        let (tx, rx) = mpsc::channel();
+        let mut early_frames: Vec<(u32, u8, Vec<u8>)> = Vec::new();
+        let channel = loop {
+            let Some((ch, kind, payload)) = read_frame(&mut reader)? else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "hc connect closed stdout before terminal.attach reply",
+                ));
+            };
+            if ch != 0 {
+                early_frames.push((ch, kind, payload));
+                continue;
+            }
+            if kind != FRAME_DATA {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&payload);
+            if let Ok(RpcWireMessage::Response(resp)) = parse_wire_message(text.trim())
+                && resp.id == 1
+            {
+                if let Some(err) = resp.error {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io::Error::other(format!(
+                        "terminal.attach RPC error {}: {}",
+                        err.code, err.message
+                    )));
+                }
+                let result = resp.result.unwrap_or(Value::Null);
+                let Some(ch) = result.get("channel").and_then(Value::as_u64) else {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io::Error::other("terminal.attach reply missing channel"));
+                };
+                break ch as u32;
+            }
+        };
+
+        // 3. Dedicated writer thread so UI input/resize/credit never block on pipe backpressure.
+        let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>();
         thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
+            while let Ok(frame) = writer_rx.recv() {
+                if stdin.write_all(&frame).is_err() || stdin.flush().is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Grant initial stream flow-control credit immediately.
+        let _ = writer_tx.send(encode_frame(
+            channel,
+            FRAME_CREDIT,
+            &INITIAL_STREAM_CREDIT.to_le_bytes(),
+        ));
+
+        // 4. Background framed reader thread.
+        let (tx, rx) = mpsc::channel();
+        let credit_tx = writer_tx.clone();
+        thread::spawn(move || {
+            let handle_frame = |ch: u32, kind: u8, payload: Vec<u8>| -> bool {
+                if ch != channel {
+                    return true;
+                }
+                if kind == FRAME_DATA && !payload.is_empty() {
+                    let credit = payload.len().min(u32::MAX as usize) as u32;
+                    let _ =
+                        credit_tx.send(encode_frame(channel, FRAME_CREDIT, &credit.to_le_bytes()));
+                    let text = String::from_utf8_lossy(&payload);
+                    if let Some(state) = extract_latest_state(&text) {
+                        let _ = tx.send(TerminalAttachChunk::StateChanged(state));
+                    }
+                }
+                if let Some(chunk) = decode_framed_channel_event(kind, payload) {
+                    let is_closed = matches!(chunk, TerminalAttachChunk::Closed(_));
+                    if tx.send(chunk).is_err() {
+                        return false;
+                    }
+                    if let Some(cb) = &wakeup {
+                        cb();
+                    }
+                    if is_closed {
+                        return false;
+                    }
+                }
+                true
+            };
+
+            for (ch, kind, payload) in early_frames {
+                if !handle_frame(ch, kind, payload) {
+                    return;
+                }
+            }
+
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => {
+                match read_frame(&mut reader) {
+                    Ok(Some((ch, kind, payload))) => {
+                        if !handle_frame(ch, kind, payload) {
+                            break;
+                        }
+                    }
+                    Ok(None) | Err(_) => {
                         let _ = tx.send(TerminalAttachChunk::Closed(None));
                         if let Some(cb) = &wakeup {
                             cb();
                         }
                         break;
                     }
-                    Ok(_) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        if let Some(chunk) = decode_attach_frame(trimmed) {
-                            if tx.send(chunk).is_err() {
-                                break;
-                            }
-                            if let Some(cb) = &wakeup {
-                                cb();
-                            }
-                        }
-                    }
                 }
             }
         });
 
         Ok(Self {
-            terminal_id,
+            channel,
             child,
-            stdin: Some(stdin),
+            writer_tx: Some(writer_tx),
             rx,
-            next_id: AtomicU64::new(2),
         })
     }
 
-    fn send_rpc(&mut self, method: &str, params: Value) -> io::Result<()> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let req = RpcRequest::new(id, method, params);
-        let line = req.to_ndjson_line()?;
-        if let Some(stdin) = self.stdin.as_mut() {
-            stdin.write_all(line.as_bytes())?;
-            stdin.flush()?;
+    fn send_frame(&self, kind: u8, payload: &[u8]) -> io::Result<()> {
+        if let Some(tx) = self.writer_tx.as_ref() {
+            tx.send(encode_frame(self.channel, kind, payload))
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "hc writer closed"))?;
         }
         Ok(())
     }
@@ -123,19 +227,17 @@ impl HerdrAttachHandle {
 
 impl AttachHandle for HerdrAttachHandle {
     fn write_raw(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let text = String::from_utf8_lossy(bytes);
-        self.send_rpc(
-            "terminal.input",
-            json!({
-                "terminal": self.terminal_id,
-                "data": text,
-            }),
-        )
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.send_frame(FRAME_DATA, bytes)
     }
 
     fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
-        let params = build_terminal_resize_params(&self.terminal_id, cols, rows);
-        self.send_rpc("terminal.resize", params)
+        let mut payload = [0u8; 4];
+        payload[0..2].copy_from_slice(&cols.to_le_bytes());
+        payload[2..4].copy_from_slice(&rows.to_le_bytes());
+        self.send_frame(FRAME_RESIZE, &payload)
     }
 
     fn poll_chunks(&mut self) -> Vec<TerminalAttachChunk> {
@@ -147,8 +249,9 @@ impl AttachHandle for HerdrAttachHandle {
     }
 
     fn detach(&mut self) -> io::Result<()> {
-        // Closing the `hc connect` bridge detaches without killing the remote `hc` PTY.
-        self.stdin.take();
+        // Send CLOSE on our attach channel so the remote `herdr-core` terminal stays alive.
+        let _ = self.send_frame(FRAME_CLOSE, &[]);
+        self.writer_tx.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
         Ok(())
@@ -158,6 +261,26 @@ impl AttachHandle for HerdrAttachHandle {
 impl Drop for HerdrAttachHandle {
     fn drop(&mut self) {
         let _ = self.detach();
+    }
+}
+
+/// Decode a binary channel frame from an attached `herdr-core` terminal stream.
+pub fn decode_framed_channel_event(kind: u8, payload: Vec<u8>) -> Option<TerminalAttachChunk> {
+    match kind {
+        FRAME_DATA if !payload.is_empty() => Some(TerminalAttachChunk::Output(payload)),
+        FRAME_SIZE_CONTROL if payload.len() >= 4 => {
+            let cols = u16::from_le_bytes([payload[0], payload[1]]);
+            let rows = u16::from_le_bytes([payload[2], payload[3]]);
+            Some(TerminalAttachChunk::Resized { cols, rows })
+        }
+        FRAME_CLOSE => {
+            let code = serde_json::from_slice::<Value>(&payload)
+                .ok()
+                .and_then(|v| v.get("exit_code").and_then(Value::as_i64))
+                .map(|c| c as i32);
+            Some(TerminalAttachChunk::Closed(code))
+        }
+        _ => None,
     }
 }
 
@@ -236,6 +359,22 @@ mod tests {
         assert_eq!(
             state,
             Some(TerminalAttachChunk::StateChanged(AgentState::Blocked))
+        );
+
+        assert_eq!(
+            decode_framed_channel_event(FRAME_DATA, b"\x1b[?25lhi".to_vec()),
+            Some(TerminalAttachChunk::Output(b"\x1b[?25lhi".to_vec()))
+        );
+        assert_eq!(
+            decode_framed_channel_event(FRAME_SIZE_CONTROL, vec![120, 0, 40, 0, 1]),
+            Some(TerminalAttachChunk::Resized {
+                cols: 120,
+                rows: 40
+            })
+        );
+        assert_eq!(
+            decode_framed_channel_event(FRAME_CLOSE, br#"{"exit_code":0}"#.to_vec()),
+            Some(TerminalAttachChunk::Closed(Some(0)))
         );
     }
 }

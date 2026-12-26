@@ -58,6 +58,15 @@ pub struct TerminalLink {
     pub target: TerminalLinkTarget,
 }
 
+/// Visual shape of the terminal cursor requested by the guest program (DECSCUSR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalCursorShape {
+    Block,
+    Beam,
+    Underline,
+    HollowBlock,
+}
+
 /// Renderable snapshot of the visible terminal grid.
 #[derive(Debug, Clone)]
 pub struct TerminalSnapshot {
@@ -70,6 +79,7 @@ pub struct TerminalSnapshot {
     pub cursor_col: usize,
     #[allow(dead_code)]
     pub cursor_visible: bool,
+    pub cursor_shape: TerminalCursorShape,
 }
 
 /// Pure-Rust VT/ANSI terminal emulator backed by `alacritty_terminal`.
@@ -372,7 +382,19 @@ impl TerminalEmulator {
         let cursor = grid.cursor.point;
         let cursor_row = (cursor.line.0 + display_offset).max(0) as usize;
         let cursor_col = cursor.column.0;
-        let cursor_visible = display_offset == 0 && cursor_row < self.rows;
+        let raw_shape = self.term.cursor_style().shape;
+        let cursor_visible = display_offset == 0
+            && cursor_row < self.rows
+            && self.term.mode().contains(TermMode::SHOW_CURSOR)
+            && raw_shape != alacritty_terminal::vte::ansi::CursorShape::Hidden;
+        let cursor_shape = match raw_shape {
+            alacritty_terminal::vte::ansi::CursorShape::Beam => TerminalCursorShape::Beam,
+            alacritty_terminal::vte::ansi::CursorShape::Underline => TerminalCursorShape::Underline,
+            alacritty_terminal::vte::ansi::CursorShape::HollowBlock => {
+                TerminalCursorShape::HollowBlock
+            }
+            _ => TerminalCursorShape::Block,
+        };
 
         let mut out_rows = Vec::with_capacity(self.rows);
         for row_idx in 0..self.rows {
@@ -463,6 +485,7 @@ impl TerminalEmulator {
             cursor_row,
             cursor_col,
             cursor_visible,
+            cursor_shape,
         }
     }
 }
@@ -576,5 +599,38 @@ mod tests {
         assert!(snap.rows[1][1].is_cursor);
         assert_eq!(snap.cursor_row, 1);
         assert_eq!(snap.cursor_col, 6);
+    }
+
+    #[test]
+    fn respects_dectcem_hide_cursor_and_cursor_shapes() {
+        let mut emu = TerminalEmulator::new(80, 24);
+        // Simulate a TUI agent (e.g. Claude Code / Ink) hiding the hardware cursor
+        // and drawing its own software inverse-video cursor on the left while leaving
+        // the terminal cursor parked at the end of the line.
+        emu.feed(b"\x1b[?25l> \x1b[7m \x1b[27m                    ");
+        let hidden = emu.snapshot(true);
+        assert!(!hidden.cursor_visible);
+        assert!(
+            hidden
+                .rows
+                .iter()
+                .all(|row| row.iter().all(|run| !run.is_cursor)),
+            "hidden cursor must not paint a phantom cursor quad"
+        );
+
+        // Re-enabling DECTCEM restores cursor visibility and DECSCUSR selects shape.
+        emu.feed(b"\x1b[?25h\x1b[5 q");
+        let beam = emu.snapshot(true);
+        assert!(beam.cursor_visible);
+        assert_eq!(beam.cursor_shape, TerminalCursorShape::Beam);
+
+        emu.feed(b"\x1b[3 q");
+        assert_eq!(
+            emu.snapshot(true).cursor_shape,
+            TerminalCursorShape::Underline
+        );
+
+        emu.feed(b"\x1b[2 q");
+        assert_eq!(emu.snapshot(true).cursor_shape, TerminalCursorShape::Block);
     }
 }

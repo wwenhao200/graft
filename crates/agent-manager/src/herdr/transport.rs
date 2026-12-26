@@ -1,7 +1,10 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::herdr::rpc::{RpcRequest, RpcWireMessage, parse_wire_message};
+use crate::herdr::rpc::{
+    FRAME_DATA, HELLO_FRAMED_LINE, RpcRequest, RpcWireMessage, encode_frame, parse_wire_message,
+    read_frame,
+};
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -65,7 +68,7 @@ impl StdioBridgeTransport {
         }
 
         let mut child = cmd.spawn()?;
-        let stdin = child
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("hc connect stdin unavailable"))?;
@@ -73,11 +76,33 @@ impl StdioBridgeTransport {
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("hc connect stdout unavailable"))?;
+        let mut stdout = BufReader::new(stdout);
+
+        // Perform the official `herdr-core` framed handshake (`hello { framed: true }`).
+        stdin.write_all(HELLO_FRAMED_LINE.as_bytes())?;
+        stdin.flush()?;
+        let mut hello_line = String::new();
+        let n = stdout.read_line(&mut hello_line)?;
+        if n == 0 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "hc connect closed stdout before hello reply",
+            ));
+        }
+        let hello_val: Value = serde_json::from_str(hello_line.trim())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if let Some(err) = hello_val.get("error") {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other(format!("herdr-core refused hello: {err}")));
+        }
 
         Ok(BridgeProcess {
             child,
             stdin,
-            stdout: BufReader::new(stdout),
+            stdout,
         })
     }
 }
@@ -86,7 +111,9 @@ impl RpcTransport for StdioBridgeTransport {
     fn call(&self, method: &str, params: Value) -> io::Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = RpcRequest::new(id, method, params);
-        let line = req.to_ndjson_line()?;
+        let req_bytes =
+            serde_json::to_vec(&req).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let frame = encode_frame(0, FRAME_DATA, &req_bytes);
 
         let mut guard = self
             .conn
@@ -101,24 +128,21 @@ impl RpcTransport for StdioBridgeTransport {
             let bridge = guard
                 .as_mut()
                 .ok_or_else(|| io::Error::other("herdr bridge missing"))?;
-            bridge.stdin.write_all(line.as_bytes())?;
+            bridge.stdin.write_all(&frame)?;
             bridge.stdin.flush()?;
 
-            let mut buf = String::new();
             loop {
-                buf.clear();
-                let n = bridge.stdout.read_line(&mut buf)?;
-                if n == 0 {
+                let Some((channel, kind, payload)) = read_frame(&mut bridge.stdout)? else {
                     break Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
                         "hc connect closed stdout before response",
                     ));
-                }
-                let trimmed = buf.trim();
-                if trimmed.is_empty() {
+                };
+                if channel != 0 || kind != FRAME_DATA {
                     continue;
                 }
-                match parse_wire_message(trimmed)? {
+                let text = String::from_utf8_lossy(&payload);
+                match parse_wire_message(text.trim())? {
                     RpcWireMessage::Response(resp) if resp.id == id => {
                         if let Some(err) = resp.error {
                             break Err(io::Error::other(format!(

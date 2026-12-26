@@ -6,10 +6,53 @@ use crate::runtime::{AgentRuntimeEvent, TerminalInfo};
 use crate::state::AgentState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io;
+use std::io::{self, Read};
 use std::path::PathBuf;
 
 pub const JSONRPC_VERSION: &str = "2.0";
+
+/// Framed wire protocol constants matching `herdrdev/herdr-app` (`hc connect` framed mode):
+/// 9-byte header (`channel: u32 LE` + `kind: u8` + `len: u32 LE`) followed by `len` payload bytes.
+/// Channel 0 carries JSON-RPC frames; channels > 0 carry raw terminal byte streams.
+pub const FRAME_HEADER_LEN: usize = 9;
+pub const FRAME_DATA: u8 = 0;
+pub const FRAME_CREDIT: u8 = 1;
+pub const FRAME_CLOSE: u8 = 2;
+pub const FRAME_RESIZE: u8 = 3;
+pub const FRAME_FOCUS: u8 = 4;
+pub const FRAME_FACTS: u8 = 5;
+pub const FRAME_AUTOMATIC_INPUT: u8 = 6;
+pub const FRAME_SIZE_CONTROL: u8 = 7;
+
+/// Initial newline-delimited JSON-RPC handshake that switches `hc connect` into framed mode.
+pub const HELLO_FRAMED_LINE: &str =
+    "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n";
+
+/// Encode a single `herdr-core` framed wire packet.
+pub fn encode_frame(channel: u32, kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
+    out.extend_from_slice(&channel.to_le_bytes());
+    out.push(kind);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Read a single `herdr-core` framed wire packet from `reader`.
+pub fn read_frame(reader: &mut impl Read) -> io::Result<Option<(u32, u8, Vec<u8>)>> {
+    let mut header = [0u8; FRAME_HEADER_LEN];
+    match reader.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    let channel = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let kind = header[4];
+    let len = u32::from_le_bytes([header[5], header[6], header[7], header[8]]) as usize;
+    let mut payload = vec![0u8; len];
+    reader.read_exact(&mut payload)?;
+    Ok(Some((channel, kind, payload)))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RpcRequest {
@@ -206,10 +249,17 @@ pub fn build_terminal_run_params(spec: &AgentLaunchSpec) -> Value {
     argv.extend(spec.args.iter().cloned());
 
     json!({
-        "name": spec.name,
+        "argv": argv,
         "cwd": spec.worktree_path.to_string_lossy(),
-        "command": argv,
-        "bg": true,
+        "env": {
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "TERM_PROGRAM": "herdr",
+        },
+        "keep": true,
+        "labels": {
+            "graft.name": spec.name,
+        },
     })
 }
 
@@ -246,8 +296,8 @@ pub fn build_terminal_attach_params(id: &str, cols: u16, rows: u16) -> Value {
         "terminal": id,
         "cols": cols,
         "rows": rows,
-        "observe": false,
-        "resize_notifications": true,
+        "history": 2000,
+        "size_control": true,
     })
 }
 
@@ -294,5 +344,25 @@ mod tests {
         assert_eq!(list[1].id, "wsl/t3");
         assert_eq!(list[1].machine, "wsl");
         assert_eq!(list[2].id, "t2");
+    }
+
+    #[test]
+    fn roundtrips_herdr_core_binary_frames() {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&encode_frame(0, FRAME_DATA, br#"{"id":1}"#));
+        wire.extend_from_slice(&encode_frame(7, FRAME_CREDIT, &(1024u32).to_le_bytes()));
+        wire.extend_from_slice(&encode_frame(7, FRAME_RESIZE, &[120, 0, 40, 0]));
+        wire.extend_from_slice(&encode_frame(7, FRAME_CLOSE, &[]));
+
+        let mut cursor = io::Cursor::new(wire);
+        let f1 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(f1, (0, FRAME_DATA, br#"{"id":1}"#.to_vec()));
+        let f2 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(f2, (7, FRAME_CREDIT, 1024u32.to_le_bytes().to_vec()));
+        let f3 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(f3, (7, FRAME_RESIZE, vec![120, 0, 40, 0]));
+        let f4 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(f4, (7, FRAME_CLOSE, Vec::new()));
+        assert!(read_frame(&mut cursor).unwrap().is_none());
     }
 }
