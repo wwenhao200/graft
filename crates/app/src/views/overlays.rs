@@ -3894,9 +3894,10 @@ impl GraftWindow {
             ),
         };
 
-        let label_col_w = p.s(96.0);
+        let use_fixed_label_col = is_new_branch || subtitle.is_some();
+        let label_col_w = p.s(88.0);
         let mut dialog = IntModalDialog::new("text-prompt-dialog", title, p)
-            .width(480.0)
+            .width(460.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.pending_prompt = None;
@@ -3911,7 +3912,7 @@ impl GraftWindow {
                 .gap(p.s(10.0))
                 .child(
                     div()
-                        .w(label_col_w)
+                        .when(use_fixed_label_col, |el| el.w(label_col_w))
                         .flex_shrink_0()
                         .text_size(p.font(13.0))
                         .text_color(rgb(t.text_primary))
@@ -4650,7 +4651,7 @@ impl GraftWindow {
                 }
                 items
             }
-            ContextMenuTarget::BranchFolder => {
+            ContextMenuTarget::BranchFolder { .. } => {
                 vec![
                     IntMenuItem::action("ctx-bfolder-expand", translate("context.expand_all"))
                         .with_icon("icons/ui/chevron-down.svg")

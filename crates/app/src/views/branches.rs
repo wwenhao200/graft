@@ -415,6 +415,10 @@ impl GraftWindow {
                                             let tag_click = tag.clone();
                                             let tag_ctx = tag.clone();
                                             let tag_label = tag.clone();
+                                            let is_ctx_target = matches!(
+                                                self.context_menu.as_ref().map(|m| &m.target),
+                                                Some(ContextMenuTarget::Tag { name }) if name == tag
+                                            );
                                             div()
                                                 .w_full()
                                                 .on_mouse_down(
@@ -448,7 +452,14 @@ impl GraftWindow {
                                                         .items_center()
                                                         .gap(p.s(6.0))
                                                         .cursor_pointer()
-                                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                        .when(is_ctx_target, |el| {
+                                                            el.bg(rgb(t.selected_active))
+                                                        })
+                                                        .when(!is_ctx_target, |el| {
+                                                            el.hover(move |s| {
+                                                                s.bg(rgb(t.hover_surface))
+                                                            })
+                                                        })
                                                         .on_click(cx.listener(
                                                             move |this, ev: &ClickEvent, _, cx| {
                                                                 this.shell.set_active_pane(pane_id);
@@ -685,6 +696,11 @@ impl GraftWindow {
                 expanded,
             } => {
                 let indent = p.s(6.0 + depth as f32 * 14.0);
+                let is_ctx_target = matches!(
+                    self.context_menu.as_ref().map(|m| &m.target),
+                    Some(ContextMenuTarget::BranchFolder { key: ctx_key }) if ctx_key == &key
+                );
+                let key_ctx = key.clone();
                 div()
                     .id(SharedString::from(format!("branch-dir-{scope}-{idx}")))
                     .min_w_full()
@@ -696,7 +712,10 @@ impl GraftWindow {
                     .items_center()
                     .gap(p.s(5.0))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                    .when(is_ctx_target, |el| el.bg(rgb(t.selected_active)))
+                    .when(!is_ctx_target, |el| {
+                        el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -705,7 +724,9 @@ impl GraftWindow {
                             this.open_context_menu(
                                 f32::from(ev.position.x),
                                 f32::from(ev.position.y),
-                                ContextMenuTarget::BranchFolder,
+                                ContextMenuTarget::BranchFolder {
+                                    key: key_ctx.clone(),
+                                },
                                 cx,
                             );
                         }),
@@ -766,7 +787,13 @@ impl GraftWindow {
                     .commit_log_branch_filter
                     .as_deref()
                     .is_some_and(|b| b == branch_name);
-                let pane_active = self.shell.active_pane == pane_id;
+                let is_ctx_target = matches!(
+                    self.context_menu.as_ref().map(|m| &m.target),
+                    Some(ContextMenuTarget::Branch { name, is_remote })
+                        if name == &branch_name && *is_remote == branch.is_remote
+                );
+                let highlighted = is_selected || is_ctx_target;
+                let pane_active = self.shell.active_pane == pane_id || is_ctx_target;
 
                 div()
                     .min_w_full()
@@ -798,7 +825,7 @@ impl GraftWindow {
                             .items_center()
                             .gap(p.s(6.0))
                             .cursor_pointer()
-                            .when(is_selected, |el| {
+                            .when(highlighted, |el| {
                                 el.bg(rgb(if pane_active {
                                     t.selected_active
                                 } else {
@@ -806,7 +833,7 @@ impl GraftWindow {
                                 }))
                             })
                             .hover(move |s| {
-                                if is_selected {
+                                if highlighted {
                                     s
                                 } else {
                                     s.bg(rgb(t.hover_surface))

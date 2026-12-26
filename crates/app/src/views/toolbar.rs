@@ -655,7 +655,7 @@ impl GraftWindow {
         let left_x = if cfg!(target_os = "macos") {
             76.0
         } else {
-            p.s_f32(STRIPE_WIDTH_PX as f32)
+            STRIPE_WIDTH_PX as f32
         };
 
         let total_project_items = self.project_picker_items().len();
@@ -973,7 +973,7 @@ impl GraftWindow {
         }
 
         IntPopoverCard::new("project-picker-popover", p)
-            .position(left_x, p.s_f32((TOOLBAR_HEIGHT_PX + 4) as f32))
+            .position(left_x, (TOOLBAR_HEIGHT_PX + 2) as f32)
             .width(390.0)
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.project_picker_open = false;
@@ -1264,7 +1264,7 @@ impl GraftWindow {
             };
 
         IntPopoverCard::new("branch-picker-popover", p)
-            .position(p.s_f32(158.0), p.s_f32((TOOLBAR_HEIGHT_PX + 4) as f32))
+            .position(158.0, (TOOLBAR_HEIGHT_PX + 2) as f32)
             .width(400.0)
             .advertiser(translate("popup.hint_nav"))
             .on_dismiss(cx.listener(|this, _, _, cx| {

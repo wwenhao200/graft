@@ -600,7 +600,9 @@ pub(crate) enum ContextMenuTarget {
         name: String,
         is_remote: bool,
     },
-    BranchFolder,
+    BranchFolder {
+        key: String,
+    },
     Tag {
         name: String,
     },
@@ -8508,6 +8510,12 @@ impl GraftWindow {
             t.island_tab_inactive_border
         };
         let git_log_active = self.active_center_tab == CenterTab::GitLog;
+        let git_log_ctx_target = matches!(
+            self.context_menu.as_ref().map(|m| &m.target),
+            Some(ContextMenuTarget::EditorTab {
+                tab: CenterTab::GitLog,
+            })
+        );
 
         // Count duplicate file titles so we only append a short qualifier when needed.
         let mut title_counts: HashMap<&str, usize> = HashMap::new();
@@ -8531,7 +8539,11 @@ impl GraftWindow {
                 el.bg(rgb(active_tab_bg))
                     .border_color(rgb(active_tab_border))
             })
-            .when(!git_log_active, |el| {
+            .when(!git_log_active && git_log_ctx_target, |el| {
+                el.bg(rgb(t.selected_active))
+                    .border_color(transparent_black())
+            })
+            .when(!git_log_active && !git_log_ctx_target, |el| {
                 el.border_color(transparent_black())
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
             })
@@ -8591,6 +8603,12 @@ impl GraftWindow {
 
         let diff_tabs = self.open_diff_tabs.iter().enumerate().map(|(idx, tab)| {
             let is_active = self.active_center_tab == CenterTab::Diff(tab.key.clone());
+            let is_ctx_target = matches!(
+                self.context_menu.as_ref().map(|m| &m.target),
+                Some(ContextMenuTarget::EditorTab {
+                    tab: CenterTab::Diff(k),
+                }) if *k == tab.key
+            );
             let key_activate = tab.key.clone();
             let key_close_btn = tab.key.clone();
             let key_middle = tab.key.clone();
@@ -8650,7 +8668,11 @@ impl GraftWindow {
                     el.bg(rgb(active_tab_bg))
                         .border_color(rgb(active_tab_border))
                 })
-                .when(!is_active, |el| {
+                .when(!is_active && is_ctx_target, |el| {
+                    el.bg(rgb(t.selected_active))
+                        .border_color(transparent_black())
+                })
+                .when(!is_active && !is_ctx_target, |el| {
                     el.border_color(transparent_black())
                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                 })
@@ -8768,6 +8790,12 @@ impl GraftWindow {
         }
         let file_tabs = self.open_file_tabs.iter().enumerate().map(|(idx, tab)| {
             let is_active = self.active_center_tab == CenterTab::File(tab.rel_path.clone());
+            let is_ctx_target = matches!(
+                self.context_menu.as_ref().map(|m| &m.target),
+                Some(ContextMenuTarget::EditorTab {
+                    tab: CenterTab::File(rel),
+                }) if *rel == tab.rel_path
+            );
             let is_dirty = self.file_editor_path.as_deref() == Some(tab.rel_path.as_str())
                 && self.file_editor_dirty;
             let path_activate = tab.rel_path.clone();
@@ -8826,7 +8854,11 @@ impl GraftWindow {
                     el.bg(rgb(active_tab_bg))
                         .border_color(rgb(active_tab_border))
                 })
-                .when(!is_active, |el| {
+                .when(!is_active && is_ctx_target, |el| {
+                    el.bg(rgb(t.selected_active))
+                        .border_color(transparent_black())
+                })
+                .when(!is_active && !is_ctx_target, |el| {
                     el.border_color(transparent_black())
                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                 })
@@ -8937,6 +8969,12 @@ impl GraftWindow {
             .enumerate()
             .map(|(idx, tab)| {
                 let is_active = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
+                let is_ctx_target = matches!(
+                    self.context_menu.as_ref().map(|m| &m.target),
+                    Some(ContextMenuTarget::EditorTab {
+                        tab: CenterTab::Terminal(id),
+                    }) if *id == tab.id
+                );
                 let tab_id_activate = tab.id.clone();
                 let tab_id_close = tab.id.clone();
                 let tab_id_ctx = tab.id.clone();
@@ -8984,7 +9022,11 @@ impl GraftWindow {
                         el.bg(rgb(active_tab_bg))
                             .border_color(rgb(active_tab_border))
                     })
-                    .when(!is_active, |el| {
+                    .when(!is_active && is_ctx_target, |el| {
+                        el.bg(rgb(t.selected_active))
+                            .border_color(transparent_black())
+                    })
+                    .when(!is_active && !is_ctx_target, |el| {
                         el.border_color(transparent_black())
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                     })

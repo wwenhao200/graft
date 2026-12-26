@@ -400,6 +400,10 @@ impl GraftWindow {
                                     palette: p.clone(),
                                 };
 
+                                let is_ctx_target = matches!(
+                                    self.context_menu.as_ref().map(|m| &m.target),
+                                    Some(ContextMenuTarget::WelcomeProject { repo_path }) if repo_path == &repo_str
+                                );
                                 div()
                                     .id(SharedString::from(format!("welcome-recent-{row_id}")))
                                     .group(group_name.clone())
@@ -414,7 +418,10 @@ impl GraftWindow {
                                     .justify_between()
                                     .gap(p.s(12.0))
                                     .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .when(is_ctx_target, |el| el.bg(rgb(t.selected_active)))
+                                    .when(!is_ctx_target, |el| {
+                                        el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    })
                                     .active(move |s| s.bg(rgb(t.pressed_surface)))
                                     .on_drag(drag_payload, |drag, _offset, _window, cx| {
                                         cx.new(|_| drag.clone())
@@ -604,6 +611,10 @@ impl GraftWindow {
                                 let ctx_name = grp_name.clone();
                                 let ctx_name_btn = grp_name.clone();
                                 let is_expanded = !*collapsed || !search_q.is_empty();
+                                let is_ctx_target = matches!(
+                                    self.context_menu.as_ref().map(|m| &m.target),
+                                    Some(ContextMenuTarget::WelcomeGroup { group_name }) if group_name == grp_name
+                                );
                                 let grp_hover =
                                     SharedString::from(format!("welcome-grp-hdr-{g_idx}"));
                                 list_items.push(
@@ -619,7 +630,10 @@ impl GraftWindow {
                                         .justify_between()
                                         .gap(p.s(6.0))
                                         .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .when(is_ctx_target, |el| el.bg(rgb(t.selected_active)))
+                                        .when(!is_ctx_target, |el| {
+                                            el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        })
                                         .drag_over::<DragWelcomeProject>(move |s, _, _, _| {
                                             s.bg(rgb(t.selected_active))
                                         })

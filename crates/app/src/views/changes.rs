@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::workbench::{DiffStagedScope, GraftWindow, PendingConfirm};
+use crate::workbench::{DiffStagedScope, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_git_core::pool::{ChangeKind, FileStatusEntry};
@@ -337,14 +337,17 @@ impl GraftWindow {
                               depth: usize,
                               cx: &mut Context<Self>| {
             let path = e.path.clone();
-            let diff_path = e.path.clone();
             let stage_path = e.path.clone();
-            let rollback_path = e.path.clone();
             let is_untracked = e.unstaged == Some(ChangeKind::Untracked);
             let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
                 || e.unstaged == Some(ChangeKind::Conflicted);
             let check = file_check_state(e);
             let selected = self.selected_file_path.as_deref() == Some(e.path.as_str());
+            let is_ctx_target = matches!(
+                self.context_menu.as_ref().map(|m| &m.target),
+                Some(crate::workbench::ContextMenuTarget::ChangeFile { path: ctx_p, .. })
+                    if ctx_p == &e.path
+            );
             let (file_name, parent_dir) = split_file_dir_name(&e.path);
             let status_col = git_status_color(e, p);
             let badge = format!("{}{}", change_code(e.staged), change_code(e.unstaged))
@@ -359,12 +362,17 @@ impl GraftWindow {
             let mut row = IntListRow::new(format!("change-row-{idx}"), p)
                 .height(self.shell.row_height_px)
                 .indent(depth)
-                .selected(selected, pane_active)
+                .selected(selected || is_ctx_target, pane_active || is_ctx_target)
                 .leading(
                     div()
                         .flex()
                         .items_center()
                         .gap(p.s(4.0))
+                        // Reserve the exact 12px chevron slot used by directory rows in tree mode
+                        // so child files indent cleanly beneath their parent folder.
+                        .when(!show_parent_dir, |el| {
+                            el.child(div().w(p.s(12.0)).h(p.s(12.0)).flex_shrink_0())
+                        })
                         .child(
                             IntCheckbox::new(format!("chk-file-{idx}"), check, p).on_click(
                                 cx.listener(move |this, _, window, cx| {
@@ -389,35 +397,6 @@ impl GraftWindow {
                 .label(file_name.to_string())
                 .label_color(status_col)
                 .highlight_ranges(hl)
-                .hover_action(
-                    IntIconButton::new(format!("act-diff-{idx}"), "icons/ui/diff.svg", p)
-                        .compact()
-                        .tooltip(translate("diff.title"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.select_working_file(
-                                diff_path.clone(),
-                                DiffStagedScope::Unstaged,
-                                window,
-                                cx,
-                            );
-                            this.open_working_diff_tab(diff_path.clone(), cx);
-                        })),
-                )
-                .hover_action(
-                    IntIconButton::new(format!("act-rollback-{idx}"), "icons/ui/rollback.svg", p)
-                        .compact()
-                        .icon_color(t.danger)
-                        .tooltip(translate("changes.rollback"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.pending_confirm = Some(PendingConfirm::DiscardFile {
-                                path: rollback_path.clone(),
-                                is_untracked,
-                            });
-                            cx.notify();
-                        })),
-                )
                 .trailing(
                     div()
                         .font_family(p.mono_font.clone())

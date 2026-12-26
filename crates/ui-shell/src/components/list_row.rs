@@ -255,6 +255,9 @@ impl RenderOnce for IntListRow {
                     .active(move |s| s.bg(rgb(t.pressed_surface)))
             })
             .when(!self.disabled, |el| el.cursor_pointer())
+            .when_some(self.leading, |el, leading| {
+                el.child(div().flex_shrink_0().flex().items_center().child(leading))
+            })
             .child(
                 div()
                     .flex_1()
@@ -263,7 +266,6 @@ impl RenderOnce for IntListRow {
                     .items_center()
                     .gap(p.s(6.0))
                     .overflow_hidden()
-                    .when_some(self.leading, |el, leading| el.child(leading))
                     .when_some(label_el, |el, lbl| el.child(lbl))
                     .when_some(self.secondary, |el, sec| {
                         el.child(

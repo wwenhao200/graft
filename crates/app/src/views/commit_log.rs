@@ -2144,26 +2144,6 @@ impl GraftWindow {
                                 })),
                             )
                             .when(self.log_presentation_menu_open, |wrap| {
-                                let opt_compact = IntDropdownOption::new(
-                                    "opt-log-pres-compact",
-                                    translate("commit_log.presentation.compact_refs"),
-                                    self.log_compact_refs,
-                                );
-                                let opt_author = IntDropdownOption::new(
-                                    "opt-log-pres-author",
-                                    translate("commit_log.presentation.show_author"),
-                                    self.log_show_author_col,
-                                );
-                                let opt_date = IntDropdownOption::new(
-                                    "opt-log-pres-date",
-                                    translate("commit_log.presentation.show_date"),
-                                    self.log_show_date_col,
-                                );
-                                let opt_hash = IntDropdownOption::new(
-                                    "opt-log-pres-hash",
-                                    translate("commit_log.presentation.show_hash"),
-                                    self.log_show_hash_col,
-                                );
                                 let panel = IntDropdown::menu_panel(
                                     "log-presentation-dropdown-menu",
                                     220.0,
@@ -2171,32 +2151,40 @@ impl GraftWindow {
                                 )
                                 .w(p.s(220.0))
                                 .on_click(|_, _, cx| cx.stop_propagation())
-                                .child(IntDropdown::option_row(
-                                    &opt_compact,
+                                .child(IntDropdown::check_row(
+                                    "opt-log-pres-compact",
+                                    translate("commit_log.presentation.compact_refs"),
+                                    self.log_compact_refs,
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.log_compact_refs = !this.log_compact_refs;
                                         cx.notify();
                                     }),
                                 ))
-                                .child(IntDropdown::option_row(
-                                    &opt_author,
+                                .child(IntDropdown::check_row(
+                                    "opt-log-pres-author",
+                                    translate("commit_log.presentation.show_author"),
+                                    self.log_show_author_col,
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.log_show_author_col = !this.log_show_author_col;
                                         cx.notify();
                                     }),
                                 ))
-                                .child(IntDropdown::option_row(
-                                    &opt_date,
+                                .child(IntDropdown::check_row(
+                                    "opt-log-pres-date",
+                                    translate("commit_log.presentation.show_date"),
+                                    self.log_show_date_col,
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.log_show_date_col = !this.log_show_date_col;
                                         cx.notify();
                                     }),
                                 ))
-                                .child(IntDropdown::option_row(
-                                    &opt_hash,
+                                .child(IntDropdown::check_row(
+                                    "opt-log-pres-hash",
+                                    translate("commit_log.presentation.show_hash"),
+                                    self.log_show_hash_col,
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.log_show_hash_col = !this.log_show_hash_col;
@@ -2215,18 +2203,6 @@ impl GraftWindow {
                                     .with_priority(2),
                                 )
                             }),
-                    )
-                    .child(
-                        IntIconButton::new("btn-log-goto-hash", "icons/ui/search.svg", p)
-                            .toolbar()
-                            .tooltip(translate("commit_log.go_to_hash"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_transient_popovers();
-                                let fh = this.commit_log_filter_input.read(cx).focus_handle(cx);
-                                window.focus(&fh, cx);
-                                cx.notify();
-                            })),
                     )
             })
             // Compact resizable column header (MainCenter mode; synced with persisted `AppState` column widths)

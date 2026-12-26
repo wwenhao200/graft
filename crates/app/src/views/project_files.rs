@@ -1228,6 +1228,15 @@ impl GraftWindow {
                                 range
                                     .map(|virtual_idx| {
                                         if virtual_idx == 0 {
+                                            let is_ctx_root = matches!(
+                                                this.context_menu.as_ref().map(|m| &m.target),
+                                                Some(
+                                                    crate::workbench::ContextMenuTarget::ProjectFs {
+                                                        rel_path,
+                                                        is_dir: true,
+                                                    }
+                                                ) if rel_path.is_empty()
+                                            );
                                             return div()
                                                 .id("project-tree-root")
                                                 .w_full()
@@ -1239,7 +1248,12 @@ impl GraftWindow {
                                                 .items_center()
                                                 .gap(p_list.s(5.0))
                                                 .cursor_pointer()
-                                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                .when(is_ctx_root, |el| {
+                                                    el.bg(rgb(t.selected_active))
+                                                })
+                                                .when(!is_ctx_root, |el| {
+                                                    el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.shell.set_active_pane(pane_id);
                                                     this.project_root_expanded =

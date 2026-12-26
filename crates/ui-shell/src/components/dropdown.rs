@@ -210,6 +210,37 @@ impl IntDropdown {
                 on_select(ev, window, cx);
             })
     }
+
+    /// Build an IntelliJ Int UI checkable popup menu row (`26px` height, leading `14px` checkmark
+    /// slot, standard hover fill instead of blue single-select background).
+    pub fn check_row(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        checked: bool,
+        palette: &IntUiPalette,
+        on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> IntListRow {
+        let t = palette.tokens;
+        let check_slot = if checked {
+            div()
+                .w(palette.s(14.0))
+                .h(palette.s(14.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(palette.icon("icons/ui/check.svg", IconSize::Xs, t.text_primary))
+        } else {
+            div().w(palette.s(14.0)).h(palette.s(14.0))
+        };
+        IntListRow::new(id, palette)
+            .height(26)
+            .leading(check_slot)
+            .label(label)
+            .on_click(move |ev, window, cx| {
+                cx.stop_propagation();
+                on_toggle(ev, window, cx);
+            })
+    }
 }
 
 impl RenderOnce for IntDropdown {
