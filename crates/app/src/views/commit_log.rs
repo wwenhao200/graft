@@ -231,6 +231,18 @@ fn ref_priority(kind: BranchPillKind) -> u8 {
     }
 }
 
+/// Total virtual row count for the commit log `uniform_list`, reserving one
+/// fixed-height footer row for explicit "Load more commits..." pagination so
+/// scrolling or dragging the scrollbar thumb never auto-expands `content_size`
+/// mid-scroll and causes the thumb to bounce between the bottom and middle.
+pub(crate) fn commit_log_virtual_row_count(matched_count: usize, has_more_commits: bool) -> usize {
+    if matched_count == 0 {
+        0
+    } else {
+        matched_count + usize::from(has_more_commits)
+    }
+}
+
 /// Sort refs by IntelliJ priority (`HEAD -> Local -> Remote`, then name) and partition into
 /// `(inline_pills, overflow_pills)` capped at `max_inline`.
 pub(crate) fn partition_ref_pills(
@@ -509,6 +521,7 @@ impl GraftWindow {
             (refs_rc, idx_rc, regex_invalid)
         };
         let matched_count = filtered_rc.len();
+        let virtual_row_count = commit_log_virtual_row_count(matched_count, self.has_more_commits);
         let row_h = p.s_f32(self.shell.row_height_px as f32);
         let p_cloned = p.clone();
 
@@ -529,25 +542,56 @@ impl GraftWindow {
                     .child(
                         uniform_list(
                             "commit-log-virtual-list",
-                            matched_count,
+                            virtual_row_count,
                             cx.processor(
                                 move |this, range: std::ops::Range<usize>, _window, cx| {
-                                    // Infinite scroll: automatically fetch next page when viewport approaches the end
-                                    if this.has_more_commits
-                                        && !this.is_loading_more_commits
-                                        && range.end + 25 >= matched_count
-                                        && (!has_active_filters
-                                            || this.workbench.commits.len() < 4_000)
-                                    {
-                                        cx.spawn(async move |this, cx| {
-                                            let _ = this.update(cx, |v, cx| {
-                                                v.load_more_commits(cx);
-                                            });
-                                        })
-                                        .detach();
-                                    }
                                     let mut items = Vec::with_capacity(range.len());
                                     for vis_idx in range {
+                                        if vis_idx >= matched_count {
+                                            let tt = p_cloned.tokens;
+                                            let loading = this.is_loading_more_commits;
+                                            let footer_label = if loading {
+                                                translate("commit_log.loading_more")
+                                            } else {
+                                                translate("commit_log.load_more")
+                                            };
+                                            let footer = div()
+                                                .w_full()
+                                                .h(px(row_h))
+                                                .px(p_cloned.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .child(
+                                                    div()
+                                                        .id("commit-log-load-more-row")
+                                                        .h_full()
+                                                        .flex_1()
+                                                        .rounded(p_cloned.s(4.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .text_size(p_cloned.font(12.0))
+                                                        .text_color(rgb(if loading {
+                                                            tt.text_muted
+                                                        } else {
+                                                            tt.link
+                                                        }))
+                                                        .when(!loading, |el| {
+                                                            el.cursor_pointer()
+                                                                .hover(move |s| {
+                                                                    s.bg(rgb(tt.hover_surface))
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _, cx| {
+                                                                        this.load_more_commits(cx);
+                                                                    },
+                                                                ))
+                                                        })
+                                                        .child(footer_label),
+                                                );
+                                            items.push(footer);
+                                            continue;
+                                        }
                                         let commit_idx = idx_for_list[vis_idx];
                                         let commit = &this.workbench.commits[commit_idx];
                                         let layout =
@@ -3126,6 +3170,21 @@ mod tests {
         assert_eq!(
             crate::workbench::CommitDateFilter::Last24Hours.cutoff_timestamp(10_000_000),
             Some(10_000_000 - 86_400)
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn commit_log_pagination_helpers_avoid_scroll_bounce_and_truncation() {
+        assert_eq!(super::commit_log_virtual_row_count(0, true), 0);
+        assert_eq!(super::commit_log_virtual_row_count(0, false), 0);
+        assert_eq!(super::commit_log_virtual_row_count(500, false), 500);
+        assert_eq!(super::commit_log_virtual_row_count(500, true), 501);
+
+        assert_eq!(crate::workbench::commit_log_reload_limit(0, 1_000), 1_000);
+        assert_eq!(crate::workbench::commit_log_reload_limit(420, 1_000), 1_000);
+        assert_eq!(
+            crate::workbench::commit_log_reload_limit(2_500, 1_000),
+            2_500
         );
     }
 }

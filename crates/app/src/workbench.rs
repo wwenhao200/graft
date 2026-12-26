@@ -49,7 +49,13 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::oneshot;
 
 pub(crate) const MAX_CONSOLE_ENTRIES: usize = 200;
-const COMMIT_LOG_PAGE_SIZE: usize = 500;
+const COMMIT_LOG_PAGE_SIZE: usize = 1_000;
+
+/// Compute how many commits `reload_repo` should request so background or manual
+/// refreshes never truncate previously loaded pages and snap the scrollbar back.
+pub(crate) fn commit_log_reload_limit(loaded_len: usize, page_size: usize) -> usize {
+    loaded_len.max(page_size)
+}
 
 /// Build a bounded multi-thread Tokio runtime so Git I/O never blocks GPUI's foreground UI thread.
 pub(crate) fn build_bg_runtime() -> Arc<tokio::runtime::Runtime> {
@@ -1837,6 +1843,8 @@ impl GraftWindow {
         let active_wt = self.active_repo_path();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
+        let reload_commit_limit =
+            commit_log_reload_limit(self.workbench.commits.len(), COMMIT_LOG_PAGE_SIZE);
         let active_diff_req = match &self.diff_source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
@@ -1847,7 +1855,7 @@ impl GraftWindow {
                 let wts = pool.list_worktrees(&repo).await.unwrap_or_default();
                 let branches = pool.list_branches(&repo).await.unwrap_or_default();
                 let commits = pool
-                    .load_commit_log(&repo, 0, COMMIT_LOG_PAGE_SIZE)
+                    .load_commit_log(&repo, 0, reload_commit_limit)
                     .await
                     .unwrap_or_default();
                 let status = pool.read_status(&active_wt).await.unwrap_or_default();
@@ -1888,7 +1896,7 @@ impl GraftWindow {
                     return;
                 }
                 let (wts, branches, commits, status, refreshed_diff) = result;
-                view.has_more_commits = commits.len() >= COMMIT_LOG_PAGE_SIZE;
+                view.has_more_commits = commits.len() >= reload_commit_limit;
                 view.workbench.worktrees = wts;
                 view.workbench.branches = branches;
                 view.workbench.load_shared_commits(commits);
