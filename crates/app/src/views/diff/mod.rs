@@ -18,6 +18,7 @@ use graft_ui_shell::{
     TOOLBAR_ICON_GAP_PX,
 };
 mod commit_tree;
+mod continuous;
 mod side_by_side;
 mod syntax;
 mod unified;
@@ -27,6 +28,7 @@ pub(crate) use commit_tree::{
     flatten_commit_file_tree, split_commit_body_and_trailers,
 };
 use commit_tree::{build_commit_file_module_tree, commit_change_code};
+pub(crate) use continuous::MultiFileDiffState;
 #[cfg(test)]
 use side_by_side::compute_sbs_divider_bands;
 use side_by_side::{SbsChangeKind, classify_sbs_row};
@@ -1495,9 +1497,8 @@ impl GraftWindow {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_all_files_mode = !this.diff_all_files_mode;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.toggle_diff_all_files_mode(cx);
                     })),
                 )
                 .child(
@@ -1518,6 +1519,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
                         this.recompute_diff();
+                        this.sync_continuous_diff_state(cx);
                         this.diff_settings_menu_open = false;
                         cx.notify();
                     })),
@@ -1958,6 +1960,7 @@ impl GraftWindow {
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.diff_view_mode = DiffViewMode::SideBySide;
+                                            this.rebuild_continuous_diff_rows_for_mode();
                                             cx.notify();
                                         }))
                                         .child(p.icon(
@@ -1987,6 +1990,7 @@ impl GraftWindow {
                                             if !this.diff_right_edit_dirty {
                                                 this.diff_right_edit_path = None;
                                             }
+                                            this.rebuild_continuous_diff_rows_for_mode();
                                             cx.notify();
                                         }))
                                         .child(p.icon(
@@ -2343,6 +2347,17 @@ impl GraftWindow {
             None
         };
 
+        let continuous_active_idx = self
+            .diff_continuous_state
+            .as_ref()
+            .map(|st| st.section_index_for_row(self.diff_continuous_top_row.get()));
+        let continuous_body = if is_right_editing {
+            None
+        } else {
+            self.render_continuous_diff_view(p, cx)
+        };
+        let is_continuous_active = continuous_body.is_some();
+
         let all_files_strip = if self.diff_all_files_mode {
             let active_path = match &self.diff_source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
@@ -2370,7 +2385,11 @@ impl GraftWindow {
                             .flex_shrink_0()
                             .overflow_x_scrollbar()
                             .children(files.into_iter().enumerate().map(|(i, fpath)| {
-                                let is_cur = active_path == Some(fpath.as_str());
+                                let is_cur = if let Some(ci) = continuous_active_idx {
+                                    ci == i
+                                } else {
+                                    active_path == Some(fpath.as_str())
+                                };
                                 let oid_c = oid.clone();
                                 let fpath_c = fpath.clone();
                                 let fname = fpath
@@ -2396,7 +2415,15 @@ impl GraftWindow {
                                         t.text_secondary
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_commit_file(oid_c.clone(), fpath_c.clone(), cx);
+                                        if this.diff_continuous_state.is_some() {
+                                            this.jump_continuous_diff_to_file(i, cx);
+                                        } else {
+                                            this.select_commit_file(
+                                                oid_c.clone(),
+                                                fpath_c.clone(),
+                                                cx,
+                                            );
+                                        }
                                     }))
                                     .child(fname)
                             })),
@@ -2430,7 +2457,11 @@ impl GraftWindow {
                             .overflow_x_scrollbar()
                             .children(files.into_iter().enumerate().map(
                                 |(i, (fpath, staged_only))| {
-                                    let is_cur = active_path == Some(fpath.as_str());
+                                    let is_cur = if let Some(ci) = continuous_active_idx {
+                                        ci == i
+                                    } else {
+                                        active_path == Some(fpath.as_str())
+                                    };
                                     let fpath_c = fpath.clone();
                                     let fname = fpath
                                         .rsplit('/')
@@ -2455,17 +2486,21 @@ impl GraftWindow {
                                             t.text_secondary
                                         }))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            let scope = if staged_only {
-                                                DiffStagedScope::Staged
+                                            if this.diff_continuous_state.is_some() {
+                                                this.jump_continuous_diff_to_file(i, cx);
                                             } else {
-                                                DiffStagedScope::Unstaged
-                                            };
-                                            this.select_working_file(
-                                                fpath_c.clone(),
-                                                scope,
-                                                window,
-                                                cx,
-                                            );
+                                                let scope = if staged_only {
+                                                    DiffStagedScope::Staged
+                                                } else {
+                                                    DiffStagedScope::Unstaged
+                                                };
+                                                this.select_working_file(
+                                                    fpath_c.clone(),
+                                                    scope,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
                                         }))
                                         .child(fname)
                                 },
@@ -2514,7 +2549,14 @@ impl GraftWindow {
                             .w_full()
                             .flex()
                             .overflow_hidden()
-                            .child(if is_empty_diff || is_right_editing {
+                            .child(if let Some(cont) = continuous_body {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(cont)
+                                    .into_any_element()
+                            } else if is_empty_diff || is_right_editing {
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -2532,12 +2574,18 @@ impl GraftWindow {
                                     ))
                                     .into_any_element()
                             })
-                            .when(!overview_markers.is_empty() && !is_right_editing, |el| {
-                                el.child(render_overview_stripe(overview_markers))
-                            }),
+                            .when(
+                                !overview_markers.is_empty()
+                                    && !is_right_editing
+                                    && !is_continuous_active,
+                                |el| el.child(render_overview_stripe(overview_markers)),
+                            ),
                     )
                     .when_some(
-                        if self.diff_view_mode == DiffViewMode::SideBySide && !is_right_editing {
+                        if self.diff_view_mode == DiffViewMode::SideBySide
+                            && !is_right_editing
+                            && !is_continuous_active
+                        {
                             match &self.diff_content {
                                 DiffContent::Hunks(hunks) => {
                                     self.render_sbs_hscroll_bar(hunks, p, cx)

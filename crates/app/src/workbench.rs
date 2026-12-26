@@ -738,6 +738,10 @@ pub struct GraftWindow {
     pub(crate) diff_show_syntax: bool,
     pub(crate) diff_show_breadcrumbs: bool,
     pub(crate) diff_all_files_mode: bool,
+    pub(crate) diff_continuous_state: Option<crate::views::diff::MultiFileDiffState>,
+    pub(crate) diff_continuous_scroll_handle: UniformListScrollHandle,
+    pub(crate) diff_continuous_top_row: std::rc::Rc<std::cell::Cell<usize>>,
+    pub(crate) diff_continuous_generation: u64,
     pub(crate) diff_soft_wrap: bool,
     pub(crate) diff_align_changes: bool,
     pub(crate) diff_settings_menu_open: bool,
@@ -1256,6 +1260,10 @@ impl GraftWindow {
             diff_show_syntax: true,
             diff_show_breadcrumbs: false,
             diff_all_files_mode: false,
+            diff_continuous_state: None,
+            diff_continuous_scroll_handle: UniformListScrollHandle::new(),
+            diff_continuous_top_row: std::rc::Rc::new(std::cell::Cell::new(0)),
+            diff_continuous_generation: 0,
             diff_soft_wrap: false,
             diff_align_changes: true,
             diff_settings_menu_open: false,
@@ -1908,7 +1916,7 @@ impl GraftWindow {
     }
 
     #[allow(clippy::type_complexity)]
-    fn compute_diff_payload(
+    pub(crate) fn compute_diff_payload(
         path: &str,
         old_bytes: &[u8],
         new_bytes: &[u8],
@@ -2151,6 +2159,7 @@ impl GraftWindow {
                 self.diff_blame_lines.clear();
                 self.diff_blame_loaded_for = None;
             }
+            self.sync_continuous_diff_state(cx);
             cx.notify();
             return;
         }
@@ -2203,6 +2212,7 @@ impl GraftWindow {
                         view.diff_blame_lines.clear();
                         view.diff_blame_loaded_for = None;
                     }
+                    view.sync_continuous_diff_state(cx);
                     cx.notify();
                 }
             });
@@ -2232,6 +2242,7 @@ impl GraftWindow {
         self.selected_commit_file = None;
         self.commit_details_cache.clear();
         self.commit_file_pair_cache.clear();
+        self.sync_continuous_diff_state(cx);
         if self.shell.git_log_placement == GitLogPlacement::MainCenter {
             self.shell.active_right_panel = Some(RightPanel::Diff);
         }
@@ -2818,6 +2829,7 @@ impl GraftWindow {
         // Immediately drop previous syntax & render caches to obey memory budget.
         self.diff_syntax_cache = None;
         self.diff_render_cache = None;
+        self.invalidate_continuous_diff_state();
         let (path, old_bytes, new_bytes) = match &self.diff_source {
             DiffSource::None => {
                 self.diff_content = DiffContent::Empty;
@@ -3452,6 +3464,7 @@ impl GraftWindow {
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
         self.diff_render_cache = None;
+        self.invalidate_continuous_diff_state();
         *self.commit_log_render_cache.borrow_mut() = None;
         self.diff_active_hunk_idx = 0;
         self.diff_blame_lines.clear();

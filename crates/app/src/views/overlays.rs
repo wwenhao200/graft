@@ -4962,8 +4962,7 @@ impl GraftWindow {
                     .checked(Some(self.diff_all_files_mode))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_all_files_mode = !this.diff_all_files_mode;
-                        cx.notify();
+                        this.toggle_diff_all_files_mode(cx);
                     })),
                     IntMenuItem::Separator,
                     IntMenuItem::action(
@@ -4975,6 +4974,7 @@ impl GraftWindow {
                         this.context_menu = None;
                         this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
                         this.recompute_diff();
+                        this.sync_continuous_diff_state(cx);
                         cx.notify();
                     })),
                     IntMenuItem::action(
