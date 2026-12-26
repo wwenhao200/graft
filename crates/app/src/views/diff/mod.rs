@@ -312,6 +312,7 @@ fn revision_labels(
 pub(crate) struct DiffViewerPane {
     host: WeakEntity<GraftWindow>,
     show_commit_details: bool,
+    detached_scroll_handle: Option<ScrollHandle>,
     _host_sub: Subscription,
 }
 
@@ -325,6 +326,19 @@ impl DiffViewerPane {
         Self {
             host: host.downgrade(),
             show_commit_details,
+            detached_scroll_handle: None,
+            _host_sub: host_sub,
+        }
+    }
+
+    /// Dedicated instance for `DetachedDiffWindow` with its own `ScrollHandle` so
+    /// vertical scrolling never collides with the main window's diff scroll container.
+    pub(crate) fn new_detached(host: Entity<GraftWindow>, cx: &mut Context<Self>) -> Self {
+        let host_sub = cx.observe(&host, |_, _, cx| cx.notify());
+        Self {
+            host: host.downgrade(),
+            show_commit_details: false,
+            detached_scroll_handle: Some(ScrollHandle::new()),
             _host_sub: host_sub,
         }
     }
@@ -337,8 +351,9 @@ impl Render for DiffViewerPane {
         };
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let show_commit_details = self.show_commit_details;
+        let detached_scroll = self.detached_scroll_handle.clone();
         host.update(cx, |host, host_cx| {
-            host.render_diff_pane_inner(&p, show_commit_details, host_cx)
+            host.render_diff_pane_inner(&p, show_commit_details, detached_scroll.as_ref(), host_cx)
         })
     }
 }
@@ -1084,6 +1099,7 @@ impl GraftWindow {
         &self,
         p: &IntUiPalette,
         show_commit_inspector: bool,
+        detached_scroll_handle: Option<&ScrollHandle>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -1894,7 +1910,11 @@ impl GraftWindow {
                         .when(diff_hunk_count > 0, |el| {
                             el.child(
                                 div()
+                                    .h(p.s(26.0))
+                                    .flex()
+                                    .items_center()
                                     .text_size(p.font(12.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(t.text_secondary))
                                     .whitespace_nowrap()
                                     .child(diff_count_label),
@@ -2157,77 +2177,86 @@ impl GraftWindow {
                         let subtitle_click = subtitle.clone();
                         with_split_flex(div(), left_ratio)
                             .min_w_0()
+                            .h_full()
                             .overflow_hidden()
-                            .px(p.s(10.0))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(6.0))
-                            .text_color(rgb(t.text_primary))
-                            .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
                             .child(
                                 div()
-                                    .id("diff-rev-left-hash")
-                                    .px(p.s(3.0))
-                                    .rounded(p.s(3.0))
-                                    .cursor_text()
-                                    .font_family(p.mono_font.clone())
-                                    .whitespace_nowrap()
-                                    .when(left_rev_sel, |el| el.bg(rgb(t.selected_active)))
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.diff_selection = None;
-                                            this.diff_selected_header_text =
-                                                Some(left_rev_click.clone());
-                                            if ev.click_count >= 2 {
-                                                this.copy_to_clipboard_silent(
-                                                    left_rev_click.clone(),
-                                                    cx,
-                                                );
-                                            } else {
-                                                cx.notify();
-                                            }
-                                        }),
+                                    .size_full()
+                                    .px(p.s(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
+                                    .child(
+                                        div()
+                                            .id("diff-rev-left-hash")
+                                            .px(p.s(3.0))
+                                            .rounded(p.s(3.0))
+                                            .cursor_text()
+                                            .font_family(p.mono_font.clone())
+                                            .whitespace_nowrap()
+                                            .when(left_rev_sel, |el| el.bg(rgb(t.selected_active)))
+                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.diff_selection = None;
+                                                        this.diff_selected_header_text =
+                                                            Some(left_rev_click.clone());
+                                                        if ev.click_count >= 2 {
+                                                            this.copy_to_clipboard_silent(
+                                                                left_rev_click.clone(),
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .child(left_rev),
                                     )
-                                    .child(left_rev),
-                            )
-                            .child(
-                                div()
-                                    .id("diff-rev-rel-path")
-                                    .min_w_0()
-                                    .px(p.s(3.0))
-                                    .rounded(p.s(3.0))
-                                    .cursor_text()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_color(rgb(if subtitle_sel {
-                                        t.text_bright
-                                    } else {
-                                        t.text_muted
-                                    }))
-                                    .when(subtitle_sel, |el| el.bg(rgb(t.selected_active)))
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.diff_selection = None;
-                                            this.diff_selected_header_text =
-                                                Some(subtitle_click.clone());
-                                            if ev.click_count >= 2 {
-                                                this.copy_to_clipboard_silent(
-                                                    subtitle_click.clone(),
-                                                    cx,
-                                                );
+                                    .child(
+                                        div()
+                                            .id("diff-rev-rel-path")
+                                            .min_w_0()
+                                            .px(p.s(3.0))
+                                            .rounded(p.s(3.0))
+                                            .cursor_text()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(if subtitle_sel {
+                                                t.text_bright
                                             } else {
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child(subtitle),
+                                                t.text_muted
+                                            }))
+                                            .when(subtitle_sel, |el| el.bg(rgb(t.selected_active)))
+                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.diff_selection = None;
+                                                        this.diff_selected_header_text =
+                                                            Some(subtitle_click.clone());
+                                                        if ev.click_count >= 2 {
+                                                            this.copy_to_clipboard_silent(
+                                                                subtitle_click.clone(),
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .child(subtitle),
+                                    ),
                             )
                     })
                     .child(
@@ -2274,43 +2303,50 @@ impl GraftWindow {
                         }) + 4.0;
                         with_split_flex(div(), right_ratio)
                             .min_w_0()
+                            .h_full()
                             .overflow_hidden()
-                            .pl(px(right_gutter_offset + p.code_s_f32(8.0)))
-                            .pr(p.s(10.0))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(6.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(t.text_primary))
-                            .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
                             .child(
                                 div()
-                                    .id("diff-rev-right-hash")
-                                    .px(p.s(3.0))
-                                    .rounded(p.s(3.0))
-                                    .cursor_text()
-                                    .font_family(p.mono_font.clone())
-                                    .whitespace_nowrap()
-                                    .when(right_rev_sel, |el| el.bg(rgb(t.selected_active)))
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                            cx.stop_propagation();
-                                            this.diff_selection = None;
-                                            this.diff_selected_header_text =
-                                                Some(right_rev_click.clone());
-                                            if ev.click_count >= 2 {
-                                                this.copy_to_clipboard_silent(
-                                                    right_rev_click.clone(),
-                                                    cx,
-                                                );
-                                            } else {
-                                                cx.notify();
-                                            }
-                                        }),
-                                    )
-                                    .child(right_rev),
+                                    .size_full()
+                                    .pl(px(right_gutter_offset + p.code_s_f32(8.0)))
+                                    .pr(p.s(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(6.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_primary))
+                                    .child(p.icon("icons/ui/lock.svg", IconSize::Xs, t.text_muted))
+                                    .child(
+                                        div()
+                                            .id("diff-rev-right-hash")
+                                            .px(p.s(3.0))
+                                            .rounded(p.s(3.0))
+                                            .cursor_text()
+                                            .font_family(p.mono_font.clone())
+                                            .whitespace_nowrap()
+                                            .when(right_rev_sel, |el| el.bg(rgb(t.selected_active)))
+                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.diff_selection = None;
+                                                        this.diff_selected_header_text =
+                                                            Some(right_rev_click.clone());
+                                                        if ev.click_count >= 2 {
+                                                            this.copy_to_clipboard_silent(
+                                                                right_rev_click.clone(),
+                                                                cx,
+                                                            );
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                ),
+                                            )
+                                            .child(right_rev),
+                                    ),
                             )
                     })
                     .into_any_element()
@@ -2591,13 +2627,20 @@ impl GraftWindow {
                                     .child(body)
                                     .into_any_element()
                             } else {
+                                let scroll_id = if detached_scroll_handle.is_some() {
+                                    "detached-diff-body-scroll"
+                                } else {
+                                    "diff-body-scroll"
+                                };
+                                let scroll_handle =
+                                    detached_scroll_handle.unwrap_or(&self.diff_body_scroll_handle);
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .child(graft_ui_shell::components::scrollable_y_with_handle(
-                                        div().id("diff-body-scroll").child(body),
-                                        &self.diff_body_scroll_handle,
+                                        div().id(scroll_id).child(body),
+                                        scroll_handle,
                                     ))
                                     .into_any_element()
                             })

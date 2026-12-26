@@ -4381,22 +4381,27 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let vp_w = f32::from(window.viewport_size().width);
-        let left_w = if self.shell.active_left_panel.is_some() {
-            self.shell.docks.left_width_px as f32
+        let is_detached = self.diff_window_handle == Some(window.window_handle());
+        let pane_w = if is_detached {
+            (vp_w - 24.0).max(240.0)
         } else {
-            0.0
-        };
-        let right_w = if self.shell.active_right_panel.is_some() {
-            self.shell.docks.right_width_px as f32
-        } else {
-            0.0
-        };
-        let pane_w = if matches!(self.active_center_tab, CenterTab::Diff(_))
-            || self.shell.git_log_placement == GitLogPlacement::BottomDock
-        {
-            (vp_w - left_w - right_w - 116.0).max(240.0)
-        } else {
-            (right_w - 32.0).max(240.0)
+            let left_w = if self.shell.active_left_panel.is_some() {
+                self.shell.docks.left_width_px as f32
+            } else {
+                0.0
+            };
+            let right_w = if self.shell.active_right_panel.is_some() {
+                self.shell.docks.right_width_px as f32
+            } else {
+                0.0
+            };
+            if matches!(self.active_center_tab, CenterTab::Diff(_))
+                || self.shell.git_log_placement == GitLogPlacement::BottomDock
+            {
+                (vp_w - left_w - right_w - 116.0).max(240.0)
+            } else {
+                (right_w - 32.0).max(240.0)
+            }
         };
         self.dismiss_blame_popover(cx);
         self.diff_split_drag = Some((start_x, self.diff_split_ratio, pane_w));
@@ -9584,7 +9589,7 @@ pub(crate) struct DetachedDiffWindow {
 impl DetachedDiffWindow {
     pub(crate) fn new(main: Entity<GraftWindow>, cx: &mut Context<Self>) -> Self {
         let diff_pane =
-            cx.new(|cx| crate::views::diff::DiffViewerPane::new(main.clone(), false, cx));
+            cx.new(|cx| crate::views::diff::DiffViewerPane::new_detached(main.clone(), cx));
         let subscription = cx.observe(&main, |_, _, cx| cx.notify());
         Self {
             main,
@@ -9625,6 +9630,46 @@ impl Render for DetachedDiffWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                this.main.update(cx, |main, main_cx| {
+                    if ev.pressed_button != Some(MouseButton::Left) {
+                        if main.diff_split_drag.is_some() {
+                            main.finish_diff_split_drag(main_cx);
+                        }
+                        if main.diff_hscroll_drag.is_some() {
+                            main.finish_diff_hscroll_drag(main_cx);
+                        }
+                        if main.diff_selecting_lines {
+                            main.diff_selecting_lines = false;
+                        }
+                        return;
+                    }
+                    if main.diff_split_drag.is_some() {
+                        main.update_diff_split_drag(f32::from(ev.position.x), main_cx);
+                    }
+                    if main.diff_hscroll_drag.is_some() {
+                        main.update_diff_hscroll_drag(f32::from(ev.position.x), main_cx);
+                    }
+                });
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.main.update(cx, |main, main_cx| {
+                        main.finish_diff_split_drag(main_cx);
+                        main.finish_diff_hscroll_drag(main_cx);
+                        main.diff_selecting_lines = false;
+                    });
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.main.update(cx, |main, main_cx| {
+                        main.dismiss_blame_popover(main_cx);
+                    });
+                }),
+            )
             .on_key_down(|ev: &KeyDownEvent, window, _cx| {
                 if ev.keystroke.key == "escape" {
                     window.remove_window();
@@ -9664,6 +9709,8 @@ impl Render for DetachedDiffWindow {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .overflow_hidden()
                     .child(diff_body),
             )
