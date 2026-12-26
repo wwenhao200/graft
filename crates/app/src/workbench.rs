@@ -336,6 +336,27 @@ pub(crate) struct PendingResetModal {
     pub(crate) mode: ops::ResetMode,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum AppUpdateState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    ManagedByPackageManager,
+    Available {
+        version: String,
+        asset: graft_updater::PlatformAsset,
+    },
+    Downloading {
+        version: String,
+    },
+    Downloaded {
+        version: String,
+        path: PathBuf,
+    },
+    Failed(String),
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PendingPushModal {
     pub(crate) remote: String,
@@ -956,6 +977,7 @@ pub struct GraftWindow {
     pub(crate) settings_draft: Option<AppSettings>,
     pub(crate) settings_search_query: String,
     pub(crate) settings_open_dropdown: Option<SettingsDropdown>,
+    pub(crate) update_state: AppUpdateState,
     pub(crate) commit_log_scroll_handle: UniformListScrollHandle,
     pub(crate) welcome_nav: WelcomeNav,
     pub(crate) welcome_search_query: String,
@@ -1513,6 +1535,7 @@ impl GraftWindow {
             settings_draft: None,
             settings_search_query: String::new(),
             settings_open_dropdown: None,
+            update_state: AppUpdateState::Idle,
             commit_log_scroll_handle: UniformListScrollHandle::new(),
             welcome_nav: WelcomeNav::Projects,
             welcome_search_query: String::new(),
@@ -1575,6 +1598,9 @@ impl GraftWindow {
         }
         if has_valid_repo {
             view.reload_repo(cx);
+        }
+        if view.settings.auto_check_updates {
+            view.check_for_updates(true, cx);
         }
         // Probe bundled/installed `herdr-core` asynchronously so startup stays instant even when
         // `hc.exe` is present but its daemon is not running yet.
@@ -1838,6 +1864,148 @@ impl GraftWindow {
 
     pub(crate) fn persist_settings(&self) {
         let _ = save_json_atomic(&self.settings_path, &self.settings);
+    }
+
+    /// Check GitHub Releases (`latest.json`) asynchronously for a newer Graft version.
+    /// When `silent` is true (startup check), network errors fail quietly without nagging.
+    pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            AppUpdateState::Checking | AppUpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        if let Ok(exe_path) = std::env::current_exe()
+            && graft_updater::is_managed_by_package_manager(&exe_path)
+        {
+            self.update_state = AppUpdateState::ManagedByPackageManager;
+            cx.notify();
+            return;
+        }
+        self.update_state = AppUpdateState::Checking;
+        cx.notify();
+
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let outcome = run_bg(&bg_rt, async move {
+                let manifest =
+                    graft_updater::fetch_release_manifest(graft_updater::DEFAULT_MANIFEST_URL)
+                        .await?;
+                let exe_path = std::env::current_exe().unwrap_or_default();
+                let decision = graft_updater::select_update_asset(
+                    &manifest,
+                    env!("CARGO_PKG_VERSION"),
+                    &exe_path,
+                    graft_updater::current_platform_key(),
+                )?;
+                Ok::<_, anyhow::Error>((manifest.version, decision))
+            })
+            .await;
+
+            let _ = this.update(cx, |view, cx| {
+                match outcome {
+                    Ok(Ok((version, graft_updater::UpdateDecision::UpdateAvailable(asset)))) => {
+                        view.update_state = AppUpdateState::Available { version, asset };
+                    }
+                    Ok(Ok((_, graft_updater::UpdateDecision::DisabledByPackageManager))) => {
+                        view.update_state = AppUpdateState::ManagedByPackageManager;
+                    }
+                    Ok(Ok((_, graft_updater::UpdateDecision::UpToDate))) => {
+                        view.update_state = AppUpdateState::UpToDate;
+                    }
+                    Ok(Err(err)) => {
+                        if silent {
+                            view.update_state = AppUpdateState::Idle;
+                        } else {
+                            let msg = err.to_string();
+                            view.update_state = AppUpdateState::Failed(msg.clone());
+                            view.push_toast(translate("updater.failed_toast"), msg, true, cx);
+                        }
+                    }
+                    Err(err) => {
+                        if silent {
+                            view.update_state = AppUpdateState::Idle;
+                        } else {
+                            let msg = err.to_string();
+                            view.update_state = AppUpdateState::Failed(msg.clone());
+                            view.push_toast(translate("updater.failed_toast"), msg, true, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Download and SHA-256 verify the available release archive into the OS update directory.
+    pub(crate) fn download_available_update(&mut self, cx: &mut Context<Self>) {
+        let AppUpdateState::Available { version, asset } = self.update_state.clone() else {
+            return;
+        };
+        self.update_state = AppUpdateState::Downloading {
+            version: version.clone(),
+        };
+        cx.notify();
+
+        let dest_dir = std::env::temp_dir().join("graft-updates");
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let ver_bg = version.clone();
+        cx.spawn(async move |this, cx| {
+            let result = run_bg(&bg_rt, async move {
+                graft_updater::download_and_verify_asset(&asset, &dest_dir).await
+            })
+            .await;
+
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(Ok(path)) => {
+                        view.update_state = AppUpdateState::Downloaded {
+                            version: ver_bg.clone(),
+                            path,
+                        };
+                        let toast_msg =
+                            translate("updater.verified_toast").replace("{version}", &ver_bg);
+                        view.push_toast(translate("settings.updates"), toast_msg, false, cx);
+                    }
+                    Ok(Err(err)) => {
+                        let msg = err.to_string();
+                        view.update_state = AppUpdateState::Failed(msg.clone());
+                        view.push_toast(translate("updater.failed_toast"), msg, true, cx);
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        view.update_state = AppUpdateState::Failed(msg.clone());
+                        view.push_toast(translate("updater.failed_toast"), msg, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reveal the verified downloaded update archive in the native OS file manager.
+    pub(crate) fn open_downloaded_update(&mut self, cx: &mut Context<Self>) {
+        let AppUpdateState::Downloaded { path, .. } = &self.update_state else {
+            return;
+        };
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = std::process::Command::new("open")
+                .arg("-R")
+                .arg(path)
+                .spawn();
+        }
+        cx.notify();
     }
 
     pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {

@@ -130,6 +130,8 @@ pub struct AppSettings {
     pub enable_system_notifications: bool,
     #[serde(default)]
     pub commit_gpg_sign: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl AppSettings {
@@ -170,6 +172,7 @@ impl Default for AppSettings {
             display_balloon_notifications: true,
             enable_system_notifications: false,
             commit_gpg_sign: false,
+            auto_check_updates: true,
         }
     }
 }

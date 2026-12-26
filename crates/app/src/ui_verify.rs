@@ -725,6 +725,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
     let settings = AppSettings {
         theme_mode: IntUiMode::Dark,
         locale: AppLocale::En,
+        auto_check_updates: false,
         ..Default::default()
     };
     let state = AppState::default();

@@ -334,6 +334,59 @@ impl GraftWindow {
                     .items_center()
                     .gap(p.s(4.0))
                     .flex_shrink_0()
+                    .when_some(
+                        match &self.update_state {
+                            crate::workbench::AppUpdateState::Available { version, .. } => Some((
+                                "status-update-pill",
+                                translate("updater.pill_available").replace("{version}", version),
+                                t.accent,
+                                true,
+                                false,
+                            )),
+                            crate::workbench::AppUpdateState::Downloading { version } => Some((
+                                "status-update-downloading-pill",
+                                translate("updater.pill_downloading").replace("{version}", version),
+                                t.text_muted,
+                                false,
+                                false,
+                            )),
+                            crate::workbench::AppUpdateState::Downloaded { version, .. } => Some((
+                                "status-update-install-pill",
+                                translate("updater.pill_install").replace("{version}", version),
+                                t.git_added,
+                                false,
+                                true,
+                            )),
+                            _ => None,
+                        },
+                        |el, (id, label, color, can_download, can_open)| {
+                            el.child(
+                                div()
+                                    .id(id)
+                                    .px(p.s(6.0))
+                                    .py(px(1.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(4.0))
+                                    .text_color(rgb(color))
+                                    .when(can_download || can_open, |s| {
+                                        s.cursor_pointer()
+                                            .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if can_download {
+                                                    this.download_available_update(cx);
+                                                } else if can_open {
+                                                    this.open_downloaded_update(cx);
+                                                }
+                                            }))
+                                    })
+                                    .child(p.icon("icons/ui/refresh.svg", IconSize::Xs, color))
+                                    .child(label),
+                            )
+                            .child(div().w(px(1.0)).h(p.s(11.0)).bg(rgb(t.hairline_border)))
+                        },
+                    )
                     .when(has_repo, |el| {
                         el.child(
                             div()

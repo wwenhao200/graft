@@ -936,6 +936,98 @@ impl GraftWindow {
                         .collect(),
                     cx,
                 );
+                let auto_update_check = if draft.auto_check_updates {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                let (update_btn_label, update_status_text, update_action_kind) =
+                    match &self.update_state {
+                        crate::workbench::AppUpdateState::Idle => {
+                            (translate("updater.check_now"), None, 0u8)
+                        }
+                        crate::workbench::AppUpdateState::Checking => (
+                            translate("updater.checking"),
+                            Some(translate("updater.checking")),
+                            255u8,
+                        ),
+                        crate::workbench::AppUpdateState::UpToDate => (
+                            translate("updater.check_now"),
+                            Some(translate("updater.up_to_date")),
+                            0u8,
+                        ),
+                        crate::workbench::AppUpdateState::ManagedByPackageManager => (
+                            translate("updater.check_now"),
+                            Some(translate("updater.managed_by_pm")),
+                            255u8,
+                        ),
+                        crate::workbench::AppUpdateState::Available { version, .. } => (
+                            translate("updater.download_btn").replace("{version}", version),
+                            Some(format!("v{version}")),
+                            1u8,
+                        ),
+                        crate::workbench::AppUpdateState::Downloading { version } => (
+                            translate("updater.pill_downloading").replace("{version}", version),
+                            None,
+                            255u8,
+                        ),
+                        crate::workbench::AppUpdateState::Downloaded { version, .. } => (
+                            translate("updater.open_file_btn"),
+                            Some(format!("v{version}")),
+                            2u8,
+                        ),
+                        crate::workbench::AppUpdateState::Failed(err) => {
+                            (translate("updater.check_now"), Some(err.clone()), 0u8)
+                        }
+                    };
+                let updates_ctrl = div()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(6.0))
+                    .child(
+                        IntCheckbox::new("set-auto-check-updates", auto_update_check, p)
+                            .label(translate("settings.auto_check_updates"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_settings_draft(
+                                    |d| d.auto_check_updates = !d.auto_check_updates,
+                                    None,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .child(
+                                IntButton::new("set-updater-action-btn", update_btn_label, p)
+                                    .variant(if update_action_kind == 1 {
+                                        IntButtonVariant::Primary
+                                    } else {
+                                        IntButtonVariant::Secondary
+                                    })
+                                    .disabled(update_action_kind == 255)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        match update_action_kind {
+                                            0 => this.check_for_updates(false, cx),
+                                            1 => this.download_available_update(cx),
+                                            2 => this.open_downloaded_update(cx),
+                                            _ => {}
+                                        }
+                                    })),
+                            )
+                            .when_some(update_status_text, |el, msg| {
+                                el.child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .truncate()
+                                        .child(msg),
+                                )
+                            }),
+                    )
+                    .into_any_element();
                 div()
                     .flex()
                     .flex_col()
@@ -949,6 +1041,7 @@ impl GraftWindow {
                     ))
                     .child(form_row(translate("settings.ui_font_size"), ui_font_ctrl))
                     .child(form_row(translate("settings.density"), density_ctrl))
+                    .child(form_row(translate("settings.updates"), updates_ctrl))
                     .into_any_element()
             }
             SettingsCategory::Notifications => {
