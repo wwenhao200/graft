@@ -34,6 +34,8 @@ pub struct MergeChunk {
     pub right: String,
     pub resolution: Resolution,
     pub manual_text: Option<String>,
+    /// True when this hunk's resolution was pre-applied by `git rerere` in the working tree.
+    pub rerere_resolved: bool,
 }
 
 impl MergeChunk {
@@ -232,6 +234,7 @@ impl MergeSession {
                     right: text,
                     resolution: Resolution::AcceptLeft,
                     manual_text: None,
+                    rerere_resolved: false,
                 });
                 *next_id += 1;
             }
@@ -255,6 +258,7 @@ impl MergeSession {
                         right: r_str,
                         resolution: Resolution::Unresolved,
                         manual_text: None,
+                        rerere_resolved: false,
                     });
                     next_id += 1;
                 }
@@ -576,6 +580,7 @@ impl MergeSession {
                                 right: text,
                                 resolution: Resolution::AcceptLeft,
                                 manual_text: None,
+                                rerere_resolved: false,
                             });
                             next_id += 1;
                         }
@@ -614,6 +619,7 @@ impl MergeSession {
                             right,
                             resolution: Resolution::Unresolved,
                             manual_text: None,
+                            rerere_resolved: false,
                         });
                         next_id += 1;
                         state = State::Clean;
@@ -633,10 +639,96 @@ impl MergeSession {
                 right: clean_buf,
                 resolution: Resolution::AcceptLeft,
                 manual_text: None,
+                rerere_resolved: false,
             });
         }
 
         Self::new(chunks)
+    }
+
+    /// Return IDs of all chunks that are still unresolved.
+    pub fn unresolved_chunk_ids(&self) -> Vec<usize> {
+        self.chunks
+            .iter()
+            .filter(|c| c.resolution == Resolution::Unresolved)
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// Count how many chunks were auto-resolved by `git rerere`.
+    pub fn rerere_resolved_count(&self) -> usize {
+        self.chunks.iter().filter(|c| c.rerere_resolved).count()
+    }
+
+    /// Detect when `git rerere` already resolved conflicts in the working tree (no conflict markers
+    /// remain even though index stages 1/2/3 are unmerged) and map each resolved hunk back onto
+    /// the 3-way chunks with `rerere_resolved = true`.
+    pub fn detect_and_apply_rerere(&mut self, working_text: &str) -> usize {
+        if working_text.contains("<<<<<<<") || working_text.contains(">>>>>>>") {
+            return 0;
+        }
+        if self.remaining_conflicts() == 0 {
+            return 0;
+        }
+        let mut cursor = 0usize;
+        let mut applied = 0usize;
+        let len = self.chunks.len();
+
+        for i in 0..len {
+            let is_clean_anchor = self.chunks[i].conflict_type == ConflictType::BothIdentical
+                && self.chunks[i].left == self.chunks[i].base
+                && self.chunks[i].right == self.chunks[i].base;
+            if is_clean_anchor {
+                let anchor = &self.chunks[i].base;
+                if let Some(pos) = working_text[cursor..].find(anchor.as_str()) {
+                    cursor += pos + anchor.len();
+                }
+                continue;
+            }
+            if self.chunks[i].resolution != Resolution::Unresolved {
+                continue;
+            }
+            let next_anchor_pos = ((i + 1)..len).find_map(|j| {
+                let ch = &self.chunks[j];
+                let clean = ch.conflict_type == ConflictType::BothIdentical
+                    && ch.left == ch.base
+                    && ch.right == ch.base
+                    && !ch.base.is_empty();
+                if clean {
+                    working_text[cursor..]
+                        .find(ch.base.as_str())
+                        .map(|rel| cursor + rel)
+                } else {
+                    None
+                }
+            });
+            let end_pos = next_anchor_pos.unwrap_or(working_text.len());
+            if end_pos < cursor {
+                continue;
+            }
+            let slice = &working_text[cursor..end_pos];
+            let chunk = &mut self.chunks[i];
+            if slice == chunk.left {
+                chunk.resolution = Resolution::AcceptLeft;
+                chunk.manual_text = None;
+            } else if slice == chunk.right {
+                chunk.resolution = Resolution::AcceptRight;
+                chunk.manual_text = None;
+            } else if slice == format!("{}{}", chunk.left, chunk.right) {
+                chunk.resolution = Resolution::AcceptBothLeftFirst;
+                chunk.manual_text = None;
+            } else if slice == format!("{}{}", chunk.right, chunk.left) {
+                chunk.resolution = Resolution::AcceptBothRightFirst;
+                chunk.manual_text = None;
+            } else {
+                chunk.resolution = Resolution::ManualEdit;
+                chunk.manual_text = Some(slice.to_string());
+            }
+            chunk.rerere_resolved = true;
+            cursor = end_pos;
+            applied += 1;
+        }
+        applied
     }
 }
 
@@ -654,6 +746,7 @@ mod tests {
             right: "a\n".into(),
             resolution: Resolution::Unresolved,
             manual_text: None,
+            rerere_resolved: false,
         };
         assert!(left_only.try_auto_resolve());
         assert_eq!(left_only.resolved_text().as_deref(), Some("b\n"));
@@ -666,6 +759,7 @@ mod tests {
             right: "c\n".into(),
             resolution: Resolution::Unresolved,
             manual_text: None,
+            rerere_resolved: false,
         };
         assert!(!conflict.try_auto_resolve());
         assert_eq!(conflict.resolution, Resolution::Unresolved);
@@ -682,6 +776,7 @@ mod tests {
                 right: "a\n".into(),
                 resolution: Resolution::Unresolved,
                 manual_text: None,
+                rerere_resolved: false,
             },
             MergeChunk {
                 id: 1,
@@ -691,6 +786,7 @@ mod tests {
                 right: "br\n".into(),
                 resolution: Resolution::Unresolved,
                 manual_text: None,
+                rerere_resolved: false,
             },
         ]);
 
@@ -803,5 +899,25 @@ mod tests {
             "empty deleted/folded chunk must occupy 0 lines so following ribbons stay aligned"
         );
         assert_eq!(ranges[2].1, 1..2);
+    }
+
+    #[test]
+    fn detect_and_apply_rerere_resolves_true_conflict_hunks() {
+        let base = "head\nval = 1\ntail\n";
+        let local = "head\nval = 2\ntail\n";
+        let remote = "head\nval = 3\ntail\n";
+        let mut session = MergeSession::from_three_way(base, local, remote);
+        assert_eq!(session.remaining_conflicts(), 1);
+        assert_eq!(session.rerere_resolved_count(), 0);
+
+        let with_markers = "head\n<<<<<<< HEAD\nval = 2\n=======\nval = 3\n>>>>>>> branch\ntail\n";
+        assert_eq!(session.detect_and_apply_rerere(with_markers), 0);
+        assert_eq!(session.remaining_conflicts(), 1);
+
+        let rerere_text = "head\nval = 2 + 3\ntail\n";
+        assert_eq!(session.detect_and_apply_rerere(rerere_text), 1);
+        assert_eq!(session.remaining_conflicts(), 0);
+        assert_eq!(session.rerere_resolved_count(), 1);
+        assert_eq!(session.render_merged_output().as_deref(), Some(rerere_text));
     }
 }

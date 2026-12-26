@@ -831,6 +831,7 @@ pub struct GraftWindow {
 
     // 3-Way Merge state
     pub(crate) active_merge: Option<(String, MergeSession)>,
+    pub(crate) merge_active_chunk_id: Option<usize>,
     pub(crate) merge_syntax_cache: Option<MergeSyntaxCache>,
     pub(crate) merge_editor: Entity<EditorState>,
     pub(crate) merge_editor_syncing: bool,
@@ -1331,6 +1332,7 @@ impl GraftWindow {
             console_logs: VecDeque::new(),
             reflog_entries: Vec::new(),
             active_merge: None,
+            merge_active_chunk_id: None,
             merge_syntax_cache: None,
             merge_editor,
             merge_editor_syncing: false,
@@ -2288,7 +2290,14 @@ impl GraftWindow {
                 }
                 let (stages, (old_bytes, new_bytes)) = result;
                 if let Some((base, local, remote)) = stages {
-                    let session = MergeSession::from_three_way(&base, &local, &remote);
+                    let mut session = MergeSession::from_three_way(&base, &local, &remote);
+                    let working_text = String::from_utf8_lossy(&new_bytes);
+                    let rerere_hits = session.detect_and_apply_rerere(&working_text);
+                    if rerere_hits > 0 {
+                        view.status_message = format!(
+                            "git rerere auto-resolved {rerere_hits} conflict hunk(s) in {path}"
+                        );
+                    }
                     let preview = session.render_preview_text();
                     let lang = detect_language(Path::new(&path), local.lines().next())
                         .gpui_language_name()
@@ -2296,6 +2305,7 @@ impl GraftWindow {
                     view.merge_syntax_cache = Some(crate::views::merge::build_merge_syntax_cache(
                         &path, &session,
                     ));
+                    view.merge_active_chunk_id = session.unresolved_chunk_ids().first().copied();
                     view.active_merge = Some((path.clone(), session));
                     view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -2321,6 +2331,8 @@ impl GraftWindow {
                             view.merge_syntax_cache = Some(
                                 crate::views::merge::build_merge_syntax_cache(&path, &session),
                             );
+                            view.merge_active_chunk_id =
+                                session.unresolved_chunk_ids().first().copied();
                             view.active_merge = Some((path.clone(), session));
                             view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                             view.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -3473,6 +3485,7 @@ impl GraftWindow {
         self.project_selected_path = None;
         self.active_center_tab = CenterTab::GitLog;
         self.active_merge = None;
+        self.merge_active_chunk_id = None;
         self.merge_syntax_cache = None;
         self.console_logs.clear();
         self.reflog_entries.clear();
@@ -6563,6 +6576,7 @@ impl GraftWindow {
         let rel_path = rel_path.clone();
         let full_path = repo.join(&rel_path);
         self.active_merge = None;
+        self.merge_active_chunk_id = None;
         self.merge_syntax_cache = None;
         self.shell.workspace_mode = WorkspaceMode::Workbench;
         self.run_git_write_action(
@@ -7342,6 +7356,45 @@ impl GraftWindow {
                 cx.notify();
             }
             return;
+        }
+
+        // 3-Way Merge conflict navigation & quick resolution shortcuts:
+        // `Alt+Down`/`F7` (Next), `Alt+Up`/`Shift+F7` (Prev),
+        // `Alt+Left` (Accept Left), `Alt+Right` (Accept Right), `Alt+B` (Accept Both).
+        if self.shell.workspace_mode == WorkspaceMode::ThreeWayMerge {
+            if (mods.alt && key == "down") || (!mods.shift && !mods.alt && !primary && key == "f7")
+            {
+                self.merge_step_conflict(true, cx);
+                return;
+            }
+            if (mods.alt && key == "up") || (mods.shift && !mods.alt && !primary && key == "f7") {
+                self.merge_step_conflict(false, cx);
+                return;
+            }
+            if mods.alt && !primary && key == "left" {
+                self.merge_resolve_active_conflict(
+                    graft_diff_engine::merge::Resolution::AcceptLeft,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            if mods.alt && !primary && key == "right" {
+                self.merge_resolve_active_conflict(
+                    graft_diff_engine::merge::Resolution::AcceptRight,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            if mods.alt && !primary && key == "b" {
+                self.merge_resolve_active_conflict(
+                    graft_diff_engine::merge::Resolution::AcceptBothLeftFirst,
+                    window,
+                    cx,
+                );
+                return;
+            }
         }
 
         // Search Everywhere keyboard navigation (`Tab`/`Shift+Tab` scope cycle, `Up`/`Down`, `Enter`)

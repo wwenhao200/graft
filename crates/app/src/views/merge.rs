@@ -6,6 +6,7 @@ use crate::workbench::{GraftWindow, MergeSyntaxCache};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use graft_diff_engine::compute_inline_diff_spans;
 use graft_diff_engine::merge::{ConflictType, MergeChunk, MergeSession, Resolution};
 use graft_i18n::translate;
 use graft_syntax::detect_language;
@@ -128,6 +129,68 @@ pub(crate) fn build_merge_syntax_cache(
 }
 
 impl GraftWindow {
+    /// Step the active unresolved conflict focus forward or backward in 3-Way Merge.
+    pub(crate) fn merge_step_conflict(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((_, sess)) = self.active_merge.as_ref() else {
+            return;
+        };
+        let unresolved = sess.unresolved_chunk_ids();
+        if unresolved.is_empty() {
+            self.merge_active_chunk_id = None;
+            cx.notify();
+            return;
+        }
+        let next_id = match self
+            .merge_active_chunk_id
+            .and_then(|cur| unresolved.iter().position(|&id| id == cur))
+        {
+            Some(pos) => {
+                if forward {
+                    unresolved[(pos + 1) % unresolved.len()]
+                } else {
+                    unresolved[(pos + unresolved.len() - 1) % unresolved.len()]
+                }
+            }
+            None => {
+                if forward {
+                    unresolved[0]
+                } else {
+                    *unresolved.last().unwrap_or(&unresolved[0])
+                }
+            }
+        };
+        self.merge_active_chunk_id = Some(next_id);
+        cx.notify();
+    }
+
+    /// Resolve the currently focused conflict chunk (or first unresolved) and advance focus.
+    pub(crate) fn merge_resolve_active_conflict(
+        &mut self,
+        res: Resolution,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target_id = {
+            let Some((_, sess)) = self.active_merge.as_ref() else {
+                return;
+            };
+            let unresolved = sess.unresolved_chunk_ids();
+            if unresolved.is_empty() {
+                return;
+            }
+            match self.merge_active_chunk_id {
+                Some(id) if unresolved.contains(&id) => id,
+                _ => unresolved[0],
+            }
+        };
+        if let Some((_, sess)) = self.active_merge.as_mut() {
+            sess.resolve_chunk(target_id, res);
+            self.merge_active_chunk_id = sess.unresolved_chunk_ids().first().copied();
+        }
+        self.sync_merge_editor_from_session(window, cx);
+        cx.notify();
+    }
+
     /// Full-width 5-track IntelliJ Editable 3-Way Merge Workspace:
     /// `Local | Left Gutter Canvas (>> / ×) | Editable Result Editor | Right Gutter Canvas (<< / +) | Remote`.
     pub(crate) fn render_merge_workspace(
@@ -148,6 +211,12 @@ impl GraftWindow {
         };
 
         let remaining = session.remaining_conflicts();
+        let rerere_count = session.rerere_resolved_count();
+        let unresolved_ids = session.unresolved_chunk_ids();
+        let active_conflict_id = self
+            .merge_active_chunk_id
+            .filter(|id| unresolved_ids.contains(id))
+            .or_else(|| unresolved_ids.first().copied());
         let can_undo = session.can_undo();
         let can_redo = session.can_redo();
         let file_label = file_path.clone();
@@ -261,15 +330,32 @@ impl GraftWindow {
                 (t.editor_bg, None)
             };
 
-            let render_side_lines = |lines: Vec<&str>,
+            let base_split: Vec<&str> = if chunk.base.is_empty() {
+                Vec::new()
+            } else {
+                chunk.base.trim_end_matches('\n').split('\n').collect()
+            };
+            let is_active_conflict = active_conflict_id == Some(cid);
+            let left_word_bg: Hsla = rgb(if chunk.conflict_type == ConflictType::TrueConflict {
+                t.diff_del_word_bg
+            } else {
+                t.diff_mod_word_bg
+            })
+            .into();
+            let right_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
+
+            let render_side_lines = |lines: &[&str],
+                                     compare_lines: &[&str],
                                      start_ln: &mut usize,
                                      is_empty: bool,
                                      syn_lines: &[crate::views::diff::LineCaptures],
-                                     bar_col: Option<u32>| {
+                                     bar_col: Option<u32>,
+                                     word_bg: Hsla,
+                                     compute_words: bool| {
                 let mut rows = Vec::with_capacity(lines.len());
-                for line in lines {
-                    let (ln_label, syn_runs) = if is_empty {
-                        (String::new(), Vec::new())
+                for (line_idx, &line) in lines.iter().enumerate() {
+                    let (ln_label, syn_runs, word_spans) = if is_empty {
+                        (String::new(), Vec::new(), Vec::new())
                     } else {
                         let cur = *start_ln;
                         *start_ln += 1;
@@ -277,7 +363,21 @@ impl GraftWindow {
                             .get(cur.saturating_sub(1))
                             .map(|caps| resolve_captures_style(caps, theme))
                             .unwrap_or_default();
-                        (format!("{cur:>3}"), runs)
+                        let spans = if compute_words {
+                            if let Some(&peer_line) = compare_lines.get(line_idx) {
+                                if peer_line != line {
+                                    let (_, new_spans) = compute_inline_diff_spans(peer_line, line);
+                                    new_spans
+                                } else {
+                                    Vec::new()
+                                }
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        (format!("{cur:>3}"), runs, spans)
                     };
                     rows.push(
                         div()
@@ -319,11 +419,31 @@ impl GraftWindow {
                                     .whitespace_nowrap()
                                     .text_size(p.code_font(13.0))
                                     .text_color(rgb(t.text_primary))
-                                    .child(styled_code_line(line, &syn_runs, &[], transparent_bg)),
+                                    .child(styled_code_line(
+                                        line,
+                                        &syn_runs,
+                                        &word_spans,
+                                        if word_spans.is_empty() {
+                                            transparent_bg
+                                        } else {
+                                            word_bg
+                                        },
+                                    )),
                             ),
                     );
                 }
                 rows
+            };
+
+            let left_peer: &[&str] = if !base_split.is_empty() {
+                &base_split
+            } else {
+                &r_split
+            };
+            let right_peer: &[&str] = if !base_split.is_empty() {
+                &base_split
+            } else {
+                &l_split
             };
 
             left_chunk_cards.push(
@@ -333,13 +453,19 @@ impl GraftWindow {
                     .flex()
                     .flex_col()
                     .bg(rgb(l_bg))
+                    .when(is_active_conflict, |el| {
+                        el.border_y_1().border_color(rgb(t.accent))
+                    })
                     .font_family(p.mono_font.clone())
                     .children(render_side_lines(
-                        l_split,
+                        &l_split,
+                        left_peer,
                         &mut left_line_no,
                         chunk.left.is_empty(),
                         left_syntax,
                         l_gutter_bar,
+                        left_word_bg,
+                        is_actionable && has_left_change,
                     )),
             );
 
@@ -350,13 +476,19 @@ impl GraftWindow {
                     .flex()
                     .flex_col()
                     .bg(rgb(r_bg))
+                    .when(is_active_conflict, |el| {
+                        el.border_y_1().border_color(rgb(t.accent))
+                    })
                     .font_family(p.mono_font.clone())
                     .children(render_side_lines(
-                        r_split,
+                        &r_split,
+                        right_peer,
                         &mut right_line_no,
                         chunk.right.is_empty(),
                         right_syntax,
                         r_gutter_bar,
+                        right_word_bg,
+                        is_actionable && has_right_change,
                     )),
             );
 
@@ -433,6 +565,24 @@ impl GraftWindow {
                                     .child("×"),
                             ),
                     );
+                    if chunk.rerere_resolved {
+                        left_controls.push(
+                            div()
+                                .absolute()
+                                .top(px(top_l + 20.0))
+                                .left(p.s(2.0))
+                                .right(p.s(2.0))
+                                .rounded(p.s(3.0))
+                                .bg(rgb(t.diff_add_bg))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(p.font(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(t.git_added))
+                                .child("rr"),
+                        );
+                    }
                 }
 
                 if has_right_change {
@@ -624,7 +774,14 @@ impl GraftWindow {
                                 } else {
                                     t.git_added
                                 },
-                            )),
+                            ))
+                            .when(rerere_count > 0, |el| {
+                                el.child(IntBadge::colored(
+                                    format!("{}: {rerere_count}", translate("merge.rerere_badge")),
+                                    t.diff_add_bg,
+                                    t.git_added,
+                                ))
+                            }),
                     )
                     .child(
                         div()
@@ -632,6 +789,90 @@ impl GraftWindow {
                             .items_center()
                             .gap(p.s(6.0))
                             .flex_shrink_0()
+                            .when(remaining > 0, |el| {
+                                el.child(
+                                    IntButton::new(
+                                        "btn-merge-prev-conflict",
+                                        translate("merge.prev_conflict"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.merge_step_conflict(false, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    IntButton::new(
+                                        "btn-merge-next-conflict",
+                                        translate("merge.next_conflict"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.merge_step_conflict(true, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    IntButton::new(
+                                        "btn-merge-accept-left-active",
+                                        translate("merge.accept_left_short"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.merge_resolve_active_conflict(
+                                                Resolution::AcceptLeft,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    IntButton::new(
+                                        "btn-merge-accept-right-active",
+                                        translate("merge.accept_right_short"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.merge_resolve_active_conflict(
+                                                Resolution::AcceptRight,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    IntButton::new(
+                                        "btn-merge-accept-both-active",
+                                        translate("merge.accept_both_short"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.merge_resolve_active_conflict(
+                                                Resolution::AcceptBothLeftFirst,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            })
                             .child(
                                 IntButton::new(
                                     "btn-merge-auto",
