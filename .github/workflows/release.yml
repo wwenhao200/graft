@@ -175,7 +175,7 @@ jobs:
             if [[ -x "$APP/Contents/MacOS/hc" ]]; then
               codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$APP/Contents/MacOS/hc"
             fi
-            codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$APP"
+            codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$APP"
             codesign --verify --deep --strict --verbose=2 "$APP"
 
             if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
@@ -196,7 +196,7 @@ jobs:
             if [[ -x "$APP/Contents/MacOS/hc" ]]; then
               codesign --force --sign - "$APP/Contents/MacOS/hc"
             fi
-            codesign --force --deep --sign - "$APP"
+            codesign --force --sign - "$APP"
             codesign --verify --deep --strict "$APP"
           fi
 

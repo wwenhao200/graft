@@ -941,45 +941,56 @@ impl GraftWindow {
                 } else {
                     CheckState::Unchecked
                 };
-                let (update_btn_label, update_status_text, update_action_kind) =
-                    match &self.update_state {
-                        crate::workbench::AppUpdateState::Idle => {
-                            (translate("updater.check_now"), None, 0u8)
-                        }
-                        crate::workbench::AppUpdateState::Checking => (
-                            translate("updater.checking"),
-                            Some(translate("updater.checking")),
-                            255u8,
-                        ),
-                        crate::workbench::AppUpdateState::UpToDate => (
-                            translate("updater.check_now"),
-                            Some(translate("updater.up_to_date")),
-                            0u8,
-                        ),
-                        crate::workbench::AppUpdateState::ManagedByPackageManager => (
-                            translate("updater.check_now"),
-                            Some(translate("updater.managed_by_pm")),
-                            255u8,
-                        ),
-                        crate::workbench::AppUpdateState::Available { version, .. } => (
-                            translate("updater.download_btn").replace("{version}", version),
-                            Some(format!("v{version}")),
-                            1u8,
-                        ),
-                        crate::workbench::AppUpdateState::Downloading { version } => (
-                            translate("updater.pill_downloading").replace("{version}", version),
-                            None,
-                            255u8,
-                        ),
-                        crate::workbench::AppUpdateState::Downloaded { version, .. } => (
-                            translate("updater.open_file_btn"),
-                            Some(format!("v{version}")),
-                            2u8,
-                        ),
-                        crate::workbench::AppUpdateState::Failed(err) => {
-                            (translate("updater.check_now"), Some(err.clone()), 0u8)
-                        }
-                    };
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum UpdaterButtonAction {
+                    Check,
+                    Download,
+                    Open,
+                    Disabled,
+                }
+                let (update_btn_label, update_status_text, update_action) = match &self.update_state
+                {
+                    crate::workbench::AppUpdateState::Idle => (
+                        translate("updater.check_now"),
+                        None,
+                        UpdaterButtonAction::Check,
+                    ),
+                    crate::workbench::AppUpdateState::Checking => (
+                        translate("updater.checking"),
+                        Some(translate("updater.checking")),
+                        UpdaterButtonAction::Disabled,
+                    ),
+                    crate::workbench::AppUpdateState::UpToDate => (
+                        translate("updater.check_now"),
+                        Some(translate("updater.up_to_date")),
+                        UpdaterButtonAction::Check,
+                    ),
+                    crate::workbench::AppUpdateState::ManagedByPackageManager => (
+                        translate("updater.check_now"),
+                        Some(translate("updater.managed_by_pm")),
+                        UpdaterButtonAction::Disabled,
+                    ),
+                    crate::workbench::AppUpdateState::Available { version, .. } => (
+                        translate("updater.download_btn").replace("{version}", version),
+                        Some(format!("v{version}")),
+                        UpdaterButtonAction::Download,
+                    ),
+                    crate::workbench::AppUpdateState::Downloading { version } => (
+                        translate("updater.pill_downloading").replace("{version}", version),
+                        None,
+                        UpdaterButtonAction::Disabled,
+                    ),
+                    crate::workbench::AppUpdateState::Downloaded { version, .. } => (
+                        translate("updater.open_file_btn"),
+                        Some(format!("v{version}")),
+                        UpdaterButtonAction::Open,
+                    ),
+                    crate::workbench::AppUpdateState::Failed(err) => (
+                        translate("updater.check_now"),
+                        Some(err.clone()),
+                        UpdaterButtonAction::Check,
+                    ),
+                };
                 let updates_ctrl = div()
                     .flex()
                     .flex_col()
@@ -1002,20 +1013,26 @@ impl GraftWindow {
                             .gap(p.s(8.0))
                             .child(
                                 IntButton::new("set-updater-action-btn", update_btn_label, p)
-                                    .variant(if update_action_kind == 1 {
+                                    .variant(if update_action == UpdaterButtonAction::Download {
                                         IntButtonVariant::Primary
                                     } else {
                                         IntButtonVariant::Secondary
                                     })
-                                    .disabled(update_action_kind == 255)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        match update_action_kind {
-                                            0 => this.check_for_updates(false, cx),
-                                            1 => this.download_available_update(cx),
-                                            2 => this.open_downloaded_update(cx),
-                                            _ => {}
-                                        }
-                                    })),
+                                    .disabled(update_action == UpdaterButtonAction::Disabled)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| match update_action {
+                                            UpdaterButtonAction::Check => {
+                                                this.check_for_updates(false, cx)
+                                            }
+                                            UpdaterButtonAction::Download => {
+                                                this.download_available_update(cx)
+                                            }
+                                            UpdaterButtonAction::Open => {
+                                                this.open_downloaded_update(cx)
+                                            }
+                                            UpdaterButtonAction::Disabled => {}
+                                        },
+                                    )),
                             )
                             .when_some(update_status_text, |el, msg| {
                                 el.child(

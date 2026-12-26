@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
@@ -123,15 +124,52 @@ fn build_curl_command() -> Command {
     cmd
 }
 
+/// Validate that an updater URL uses HTTPS and contains no whitespace or control characters.
+pub fn validate_https_url(url: &str) -> Result<()> {
+    if !url.starts_with("https://") {
+        bail!("updater URL must use https://");
+    }
+    if url.len() <= "https://".len() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("updater URL is malformed");
+    }
+    Ok(())
+}
+
+/// Stream a file through SHA-256 in 64 KiB chunks without loading the entire archive into RAM.
+pub fn verify_sha256_file(path: &Path, expected_hex: &str) -> Result<bool> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open {} for SHA-256 verification", path.display()))?;
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .context("failed to read downloaded update archive")?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    Ok(actual.eq_ignore_ascii_case(expected_hex.trim()))
+}
+
 /// Fetch and parse `latest.json` asynchronously via system `curl` (built-in on Windows 10/11 & macOS).
 pub async fn fetch_release_manifest(manifest_url: &str) -> Result<ReleaseManifest> {
+    validate_https_url(manifest_url)?;
     let out = build_curl_command()
         .args([
             "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "10",
             "--connect-timeout",
             "5",
+            "--",
             manifest_url,
         ])
         .output()
@@ -145,19 +183,30 @@ pub async fn fetch_release_manifest(manifest_url: &str) -> Result<ReleaseManifes
     parse_release_manifest(&body)
 }
 
-/// Download a platform release asset into `dest_dir`, verify its SHA-256 checksum,
+/// Download a platform release asset into `dest_dir`, verify its SHA-256 checksum via streaming I/O,
 /// and atomically move the verified file into place.
 pub async fn download_and_verify_asset(asset: &PlatformAsset, dest_dir: &Path) -> Result<PathBuf> {
+    validate_https_url(&asset.url)?;
     std::fs::create_dir_all(dest_dir)
         .with_context(|| format!("failed to create update directory {}", dest_dir.display()))?;
     let filename = asset_filename_from_url(&asset.url);
     let final_path = dest_dir.join(&filename);
-    let part_path = dest_dir.join(format!("{filename}.part"));
+    let part_path = dest_dir.join(format!("{filename}.{}.part", std::process::id()));
     let _ = std::fs::remove_file(&part_path);
 
     let out = build_curl_command()
-        .args(["-fsSL", "--max-time", "180", "--output"])
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "180",
+            "--output",
+        ])
         .arg(&part_path)
+        .arg("--")
         .arg(&asset.url)
         .output()
         .await
@@ -173,12 +222,11 @@ pub async fn download_and_verify_asset(asset: &PlatformAsset, dest_dir: &Path) -
     let final_bg = final_path.clone();
     let name_bg = filename.clone();
     tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-        let bytes = std::fs::read(&part_bg).context("failed to read downloaded update archive")?;
-        if !verify_sha256(&bytes, &expected_sha) {
+        let ok = verify_sha256_file(&part_bg, &expected_sha)?;
+        if !ok {
             let _ = std::fs::remove_file(&part_bg);
             bail!("SHA-256 checksum verification failed for {name_bg}");
         }
-        let _ = std::fs::remove_file(&final_bg);
         std::fs::rename(&part_bg, &final_bg)
             .context("failed to finalize verified update archive")?;
         Ok(final_bg)
@@ -272,5 +320,21 @@ mod tests {
             asset_filename_from_url("https://example.com/"),
             "graft-update.bin"
         );
+    }
+
+    #[test]
+    fn validates_https_urls_and_streams_sha256() {
+        assert!(validate_https_url(DEFAULT_MANIFEST_URL).is_ok());
+        assert!(validate_https_url("http://example.com/latest.json").is_err());
+        assert!(validate_https_url("-o /tmp/evil").is_err());
+        assert!(validate_https_url("file:///etc/passwd").is_err());
+        assert!(validate_https_url("https://example.com/has space").is_err());
+
+        let tmp = std::env::temp_dir().join(format!("graft-sha-test-{}.bin", std::process::id()));
+        std::fs::write(&tmp, b"graft-stream-sha256").expect("write temp file");
+        let expected = hex::encode(Sha256::digest(b"graft-stream-sha256"));
+        assert!(verify_sha256_file(&tmp, &expected).expect("verify ok"));
+        assert!(!verify_sha256_file(&tmp, "0000").expect("verify mismatch"));
+        let _ = std::fs::remove_file(&tmp);
     }
 }

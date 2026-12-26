@@ -1948,7 +1948,11 @@ impl GraftWindow {
         };
         cx.notify();
 
-        let dest_dir = std::env::temp_dir().join("graft-updates");
+        let dest_dir = self
+            .settings_path
+            .parent()
+            .map(|p| p.join("updates"))
+            .unwrap_or_else(|| std::env::temp_dir().join("graft-updates"));
         let bg_rt = Arc::clone(&self.bg_rt);
         let ver_bg = version.clone();
         cx.spawn(async move |this, cx| {
@@ -1990,20 +1994,33 @@ impl GraftWindow {
         let AppUpdateState::Downloaded { path, .. } = &self.update_state else {
             return;
         };
+        let path = path.clone();
         #[cfg(target_os = "windows")]
-        {
+        let spawn_result = {
             use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
-                .creation_flags(0x0800_0000)
-                .spawn();
-        }
+            let display = path.display().to_string();
+            let mut cmd = std::process::Command::new("explorer");
+            if !display.contains('"') {
+                cmd.raw_arg(format!("/select,\"{display}\""));
+            } else if let Some(parent) = path.parent() {
+                cmd.arg(parent);
+            } else {
+                cmd.arg(&path);
+            }
+            cmd.creation_flags(0x0800_0000).spawn()
+        };
         #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .arg("-R")
-                .arg(path)
-                .spawn();
+        let spawn_result = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn();
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let spawn_result: std::io::Result<std::process::Child> = Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "reveal in file manager is unsupported on this platform",
+        ));
+        if let Err(err) = spawn_result {
+            self.push_toast(translate("updater.failed_toast"), err.to_string(), true, cx);
         }
         cx.notify();
     }
