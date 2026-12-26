@@ -422,6 +422,323 @@ pub(crate) fn styled_code_line_with_ws(
     styled_code_line_with_selection(text, syntax, word_spans, word_bg, show_whitespaces, None)
 }
 
+/// Maximum number of shaped diff lines retained in `DiffShapedLineCache`.
+const MAX_DIFF_SHAPED_LINES: usize = 2_048;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiffFontContext {
+    pub font_family: SharedString,
+    pub font_size_bits: u32,
+    pub scale_factor_bits: u32,
+}
+
+struct CachedDiffLine {
+    shaped: std::rc::Rc<ShapedLine>,
+    last_gen: u64,
+}
+
+/// Bounded per-row `ShapedLine` cache for non-wrapped Diff Renderer code lines.
+#[derive(Default)]
+pub(crate) struct DiffShapedLineCache {
+    context: Option<DiffFontContext>,
+    generation: u64,
+    entries: std::collections::HashMap<u64, CachedDiffLine>,
+}
+
+impl DiffShapedLineCache {
+    pub(crate) fn sync_context(&mut self, ctx: DiffFontContext) {
+        if self.context.as_ref() != Some(&ctx) {
+            self.entries.clear();
+            self.context = Some(ctx);
+        }
+    }
+
+    pub(crate) fn get_or_shape(
+        &mut self,
+        ctx: DiffFontContext,
+        row_hash: u64,
+        build: impl FnOnce() -> ShapedLine,
+    ) -> std::rc::Rc<ShapedLine> {
+        self.sync_context(ctx);
+        self.generation = self.generation.wrapping_add(1);
+        let cur_gen = self.generation;
+        if let Some(entry) = self.entries.get_mut(&row_hash) {
+            entry.last_gen = cur_gen;
+            return std::rc::Rc::clone(&entry.shaped);
+        }
+        if self.entries.len() >= MAX_DIFF_SHAPED_LINES {
+            let cutoff = cur_gen.saturating_sub((MAX_DIFF_SHAPED_LINES / 2) as u64);
+            self.entries.retain(|_, v| v.last_gen >= cutoff);
+            if self.entries.len() >= MAX_DIFF_SHAPED_LINES {
+                self.entries.clear();
+            }
+        }
+        let shaped = std::rc::Rc::new(build());
+        self.entries.insert(
+            row_hash,
+            CachedDiffLine {
+                shaped: std::rc::Rc::clone(&shaped),
+                last_gen: cur_gen,
+            },
+        );
+        shaped
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+thread_local! {
+    static DIFF_SHAPED_LINE_CACHE: std::cell::RefCell<DiffShapedLineCache> =
+        std::cell::RefCell::new(DiffShapedLineCache::default());
+}
+
+fn mix_hsla(h: &mut u64, c: Hsla) {
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(h, &c.h.to_bits().to_le_bytes());
+    mix(h, &c.s.to_bits().to_le_bytes());
+    mix(h, &c.l.to_bits().to_le_bytes());
+    mix(h, &c.a.to_bits().to_le_bytes());
+}
+
+/// Deterministic 64-bit FNV-1a hash of a diff code row's text, default color, and composed runs.
+pub(crate) fn diff_row_hash(
+    text: &str,
+    runs: &[(Range<usize>, HighlightStyle)],
+    default_fg: Hsla,
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut h, &(text.len() as u64).to_le_bytes());
+    mix(&mut h, text.as_bytes());
+    mix_hsla(&mut h, default_fg);
+    mix(&mut h, &(runs.len() as u64).to_le_bytes());
+    for (range, style) in runs {
+        mix(&mut h, &(range.start as u64).to_le_bytes());
+        mix(&mut h, &(range.end as u64).to_le_bytes());
+        if let Some(fg) = style.color {
+            mix(&mut h, &[1]);
+            mix_hsla(&mut h, fg);
+        } else {
+            mix(&mut h, &[0]);
+        }
+        if let Some(bg) = style.background_color {
+            mix(&mut h, &[1]);
+            mix_hsla(&mut h, bg);
+        } else {
+            mix(&mut h, &[0]);
+        }
+        let weight_bits = style.font_weight.map(|w| w.0.to_bits()).unwrap_or(0);
+        mix(&mut h, &weight_bits.to_le_bytes());
+        let italic_flag = u8::from(matches!(style.font_style, Some(FontStyle::Italic)));
+        mix(&mut h, &[italic_flag]);
+    }
+    h
+}
+
+/// Convert sorted, non-overlapping `HighlightStyle` segments into contiguous GPUI `TextRun`s
+/// spanning `0..text_len` for `window.text_system().shape_line`.
+pub(crate) fn build_diff_text_runs(
+    text_len: usize,
+    highlights: &[(Range<usize>, HighlightStyle)],
+    base_font: &Font,
+    default_fg: Hsla,
+) -> Vec<TextRun> {
+    if text_len == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(highlights.len() * 2 + 1);
+    let mut cursor = 0usize;
+    for (range, style) in highlights {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len);
+        if end <= start || start < cursor {
+            continue;
+        }
+        if start > cursor {
+            out.push(TextRun {
+                len: start - cursor,
+                font: base_font.clone(),
+                color: default_fg,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            });
+        }
+        let mut font = base_font.clone();
+        if let Some(w) = style.font_weight {
+            font.weight = w;
+        }
+        if let Some(fs) = style.font_style {
+            font.style = fs;
+        }
+        out.push(TextRun {
+            len: end - start,
+            font,
+            color: style.color.unwrap_or(default_fg),
+            background_color: style.background_color,
+            underline: style.underline,
+            strikethrough: style.strikethrough,
+        });
+        cursor = end;
+    }
+    if cursor < text_len {
+        out.push(TextRun {
+            len: text_len - cursor,
+            font: base_font.clone(),
+            color: default_fg,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+    out
+}
+
+/// Render a diff code line using the per-row `ShapedLine` cache when `!soft_wrap`,
+/// falling back to `StyledText` when `soft_wrap` is enabled.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cached_diff_code_line(
+    text: &str,
+    syntax: &[(Range<usize>, HighlightStyle)],
+    word_spans: &[InlineSpan],
+    word_bg: Hsla,
+    show_whitespaces: bool,
+    selection: Option<(Range<usize>, Hsla)>,
+    soft_wrap: bool,
+    p: &graft_ui_shell::components::IntUiPalette,
+    default_fg_u32: u32,
+    line_h: Pixels,
+) -> AnyElement {
+    if soft_wrap {
+        return styled_code_line_with_selection(
+            text,
+            syntax,
+            word_spans,
+            word_bg,
+            show_whitespaces,
+            selection,
+        );
+    }
+
+    let (display, runs) = if show_whitespaces && !text.is_empty() {
+        let (vis, mapped_syn, mapped_words) =
+            visualize_whitespace_with_ranges(text, syntax, word_spans);
+        let mut runs = compose_line_highlights(vis.len(), &mapped_syn, &mapped_words, word_bg);
+        if let Some((sel_range, sel_bg)) = selection {
+            let mut byte_map = vec![0usize; text.len() + 1];
+            let mut out_len = 0usize;
+            for (idx, ch) in text.char_indices() {
+                byte_map[idx] = out_len;
+                out_len += match ch {
+                    ' ' => '·'.len_utf8(),
+                    '\t' => "→   ".len(),
+                    other => other.len_utf8(),
+                };
+                let next = idx + ch.len_utf8();
+                for slot in &mut byte_map[idx + 1..next] {
+                    *slot = out_len;
+                }
+            }
+            byte_map[text.len()] = out_len;
+            let s = byte_map[sel_range.start.min(text.len())];
+            let e = byte_map[sel_range.end.min(text.len())];
+            if e > s {
+                runs = combine_highlights(
+                    runs,
+                    std::iter::once((
+                        s..e,
+                        HighlightStyle {
+                            background_color: Some(sel_bg),
+                            ..Default::default()
+                        },
+                    )),
+                )
+                .collect();
+            }
+        }
+        (vis, runs)
+    } else {
+        let display = if text.is_empty() {
+            " ".to_string()
+        } else {
+            text.to_string()
+        };
+        let mut runs = compose_line_highlights(display.len(), syntax, word_spans, word_bg);
+        if let Some((sel_range, sel_bg)) = selection {
+            let s = sel_range.start.min(display.len());
+            let e = sel_range.end.min(display.len());
+            if e > s {
+                runs = combine_highlights(
+                    runs,
+                    std::iter::once((
+                        s..e,
+                        HighlightStyle {
+                            background_color: Some(sel_bg),
+                            ..Default::default()
+                        },
+                    )),
+                )
+                .collect();
+            }
+        }
+        (display, runs)
+    };
+
+    let default_fg: Hsla = rgb(default_fg_u32).into();
+    let row_hash = diff_row_hash(&display, &runs, default_fg);
+    let font_family = p.mono_font.clone();
+    let font_size = p.code_font(12.0);
+    let base_font = Font {
+        family: font_family.clone(),
+        features: FontFeatures::default(),
+        fallbacks: None,
+        weight: FontWeight::NORMAL,
+        style: FontStyle::Normal,
+    };
+
+    canvas(
+        move |_bounds, window, _cx| {
+            let ctx = DiffFontContext {
+                font_family: font_family.clone(),
+                font_size_bits: f32::from(font_size).to_bits(),
+                scale_factor_bits: window.scale_factor().to_bits(),
+            };
+            DIFF_SHAPED_LINE_CACHE.with(|cell| {
+                cell.borrow_mut().get_or_shape(ctx, row_hash, || {
+                    let text_runs =
+                        build_diff_text_runs(display.len(), &runs, &base_font, default_fg);
+                    window.text_system().shape_line(
+                        SharedString::from(display.clone()),
+                        font_size,
+                        &text_runs,
+                        None,
+                    )
+                })
+            })
+        },
+        move |bounds, shaped, window, cx| {
+            let _ = shaped.paint(bounds.origin, line_h, TextAlign::Left, None, window, cx);
+        },
+    )
+    .flex_1()
+    .min_w_0()
+    .h(line_h)
+    .into_any_element()
+}
+
 pub(crate) fn styled_code_line_with_selection(
     text: &str,
     syntax: &[(Range<usize>, HighlightStyle)],
@@ -540,4 +857,90 @@ pub(super) fn format_blame_datetime(timestamp: i64) -> String {
     let min = (secs % 3600) / 60;
     let (year, m, d) = days_to_ymd(days);
     format!("{year:04}/{m:02}/{d:02} {hour:02}:{min:02}")
+}
+
+#[cfg(test)]
+mod shaped_diff_cache_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn build_diff_text_runs_covers_full_line_without_gaps() {
+        let base_font = Font {
+            family: SharedString::from("JetBrains Mono"),
+            features: FontFeatures::default(),
+            fallbacks: None,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        };
+        let default_fg: Hsla = rgb(0xDFE1E5).into();
+        let kw_fg: Hsla = rgb(0xCF8E6D).into();
+        let word_bg: Hsla = rgb(0x2D4B3E).into();
+        let highlights = vec![
+            (
+                0..3,
+                HighlightStyle {
+                    color: Some(kw_fg),
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+            ),
+            (
+                8..12,
+                HighlightStyle {
+                    background_color: Some(word_bg),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let text = "let val = 42;";
+        let runs = build_diff_text_runs(text.len(), &highlights, &base_font, default_fg);
+        let total_len: usize = runs.iter().map(|r| r.len).sum();
+        assert_eq!(total_len, text.len());
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs[0].color, kw_fg);
+        assert_eq!(runs[0].font.weight, FontWeight::BOLD);
+        assert_eq!(runs[1].len, 5);
+        assert_eq!(runs[1].color, default_fg);
+        assert_eq!(runs[2].background_color, Some(word_bg));
+        assert_eq!(runs[3].len, 1);
+    }
+
+    #[core::prelude::v1::test]
+    fn diff_row_hash_detects_text_and_highlight_changes() {
+        let fg: Hsla = rgb(0xDFE1E5).into();
+        let bg: Hsla = rgb(0x3574F0).into();
+        let plain = diff_row_hash("fn main() {}", &[], fg);
+        let same = diff_row_hash("fn main() {}", &[], fg);
+        let edited = diff_row_hash("fn main() { 1 }", &[], fg);
+        let selected = diff_row_hash(
+            "fn main() {}",
+            &[(
+                0..2,
+                HighlightStyle {
+                    background_color: Some(bg),
+                    ..Default::default()
+                },
+            )],
+            fg,
+        );
+        assert_eq!(plain, same);
+        assert_ne!(plain, edited);
+        assert_ne!(plain, selected);
+    }
+
+    #[core::prelude::v1::test]
+    fn diff_shaped_cache_invalidates_on_font_or_dpi_change() {
+        let mut cache = DiffShapedLineCache::default();
+        let ctx = DiffFontContext {
+            font_family: SharedString::from("JetBrains Mono"),
+            font_size_bits: 12.0_f32.to_bits(),
+            scale_factor_bits: 1.0_f32.to_bits(),
+        };
+        cache.sync_context(ctx.clone());
+        assert_eq!(cache.len(), 0);
+        let mut ctx2 = ctx;
+        ctx2.font_size_bits = 14.0_f32.to_bits();
+        cache.sync_context(ctx2);
+        assert_eq!(cache.len(), 0);
+    }
 }

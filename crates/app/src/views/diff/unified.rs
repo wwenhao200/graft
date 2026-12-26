@@ -5,7 +5,7 @@
 //! syntax coloring, and per-hunk stage/revert controls.
 
 use super::syntax::{
-    byte_index_from_x, resolve_line_syntax, styled_code_line_with_selection, word_byte_range_at,
+    byte_index_from_x, cached_diff_code_line, resolve_line_syntax, word_byte_range_at,
 };
 use super::{DIFF_LINE_HEIGHT_PX, MAX_DIFF_LINES};
 use crate::workbench::{DiffHighlightMode, DiffSource, DiffStagedScope, GraftWindow};
@@ -420,18 +420,22 @@ impl GraftWindow {
                                                 sel.head_row = global_row;
                                                 sel.head_col = col;
                                                 this.diff_selection = Some(sel);
-                                                cx.notify();
+                                                this.notify_diff_viewer(cx);
                                             }
                                         }
                                     },
                                 ))
-                                .child(styled_code_line_with_selection(
+                                .child(cached_diff_code_line(
                                     text,
                                     &syntax_runs,
                                     effective_words,
                                     word_bg,
                                     show_ws,
                                     row_sel_range.map(|r| (r, sel_bg)),
+                                    soft_wrap,
+                                    p,
+                                    t.text_primary,
+                                    px(line_h),
                                 )),
                         )
                         .into_any_element(),

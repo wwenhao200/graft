@@ -10,7 +10,7 @@
 //! - Support for both Side-by-Side and Unified layouts with syntax & word-diff highlights
 
 use super::commit_tree::commit_change_code;
-use super::syntax::{resolve_line_syntax, styled_code_line};
+use super::syntax::{cached_diff_code_line, resolve_line_syntax};
 use super::{
     DIFF_LINE_HEIGHT_PX, DiffRenderCache, DiffStats, DiffSyntaxCache, compute_diff_stats,
     with_split_flex,
@@ -1263,8 +1263,30 @@ impl GraftWindow {
         })
         .into();
 
-        let left_text_el = styled_code_line(&r.left_text, &left_syn, lw, left_word_bg);
-        let right_text_el = styled_code_line(&r.right_text, &right_syn, rw, right_word_bg);
+        let left_text_el = cached_diff_code_line(
+            &r.left_text,
+            &left_syn,
+            lw,
+            left_word_bg,
+            false,
+            None,
+            false,
+            p,
+            t.text_primary,
+            line_h,
+        );
+        let right_text_el = cached_diff_code_line(
+            &r.right_text,
+            &right_syn,
+            rw,
+            right_word_bg,
+            false,
+            None,
+            false,
+            p,
+            t.text_primary,
+            line_h,
+        );
 
         let left_ln = r
             .left_line_no
@@ -1438,7 +1460,18 @@ impl GraftWindow {
             }
         };
 
-        let styled = styled_code_line(text, &syn, word_spans, word_bg);
+        let styled = cached_diff_code_line(
+            text,
+            &syn,
+            word_spans,
+            word_bg,
+            false,
+            None,
+            false,
+            p,
+            t.text_primary,
+            line_h,
+        );
 
         let old_lbl = old_line_no.map(|n| format!("{n:>4}")).unwrap_or_default();
         let new_lbl = new_line_no.map(|n| format!("{n:>4}")).unwrap_or_default();

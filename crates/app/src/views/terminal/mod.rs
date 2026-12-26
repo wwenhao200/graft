@@ -46,6 +46,169 @@ pub struct TerminalDrainOutcome {
     pub pending_actions: Vec<TerminalPaneAction>,
 }
 
+/// Maximum number of shaped terminal rows retained in `TerminalShapedLineCache`.
+const MAX_TERMINAL_SHAPED_ROWS: usize = 256;
+
+/// Font and DPI context key for `TerminalShapedLineCache` invalidation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShapedFontContext {
+    pub font_family: SharedString,
+    pub font_size_bits: u32,
+    pub cell_w_bits: u32,
+    pub scale_factor_bits: u32,
+}
+
+/// Pre-shaped or geometric-quad segment belonging to a cached terminal row.
+pub(crate) enum CachedRowSegment {
+    Shaped {
+        start_col: usize,
+        shaped: std::rc::Rc<ShapedLine>,
+    },
+    BoxGlyph {
+        col: usize,
+        ch: char,
+        color: Hsla,
+    },
+}
+
+struct CachedTerminalRow {
+    segments: Vec<CachedRowSegment>,
+    last_frame: u64,
+}
+
+/// Per-row `ShapedLine` cache for `TerminalPaneView`'s canvas renderer.
+///
+/// Unchanged rows (and vertically scrolled rows with identical content/attributes)
+/// reuse previously shaped `ShapedLine` instances with zero `text_system.shape_line`
+/// calls; font family, size, cell width, or DPI changes invalidate the cache automatically.
+#[derive(Default)]
+pub struct TerminalShapedLineCache {
+    context: Option<ShapedFontContext>,
+    cached_cell_metrics: Option<(SharedString, u32, u32, Pixels, Pixels)>,
+    frame_gen: u64,
+    rows: std::collections::HashMap<u64, CachedTerminalRow>,
+}
+
+impl TerminalShapedLineCache {
+    pub fn measure_cell_metrics(
+        &mut self,
+        font_family: &SharedString,
+        code_font_size: Pixels,
+        scale_factor: f32,
+        base_font: &Font,
+        default_fg: u32,
+        text_system: &WindowTextSystem,
+    ) -> (Pixels, Pixels) {
+        let size_bits = f32::from(code_font_size).to_bits();
+        let scale_bits = scale_factor.to_bits();
+        if let Some((fam, s_bits, sc_bits, cw, ch)) = &self.cached_cell_metrics
+            && fam == font_family
+            && *s_bits == size_bits
+            && *sc_bits == scale_bits
+        {
+            return (*cw, *ch);
+        }
+        let sample_run = TextRun {
+            len: 10,
+            font: base_font.clone(),
+            color: rgb(default_fg).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let sample = text_system.shape_line(
+            SharedString::from("MMMMMMMMMM"),
+            code_font_size,
+            &[sample_run],
+            None,
+        );
+        let cell_w = (sample.width / 10.0).max(px(5.0));
+        let cell_h = px((f32::from(code_font_size) * 1.38).round().max(14.0));
+        self.cached_cell_metrics =
+            Some((font_family.clone(), size_bits, scale_bits, cell_w, cell_h));
+        (cell_w, cell_h)
+    }
+
+    pub(crate) fn begin_frame(&mut self, ctx: ShapedFontContext) {
+        if self.context.as_ref() != Some(&ctx) {
+            self.rows.clear();
+            self.context = Some(ctx);
+        }
+        self.frame_gen = self.frame_gen.wrapping_add(1);
+    }
+
+    pub(crate) fn get_or_shape_row(
+        &mut self,
+        row_hash: u64,
+        build: impl FnOnce() -> Vec<CachedRowSegment>,
+    ) -> &[CachedRowSegment] {
+        let frame_gen = self.frame_gen;
+        if !self.rows.contains_key(&row_hash) {
+            if self.rows.len() >= MAX_TERMINAL_SHAPED_ROWS {
+                self.rows.retain(|_, v| v.last_frame == frame_gen);
+                if self.rows.len() >= MAX_TERMINAL_SHAPED_ROWS {
+                    self.rows.clear();
+                }
+            }
+            let segments = build();
+            self.rows.insert(
+                row_hash,
+                CachedTerminalRow {
+                    segments,
+                    last_frame: frame_gen,
+                },
+            );
+        }
+        let entry = self
+            .rows
+            .get_mut(&row_hash)
+            .expect("terminal row hash just inserted");
+        entry.last_frame = frame_gen;
+        &entry.segments
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+}
+
+/// Deterministic 64-bit FNV-1a hash of a terminal row's visible runs and cursor-invert state.
+pub(crate) fn terminal_row_hash(
+    runs: &[emulator::StyledRun],
+    focused: bool,
+    cursor_shape: TerminalCursorShape,
+    term_bg: u32,
+) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    let invert_block = focused && cursor_shape == TerminalCursorShape::Block;
+    for run in runs {
+        if run.text.is_empty() || run.text.bytes().all(|b| b == b' ') {
+            continue;
+        }
+        let eff_fg = if run.is_cursor && invert_block {
+            term_bg
+        } else {
+            run.fg
+        };
+        let flags =
+            u8::from(run.bold) | (u8::from(run.italic) << 1) | (u8::from(run.underline) << 2);
+        mix(&mut h, &(run.start_col as u64).to_le_bytes());
+        mix(&mut h, &(run.cell_count as u64).to_le_bytes());
+        mix(&mut h, &eff_fg.to_le_bytes());
+        mix(&mut h, &[flags]);
+        mix(&mut h, &(run.text.len() as u64).to_le_bytes());
+        mix(&mut h, run.text.as_bytes());
+    }
+    h
+}
+
 /// Independent GPUI `Entity` owning the interactive terminal emulator, PTY attach handle,
 /// focus handle, snapshot cache, and input/scroll listeners.
 ///
@@ -91,6 +254,8 @@ pub struct TerminalPaneView {
     pub pending_actions: Vec<TerminalPaneAction>,
     /// Cached grid snapshot `(dark_mode, snapshot)` invalidated on PTY output/resize/scroll.
     pub cached_snapshot: std::cell::RefCell<Option<(bool, std::rc::Rc<TerminalSnapshot>)>>,
+    /// Per-row `ShapedLine` cache avoiding redundant text shaping for unchanged rows.
+    pub shaped_cache: std::rc::Rc<std::cell::RefCell<TerminalShapedLineCache>>,
     /// Wakeup sender used by the paint-time resize observer to trigger an async PTY resize.
     pub wake_tx: mpsc::UnboundedSender<String>,
     detached: bool,
@@ -633,27 +798,20 @@ impl Render for TerminalPaneView {
             weight: FontWeight::NORMAL,
             style: FontStyle::Normal,
         };
-        // Measure true monospace glyph advance from DirectWrite / CoreText so box-drawing
-        // borders and right-edge alignment match the real PTY column count exactly.
-        let sample_run = TextRun {
-            len: 10,
-            font: base_font.clone(),
-            color: rgb(default_fg).into(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let sample = window.text_system().shape_line(
-            SharedString::from("MMMMMMMMMM"),
+        // Measure true monospace glyph advance from DirectWrite / CoreText (cached per font/DPI)
+        // so box-drawing borders and right-edge alignment match the real PTY column count exactly.
+        let (cell_w, cell_h) = self.shaped_cache.borrow_mut().measure_cell_metrics(
+            &mono_family,
             code_font_size,
-            &[sample_run],
-            None,
+            window.scale_factor(),
+            &base_font,
+            default_fg,
+            window.text_system(),
         );
-        let cell_w = (sample.width / 10.0).max(px(5.0));
-        let cell_h = px((f32::from(code_font_size) * 1.38).round().max(14.0));
         let cell_w_px = f32::from(cell_w);
         let cell_h_px = f32::from(cell_h);
         self.last_cell_size.set((cell_w_px, cell_h_px));
+        let shaped_cache_paint = self.shaped_cache.clone();
 
         let dims_cell = self.measured_dims.clone();
         let origin_cell = self.last_origin.clone();
@@ -819,154 +977,204 @@ impl Render for TerminalPaneView {
                     ));
                 }
 
-                // 3. Paint monospace text runs locked to exact cell columns.
+                // 3. Paint monospace text runs locked to exact cell columns via per-row ShapedLine cache.
                 let text_system = window.text_system().clone();
+                let mut cache = shaped_cache_paint.borrow_mut();
+                cache.begin_frame(ShapedFontContext {
+                    font_family: mono_family.clone(),
+                    font_size_bits: f32::from(code_font_size).to_bits(),
+                    cell_w_bits: f32::from(cell_w).to_bits(),
+                    scale_factor_bits: window.scale_factor().to_bits(),
+                });
                 for (row_idx, runs) in snap.rows.iter().enumerate() {
                     let y = origin_y + cell_h * row_idx as f32;
-                    for run in runs {
-                        if run.text.is_empty() || run.text.bytes().all(|b| b == b' ') {
-                            continue;
-                        }
-                        let fg_color = if run.is_cursor
-                            && focused
-                            && snap.cursor_shape == TerminalCursorShape::Block
-                        {
-                            rgb(term_bg)
-                        } else {
-                            rgb(run.fg)
-                        };
-                        let fg_hsla: Hsla = fg_color.into();
-                        let font = Font {
-                            family: mono_family.clone(),
-                            features: FontFeatures::default(),
-                            fallbacks: None,
-                            weight: if run.bold {
-                                FontWeight::BOLD
-                            } else {
-                                FontWeight::NORMAL
-                            },
-                            style: if run.italic {
-                                FontStyle::Italic
-                            } else {
-                                FontStyle::Normal
-                            },
-                        };
-                        let underline = run.underline.then(|| UnderlineStyle {
-                            thickness: px(1.0),
-                            color: Some(fg_hsla),
-                            wavy: false,
-                        });
-                        let is_wide = run.cell_count > run.text.chars().count();
-                        if !is_wide
-                            && run.text.chars().any(|c| {
-                                matches!(
-                                    c,
-                                    '─' | '━'
-                                        | '│'
-                                        | '┃'
-                                        | '┌'
-                                        | '╭'
-                                        | '┐'
-                                        | '╮'
-                                        | '└'
-                                        | '╰'
-                                        | '┘'
-                                        | '╯'
-                                        | '├'
-                                        | '┤'
-                                        | '┬'
-                                        | '┴'
-                                        | '┼'
-                                        | '█'
-                                        | '▀'
-                                        | '▄'
-                                        | '▌'
-                                        | '▐'
-                                )
-                            })
-                        {
-                            let mut seg_start_col = run.start_col;
-                            let mut seg_buf = String::new();
-                            for (offset, ch) in run.text.chars().enumerate() {
-                                let col = run.start_col + offset;
-                                let cx_px = origin_x + cell_w * col as f32;
-                                if paint_geometric_box_glyph(
-                                    ch, cx_px, y, cell_w, cell_h, fg_hsla, window,
-                                ) {
-                                    if !seg_buf.is_empty() {
-                                        let seg_run = TextRun {
-                                            len: seg_buf.len(),
-                                            font: font.clone(),
-                                            color: fg_hsla,
-                                            background_color: None,
-                                            underline,
-                                            strikethrough: None,
-                                        };
-                                        let shaped = text_system.shape_line(
-                                            SharedString::from(std::mem::take(&mut seg_buf)),
-                                            code_font_size,
-                                            &[seg_run],
-                                            Some(cell_w),
-                                        );
-                                        let pos =
-                                            point(origin_x + cell_w * seg_start_col as f32, y);
-                                        let _ = shaped.paint(
-                                            pos,
-                                            cell_h,
-                                            TextAlign::Left,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                    seg_start_col = col + 1;
-                                } else {
-                                    if seg_buf.is_empty() {
-                                        seg_start_col = col;
-                                    }
-                                    seg_buf.push(ch);
-                                }
+                    let row_hash = terminal_row_hash(runs, focused, snap.cursor_shape, term_bg);
+                    let segments = cache.get_or_shape_row(row_hash, || {
+                        let mut out = Vec::new();
+                        for run in runs {
+                            if run.text.is_empty() || run.text.bytes().all(|b| b == b' ') {
+                                continue;
                             }
-                            if !seg_buf.is_empty() {
-                                let seg_run = TextRun {
-                                    len: seg_buf.len(),
-                                    font,
-                                    color: fg_hsla,
-                                    background_color: None,
-                                    underline,
-                                    strikethrough: None,
-                                };
-                                let shaped = text_system.shape_line(
-                                    SharedString::from(seg_buf),
-                                    code_font_size,
-                                    &[seg_run],
-                                    Some(cell_w),
+                            let fg_color = if run.is_cursor
+                                && focused
+                                && snap.cursor_shape == TerminalCursorShape::Block
+                            {
+                                rgb(term_bg)
+                            } else {
+                                rgb(run.fg)
+                            };
+                            let fg_hsla: Hsla = fg_color.into();
+                            let font = Font {
+                                family: mono_family.clone(),
+                                features: FontFeatures::default(),
+                                fallbacks: None,
+                                weight: if run.bold {
+                                    FontWeight::BOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                },
+                                style: if run.italic {
+                                    FontStyle::Italic
+                                } else {
+                                    FontStyle::Normal
+                                },
+                            };
+                            let underline = run.underline.then(|| UnderlineStyle {
+                                thickness: px(1.0),
+                                color: Some(fg_hsla),
+                                wavy: false,
+                            });
+                            let is_wide = run.cell_count > run.text.chars().count();
+                            if !is_wide
+                                && run.text.chars().any(|c| {
+                                    matches!(
+                                        c,
+                                        '─' | '━'
+                                            | '│'
+                                            | '┃'
+                                            | '┌'
+                                            | '╭'
+                                            | '┐'
+                                            | '╮'
+                                            | '└'
+                                            | '╰'
+                                            | '┘'
+                                            | '╯'
+                                            | '├'
+                                            | '┤'
+                                            | '┬'
+                                            | '┴'
+                                            | '┼'
+                                            | '█'
+                                            | '▀'
+                                            | '▄'
+                                            | '▌'
+                                            | '▐'
+                                    )
+                                })
+                            {
+                                let mut seg_start_col = run.start_col;
+                                let mut seg_buf = String::new();
+                                for (offset, ch) in run.text.chars().enumerate() {
+                                    let col = run.start_col + offset;
+                                    if matches!(
+                                        ch,
+                                        '─' | '━'
+                                            | '│'
+                                            | '┃'
+                                            | '┌'
+                                            | '╭'
+                                            | '┐'
+                                            | '╮'
+                                            | '└'
+                                            | '╰'
+                                            | '┘'
+                                            | '╯'
+                                            | '├'
+                                            | '┤'
+                                            | '┬'
+                                            | '┴'
+                                            | '┼'
+                                            | '█'
+                                            | '▀'
+                                            | '▄'
+                                            | '▌'
+                                            | '▐'
+                                    ) {
+                                        if !seg_buf.is_empty() {
+                                            let seg_run = TextRun {
+                                                len: seg_buf.len(),
+                                                font: font.clone(),
+                                                color: fg_hsla,
+                                                background_color: None,
+                                                underline,
+                                                strikethrough: None,
+                                            };
+                                            let shaped = text_system.shape_line(
+                                                SharedString::from(std::mem::take(&mut seg_buf)),
+                                                code_font_size,
+                                                &[seg_run],
+                                                Some(cell_w),
+                                            );
+                                            out.push(CachedRowSegment::Shaped {
+                                                start_col: seg_start_col,
+                                                shaped: std::rc::Rc::new(shaped),
+                                            });
+                                        }
+                                        out.push(CachedRowSegment::BoxGlyph {
+                                            col,
+                                            ch,
+                                            color: fg_hsla,
+                                        });
+                                        seg_start_col = col + 1;
+                                    } else {
+                                        if seg_buf.is_empty() {
+                                            seg_start_col = col;
+                                        }
+                                        seg_buf.push(ch);
+                                    }
+                                }
+                                if !seg_buf.is_empty() {
+                                    let seg_run = TextRun {
+                                        len: seg_buf.len(),
+                                        font,
+                                        color: fg_hsla,
+                                        background_color: None,
+                                        underline,
+                                        strikethrough: None,
+                                    };
+                                    let shaped = text_system.shape_line(
+                                        SharedString::from(seg_buf),
+                                        code_font_size,
+                                        &[seg_run],
+                                        Some(cell_w),
+                                    );
+                                    out.push(CachedRowSegment::Shaped {
+                                        start_col: seg_start_col,
+                                        shaped: std::rc::Rc::new(shaped),
+                                    });
+                                }
+                                continue;
+                            }
+                            let text_run = TextRun {
+                                len: run.text.len(),
+                                font,
+                                color: fg_hsla,
+                                background_color: None,
+                                underline,
+                                strikethrough: None,
+                            };
+                            let force_width = if is_wide { None } else { Some(cell_w) };
+                            let shaped = text_system.shape_line(
+                                SharedString::from(run.text.clone()),
+                                code_font_size,
+                                &[text_run],
+                                force_width,
+                            );
+                            out.push(CachedRowSegment::Shaped {
+                                start_col: run.start_col,
+                                shaped: std::rc::Rc::new(shaped),
+                            });
+                        }
+                        out
+                    });
+                    for seg in segments {
+                        match seg {
+                            CachedRowSegment::BoxGlyph { col, ch, color } => {
+                                let cx_px = origin_x + cell_w * (*col) as f32;
+                                paint_geometric_box_glyph(
+                                    *ch, cx_px, y, cell_w, cell_h, *color, window,
                                 );
-                                let pos = point(origin_x + cell_w * seg_start_col as f32, y);
+                            }
+                            CachedRowSegment::Shaped { start_col, shaped } => {
+                                let pos = point(origin_x + cell_w * (*start_col) as f32, y);
                                 let _ =
                                     shaped.paint(pos, cell_h, TextAlign::Left, None, window, cx);
                             }
-                            continue;
                         }
-                        let text_run = TextRun {
-                            len: run.text.len(),
-                            font,
-                            color: fg_hsla,
-                            background_color: None,
-                            underline,
-                            strikethrough: None,
-                        };
-                        let force_width = if is_wide { None } else { Some(cell_w) };
-                        let shaped = text_system.shape_line(
-                            SharedString::from(run.text.clone()),
-                            code_font_size,
-                            &[text_run],
-                            force_width,
-                        );
-                        let pos = point(origin_x + cell_w * run.start_col as f32, y);
-                        let _ = shaped.paint(pos, cell_h, TextAlign::Left, None, window, cx);
                     }
                 }
+                drop(cache);
 
                 // 4. Paint inline IME composition pre-edit overlay right at the cursor cell.
                 if !ime_preedit.is_empty() {
@@ -1691,6 +1899,9 @@ impl GraftWindow {
                             hovered_link: None,
                             pending_actions: Vec::new(),
                             cached_snapshot: std::cell::RefCell::new(None),
+                            shaped_cache: std::rc::Rc::new(std::cell::RefCell::new(
+                                TerminalShapedLineCache::default(),
+                            )),
                             wake_tx: wake_tx_pane,
                             detached: false,
                         });
@@ -1826,6 +2037,9 @@ impl GraftWindow {
                         hovered_link: None,
                         pending_actions: Vec::new(),
                         cached_snapshot: std::cell::RefCell::new(None),
+                        shaped_cache: std::rc::Rc::new(std::cell::RefCell::new(
+                            TerminalShapedLineCache::default(),
+                        )),
                         wake_tx: wake_tx_pane,
                         detached: false,
                     });
@@ -1940,6 +2154,9 @@ impl GraftWindow {
                         hovered_link: None,
                         pending_actions: Vec::new(),
                         cached_snapshot: std::cell::RefCell::new(None),
+                        shaped_cache: std::rc::Rc::new(std::cell::RefCell::new(
+                            TerminalShapedLineCache::default(),
+                        )),
                         wake_tx: wake_tx_pane,
                         detached: false,
                     });
@@ -2211,5 +2428,93 @@ impl GraftWindow {
             return div().size_full().into_any_element();
         };
         tab.view.clone().into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod shaped_cache_tests {
+    use super::*;
+
+    fn sample_run(text: &str, fg: u32, bold: bool, is_cursor: bool) -> emulator::StyledRun {
+        emulator::StyledRun {
+            start_col: 0,
+            cell_count: text.chars().count(),
+            text: text.to_string(),
+            fg,
+            bg: None,
+            bold,
+            italic: false,
+            underline: false,
+            is_cursor,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn terminal_row_hash_distinguishes_content_style_and_cursor_focus() {
+        let base = vec![sample_run("cargo test", 0xDFE1E5, false, false)];
+        let same = vec![sample_run("cargo test", 0xDFE1E5, false, false)];
+        let bold = vec![sample_run("cargo test", 0xDFE1E5, true, false)];
+        let colored = vec![sample_run("cargo test", 0x57965C, false, false)];
+        let cursor = vec![sample_run("cargo test", 0xDFE1E5, false, true)];
+
+        assert_eq!(
+            terminal_row_hash(&base, true, TerminalCursorShape::Block, 0x16171A),
+            terminal_row_hash(&same, true, TerminalCursorShape::Block, 0x16171A)
+        );
+        assert_ne!(
+            terminal_row_hash(&base, true, TerminalCursorShape::Block, 0x16171A),
+            terminal_row_hash(&bold, true, TerminalCursorShape::Block, 0x16171A)
+        );
+        assert_ne!(
+            terminal_row_hash(&base, true, TerminalCursorShape::Block, 0x16171A),
+            terminal_row_hash(&colored, true, TerminalCursorShape::Block, 0x16171A)
+        );
+        // Unfocused vs focused block cursor changes hash ONLY on the cursor row.
+        assert_eq!(
+            terminal_row_hash(&base, true, TerminalCursorShape::Block, 0x16171A),
+            terminal_row_hash(&base, false, TerminalCursorShape::Block, 0x16171A)
+        );
+        assert_ne!(
+            terminal_row_hash(&cursor, true, TerminalCursorShape::Block, 0x16171A),
+            terminal_row_hash(&cursor, false, TerminalCursorShape::Block, 0x16171A)
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn terminal_shaped_cache_hits_on_unchanged_rows_and_invalidates_on_font_or_dpi_change() {
+        let mut cache = TerminalShapedLineCache::default();
+        let ctx_a = ShapedFontContext {
+            font_family: SharedString::from("JetBrains Mono"),
+            font_size_bits: 13.0_f32.to_bits(),
+            cell_w_bits: 8.0_f32.to_bits(),
+            scale_factor_bits: 1.0_f32.to_bits(),
+        };
+        cache.begin_frame(ctx_a.clone());
+        let mut build_calls = 0usize;
+        let _ = cache.get_or_shape_row(42, || {
+            build_calls += 1;
+            Vec::new()
+        });
+        assert_eq!(build_calls, 1);
+        assert_eq!(cache.len(), 1);
+
+        // Next frame with same font/DPI hits cache without re-shaping.
+        cache.begin_frame(ctx_a.clone());
+        let _ = cache.get_or_shape_row(42, || {
+            build_calls += 1;
+            Vec::new()
+        });
+        assert_eq!(build_calls, 1);
+
+        // Changing DPI invalidates cached rows.
+        let mut ctx_hidpi = ctx_a;
+        ctx_hidpi.scale_factor_bits = 2.0_f32.to_bits();
+        cache.begin_frame(ctx_hidpi);
+        assert_eq!(cache.len(), 0);
+        let _ = cache.get_or_shape_row(42, || {
+            build_calls += 1;
+            Vec::new()
+        });
+        assert_eq!(build_calls, 2);
     }
 }

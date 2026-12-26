@@ -5,8 +5,8 @@
 //! and inline hunk stage/revert divider triggers.
 
 use super::syntax::{
-    byte_index_from_x, format_blame_datetime, format_blame_gutter, resolve_line_syntax,
-    styled_code_line_with_selection, word_byte_range_at,
+    byte_index_from_x, cached_diff_code_line, format_blame_datetime, format_blame_gutter,
+    resolve_line_syntax, word_byte_range_at,
 };
 use super::{
     DIFF_DIVIDER_WIDTH_PX, DIFF_LINE_HEIGHT_PX, MAX_DIFF_LINES, clamp_diff_split_ratio,
@@ -456,17 +456,21 @@ impl GraftWindow {
                                     sel.head_row = global_row;
                                     sel.head_col = col;
                                     this.diff_selection = Some(sel);
-                                    cx.notify();
+                                    this.notify_diff_viewer(cx);
                                 }
                             }
                         }))
-                        .child(styled_code_line_with_selection(
+                        .child(cached_diff_code_line(
                             &row.left_text,
                             &l_syn,
                             &l_words,
                             l_word_bg,
                             show_ws,
                             left_sel_range.map(|r| (r, sel_bg)),
+                            soft_wrap,
+                            p,
+                            t.text_primary,
+                            px(line_h),
                         )),
                 );
 
@@ -814,17 +818,21 @@ impl GraftWindow {
                                     sel.head_row = global_row;
                                     sel.head_col = col;
                                     this.diff_selection = Some(sel);
-                                    cx.notify();
+                                    this.notify_diff_viewer(cx);
                                 }
                             }
                         }))
-                        .child(styled_code_line_with_selection(
+                        .child(cached_diff_code_line(
                             &row.right_text,
                             &r_syn,
                             &r_words,
                             r_word_bg,
                             show_ws,
                             right_sel_range.map(|r| (r, sel_bg)),
+                            soft_wrap,
+                            p,
+                            t.text_primary,
+                            px(line_h),
                         )),
                 );
             }
@@ -1229,13 +1237,17 @@ impl GraftWindow {
                                 .items_center()
                                 .whitespace_nowrap()
                                 .text_color(rgb(t.text_primary))
-                                .child(styled_code_line_with_selection(
+                                .child(cached_diff_code_line(
                                     text,
                                     &syn,
                                     &[],
                                     del_word_bg,
                                     show_ws,
                                     None,
+                                    false,
+                                    p,
+                                    t.text_primary,
+                                    px(line_h),
                                 )),
                         )
                         .into_any_element(),
