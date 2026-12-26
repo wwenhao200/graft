@@ -226,6 +226,77 @@ pub(crate) enum PendingConfirm {
         rel_path: String,
         is_dir: bool,
     },
+    ApplyPatchFile {
+        path: PathBuf,
+        files: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CenterTabKind {
+    Diff,
+    File,
+    Terminal,
+}
+
+#[derive(Clone)]
+struct DragCenterTab {
+    kind: CenterTabKind,
+    from_idx: usize,
+    label: String,
+    palette: IntUiPalette,
+}
+
+impl Render for DragCenterTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = &self.palette;
+        let t = p.tokens;
+        div()
+            .px(p.s(10.0))
+            .py(p.s(4.0))
+            .rounded(p.s(6.0))
+            .bg(rgb(t.popover_surface))
+            .border_1()
+            .border_color(rgb(t.accent))
+            .shadow(p.overlay_shadow())
+            .text_size(p.font(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(t.text_bright))
+            .child(self.label.clone())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DroppedPathAction {
+    ApplyPatch(PathBuf),
+    OpenRepository(PathBuf),
+    Unsupported,
+}
+
+pub(crate) fn classify_dropped_paths(paths: &[PathBuf]) -> DroppedPathAction {
+    for p in paths {
+        if let Some(ext) = p.extension().and_then(|e| e.to_str())
+            && (ext.eq_ignore_ascii_case("patch") || ext.eq_ignore_ascii_case("diff"))
+            && p.is_file()
+        {
+            return DroppedPathAction::ApplyPatch(p.clone());
+        }
+    }
+    for p in paths {
+        if p.is_dir() {
+            return DroppedPathAction::OpenRepository(p.clone());
+        }
+    }
+    DroppedPathAction::Unsupported
+}
+
+pub(crate) fn reorder_vec_item<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
+    if from == to || from >= items.len() || to >= items.len() {
+        return false;
+    }
+    let item = items.remove(from);
+    items.insert(to, item);
+    true
 }
 
 #[derive(Debug, Clone)]
@@ -4923,6 +4994,86 @@ impl GraftWindow {
                     }
                 }
             }
+            PendingConfirm::ApplyPatchFile { path, .. } => {
+                let repo = self.active_repo_path();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let cmd_label = format!("git apply --3way {}", path.display());
+                self.run_git_write_action(
+                    cmd_label,
+                    format!("Applying patch {name}..."),
+                    async move {
+                        ops::apply_patch_file(&repo, &path).await?;
+                        Ok(format!("Applied patch {name}"))
+                    },
+                    cx,
+                );
+            }
+        }
+    }
+
+    /// Handle OS-level file/folder drag-and-drop onto the window or Welcome Dashboard.
+    pub(crate) fn handle_external_paths_drop(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        match classify_dropped_paths(paths) {
+            DroppedPathAction::OpenRepository(dir) => {
+                self.open_recent_repository(dir, cx);
+            }
+            DroppedPathAction::ApplyPatch(patch_path) => {
+                if !self.has_valid_repo {
+                    self.push_toast(
+                        translate("dnd.apply_patch_title"),
+                        translate("dnd.apply_patch_no_repo"),
+                        true,
+                        cx,
+                    );
+                    return;
+                }
+                match std::fs::read_to_string(&patch_path) {
+                    Ok(content) => {
+                        let files = ops::parse_patch_file_paths(&content);
+                        self.pending_confirm = Some(PendingConfirm::ApplyPatchFile {
+                            path: patch_path,
+                            files,
+                        });
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        self.push_toast(
+                            translate("dnd.apply_patch_read_failed"),
+                            err.to_string(),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            }
+            DroppedPathAction::Unsupported => {
+                self.push_toast(
+                    translate("dnd.apply_patch_title"),
+                    translate("dnd.unsupported_drop"),
+                    true,
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn reorder_center_tab(
+        &mut self,
+        kind: CenterTabKind,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let moved = match kind {
+            CenterTabKind::Diff => reorder_vec_item(&mut self.open_diff_tabs, from, to),
+            CenterTabKind::File => reorder_vec_item(&mut self.open_file_tabs, from, to),
+            CenterTabKind::Terminal => reorder_vec_item(&mut self.open_terminal_tabs, from, to),
+        };
+        if moved {
+            cx.notify();
         }
     }
 
@@ -8090,6 +8241,12 @@ impl GraftWindow {
                 None
             };
 
+            let drag_payload = DragCenterTab {
+                kind: CenterTabKind::Diff,
+                from_idx: idx,
+                label: tab.title.clone(),
+                palette: p.clone(),
+            };
             div()
                 .id(SharedString::from(format!("center-tab-diff-{idx}")))
                 .relative()
@@ -8104,6 +8261,21 @@ impl GraftWindow {
                 .gap(p.s(8.0))
                 .flex_shrink_0()
                 .cursor_pointer()
+                .on_drag(drag_payload, |drag, _offset, _window, cx| {
+                    cx.new(|_| drag.clone())
+                })
+                .drag_over::<DragCenterTab>(move |style, drag, _, _| {
+                    if drag.kind == CenterTabKind::Diff && drag.from_idx != idx {
+                        style.border_l_2().border_color(rgb(t.accent))
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, drag: &DragCenterTab, _, cx| {
+                    if drag.kind == CenterTabKind::Diff {
+                        this.reorder_center_tab(CenterTabKind::Diff, drag.from_idx, idx, cx);
+                    }
+                }))
                 .when(is_active, |el| {
                     el.bg(rgb(active_tab_bg))
                         .border_color(rgb(active_tab_border))
@@ -8245,6 +8417,12 @@ impl GraftWindow {
                 None
             };
 
+            let drag_payload = DragCenterTab {
+                kind: CenterTabKind::File,
+                from_idx: idx,
+                label: tab.title.clone(),
+                palette: p.clone(),
+            };
             div()
                 .id(SharedString::from(format!("center-tab-file-{idx}")))
                 .relative()
@@ -8259,6 +8437,21 @@ impl GraftWindow {
                 .gap(p.s(8.0))
                 .flex_shrink_0()
                 .cursor_pointer()
+                .on_drag(drag_payload, |drag, _offset, _window, cx| {
+                    cx.new(|_| drag.clone())
+                })
+                .drag_over::<DragCenterTab>(move |style, drag, _, _| {
+                    if drag.kind == CenterTabKind::File && drag.from_idx != idx {
+                        style.border_l_2().border_color(rgb(t.accent))
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |this, drag: &DragCenterTab, _, cx| {
+                    if drag.kind == CenterTabKind::File {
+                        this.reorder_center_tab(CenterTabKind::File, drag.from_idx, idx, cx);
+                    }
+                }))
                 .when(is_active, |el| {
                     el.bg(rgb(active_tab_bg))
                         .border_color(rgb(active_tab_border))
@@ -8379,6 +8572,12 @@ impl GraftWindow {
                 let tab_id_ctx = tab.id.clone();
                 let state_dot = Self::agent_state_color(tab.state, p);
 
+                let drag_payload = DragCenterTab {
+                    kind: CenterTabKind::Terminal,
+                    from_idx: idx,
+                    label: tab.title.clone(),
+                    palette: p.clone(),
+                };
                 div()
                     .id(SharedString::from(format!("center-tab-term-{idx}")))
                     .relative()
@@ -8391,6 +8590,26 @@ impl GraftWindow {
                     .gap(p.s(6.0))
                     .flex_shrink_0()
                     .cursor_pointer()
+                    .on_drag(drag_payload, |drag, _offset, _window, cx| {
+                        cx.new(|_| drag.clone())
+                    })
+                    .drag_over::<DragCenterTab>(move |style, drag, _, _| {
+                        if drag.kind == CenterTabKind::Terminal && drag.from_idx != idx {
+                            style.border_l_2().border_color(rgb(t.accent))
+                        } else {
+                            style
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &DragCenterTab, _, cx| {
+                        if drag.kind == CenterTabKind::Terminal {
+                            this.reorder_center_tab(
+                                CenterTabKind::Terminal,
+                                drag.from_idx,
+                                idx,
+                                cx,
+                            );
+                        }
+                    }))
                     .when(is_active, |el| {
                         el.bg(rgb(active_tab_bg))
                             .border_color(rgb(active_tab_border))
@@ -8740,6 +8959,12 @@ impl Render for GraftWindow {
         div()
             .id("graft-root")
             .track_focus(&self.focus_handle)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_2().border_color(rgb(t.accent))
+            })
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _window, cx| {
+                this.handle_external_paths_drop(paths.paths(), cx);
+            }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_key_down(ev, window, cx);
             }))
@@ -9081,5 +9306,40 @@ mod review_fix_tests {
         assert_eq!(clamp_palette_index(10, 4), 3);
         assert_eq!(clamp_palette_index(0, 0), 0);
         assert_eq!(clamp_palette_index(2, 5), 2);
+    }
+
+    #[core::prelude::v1::test]
+    fn classify_dropped_paths_distinguishes_patch_dir_and_other() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo_dir = tmp.path().join("demo-repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+        let patch_file = tmp.path().join("fix.patch");
+        std::fs::write(&patch_file, "diff --git a/a.txt b/a.txt\n").unwrap();
+        let txt_file = tmp.path().join("notes.txt");
+        std::fs::write(&txt_file, "hello").unwrap();
+
+        assert_eq!(
+            classify_dropped_paths(std::slice::from_ref(&patch_file)),
+            DroppedPathAction::ApplyPatch(patch_file)
+        );
+        assert_eq!(
+            classify_dropped_paths(std::slice::from_ref(&repo_dir)),
+            DroppedPathAction::OpenRepository(repo_dir)
+        );
+        assert_eq!(
+            classify_dropped_paths(std::slice::from_ref(&txt_file)),
+            DroppedPathAction::Unsupported
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn reorder_vec_item_moves_tabs_cleanly() {
+        let mut tabs = vec!["a", "b", "c", "d"];
+        assert!(reorder_vec_item(&mut tabs, 0, 2));
+        assert_eq!(tabs, vec!["b", "c", "a", "d"]);
+        assert!(reorder_vec_item(&mut tabs, 3, 1));
+        assert_eq!(tabs, vec!["b", "d", "c", "a"]);
+        assert!(!reorder_vec_item(&mut tabs, 1, 1));
+        assert!(!reorder_vec_item(&mut tabs, 0, 9));
     }
 }

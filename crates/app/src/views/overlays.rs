@@ -1641,8 +1641,35 @@ impl GraftWindow {
                 ),
                 translate("context.delete"),
             ),
+            PendingConfirm::ApplyPatchFile { path, files } => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let preview = if files.is_empty() {
+                    String::new()
+                } else {
+                    let shown: Vec<&str> = files.iter().take(4).map(String::as_str).collect();
+                    let more = if files.len() > 4 {
+                        format!(" (+{})", files.len() - 4)
+                    } else {
+                        String::new()
+                    };
+                    format!("\n{}{more}", shown.join(", "))
+                };
+                (
+                    format!(
+                        "{}{preview}",
+                        translate("dnd.apply_patch_summary")
+                            .replace("{name}", &name)
+                            .replace("{count}", &files.len().to_string())
+                    ),
+                    translate("dnd.apply_patch_confirm"),
+                )
+            }
         };
 
+        let is_apply_patch = matches!(pending, PendingConfirm::ApplyPatchFile { .. });
         let (is_wide, alert_kind) = match pending {
             PendingConfirm::DiscardFile { .. }
             | PendingConfirm::DeleteBranch { .. }
@@ -1654,11 +1681,16 @@ impl GraftWindow {
             PendingConfirm::ResetHard { .. }
             | PendingConfirm::DropCommit { .. }
             | PendingConfirm::DropCommits { .. } => (true, IntAlertKind::Error),
+            PendingConfirm::ApplyPatchFile { .. } => (true, IntAlertKind::Info),
         };
 
         IntAlertDialog::new(
             "destructive-confirm-dialog",
-            translate("dialog.destructive_title"),
+            if is_apply_patch {
+                translate("dnd.apply_patch_title")
+            } else {
+                translate("dialog.destructive_title")
+            },
             summary,
             p,
         )
@@ -1678,7 +1710,11 @@ impl GraftWindow {
         )
         .primary_action(
             IntButton::new("btn-confirm-danger", confirm_label, p)
-                .variant(IntButtonVariant::Danger)
+                .variant(if is_apply_patch {
+                    IntButtonVariant::Primary
+                } else {
+                    IntButtonVariant::Danger
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.action_confirm_pending(cx);
                 })),

@@ -1070,6 +1070,22 @@ pub async fn unshelve_entry(repo: &Path, id: &str, remove_after: bool) -> Result
     Ok(())
 }
 
+/// Apply an external `.patch` / `.diff` file onto the working tree (`git apply --3way` with fallback).
+pub async fn apply_patch_file(repo: &Path, patch_path: &Path) -> Result<()> {
+    if !patch_path.exists() {
+        bail!("Patch file '{}' not found", patch_path.display());
+    }
+    let path_str = patch_path.to_string_lossy().to_string();
+    let out = run_git(repo, &["apply", "--3way", &path_str]).await?;
+    if !out.success() {
+        let fallback = run_git(repo, &["apply", &path_str]).await?;
+        if !fallback.success() {
+            bail!("git apply failed: {}", fallback.stderr.trim());
+        }
+    }
+    Ok(())
+}
+
 /// Shelve only the specified tracked paths into `<git-common-dir>/graft-shelf/`
 /// and restore only those paths to HEAD, leaving other working-tree changes intact.
 /// When `paths` is empty, delegates to `shelve_changes` for all tracked changes.
