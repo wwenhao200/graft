@@ -615,13 +615,17 @@ impl EntityInputHandler for TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         self.ime_preedit.clear();
-        // While scrollback search is open, keep text out of the PTY (key_down handles search input).
+        // Ignore control-only characters (e.g. \r, \x08, \t, \x1b) already handled by on_key_down.
+        let is_printable = !text.is_empty() && !text.bytes().all(|b| b < 0x20 || b == 0x7f);
         if self.search_open {
+            if is_printable {
+                self.search_query.push_str(text);
+                self.refresh_search_matches(true);
+            }
             cx.notify();
             return;
         }
-        // Ignore control-only characters (e.g. \r, \x08, \t, \x1b) already handled by on_key_down.
-        if !text.is_empty() && !text.bytes().all(|b| b < 0x20 || b == 0x7f) {
+        if is_printable {
             self.clear_selection();
             self.write_bytes(text.as_bytes(), cx);
         } else {
@@ -1312,16 +1316,8 @@ impl Render for TerminalPaneView {
                             return;
                         }
                         _ => {
-                            if !ks.modifiers.control
-                                && !ks.modifiers.alt
-                                && !ks.modifiers.platform
-                                && let Some(ch) = ks.key_char.as_deref()
-                                && !ch.is_empty()
-                            {
-                                this.search_query.push_str(ch);
-                                this.refresh_search_matches(true);
-                                cx.stop_propagation();
-                                cx.notify();
+                            // Defer printable text (including IME/WM_CHAR) to replace_text_in_range.
+                            if is_plain_text_keystroke(ks) {
                                 return;
                             }
                         }

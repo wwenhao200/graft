@@ -42,7 +42,9 @@ fn encode_ss3_or_csi(final_ch: u8, modifier: u8) -> Vec<u8> {
 /// Deferring these keystrokes to `replace_text_in_range` prevents Windows from double-emitting
 /// printable characters (`WM_KEYDOWN` + `WM_CHAR`) while preserving native IME composition.
 pub fn is_plain_text_keystroke(ks: &Keystroke) -> bool {
-    if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+    // Allow Windows AltGr (Ctrl+Alt without Cmd/Win) when it yields a printable character.
+    let is_alt_gr = ks.modifiers.control && ks.modifiers.alt && !ks.modifiers.platform;
+    if ks.modifiers.platform || ((ks.modifiers.control || ks.modifiers.alt) && !is_alt_gr) {
         return false;
     }
     let key = ks.key.as_str();
@@ -77,7 +79,7 @@ pub fn is_plain_text_keystroke(ks: &Keystroke) -> bool {
     ) {
         return false;
     }
-    if key == "space" {
+    if key == "space" && !is_alt_gr {
         return true;
     }
     ks.key_char
@@ -287,6 +289,16 @@ mod tests {
             "space",
             None,
             Modifiers::none()
+        )));
+        // Windows AltGr (Ctrl+Alt) producing printable text should defer to WM_CHAR/IME.
+        assert!(is_plain_text_keystroke(&ks(
+            "q",
+            Some("@"),
+            Modifiers {
+                control: true,
+                alt: true,
+                ..Modifiers::none()
+            }
         )));
         assert!(!is_plain_text_keystroke(&ks(
             "enter",

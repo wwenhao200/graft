@@ -95,6 +95,8 @@ pub struct IntPopoverCard {
     id: ElementId,
     top_px: f32,
     left_px: f32,
+    raw_position: bool,
+    non_occluding: bool,
     width_px: f32,
     advertiser: Option<SharedString>,
     palette: IntUiPalette,
@@ -108,6 +110,8 @@ impl IntPopoverCard {
             id: id.into(),
             top_px: 42.0,
             left_px: 10.0,
+            raw_position: false,
+            non_occluding: false,
             width_px: 360.0,
             advertiser: None,
             palette: palette.clone(),
@@ -124,6 +128,22 @@ impl IntPopoverCard {
     pub fn position(mut self, left_px: f32, top_px: f32) -> Self {
         self.left_px = left_px;
         self.top_px = top_px;
+        self.raw_position = false;
+        self
+    }
+
+    /// Position using already-scaled window logical coordinates (e.g. from mouse events).
+    pub fn screen_position(mut self, left_px: f32, top_px: f32) -> Self {
+        self.left_px = left_px;
+        self.top_px = top_px;
+        self.raw_position = true;
+        self
+    }
+
+    /// Render as a floating card without a full-window blocking backdrop so dragging and
+    /// scrolling outside the card continue uninterrupted.
+    pub fn non_occluding(mut self) -> Self {
+        self.non_occluding = true;
         self
     }
 
@@ -147,18 +167,28 @@ impl RenderOnce for IntPopoverCard {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         crate::components::focus_ring::set_tab_stops_suppressed(false);
         let t = self.palette.tokens;
-        let mut backdrop =
-            IntPopoverBackdrop::new(SharedString::from(format!("{}-backdrop", self.id)));
-        if let Some(cb) = self.on_dismiss {
-            backdrop = backdrop.on_dismiss(move |_, window, cx| cb(&(), window, cx));
-        }
-
         let p = &self.palette;
+        let on_dismiss = self.on_dismiss;
+        let non_occluding = self.non_occluding;
+        let scroll_dismiss = if non_occluding {
+            on_dismiss.clone()
+        } else {
+            None
+        };
+
         let card = div()
-            .id(self.id)
+            .id(self.id.clone())
             .absolute()
-            .top(p.s(self.top_px))
-            .left(p.s(self.left_px))
+            .top(if self.raw_position {
+                px(self.top_px)
+            } else {
+                p.s(self.top_px)
+            })
+            .left(if self.raw_position {
+                px(self.left_px)
+            } else {
+                p.s(self.left_px)
+            })
             .w(p.s(self.width_px))
             .rounded(p.s(OVERLAY_RADIUS_PX as f32))
             .bg(rgb(t.popover_surface))
@@ -171,7 +201,13 @@ impl RenderOnce for IntPopoverCard {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_scroll(move |_, window, cx| {
+                if let Some(cb) = scroll_dismiss.as_ref() {
+                    cb(&(), window, cx);
+                } else {
+                    cx.stop_propagation();
+                }
+            })
             .on_click(|_, _, cx| cx.stop_propagation())
             .children(self.children)
             .when_some(self.advertiser, |el, hint| {
@@ -189,7 +225,16 @@ impl RenderOnce for IntPopoverCard {
                 )
             });
 
-        backdrop.child(card)
+        if non_occluding {
+            card.into_any_element()
+        } else {
+            let mut backdrop =
+                IntPopoverBackdrop::new(SharedString::from(format!("{}-backdrop", self.id)));
+            if let Some(cb) = on_dismiss {
+                backdrop = backdrop.on_dismiss(move |_, window, cx| cb(&(), window, cx));
+            }
+            backdrop.child(card).into_any_element()
+        }
     }
 }
 

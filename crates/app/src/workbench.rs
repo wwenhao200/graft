@@ -876,7 +876,7 @@ pub struct GraftWindow {
     /// Generation counter for debounced Git Blame hover delay timer.
     pub(crate) diff_blame_hover_gen: u64,
     /// Commit OID currently waiting for the blame hover delay timer.
-    pub(crate) diff_blame_hover_oid: Option<String>,
+    pub(crate) diff_blame_hover_pending: Option<ActiveBlamePopover>,
     pub(crate) commit_details_show_description: bool,
     pub(crate) commit_details_show_diff_preview: bool,
     pub(crate) commit_details_view_menu_open: bool,
@@ -1448,7 +1448,7 @@ impl GraftWindow {
             diff_selected_header_text: None,
             diff_blame_popover: None,
             diff_blame_hover_gen: 0,
-            diff_blame_hover_oid: None,
+            diff_blame_hover_pending: None,
             commit_details_show_description: true,
             commit_details_show_diff_preview: false,
             commit_details_view_menu_open: false,
@@ -4295,7 +4295,7 @@ impl GraftWindow {
 
     pub(crate) fn cancel_blame_hover(&mut self) {
         self.diff_blame_hover_gen = self.diff_blame_hover_gen.wrapping_add(1);
-        self.diff_blame_hover_oid = None;
+        self.diff_blame_hover_pending = None;
     }
 
     pub(crate) fn dismiss_blame_popover(&mut self, cx: &mut Context<Self>) {
@@ -4318,21 +4318,31 @@ impl GraftWindow {
             .diff_blame_popover
             .as_ref()
             .is_some_and(|p| p.oid == popover.oid)
-            || self.diff_blame_hover_oid.as_deref() == Some(popover.oid.as_str())
         {
+            return;
+        }
+        if self
+            .diff_blame_hover_pending
+            .as_ref()
+            .is_some_and(|p| p.oid == popover.oid)
+        {
+            // Update the pending cursor anchor without resetting the dwell timer.
+            self.diff_blame_hover_pending = Some(popover);
             return;
         }
         self.diff_blame_hover_gen = self.diff_blame_hover_gen.wrapping_add(1);
         let hover_gen = self.diff_blame_hover_gen;
-        self.diff_blame_hover_oid = Some(popover.oid.clone());
+        self.diff_blame_hover_pending = Some(popover);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(850))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.diff_blame_hover_gen == hover_gen && !this.is_any_drag_active() {
-                    this.diff_blame_hover_oid = None;
-                    this.diff_blame_popover = Some(popover);
+                if this.diff_blame_hover_gen == hover_gen
+                    && !this.is_any_drag_active()
+                    && let Some(pending) = this.diff_blame_hover_pending.take()
+                {
+                    this.diff_blame_popover = Some(pending);
                     cx.notify();
                 }
             });

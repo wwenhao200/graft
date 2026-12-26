@@ -17,7 +17,7 @@ use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntAlertDialog, IntAlertKind, IntBadge, IntButton, IntButtonVariant,
     IntCheckbox, IntContextMenu, IntDropdown, IntDropdownOption, IntIconButton, IntLink,
-    IntListRow, IntMenuItem, IntModalDialog, IntTextField, IntToast, IntUiPalette,
+    IntListRow, IntMenuItem, IntModalDialog, IntPopoverCard, IntTextField, IntToast, IntUiPalette,
     ScrollableElement,
 };
 use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_search_matches};
@@ -1531,7 +1531,6 @@ impl GraftWindow {
             .width(760.0)
             .height(540.0)
             .card_bg(t.island_bg)
-            .header_bar(true)
             .flush_body()
             .flush_footer()
             .on_close(cx.listener(|this, _, window, cx| {
@@ -2842,7 +2841,6 @@ impl GraftWindow {
         IntModalDialog::new("push-options-dialog", dialog_title, p)
             .width(920.0)
             .height(540.0)
-            .header_bar(true)
             .flush_body()
             .flush_footer()
             .dismiss_on_backdrop(true)
@@ -4041,7 +4039,6 @@ impl GraftWindow {
         IntModalDialog::new("revision-browser-dialog", title, p)
             .width(820.0)
             .height(540.0)
-            .header_bar(true)
             .flush_body()
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
@@ -5285,7 +5282,7 @@ impl GraftWindow {
         let vp_h = f32::from(vp.height);
         let card_w = p.s_f32(460.0);
         let card_h = p.s_f32(195.0);
-        let margin = 12.0_f32;
+        let margin = p.s_f32(12.0);
         let left = pop
             .left_px
             .min((vp_w - card_w - margin).max(margin))
@@ -5323,23 +5320,12 @@ impl GraftWindow {
         let path_copy = pop.path.clone();
         let summary_copy = pop.summary.clone();
 
-        // Render as a non-occluding floating card so dragging splitters/scrollbars and scrolling
-        // never conflict with an active blame tooltip. Clicking outside or scrolling anywhere
-        // dismisses the card via the root window listeners.
-        div()
-            .id("blame-popover-card")
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(card_w))
+        // Render via IntPopoverCard in non-occluding mode so dragging splitters/scrollbars and
+        // scrolling never conflict with an active blame tooltip.
+        let content = div()
+            .w_full()
             .px(p.s(8.0))
             .py(p.s(8.0))
-            .rounded(p.s(8.0))
-            .bg(rgb(t.popover_surface))
-            .border_1()
-            .border_color(rgb(t.popup_border))
-            .shadow(p.overlay_shadow())
-            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(p.s(2.0))
@@ -5347,18 +5333,6 @@ impl GraftWindow {
             .text_size(p.font(12.0))
             .line_height(p.s(16.0))
             .text_color(rgb(t.text_primary))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Middle, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_scroll(cx.listener(|this, _, _, cx| {
-                this.dismiss_blame_popover(cx);
-            }))
             .child(
                 div()
                     .id("blame-pop-oid")
@@ -5482,7 +5456,16 @@ impl GraftWindow {
                         }))
                         .child(summary_display),
                 )
-            })
+            });
+
+        IntPopoverCard::new("blame-popover-card", p)
+            .width(460.0)
+            .screen_position(left, top)
+            .non_occluding()
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.dismiss_blame_popover(cx);
+            }))
+            .child(content)
             .into_any_element()
     }
 }
