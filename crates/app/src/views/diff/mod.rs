@@ -1150,16 +1150,67 @@ impl GraftWindow {
                 .text_color(rgb(t.text_muted))
                 .child(translate("diff.binary_file"))
                 .into_any_element(),
-            DiffContent::LfsPointer => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p(p.s(24.0))
-                .text_size(p.font(13.0))
-                .text_color(rgb(t.text_muted))
-                .child(translate("diff.lfs_pointer"))
-                .into_any_element(),
+            DiffContent::LfsPointer => {
+                let lfs_path = active_working_path
+                    .clone()
+                    .or_else(|| match &self.diff_source {
+                        DiffSource::CommitFile { path, .. } => Some(path.clone()),
+                        _ => None,
+                    });
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(p.s(10.0))
+                    .p(p.s(24.0))
+                    .child(
+                        div()
+                            .px(p.s(8.0))
+                            .py(p.s(2.0))
+                            .rounded(p.s(4.0))
+                            .border_1()
+                            .border_color(rgb(t.accent))
+                            .font_family(p.mono_font.clone())
+                            .text_size(p.font(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.accent))
+                            .child("Git LFS Pointer"),
+                    )
+                    .child(
+                        div()
+                            .text_size(p.font(13.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(translate("diff.lfs_pointer")),
+                    )
+                    .when_some(lfs_path, |el, rel_path| {
+                        let display_path = rel_path.clone();
+                        el.child(
+                            div()
+                                .font_family(p.mono_font.clone())
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_secondary))
+                                .child(display_path),
+                        )
+                        .child(
+                            IntButton::new(
+                                "btn-diff-lfs-pull",
+                                "Pull LFS Object (git lfs pull)",
+                                p,
+                            )
+                            .variant(IntButtonVariant::Primary)
+                            .compact()
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.action_lfs_pull_file(rel_path.clone(), cx);
+                                },
+                            )),
+                        )
+                    })
+                    .into_any_element()
+            }
             DiffContent::Hunks(hunks) => match self.diff_view_mode {
                 DiffViewMode::Unified => self.render_unified_hunks(hunks, p, cx).into_any_element(),
                 DiffViewMode::SideBySide => {

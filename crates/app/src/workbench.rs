@@ -760,6 +760,8 @@ pub struct GraftWindow {
     pub(crate) local_branches_expanded: bool,
     pub(crate) remote_branches_expanded: bool,
     pub(crate) tags_branches_expanded: bool,
+    pub(crate) submodules: Vec<ops::SubmoduleInfo>,
+    pub(crate) submodules_expanded: bool,
     pub(crate) collapsed_branch_dirs: HashSet<String>,
     pub(crate) changes_group_expanded: bool,
     pub(crate) unversioned_group_expanded: bool,
@@ -1252,6 +1254,8 @@ impl GraftWindow {
             local_branches_expanded: true,
             remote_branches_expanded: true,
             tags_branches_expanded: true,
+            submodules: Vec::new(),
+            submodules_expanded: true,
             collapsed_branch_dirs: HashSet::new(),
             changes_group_expanded: true,
             unversioned_group_expanded: true,
@@ -1730,6 +1734,7 @@ impl GraftWindow {
                 }
                 if view.branch_picker_open || !view.tags.is_empty() {
                     view.load_tags(cx);
+                    view.load_submodules(cx);
                 }
                 view.load_repo_op_and_remotes(cx);
                 view.sync_status_bar();
@@ -3418,6 +3423,7 @@ impl GraftWindow {
                 input.focus_handle(cx).focus(window, cx);
             });
             self.load_tags(cx);
+            self.load_submodules(cx);
         }
         cx.notify();
     }
@@ -5300,6 +5306,74 @@ impl GraftWindow {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn load_submodules(&mut self, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            self.submodules.clear();
+            cx.notify();
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move { ops::list_submodules(&repo).await })
+                .await
+                .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                if let Ok(subs) = res {
+                    view.submodules = subs;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_submodule_init(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let label = path.as_deref().unwrap_or("all").to_string();
+        self.run_git_write_action(
+            format!("git submodule init ({label})"),
+            format!("Initializing submodule(s) ({label})..."),
+            async move {
+                ops::submodule_init(&repo, path.as_deref()).await?;
+                Ok(format!("Initialized submodule(s): {label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_submodule_update(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let label = path.as_deref().unwrap_or("all").to_string();
+        self.run_git_write_action(
+            format!("git submodule update --init --recursive ({label})"),
+            format!("Updating submodule(s) ({label})..."),
+            async move {
+                ops::submodule_update_recursive(&repo, path.as_deref()).await?;
+                Ok(format!("Updated submodule(s): {label}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_lfs_pull_file(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let display = rel_path.clone();
+        self.run_git_write_action(
+            format!("git lfs pull --include={display}"),
+            format!("Pulling Git LFS object for {display}..."),
+            async move {
+                ops::lfs_pull_file(&repo, &rel_path).await?;
+                Ok(format!("Pulled LFS object: {display}"))
+            },
+            cx,
+        );
     }
 
     pub(crate) fn open_text_prompt(

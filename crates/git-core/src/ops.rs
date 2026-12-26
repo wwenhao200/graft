@@ -547,6 +547,148 @@ pub async fn remove_remote(repo: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Sync state of a Git submodule reported by `git submodule status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmoduleState {
+    Clean,
+    Uninitialized,
+    Modified,
+    Conflict,
+}
+
+/// Metadata for a single Git submodule entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmoduleInfo {
+    pub path: String,
+    pub oid: String,
+    pub short_oid: String,
+    pub describe: Option<String>,
+    pub state: SubmoduleState,
+}
+
+/// Parse `git submodule status` output lines into structured `SubmoduleInfo` entries.
+pub fn parse_submodule_status(stdout: &str) -> Vec<SubmoduleInfo> {
+    let mut items = Vec::new();
+    for line in stdout.lines() {
+        if line.len() < 2 {
+            continue;
+        }
+        let mut chars = line.chars();
+        let Some(prefix) = chars.next() else {
+            continue;
+        };
+        let state = match prefix {
+            '-' => SubmoduleState::Uninitialized,
+            '+' => SubmoduleState::Modified,
+            'U' => SubmoduleState::Conflict,
+            ' ' => SubmoduleState::Clean,
+            _ => continue,
+        };
+        let rest = chars.as_str().trim();
+        let mut parts = rest.splitn(2, ' ');
+        let Some(oid) = parts.next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(path_and_desc) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let (path, describe) = if let Some(idx) = path_and_desc.rfind(" (")
+            && path_and_desc.ends_with(')')
+        {
+            let p = path_and_desc[..idx].trim();
+            let d = &path_and_desc[idx + 2..path_and_desc.len() - 1];
+            (p.to_string(), Some(d.to_string()))
+        } else {
+            (path_and_desc.to_string(), None)
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let short_oid: String = oid.chars().take(7).collect();
+        items.push(SubmoduleInfo {
+            path,
+            oid: oid.to_string(),
+            short_oid,
+            describe,
+            state,
+        });
+    }
+    items
+}
+
+/// List Git submodules and their status (fast-paths to empty when `.gitmodules` is absent).
+pub async fn list_submodules(repo: &Path) -> Result<Vec<SubmoduleInfo>> {
+    if !repo.join(".gitmodules").exists() {
+        return Ok(Vec::new());
+    }
+    let out = run_git(repo, &["submodule", "status"]).await?;
+    if !out.success() {
+        bail!("git submodule status failed: {}", out.stderr.trim());
+    }
+    Ok(parse_submodule_status(&out.stdout))
+}
+
+fn validate_relative_path(raw: &str) -> Result<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Path cannot be empty");
+    }
+    if trimmed.starts_with('-') {
+        bail!("Path cannot start with '-'");
+    }
+    if Path::new(trimmed).is_absolute()
+        || Path::new(trimmed)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        bail!("Unsafe relative path: {trimmed}");
+    }
+    Ok(trimmed)
+}
+
+/// Initialize submodules (`git submodule init [-- <path>]`).
+pub async fn submodule_init(repo: &Path, path: Option<&str>) -> Result<()> {
+    let args: Vec<&str> = match path {
+        Some(p) => {
+            let clean = validate_relative_path(p)?;
+            vec!["submodule", "init", "--", clean]
+        }
+        None => vec!["submodule", "init"],
+    };
+    let out = run_git(repo, &args).await?;
+    if !out.success() {
+        bail!("git submodule init failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Update submodules recursively (`git submodule update --init --recursive [-- <path>]`).
+pub async fn submodule_update_recursive(repo: &Path, path: Option<&str>) -> Result<()> {
+    let args: Vec<&str> = match path {
+        Some(p) => {
+            let clean = validate_relative_path(p)?;
+            vec!["submodule", "update", "--init", "--recursive", "--", clean]
+        }
+        None => vec!["submodule", "update", "--init", "--recursive"],
+    };
+    let out = run_git(repo, &args).await?;
+    if !out.success() {
+        bail!("git submodule update failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Pull a single Git LFS object into the working tree (`git lfs pull --include=<path>`).
+pub async fn lfs_pull_file(repo: &Path, rel_path: &str) -> Result<()> {
+    let clean = validate_relative_path(rel_path)?;
+    let include_arg = format!("--include={clean}");
+    let out = run_git(repo, &["lfs", "pull", &include_arg]).await?;
+    if !out.success() {
+        bail!("git lfs pull failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
 pub async fn checkout_branch(repo: &Path, branch: &str) -> Result<()> {
     let out = run_git(repo, &["checkout", branch]).await?;
     if !out.success() {
@@ -2505,5 +2647,28 @@ filename main.rs
 
         remove_remote(&local, "upstream").await.unwrap();
         assert!(list_remotes(&local).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn parses_submodule_status_lines() {
+        let sample = concat!(
+            " 1111111111111111111111111111111111111111 libs/clean (v1.2.0)\n",
+            "-2222222222222222222222222222222222222222 vendor/uninit\n",
+            "+3333333333333333333333333333333333333333 third_party/dirty (heads/main)\n",
+            "U4444444444444444444444444444444444444444 sub/conflict\n",
+        );
+        let parsed = parse_submodule_status(sample);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].path, "libs/clean");
+        assert_eq!(parsed[0].state, SubmoduleState::Clean);
+        assert_eq!(parsed[0].describe.as_deref(), Some("v1.2.0"));
+        assert_eq!(parsed[1].path, "vendor/uninit");
+        assert_eq!(parsed[1].state, SubmoduleState::Uninitialized);
+        assert_eq!(parsed[1].describe, None);
+        assert_eq!(parsed[2].path, "third_party/dirty");
+        assert_eq!(parsed[2].state, SubmoduleState::Modified);
+        assert_eq!(parsed[2].short_oid, "3333333");
+        assert_eq!(parsed[3].path, "sub/conflict");
+        assert_eq!(parsed[3].state, SubmoduleState::Conflict);
     }
 }

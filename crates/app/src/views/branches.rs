@@ -8,8 +8,8 @@ use graft_git_core::pool::BranchInfo;
 use graft_git_core::worktree::find_branch_occupant;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IconSize, IntIconButton, IntPanelHeader, IntSpeedSearchBar, IntUiPalette, IntWorktreeBadge,
-    ScrollableElement,
+    IconSize, IntButton, IntButtonVariant, IntIconButton, IntPanelHeader, IntSpeedSearchBar,
+    IntUiPalette, IntWorktreeBadge, ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
 use std::collections::{BTreeMap, HashSet};
@@ -497,6 +497,152 @@ impl GraftWindow {
                                         },
                                     ))
                                 }
+                            })
+                            // Submodules collapsible section (visible when repo has submodules)
+                            .when(!self.submodules.is_empty(), |el| {
+                                let sub_count = self.submodules.len();
+                                let subs = self.submodules.clone();
+                                el.child(
+                                    div()
+                                        .id("branches-sec-submodules")
+                                        .w_full()
+                                        .h(row_h)
+                                        .pl(p.s(6.0))
+                                        .pr(p.s(6.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(6.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.submodules_expanded = !this.submodules_expanded;
+                                            cx.notify();
+                                        }))
+                                        .child(p.icon(
+                                            if self.submodules_expanded || speed_active {
+                                                "icons/ui/chevron-down.svg"
+                                            } else {
+                                                "icons/ui/chevron-right.svg"
+                                            },
+                                            IconSize::Xs,
+                                            t.text_muted,
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(p.font(12.0))
+                                                .text_color(rgb(t.text_primary))
+                                                .truncate()
+                                                .child(format!("Submodules ({sub_count})")),
+                                        )
+                                        .child(
+                                            IntButton::new("btn-submodules-init", "Init", p)
+                                                .variant(IntButtonVariant::Ghost)
+                                                .compact()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.action_submodule_init(None, cx);
+                                                })),
+                                        )
+                                        .child(
+                                            IntButton::new("btn-submodules-update", "Update", p)
+                                                .variant(IntButtonVariant::Ghost)
+                                                .compact()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.action_submodule_update(None, cx);
+                                                })),
+                                        ),
+                                )
+                                .when(self.submodules_expanded || speed_active, |list| {
+                                    list.children(subs.into_iter().enumerate().map(|(idx, sub)| {
+                                        let (state_label, state_color) = match sub.state {
+                                            graft_git_core::ops::SubmoduleState::Clean => {
+                                                ("clean", t.git_added)
+                                            }
+                                            graft_git_core::ops::SubmoduleState::Uninitialized => {
+                                                ("uninit", t.text_muted)
+                                            }
+                                            graft_git_core::ops::SubmoduleState::Modified => {
+                                                ("dirty", t.warning)
+                                            }
+                                            graft_git_core::ops::SubmoduleState::Conflict => {
+                                                ("conflict", t.danger)
+                                            }
+                                        };
+                                        let sub_path_update = sub.path.clone();
+                                        let meta = sub
+                                            .describe
+                                            .as_deref()
+                                            .unwrap_or(&sub.short_oid)
+                                            .to_string();
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "branch-submodule-{idx}"
+                                            )))
+                                            .w_full()
+                                            .h(row_h)
+                                            .pl(p.s(24.0))
+                                            .pr(p.s(6.0))
+                                            .rounded(p.s(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(6.0))
+                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .child(p.icon(
+                                                "icons/ui/folder.svg",
+                                                IconSize::Sm,
+                                                state_color,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(p.font(12.0))
+                                                    .text_color(rgb(t.text_primary))
+                                                    .truncate()
+                                                    .child(sub.path),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(p.mono_font.clone())
+                                                    .text_size(p.font(11.0))
+                                                    .text_color(rgb(t.text_muted))
+                                                    .flex_shrink_0()
+                                                    .child(meta),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px(p.s(4.0))
+                                                    .rounded(p.s(3.0))
+                                                    .bg(rgb(t.hover_surface))
+                                                    .text_size(p.font(11.0))
+                                                    .text_color(rgb(state_color))
+                                                    .flex_shrink_0()
+                                                    .child(state_label),
+                                            )
+                                            .child(
+                                                IntButton::new(
+                                                    SharedString::from(format!(
+                                                        "btn-sub-upd-{idx}"
+                                                    )),
+                                                    "Update",
+                                                    p,
+                                                )
+                                                .variant(IntButtonVariant::Ghost)
+                                                .compact()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.action_submodule_update(
+                                                        Some(sub_path_update.clone()),
+                                                        cx,
+                                                    );
+                                                })),
+                                            )
+                                    }))
+                                })
                             })
                             .overflow_scrollbar(),
                     ),
