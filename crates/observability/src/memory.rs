@@ -49,11 +49,18 @@ impl MemoryTracker {
     }
 
     pub fn dec_active_git_ops(&self) {
-        let _ = self
-            .active_git_ops
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                Some(v.saturating_sub(1))
-            });
+        let mut cur = self.active_git_ops.load(Ordering::Relaxed);
+        while cur > 0 {
+            match self.active_git_ops.compare_exchange_weak(
+                cur,
+                cur - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(next) => cur = next,
+            }
+        }
     }
 
     pub fn set_active_ptys(&self, count: u32) {
