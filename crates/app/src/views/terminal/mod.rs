@@ -16,6 +16,7 @@ use graft_agent_manager::presets::{AgentPreset, detect_installed_presets};
 use graft_agent_manager::pty::LocalPtyHandle;
 use graft_agent_manager::runtime::{AttachHandle, RuntimeKind, TerminalAttachChunk};
 use graft_agent_manager::state::AgentState;
+use graft_i18n::translate;
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::ActivePane;
 use graft_ui_shell::components::{
@@ -1240,8 +1241,10 @@ impl Render for TerminalPaneView {
             // Inline exit status banner with one-click Restart / Close when session terminates.
             .when(!is_alive, |el| {
                 let exit_label = match exit_code {
-                    Some(code) => format!("Process exited (code {code})"),
-                    None => "Process exited".to_string(),
+                    Some(code) => {
+                        translate("terminal.exited_with_code").replace("{code}", &code.to_string())
+                    }
+                    None => translate("terminal.exited"),
                 };
                 el.child(
                     div()
@@ -1274,24 +1277,36 @@ impl Render for TerminalPaneView {
                                 .items_center()
                                 .gap(p.s(6.0))
                                 .child(
-                                    IntButton::new("btn-term-restart", "Restart", &p)
-                                        .variant(IntButtonVariant::Secondary)
-                                        .compact()
-                                        .on_click(cx.listener(|this, _, _, _| {
+                                    IntButton::new(
+                                        "btn-term-restart",
+                                        translate("terminal.restart"),
+                                        &p,
+                                    )
+                                    .variant(IntButtonVariant::Secondary)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, _, _| {
                                             this.pending_actions
                                                 .push(TerminalPaneAction::Restart(this.id.clone()));
                                             let _ = this.wake_tx.send(this.id.clone());
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    IntButton::new("btn-term-close-exited", "Close", &p)
-                                        .variant(IntButtonVariant::Ghost)
-                                        .compact()
-                                        .on_click(cx.listener(|this, _, _, _| {
+                                    IntButton::new(
+                                        "btn-term-close-exited",
+                                        translate("terminal.close"),
+                                        &p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, _, _| {
                                             this.pending_actions
                                                 .push(TerminalPaneAction::Close(this.id.clone()));
                                             let _ = this.wake_tx.send(this.id.clone());
-                                        })),
+                                        },
+                                    )),
                                 ),
                         ),
                 )
@@ -1346,7 +1361,7 @@ impl Render for TerminalPaneView {
                             this.invalidate_snapshot();
                             cx.notify();
                         }))
-                        .child("↓ Bottom"),
+                        .child(translate("terminal.scroll_bottom_chip")),
                 )
             })
             // Floating scrollback search bar (Ctrl+Shift+F / Cmd+F)
@@ -1387,7 +1402,7 @@ impl Render for TerminalPaneView {
                                 }))
                                 .truncate()
                                 .child(if search_query.is_empty() {
-                                    "Find in terminal...".to_string()
+                                    translate("terminal.find_placeholder")
                                 } else {
                                     search_query
                                 }),
@@ -1458,7 +1473,7 @@ impl Render for TerminalPaneView {
                         cx.notify();
                     }))
                     .item(
-                        IntMenuItem::action("term-ctx-copy", "Copy")
+                        IntMenuItem::action("term-ctx-copy", translate("terminal.ctx.copy"))
                             .with_shortcut("Ctrl+Shift+C")
                             .disabled(!has_selection)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1469,7 +1484,7 @@ impl Render for TerminalPaneView {
                             })),
                     )
                     .item(
-                        IntMenuItem::action("term-ctx-paste", "Paste")
+                        IntMenuItem::action("term-ctx-paste", translate("terminal.ctx.paste"))
                             .with_shortcut("Ctrl+V")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.context_menu_pos = None;
@@ -1483,33 +1498,39 @@ impl Render for TerminalPaneView {
                     )
                     .item(IntMenuItem::Separator)
                     .item(
-                        IntMenuItem::action("term-ctx-select-all", "Select All").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.context_menu_pos = None;
-                                this.select_all(cx);
-                            }),
-                        ),
+                        IntMenuItem::action(
+                            "term-ctx-select-all",
+                            translate("terminal.ctx.select_all"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu_pos = None;
+                            this.select_all(cx);
+                        })),
                     )
                     .item(
-                        IntMenuItem::action("term-ctx-clear", "Clear Scrollback").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.context_menu_pos = None;
-                                this.clear_selection();
-                                this.emulator.clear_scrollback();
-                                this.invalidate_snapshot();
-                                cx.notify();
-                            }),
-                        ),
+                        IntMenuItem::action(
+                            "term-ctx-clear",
+                            translate("terminal.ctx.clear_scrollback"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu_pos = None;
+                            this.clear_selection();
+                            this.emulator.clear_scrollback();
+                            this.invalidate_snapshot();
+                            cx.notify();
+                        })),
                     )
                     .item(
-                        IntMenuItem::action("term-ctx-bottom", "Scroll to Bottom").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.context_menu_pos = None;
-                                this.emulator.scroll_to_bottom();
-                                this.invalidate_snapshot();
-                                cx.notify();
-                            }),
-                        ),
+                        IntMenuItem::action(
+                            "term-ctx-bottom",
+                            translate("terminal.ctx.scroll_bottom"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu_pos = None;
+                            this.emulator.scroll_to_bottom();
+                            this.invalidate_snapshot();
+                            cx.notify();
+                        })),
                     );
                 el.child(menu)
             })
@@ -1568,7 +1589,7 @@ impl GraftWindow {
         } else {
             preset.display_name().to_string()
         };
-        self.status_message = format!("Starting {title}...");
+        self.status_message = translate("terminal.status.starting").replace("{title}", &title);
         cx.notify();
 
         let cols: u16 = 110;
@@ -1660,10 +1681,13 @@ impl GraftWindow {
                         });
                         this.active_center_tab = CenterTab::Terminal(tab_id);
                         this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                        this.status_message = format!("Started {title}");
+                        this.status_message =
+                            translate("terminal.status.started").replace("{title}", &title);
                     }
                     Err(err) => {
-                        this.status_message = format!("Failed to start {title}: {err}");
+                        this.status_message = translate("terminal.status.start_failed")
+                            .replace("{title}", &title)
+                            .replace("{err}", &err.to_string());
                     }
                 }
                 cx.notify();
@@ -1901,7 +1925,8 @@ impl GraftWindow {
                         view,
                     });
                     this.active_center_tab = CenterTab::Terminal(tab_id);
-                    this.status_message = format!("Restarted {title}");
+                    this.status_message =
+                        translate("terminal.status.restarted").replace("{title}", &title);
                     cx.notify();
                 }
             });
@@ -2052,7 +2077,7 @@ impl GraftWindow {
                                             .text_color(rgb(t.text_secondary))
                                             .child(">_"),
                                     )
-                                    .child("Terminal"),
+                                    .child(translate("terminal.launcher.terminal")),
                             )
                             .child(
                                 div()
@@ -2069,7 +2094,7 @@ impl GraftWindow {
                             .pb(p.s(3.0))
                             .text_size(p.font(11.0))
                             .text_color(rgb(t.text_muted))
-                            .child("Start an agent"),
+                            .child(translate("terminal.launcher.start_agent")),
                     )
                     .children(presets.into_iter().enumerate().map(|(idx, item)| {
                         let preset = item.preset;
@@ -2078,7 +2103,7 @@ impl GraftWindow {
                         let trailing = if let Some(digit) = item.shortcut_digit {
                             digit.to_string()
                         } else {
-                            "not installed".to_string()
+                            translate("terminal.launcher.not_installed")
                         };
                         div()
                             .id(SharedString::from(format!("launcher-agent-{idx}")))
@@ -2146,7 +2171,7 @@ impl GraftWindow {
                                     Some(graft_ui_shell::ToolPanel::Worktrees);
                                 cx.notify();
                             }))
-                            .child("New worktree..."),
+                            .child(translate("terminal.launcher.new_worktree")),
                     ),
             )
             .into_any_element()

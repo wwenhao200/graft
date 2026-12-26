@@ -1610,29 +1610,24 @@ impl GraftWindow {
                 translate("reflog.reset_hard"),
             ),
             PendingConfirm::DropCommit { oid } => (
-                format!(
-                    "Drop commit `{}` from the current branch history? This will rewrite commits above it.",
-                    oid.chars().take(7).collect::<String>()
-                ),
+                translate("confirm.drop_commit")
+                    .replace("{oid}", &oid.chars().take(7).collect::<String>()),
                 translate("context.drop_commits"),
             ),
             PendingConfirm::DropCommits { oids } => (
-                format!(
-                    "Drop {} selected commits from the current branch history? This will rewrite commits above them.",
-                    oids.len()
-                ),
+                translate("confirm.drop_commits").replace("{count}", &oids.len().to_string()),
                 translate("context.drop_selected").replace("{count}", &oids.len().to_string()),
             ),
             PendingConfirm::DeleteBranch { name } => (
-                format!("Delete local branch '{name}'?"),
+                translate("confirm.delete_branch").replace("{name}", name),
                 translate("context.delete_branch"),
             ),
             PendingConfirm::DeleteRemoteBranch { full_name, .. } => (
-                format!("Delete remote branch '{full_name}' from remote repository?"),
+                translate("confirm.delete_remote_branch").replace("{name}", full_name),
                 translate("context.delete_remote_branch"),
             ),
             PendingConfirm::DeleteTag { name } => (
-                format!("Delete local tag '{name}'?"),
+                translate("confirm.delete_tag").replace("{name}", name),
                 translate("context.delete_tag"),
             ),
             PendingConfirm::CloseDirtyFileTab { rel_path } => (
@@ -1936,7 +1931,7 @@ impl GraftWindow {
             .and_then(|n| n.to_str())
             .unwrap_or("repository")
             .to_string();
-        let dialog_title = format!("Push Commits to {repo_name}");
+        let dialog_title = translate("push_modal.title_to").replace("{repo}", &repo_name);
 
         // Collect files for the right-hand tree: either the selected commit's files or
         // the deduplicated union across all outgoing commits when the branch row is selected.
@@ -2073,7 +2068,7 @@ impl GraftWindow {
                                 .text_size(p.font(11.0))
                                 .text_color(rgb(t.text_secondary))
                                 .flex_shrink_0()
-                                .child("New"),
+                                .child(translate("push_modal.new_badge")),
                         )
                     })
                     .child(div().flex_1())
@@ -2094,7 +2089,7 @@ impl GraftWindow {
                                 cx.stop_propagation();
                                 this.open_remotes_modal(window, cx);
                             }))
-                            .child("Remotes..."),
+                            .child(translate("push_modal.remotes_btn")),
                     ),
             )
             .child(
@@ -2114,7 +2109,7 @@ impl GraftWindow {
                                 .py(p.s(10.0))
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
-                                .child("Loading outgoing commits..."),
+                                .child(translate("push_modal.loading")),
                         )
                     })
                     .when(!is_loading && commits_snapshot.is_empty(), |el| {
@@ -2124,7 +2119,7 @@ impl GraftWindow {
                                 .py(p.s(10.0))
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
-                                .child("No commits to push"),
+                                .child(translate("push_modal.empty")),
                         )
                     })
                     .children(commits_snapshot.into_iter().enumerate().map(|(idx, c)| {
@@ -2182,9 +2177,9 @@ impl GraftWindow {
         let diff_file = selected_file.clone();
         let all_dir_keys_collapse = all_dir_keys.clone();
         let file_count_label = if total_files == 1 {
-            "1 file".to_string()
+            translate("push_modal.file_single")
         } else {
-            format!("{total_files} files")
+            translate("push_modal.files_count").replace("{count}", &total_files.to_string())
         };
 
         let mut tree_rows_el: Vec<AnyElement> = Vec::with_capacity(flat_rows.len());
@@ -2200,9 +2195,10 @@ impl GraftWindow {
                     let toggle_key = key.clone();
                     let indent = p.s(8.0 + (depth as f32) * 14.0);
                     let count_text = if file_count == 1 {
-                        "1 file".to_string()
+                        translate("push_modal.file_single")
                     } else {
-                        format!("{file_count} files")
+                        translate("push_modal.files_count")
+                            .replace("{count}", &file_count.to_string())
                     };
                     tree_rows_el.push(
                         div()
@@ -2318,7 +2314,7 @@ impl GraftWindow {
                             .child(
                                 IntIconButton::new("push-show-diff-btn", "icons/ui/diff.svg", p)
                                     .compact()
-                                    .tooltip("Show Diff")
+                                    .tooltip(translate("push_modal.show_diff"))
                                     .disabled(!can_show_diff)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let (Some(oid), Some(path)) =
@@ -2349,7 +2345,7 @@ impl GraftWindow {
                                     p,
                                 )
                                 .compact()
-                                .tooltip("Expand All")
+                                .tooltip(translate("context.expand_all"))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         if let Some(m) = this.pending_push.as_mut() {
@@ -2366,7 +2362,7 @@ impl GraftWindow {
                                     p,
                                 )
                                 .compact()
-                                .tooltip("Collapse All")
+                                .tooltip(translate("context.collapse_all"))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
                                         if let Some(m) = this.pending_push.as_mut() {
@@ -2396,7 +2392,7 @@ impl GraftWindow {
                                 .py(p.s(10.0))
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
-                                .child("No changed files"),
+                                .child(translate("push_modal.no_changed_files")),
                         )
                     })
                     .children(tree_rows_el),
@@ -2408,7 +2404,11 @@ impl GraftWindow {
         } else {
             t.accent_hover
         };
-        let push_btn_label = if force_lease { "Force Push" } else { "Push" };
+        let push_btn_label = if force_lease {
+            translate("push_modal.force_push")
+        } else {
+            translate("push_modal.confirm")
+        };
         let remote_push = remote_val.clone();
         let branch_push = branch_val.clone();
 
@@ -2439,7 +2439,7 @@ impl GraftWindow {
                             },
                             p,
                         )
-                        .label("Push tags:")
+                        .label(translate("push_modal.push_tags_label"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(m) = this.pending_push.as_mut() {
                                 m.push_tags = !m.push_tags;
@@ -2483,9 +2483,9 @@ impl GraftWindow {
                                     }))
                             })
                             .child(if push_tags_all {
-                                "All"
+                                translate("push_modal.tags_all")
                             } else {
-                                "Current Branch"
+                                translate("push_modal.tags_current_branch")
                             })
                             .child(div().text_size(p.font(10.0)).child("▾")),
                     )
@@ -2525,7 +2525,7 @@ impl GraftWindow {
                                                 cx.notify();
                                             }
                                         }))
-                                        .child("All"),
+                                        .child(translate("push_modal.tags_all")),
                                 )
                                 .child(
                                     div()
@@ -2546,7 +2546,7 @@ impl GraftWindow {
                                                 cx.notify();
                                             }
                                         }))
-                                        .child("Current Branch"),
+                                        .child(translate("push_modal.tags_current_branch")),
                                 ),
                         )
                     }),
@@ -2594,7 +2594,7 @@ impl GraftWindow {
                                                 cx.notify();
                                             }
                                         }))
-                                        .child("Push")
+                                        .child(translate("push_modal.confirm"))
                                         .when(!force_lease, |s| {
                                             s.child(div().text_color(rgb(t.accent)).child("✓"))
                                         }),
@@ -2619,7 +2619,7 @@ impl GraftWindow {
                                                 cx.notify();
                                             }
                                         }))
-                                        .child("Force Push (--force-with-lease)")
+                                        .child(translate("push_modal.force_push_lease"))
                                         .when(force_lease, |s| {
                                             s.child(div().text_color(rgb(t.accent)).child("✓"))
                                         }),
@@ -2874,7 +2874,7 @@ impl GraftWindow {
                                             .text_size(p.font(11.0))
                                             .text_color(rgb(t.warning))
                                             .flex_shrink_0()
-                                            .child("pauses"),
+                                            .child(translate("rebase_modal.pauses_badge")),
                                     )
                                 })
                                 .child(
@@ -2980,7 +2980,7 @@ impl GraftWindow {
         let name_input = modal.name_input.clone();
         let url_input = modal.url_input.clone();
 
-        IntModalDialog::new("manage-remotes-dialog", "Manage Remotes", p)
+        IntModalDialog::new("manage-remotes-dialog", translate("remotes_modal.title"), p)
             .width(620.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
@@ -3003,7 +3003,7 @@ impl GraftWindow {
                                 .py(p.s(12.0))
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
-                                .child("Loading remotes..."),
+                                .child(translate("remotes_modal.loading")),
                         )
                     })
                     .when(!is_loading && remotes.is_empty(), |el| {
@@ -3012,7 +3012,7 @@ impl GraftWindow {
                                 .py(p.s(12.0))
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
-                                .child("No remotes configured for this repository."),
+                                .child(translate("remotes_modal.empty")),
                         )
                     })
                     .children(
@@ -3078,7 +3078,7 @@ impl GraftWindow {
                                                     SharedString::from(format!(
                                                         "btn-remote-fetch-{idx}"
                                                     )),
-                                                    "Fetch",
+                                                    translate("remotes_modal.fetch"),
                                                     p,
                                                 )
                                                 .variant(IntButtonVariant::Ghost)
@@ -3097,7 +3097,7 @@ impl GraftWindow {
                                                     SharedString::from(format!(
                                                         "btn-remote-prune-{idx}"
                                                     )),
-                                                    "Fetch & Prune",
+                                                    translate("remotes_modal.fetch_prune"),
                                                     p,
                                                 )
                                                 .variant(IntButtonVariant::Ghost)
@@ -3197,16 +3197,22 @@ impl GraftWindow {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(t.text_bright))
                                     .child(match &editing_orig {
-                                        Some(orig) => format!("Edit Remote ({orig})"),
-                                        None => "Add Remote".to_string(),
+                                        Some(orig) => translate("remotes_modal.edit_title")
+                                            .replace("{name}", orig),
+                                        None => translate("remotes_modal.add_title"),
                                     }),
                             )
                             .when(is_editing, |el| {
                                 el.child(
-                                    IntButton::new("btn-remote-cancel-edit", "Cancel Edit", p)
-                                        .variant(IntButtonVariant::Ghost)
-                                        .compact()
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    IntButton::new(
+                                        "btn-remote-cancel-edit",
+                                        translate("remotes_modal.cancel_edit"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Ghost)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
                                             cx.stop_propagation();
                                             if let Some(m) = this.pending_remotes.as_mut() {
                                                 m.editing_original_name = None;
@@ -3220,7 +3226,8 @@ impl GraftWindow {
                                                 });
                                                 cx.notify();
                                             }
-                                        })),
+                                        },
+                                    )),
                                 )
                             }),
                     )
@@ -3236,7 +3243,7 @@ impl GraftWindow {
                                     .flex_shrink_0()
                                     .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_secondary))
-                                    .child("Name:"),
+                                    .child(translate("remotes_modal.name_label")),
                             )
                             .child(div().w(p.s(140.0)).flex_shrink_0().child(
                                 IntTextField::new("remote-name-input", p).input(&name_input),
@@ -3247,7 +3254,7 @@ impl GraftWindow {
                                     .flex_shrink_0()
                                     .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_secondary))
-                                    .child("URL:"),
+                                    .child(translate("remotes_modal.url_label")),
                             )
                             .child(
                                 div().flex_1().min_w_0().child(
@@ -3257,7 +3264,11 @@ impl GraftWindow {
                             .child(
                                 IntButton::new(
                                     "btn-remote-save",
-                                    if is_editing { "Save" } else { "Add" },
+                                    if is_editing {
+                                        translate("remotes_modal.save")
+                                    } else {
+                                        translate("remotes_modal.add")
+                                    },
                                     p,
                                 )
                                 .variant(IntButtonVariant::Primary)
@@ -3293,11 +3304,12 @@ impl GraftWindow {
         };
         let t = p.tokens;
         let title = format!(
-            "{} ({}..{} · {} files)",
+            "{} ({}..{} · {})",
             translate("compare_commits.title"),
             cmp.old_short,
             cmp.new_short,
-            cmp.files.len()
+            translate("compare_commits.files_count")
+                .replace("{count}", &cmp.files.len().to_string())
         );
         let files = cmp.files.clone();
         let selected_file = cmp.selected_file.clone();
@@ -3333,7 +3345,10 @@ impl GraftWindow {
                                     .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_secondary))
                                     .truncate()
-                                    .child(format!("Base:   {old_line}")),
+                                    .child(
+                                        translate("compare_commits.base_label")
+                                            .replace("{line}", &old_line),
+                                    ),
                             )
                             .child(
                                 div()
@@ -3341,7 +3356,10 @@ impl GraftWindow {
                                     .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_primary))
                                     .truncate()
-                                    .child(format!("Target: {new_line}")),
+                                    .child(
+                                        translate("compare_commits.target_label")
+                                            .replace("{line}", &new_line),
+                                    ),
                             ),
                     )
                     .child(
@@ -3524,7 +3542,7 @@ impl GraftWindow {
                                         div()
                                             .text_size(p.font(10.0))
                                             .text_color(rgb(t.text_muted))
-                                            .child("remote"),
+                                            .child(translate("branch_filter.remote_badge")),
                                     )
                                 })
                         },
@@ -3615,16 +3633,18 @@ impl GraftWindow {
                             } else {
                                 sp.clone()
                             };
-                        format!("Create Branch from {ref_label}")
+                        translate("prompt.create_branch_from").replace("{ref}", &ref_label)
                     }
                     None => match self.shell.status.active_branch.as_deref() {
-                        Some(cur) if !cur.is_empty() => format!("Create Branch from {cur}"),
+                        Some(cur) if !cur.is_empty() => {
+                            translate("prompt.create_branch_from").replace("{ref}", cur)
+                        }
                         _ => translate("popup.new_branch"),
                     },
                 };
                 (
                     title,
-                    "Branch Name:".to_string(),
+                    translate("prompt.branch_name"),
                     None,
                     translate("dialog.prompt.create"),
                 )
@@ -3635,91 +3655,94 @@ impl GraftWindow {
                     translate("context.new_tag"),
                     target_oid.chars().take(7).collect::<String>()
                 ),
-                "Tag Name:".to_string(),
+                translate("prompt.tag_name"),
                 None,
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::CheckoutRevision => (
                 translate("popup.checkout_tag_rev"),
-                "Revision:".to_string(),
+                translate("prompt.revision"),
                 None,
                 translate("dialog.prompt.checkout"),
             ),
             crate::workbench::PendingTextPrompt::FilterByPath => (
                 translate("commit_log.filter_paths"),
-                "Path:".to_string(),
+                translate("prompt.path"),
                 None,
                 translate("dialog.prompt.apply"),
             ),
             crate::workbench::PendingTextPrompt::FilterByBranches => (
-                "Select Branches".to_string(),
-                "Branches:".to_string(),
+                translate("prompt.select_branches"),
+                translate("prompt.branches"),
                 None,
                 translate("dialog.prompt.apply"),
             ),
             crate::workbench::PendingTextPrompt::ShelveChanges { paths } => (
                 translate("shelf.shelve_now"),
-                "Shelf Name:".to_string(),
+                translate("prompt.shelf_name"),
                 if paths.is_empty() {
                     None
                 } else {
-                    Some(format!("Shelving {} staged file(s)", paths.len()))
+                    Some(
+                        translate("prompt.shelving_files")
+                            .replace("{count}", &paths.len().to_string()),
+                    )
                 },
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::EditCommitMessage { .. } => (
                 translate("context.edit_commit_message"),
-                "Message:".to_string(),
+                translate("prompt.message"),
                 None,
                 translate("dialog.prompt.save"),
             ),
             crate::workbench::PendingTextPrompt::RenameBranch { old_name } => (
                 format!("{} ({old_name})", translate("context.rename_branch")),
-                "New Name:".to_string(),
+                translate("prompt.new_name"),
                 None,
                 translate("dialog.prompt.rename"),
             ),
             crate::workbench::PendingTextPrompt::NewProjectFile { parent_dir } => (
                 translate("context.new_file"),
-                "File Name:".to_string(),
+                translate("prompt.file_name"),
                 if parent_dir.is_empty() {
                     None
                 } else {
-                    Some(format!("Folder: {parent_dir}"))
+                    Some(translate("prompt.folder_prefix").replace("{dir}", parent_dir))
                 },
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::NewProjectFolder { parent_dir } => (
                 translate("context.new_folder"),
-                "Folder Name:".to_string(),
+                translate("prompt.folder_name"),
                 if parent_dir.is_empty() {
                     None
                 } else {
-                    Some(format!("Parent: {parent_dir}"))
+                    Some(translate("prompt.parent_prefix").replace("{dir}", parent_dir))
                 },
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::RenameProjectEntry { old_rel, .. } => (
                 translate("context.rename"),
-                "New Path:".to_string(),
-                Some(format!("Current: {old_rel}")),
+                translate("prompt.new_path"),
+                Some(translate("prompt.current_prefix").replace("{path}", old_rel)),
                 translate("dialog.prompt.rename"),
             ),
             crate::workbench::PendingTextPrompt::NewProjectGroup => (
                 translate("project.new_group"),
-                "Group Name:".to_string(),
+                translate("prompt.group_name"),
                 None,
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::RenameProjectGroup { old_name } => (
                 format!("{} ({old_name})", translate("project.rename_group")),
-                "Group Name:".to_string(),
+                translate("prompt.group_name"),
                 None,
                 translate("dialog.prompt.rename"),
             ),
             crate::workbench::PendingTextPrompt::CloneRepository => (
                 translate("project.clone_title"),
-                "URL:".to_string(),
+                translate("prompt.url"),
                 Some(translate("project.clone_dir_label")),
                 translate("project.clone_action"),
             ),
@@ -3781,7 +3804,7 @@ impl GraftWindow {
                                     },
                                     p,
                                 )
-                                .label("Checkout branch")
+                                .label(translate("prompt.checkout_branch"))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.prompt_branch_checkout = !this.prompt_branch_checkout;
@@ -3799,7 +3822,7 @@ impl GraftWindow {
                                     },
                                     p,
                                 )
-                                .label("Overwrite existing branch")
+                                .label(translate("prompt.overwrite_branch"))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.prompt_branch_overwrite =
