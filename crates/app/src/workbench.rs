@@ -264,6 +264,15 @@ pub(crate) struct PendingInteractiveRebaseModal {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct PendingRemotesModal {
+    pub(crate) remotes: Vec<(String, String)>,
+    pub(crate) is_loading: bool,
+    pub(crate) editing_original_name: Option<String>,
+    pub(crate) name_input: Entity<InputState>,
+    pub(crate) url_input: Entity<InputState>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct RevisionBrowserState {
     pub(crate) oid: String,
     pub(crate) short_oid: String,
@@ -675,6 +684,7 @@ pub struct GraftWindow {
     pub(crate) pending_reset: Option<PendingResetModal>,
     pub(crate) pending_push: Option<PendingPushModal>,
     pub(crate) pending_rebase: Option<PendingInteractiveRebaseModal>,
+    pub(crate) pending_remotes: Option<PendingRemotesModal>,
     pub(crate) repo_op_state: Option<ops::RepoOperationState>,
     pub(crate) remotes: Vec<(String, String)>,
     pub(crate) revision_browser: Option<RevisionBrowserState>,
@@ -1179,6 +1189,7 @@ impl GraftWindow {
             pending_reset: None,
             pending_push: None,
             pending_rebase: None,
+            pending_remotes: None,
             repo_op_state: None,
             remotes: Vec::new(),
             revision_browser: None,
@@ -3310,6 +3321,7 @@ impl GraftWindow {
         self.pending_reset = None;
         self.pending_push = None;
         self.pending_rebase = None;
+        self.pending_remotes = None;
         self.patch_preview = None;
         self.repo_op_state = None;
         self.remotes.clear();
@@ -4011,16 +4023,195 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_fetch(&mut self, cx: &mut Context<Self>) {
+        self.action_fetch_remote("origin".to_string(), true, cx);
+    }
+
+    pub(crate) fn action_fetch_remote(
+        &mut self,
+        remote: String,
+        prune: bool,
+        cx: &mut Context<Self>,
+    ) {
         let repo = self.active_repo_path();
+        let cmd_label = if prune {
+            format!("git fetch {remote} --prune")
+        } else {
+            format!("git fetch {remote}")
+        };
+        let progress = format!("Fetching {remote}...");
+        let done_msg = if prune {
+            format!("Fetched {remote} (--prune)")
+        } else {
+            format!("Fetched {remote}")
+        };
         self.run_git_write_action(
-            "git fetch origin --prune".to_string(),
-            "Fetching origin...".to_string(),
+            cmd_label,
+            progress,
             async move {
-                ops::fetch(&repo, "origin").await?;
-                Ok("Fetched origin (--prune)".to_string())
+                ops::fetch_remote(&repo, &remote, prune).await?;
+                Ok(done_msg)
             },
             cx,
         );
+    }
+
+    pub(crate) fn open_remotes_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        self.close_transient_popovers();
+        self.pending_push = None;
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("origin"));
+        let url_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/org/repo.git"));
+        self.pending_remotes = Some(PendingRemotesModal {
+            remotes: Vec::new(),
+            is_loading: true,
+            editing_original_name: None,
+            name_input,
+            url_input,
+        });
+        self.refresh_remotes_modal(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_remotes_modal(&mut self, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move { ops::list_remotes(&repo).await })
+                .await
+                .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                if let Some(m) = view.pending_remotes.as_mut() {
+                    m.is_loading = false;
+                    if let Ok(remotes) = res {
+                        m.remotes = remotes;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_save_remote_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.pending_remotes.as_ref() else {
+            return;
+        };
+        let name = modal.name_input.read(cx).value().trim().to_string();
+        let url = modal.url_input.read(cx).value().trim().to_string();
+        if name.is_empty() || url.is_empty() {
+            self.push_toast(
+                "Manage Remotes",
+                "Remote name and URL are required",
+                true,
+                cx,
+            );
+            return;
+        }
+        let editing_orig = modal.editing_original_name.clone();
+        let name_input = modal.name_input.clone();
+        let url_input = modal.url_input.clone();
+        let repo = self.active_repo_path();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let req_gen = self.repo_generation;
+
+        name_input.update(cx, |ed, cx| ed.set_value("", window, cx));
+        url_input.update(cx, |ed, cx| ed.set_value("", window, cx));
+        if let Some(m) = self.pending_remotes.as_mut() {
+            m.editing_original_name = None;
+            m.is_loading = true;
+        }
+        cx.notify();
+
+        let name_for_toast = name.clone();
+        let is_edit = editing_orig.is_some();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                if let Some(orig) = editing_orig {
+                    if orig != name {
+                        ops::rename_remote(&repo, &orig, &name).await?;
+                    }
+                    ops::set_remote_url(&repo, &name, &url).await?;
+                } else {
+                    ops::add_remote(&repo, &name, &url).await?;
+                }
+                Ok::<(), anyhow::Error>(())
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        let msg = if is_edit {
+                            format!("Updated remote '{name_for_toast}'")
+                        } else {
+                            format!("Added remote '{name_for_toast}'")
+                        };
+                        view.push_toast("Manage Remotes", msg, false, cx);
+                        view.refresh_remotes_modal(cx);
+                        view.reload_repo(cx);
+                    }
+                    Err(err) => {
+                        view.push_toast("Manage Remotes", err.to_string(), true, cx);
+                        view.refresh_remotes_modal(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn action_remove_remote(&mut self, name: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let req_gen = self.repo_generation;
+        if let Some(m) = self.pending_remotes.as_mut() {
+            if m.editing_original_name.as_deref() == Some(name.as_str()) {
+                m.editing_original_name = None;
+            }
+            m.is_loading = true;
+        }
+        cx.notify();
+        let name_toast = name.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(
+                &bg_rt,
+                async move { ops::remove_remote(&repo, &name).await },
+            )
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(()) => {
+                        view.push_toast(
+                            "Manage Remotes",
+                            format!("Removed remote '{name_toast}'"),
+                            false,
+                            cx,
+                        );
+                        view.refresh_remotes_modal(cx);
+                        view.reload_repo(cx);
+                    }
+                    Err(err) => {
+                        view.push_toast("Manage Remotes", err.to_string(), true, cx);
+                        view.refresh_remotes_modal(cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn action_pull(&mut self, cx: &mut Context<Self>) {
@@ -6320,6 +6511,7 @@ impl GraftWindow {
         match cmd {
             CommandId::OpenRepository => self.prompt_open_repository(cx),
             CommandId::Fetch => self.action_fetch(cx),
+            CommandId::ManageRemotes => self.open_remotes_modal(window, cx),
             CommandId::Pull => self.action_pull(cx),
             CommandId::Push => self.open_push_modal(cx),
             CommandId::Commit => {
@@ -6493,6 +6685,11 @@ impl GraftWindow {
             }
             if self.pending_rebase.is_some() {
                 self.pending_rebase = None;
+                cx.notify();
+                return;
+            }
+            if self.pending_remotes.is_some() {
+                self.pending_remotes = None;
                 cx.notify();
                 return;
             }
@@ -6712,6 +6909,7 @@ impl GraftWindow {
             || self.pending_reset.is_some()
             || self.pending_push.is_some()
             || self.pending_rebase.is_some()
+            || self.pending_remotes.is_some()
             || self.revision_browser.is_some()
             || self.patch_preview.is_some();
 
@@ -7661,6 +7859,7 @@ impl Render for GraftWindow {
             || self.pending_reset.is_some()
             || self.pending_push.is_some()
             || self.pending_rebase.is_some()
+            || self.pending_remotes.is_some()
             || self.revision_browser.is_some();
 
         let workbench_shell = graft_ui_shell::components::TabStopScope::new(
@@ -7782,6 +7981,9 @@ impl Render for GraftWindow {
             })
             .when(self.pending_rebase.is_some(), |el| {
                 el.child(self.render_interactive_rebase_modal(&p, cx))
+            })
+            .when(self.pending_remotes.is_some(), |el| {
+                el.child(self.render_remotes_modal(&p, cx))
             })
             .when(self.revision_browser.is_some(), |el| {
                 el.child(self.render_revision_browser_modal(&p, cx))

@@ -281,7 +281,18 @@ pub async fn commit_amend(repo: &Path, message: Option<&str>) -> Result<String> 
 }
 
 pub async fn fetch(repo: &Path, remote: &str) -> Result<()> {
-    let out = run_git(repo, &["fetch", remote, "--prune"]).await?;
+    fetch_remote(repo, remote, true).await
+}
+
+/// Fetch updates from a specific remote, optionally pruning stale remote-tracking refs.
+pub async fn fetch_remote(repo: &Path, remote: &str, prune: bool) -> Result<()> {
+    let remote = validate_git_ref_arg("remote name", remote)?;
+    let args: Vec<&str> = if prune {
+        vec!["fetch", remote, "--prune"]
+    } else {
+        vec!["fetch", remote]
+    };
+    let out = run_git(repo, &args).await?;
     if !out.success() {
         bail!("git fetch failed: {}", out.stderr.trim());
     }
@@ -480,6 +491,60 @@ pub async fn list_remotes(repo: &Path) -> Result<Vec<(String, String)>> {
         }
     }
     Ok(remotes)
+}
+
+fn validate_remote_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("Remote URL cannot be empty");
+    }
+    if trimmed.starts_with('-') {
+        bail!("Remote URL cannot start with '-'");
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Add a new Git remote (`git remote add <name> <url>`).
+pub async fn add_remote(repo: &Path, name: &str, url: &str) -> Result<()> {
+    let name = validate_git_ref_arg("remote name", name)?;
+    let url = validate_remote_url(url)?;
+    let out = run_git(repo, &["remote", "add", name, &url]).await?;
+    if !out.success() {
+        bail!("git remote add failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Update the URL of an existing Git remote (`git remote set-url <name> <url>`).
+pub async fn set_remote_url(repo: &Path, name: &str, url: &str) -> Result<()> {
+    let name = validate_git_ref_arg("remote name", name)?;
+    let url = validate_remote_url(url)?;
+    let out = run_git(repo, &["remote", "set-url", name, &url]).await?;
+    if !out.success() {
+        bail!("git remote set-url failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Rename an existing Git remote (`git remote rename <old> <new>`).
+pub async fn rename_remote(repo: &Path, old_name: &str, new_name: &str) -> Result<()> {
+    let old_name = validate_git_ref_arg("remote name", old_name)?;
+    let new_name = validate_git_ref_arg("new remote name", new_name)?;
+    let out = run_git(repo, &["remote", "rename", old_name, new_name]).await?;
+    if !out.success() {
+        bail!("git remote rename failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Remove a configured Git remote (`git remote remove <name>`).
+pub async fn remove_remote(repo: &Path, name: &str) -> Result<()> {
+    let name = validate_git_ref_arg("remote name", name)?;
+    let out = run_git(repo, &["remote", "remove", name]).await?;
+    if !out.success() {
+        bail!("git remote remove failed: {}", out.stderr.trim());
+    }
+    Ok(())
 }
 
 pub async fn checkout_branch(repo: &Path, branch: &str) -> Result<()> {
@@ -2403,5 +2468,42 @@ filename main.rs
         let cloned_info = probe_repo_fast(&cloned);
         assert!(cloned_info.exists && cloned_info.is_git_repo);
         assert_eq!(cloned_info.branch, src_info.branch);
+    }
+
+    #[tokio::test]
+    async fn remotes_crud_and_per_remote_fetch_prune() {
+        let root = tempdir().unwrap();
+        let upstream = root.path().join("upstream");
+        init_repository(&upstream).await.unwrap();
+        run_git(&upstream, &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(&upstream, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(upstream.join("README.md"), "up\n").unwrap();
+        stage_files(&upstream, &["README.md"]).await.unwrap();
+        commit(&upstream, "chore: upstream init").await.unwrap();
+
+        let local = root.path().join("local");
+        init_repository(&local).await.unwrap();
+        let url_a = upstream.to_string_lossy().to_string();
+
+        add_remote(&local, "origin", &url_a).await.unwrap();
+        let list = list_remotes(&local).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].0, "origin");
+
+        fetch_remote(&local, "origin", false).await.unwrap();
+        fetch_remote(&local, "origin", true).await.unwrap();
+
+        rename_remote(&local, "origin", "upstream").await.unwrap();
+        set_remote_url(&local, "upstream", &url_a).await.unwrap();
+        let list2 = list_remotes(&local).await.unwrap();
+        assert_eq!(list2.len(), 1);
+        assert_eq!(list2[0].0, "upstream");
+
+        remove_remote(&local, "upstream").await.unwrap();
+        assert!(list_remotes(&local).await.unwrap().is_empty());
     }
 }

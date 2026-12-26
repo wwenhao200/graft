@@ -8,7 +8,8 @@ use graft_git_core::pool::BranchInfo;
 use graft_git_core::worktree::find_branch_occupant;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IconSize, IntPanelHeader, IntSpeedSearchBar, IntUiPalette, IntWorktreeBadge, ScrollableElement,
+    IconSize, IntIconButton, IntPanelHeader, IntSpeedSearchBar, IntUiPalette, IntWorktreeBadge,
+    ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, ToolPanel};
 use std::collections::{BTreeMap, HashSet};
@@ -202,7 +203,18 @@ impl GraftWindow {
                 this.shell.set_active_pane(pane_id);
                 cx.notify();
             }))
-            .child(IntPanelHeader::new(translate("panel.branches"), p).active(pane_active))
+            .child(
+                IntPanelHeader::new(translate("panel.branches"), p)
+                    .active(pane_active)
+                    .action(
+                        IntIconButton::new("btn-branches-manage-remotes", "icons/ui/settings.svg", p)
+                            .compact()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_remotes_modal(window, cx);
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .w_full()

@@ -18,6 +18,7 @@ pub enum CommandId {
     Push,
     Pull,
     Fetch,
+    ManageRemotes,
     BranchesPopup,
     WorktreeSwitcher,
     ToggleAgentsPanel,
@@ -84,6 +85,12 @@ pub const KEYMAP: &[Keybinding] = &[
         mac: "Cmd+Shift+T",
         windows: "Ctrl+Shift+T",
         label: "Fetch Remotes",
+    },
+    Keybinding {
+        command: CommandId::ManageRemotes,
+        mac: "",
+        windows: "",
+        label: "Manage Remotes...",
     },
     Keybinding {
         command: CommandId::BranchesPopup,
