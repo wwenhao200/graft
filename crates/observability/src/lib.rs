@@ -3,6 +3,8 @@
 
 //! Local-first runtime observability and diagnostics for Graft.
 
+pub mod frame;
 pub mod privacy;
 pub mod schema;
 pub mod session;
+pub mod watchdog;
