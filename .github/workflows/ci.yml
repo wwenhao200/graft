@@ -4,10 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      run_verify_ui:
+        description: 'Run live GPUI --verify-ui checks (requires desktop/GPU runner)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   check:
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -16,11 +24,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
       - name: Check i18n key parity
+        run: python3 scripts/check-i18n.py
+        if: runner.os != 'Windows'
+      - name: Check i18n key parity (Windows)
         run: python scripts/check-i18n.py
+        if: runner.os == 'Windows'
+      - name: Validate macOS sidecar bundling script syntax
+        if: runner.os == 'macOS'
+        run: bash -n scripts/bundle-herdr-core.sh
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Clippy
+      - name: Clippy (workspace)
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run tests
+      - name: Clippy (GUI feature)
+        run: cargo clippy -p graft-app --features gui --all-targets -- -D warnings
+      - name: Run workspace tests
         run: cargo test --workspace
+      - name: Run GUI feature unit tests
+        run: cargo test -p graft-app --features gui
+      - name: Run headless smoke test
+        run: cargo run -p graft-app --features gui -- --smoke-test
+      - name: Run live L3 GPUI verification
+        if: inputs.run_verify_ui == true
+        run: cargo run -p graft-app --features gui -- --verify-ui

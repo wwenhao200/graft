@@ -49,19 +49,61 @@ jobs:
       - name: Package Windows release archive
         if: matrix.os == 'windows-latest'
         shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $stage = "dist/stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/graft.exe" "$stage/graft.exe"
           pwsh -File scripts/bundle-herdr-core.ps1 -OutDir "$stage" -Optional
+
+          # Verify staged binary and optional sidecar before signing/archiving
+          & "$stage/graft.exe" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "graft.exe --smoke-test failed" }
+          if (Test-Path "$stage/hc.exe") {
+            & "$stage/hc.exe" --version
+            if ($LASTEXITCODE -ne 0) { throw "hc.exe --version failed" }
+          }
+
+          # Optional Windows Authenticode signing when signing secrets are configured
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -and -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "graft-signing.pfx"
+            try {
+              [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+              $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1
+              if (-not $signtool) { throw "signtool.exe not found on runner" }
+              $toSign = @("$stage/graft.exe")
+              if (Test-Path "$stage/hc.exe") { $toSign += "$stage/hc.exe" }
+              foreach ($bin in $toSign) {
+                & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $bin
+                if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $bin" }
+                & $signtool.FullName verify /pa /v $bin
+                if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $bin" }
+              }
+            } finally {
+              if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+            }
+          } else {
+            Write-Host "[release] WINDOWS_CERT_PFX_BASE64 not set; skipping Authenticode signing."
+          }
+
           Copy-Item "LICENSE", "NOTICE", "README.md" "$stage/"
           $archive = "dist/graft-$tag-windows-x86_64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
           Remove-Item -Recurse -Force $stage
-      - name: Package macOS release bundle
+      - name: Package, sign, and notarize macOS release bundle
         if: matrix.os == 'macos-latest'
         shell: bash
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
@@ -95,10 +137,69 @@ jobs:
             <key>CFBundleExecutable</key><string>graft</string>
             <key>CFBundleIconFile</key><string>Graft</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+            <key>NSHumanReadableCopyright</key><string>Copyright 2026 Graft Contributors (Apache-2.0)</string>
           </dict>
           </plist>
           EOF
+
+          # Validate assembled Apple Silicon .app bundle & bundled sidecar
+          file "$APP/Contents/MacOS/graft"
+          "$APP/Contents/MacOS/graft" --smoke-test
+          if [[ -x "$APP/Contents/MacOS/hc" ]]; then
+            file "$APP/Contents/MacOS/hc"
+            "$APP/Contents/MacOS/hc" --version
+          fi
+
+          # Optional Apple Developer code signing & notarization
+          if [[ -n "${MACOS_CERT_P12_BASE64:-}" && -n "${MACOS_CERT_PASSWORD:-}" && -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
+            KEYCHAIN_PATH="$RUNNER_TEMP/graft-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_P12="$RUNNER_TEMP/graft-cert.p12"
+            cleanup_macos_signing() {
+              security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+              rm -f "$CERT_P12" "$RUNNER_TEMP/Graft-notarize.zip"
+            }
+            trap cleanup_macos_signing EXIT
+
+            echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$CERT_P12"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_P12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+            if [[ -x "$APP/Contents/MacOS/hc" ]]; then
+              codesign --force --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$APP/Contents/MacOS/hc"
+            fi
+            codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$APP"
+            codesign --verify --deep --strict --verbose=2 "$APP"
+
+            if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+              NOTARIZE_ZIP="$RUNNER_TEMP/Graft-notarize.zip"
+              ditto -c -k --keepParent "$APP" "$NOTARIZE_ZIP"
+              xcrun notarytool submit "$NOTARIZE_ZIP" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+              xcrun stapler staple "$APP"
+              spctl --assess --type execute --verbose=4 "$APP"
+            else
+              echo "[release] Apple notarization secrets not set; skipping notarytool/stapler."
+            fi
+          else
+            echo "[release] MACOS_CERT_P12_BASE64 not set; applying ad-hoc signature for Apple Silicon."
+            if [[ -x "$APP/Contents/MacOS/hc" ]]; then
+              codesign --force --sign - "$APP/Contents/MacOS/hc"
+            fi
+            codesign --force --deep --sign - "$APP"
+            codesign --verify --deep --strict "$APP"
+          fi
+
           tar -C "$STAGE" -czf "dist/graft-${TAG}-macos-aarch64.tar.gz" Graft.app LICENSE NOTICE README.md
           rm -rf "$STAGE"
       - name: Upload release artifact

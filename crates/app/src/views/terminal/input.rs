@@ -197,6 +197,14 @@ mod tests {
             encode_keystroke(&ks("]", None, Modifiers::control())),
             Some(vec![0x1d])
         );
+        // macOS Cmd shortcuts must never leak raw characters to the PTY
+        for key in ["c", "v", "f", "k", "q"] {
+            assert_eq!(
+                encode_keystroke(&ks(key, Some(key), Modifiers::command())),
+                None,
+                "Cmd+{key} must be handled by the host view, not encoded to PTY"
+            );
+        }
         assert_eq!(
             encode_keystroke(&ks("c", None, Modifiers::control())),
             Some(vec![0x03])

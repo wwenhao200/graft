@@ -1454,6 +1454,20 @@ impl Render for TerminalPaneView {
                     cx.notify();
                     return;
                 }
+                // Clear terminal viewport & scrollback on macOS Cmd+K
+                if ks.modifiers.platform
+                    && !ks.modifiers.control
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.shift
+                    && ks.key.eq_ignore_ascii_case("k")
+                {
+                    this.clear_selection();
+                    this.emulator.feed(b"\x1b[2J\x1b[3J\x1b[H");
+                    this.invalidate_snapshot();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 // Paste from clipboard on Ctrl+V / Cmd+V / Ctrl+Shift+V (with bracketed paste).
                 if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.key.eq_ignore_ascii_case("v")
