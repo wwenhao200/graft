@@ -871,6 +871,10 @@ pub struct GraftWindow {
     pub(crate) diff_selected_header_text: Option<String>,
     /// Active interactive Git Blame hover popover.
     pub(crate) diff_blame_popover: Option<ActiveBlamePopover>,
+    /// Generation counter for debounced Git Blame hover delay timer.
+    pub(crate) diff_blame_hover_gen: u64,
+    /// Commit OID currently waiting for the blame hover delay timer.
+    pub(crate) diff_blame_hover_oid: Option<String>,
     pub(crate) commit_details_show_description: bool,
     pub(crate) commit_details_show_diff_preview: bool,
     pub(crate) commit_details_view_menu_open: bool,
@@ -1441,6 +1445,8 @@ impl GraftWindow {
             diff_unified_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             diff_selected_header_text: None,
             diff_blame_popover: None,
+            diff_blame_hover_gen: 0,
+            diff_blame_hover_oid: None,
             commit_details_show_description: true,
             commit_details_show_diff_preview: false,
             commit_details_view_menu_open: false,
@@ -4277,7 +4283,63 @@ impl GraftWindow {
         }
     }
 
+    pub(crate) fn is_any_drag_active(&self) -> bool {
+        self.log_col_drag.is_some()
+            || self.commit_details_drag.is_some()
+            || self.diff_split_drag.is_some()
+            || self.diff_hscroll_drag.is_some()
+            || self.diff_selecting_lines
+    }
+
+    pub(crate) fn cancel_blame_hover(&mut self) {
+        self.diff_blame_hover_gen = self.diff_blame_hover_gen.wrapping_add(1);
+        self.diff_blame_hover_oid = None;
+    }
+
+    pub(crate) fn dismiss_blame_popover(&mut self, cx: &mut Context<Self>) {
+        self.cancel_blame_hover();
+        if self.diff_blame_popover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn schedule_blame_hover(
+        &mut self,
+        popover: ActiveBlamePopover,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_any_drag_active() {
+            self.dismiss_blame_popover(cx);
+            return;
+        }
+        if self
+            .diff_blame_popover
+            .as_ref()
+            .is_some_and(|p| p.oid == popover.oid)
+            || self.diff_blame_hover_oid.as_deref() == Some(popover.oid.as_str())
+        {
+            return;
+        }
+        self.diff_blame_hover_gen = self.diff_blame_hover_gen.wrapping_add(1);
+        let hover_gen = self.diff_blame_hover_gen;
+        self.diff_blame_hover_oid = Some(popover.oid.clone());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(850))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.diff_blame_hover_gen == hover_gen && !this.is_any_drag_active() {
+                    this.diff_blame_hover_oid = None;
+                    this.diff_blame_popover = Some(popover);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn begin_commit_details_drag(&mut self, start_y: f32, cx: &mut Context<Self>) {
+        self.dismiss_blame_popover(cx);
         self.commit_details_drag = Some((start_y, self.commit_details_height_px));
         cx.notify();
     }
@@ -4324,6 +4386,7 @@ impl GraftWindow {
         } else {
             (right_w - 32.0).max(240.0)
         };
+        self.dismiss_blame_popover(cx);
         self.diff_split_drag = Some((start_x, self.diff_split_ratio, pane_w));
         cx.notify();
     }
@@ -9293,6 +9356,21 @@ impl Render for GraftWindow {
             }))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
                 this.handle_modifiers_changed(ev, window, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dismiss_blame_popover(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.dismiss_blame_popover(cx);
+                }),
+            )
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.dismiss_blame_popover(cx);
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button != Some(MouseButton::Left) {

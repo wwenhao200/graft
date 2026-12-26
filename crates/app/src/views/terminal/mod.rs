@@ -3,11 +3,12 @@
 
 pub mod emulator;
 pub mod input;
+pub mod sprites;
 
 use crate::views::terminal::emulator::{
     TerminalCursorShape, TerminalEmulator, TerminalLink, TerminalLinkTarget, TerminalSnapshot,
 };
-use crate::views::terminal::input::encode_keystroke;
+use crate::views::terminal::input::{encode_keystroke, is_plain_text_keystroke};
 use crate::workbench::{CenterTab, GraftWindow};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -58,13 +59,14 @@ pub(crate) struct ShapedFontContext {
     pub scale_factor_bits: u32,
 }
 
-/// Pre-shaped or geometric-quad segment belonging to a cached terminal row.
+/// Pre-shaped or geometric-sprite segment belonging to a cached terminal row.
 pub(crate) enum CachedRowSegment {
     Shaped {
         start_col: usize,
+        x_offset: Pixels,
         shaped: std::rc::Rc<ShapedLine>,
     },
-    BoxGlyph {
+    Sprite {
         col: usize,
         ch: char,
         color: Hsla,
@@ -520,155 +522,40 @@ fn open_url_in_system_browser(url: &str) {
     }
 }
 
-/// Paint pixel-snapped geometric quads for common Unicode box-drawing (`U+2500–U+257F`) and
-/// block elements (`U+2580–U+259F`) so TUI borders and progress bars render with zero seams.
-fn paint_geometric_box_glyph(
+/// Adapted from `herdrdev/herdr-app`: force-width shaping moves glyph origins, but does not
+/// shrink oversized fallback glyphs (e.g., geometric symbols `◐`, `❯` from DirectWrite CJK
+/// fallback fonts). When a single-cell non-ASCII character is missing from the primary font
+/// and shapes wider than `cell_w`, scale its font size down so it fits cleanly inside 1 cell.
+fn fallback_size(
     ch: char,
-    x: Pixels,
-    y: Pixels,
-    w: Pixels,
-    h: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) -> bool {
-    let mid_x = x + (w * 0.5).floor();
-    let mid_y = y + (h * 0.5).floor();
-    let t1 = px(1.0);
-    let t2 = px(2.0);
-    match ch {
-        '─' => {
-            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
-            true
-        }
-        '━' => {
-            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t2)), color));
-            true
-        }
-        '│' => {
-            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
-            true
-        }
-        '┃' => {
-            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t2, h)), color));
-            true
-        }
-        '┌' | '╭' => {
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, mid_y), size(x + w - mid_x, t1)),
-                color,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, mid_y), size(t1, y + h - mid_y)),
-                color,
-            ));
-            true
-        }
-        '┐' | '╮' => {
-            window.paint_quad(fill(
-                Bounds::new(point(x, mid_y), size(mid_x - x + t1, t1)),
-                color,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, mid_y), size(t1, y + h - mid_y)),
-                color,
-            ));
-            true
-        }
-        '└' | '╰' => {
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, mid_y), size(x + w - mid_x, t1)),
-                color,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, y), size(t1, mid_y - y + t1)),
-                color,
-            ));
-            true
-        }
-        '┘' | '╯' => {
-            window.paint_quad(fill(
-                Bounds::new(point(x, mid_y), size(mid_x - x + t1, t1)),
-                color,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, y), size(t1, mid_y - y + t1)),
-                color,
-            ));
-            true
-        }
-        '├' => {
-            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, mid_y), size(x + w - mid_x, t1)),
-                color,
-            ));
-            true
-        }
-        '┤' => {
-            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
-            window.paint_quad(fill(
-                Bounds::new(point(x, mid_y), size(mid_x - x + t1, t1)),
-                color,
-            ));
-            true
-        }
-        '┬' => {
-            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, mid_y), size(t1, y + h - mid_y)),
-                color,
-            ));
-            true
-        }
-        '┴' => {
-            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
-            window.paint_quad(fill(
-                Bounds::new(point(mid_x, y), size(t1, mid_y - y + t1)),
-                color,
-            ));
-            true
-        }
-        '┼' => {
-            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
-            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
-            true
-        }
-        '█' => {
-            window.paint_quad(fill(Bounds::new(point(x, y), size(w, h)), color));
-            true
-        }
-        '▀' => {
-            window.paint_quad(fill(
-                Bounds::new(point(x, y), size(w, (h * 0.5).ceil())),
-                color,
-            ));
-            true
-        }
-        '▄' => {
-            let half = (h * 0.5).floor();
-            window.paint_quad(fill(
-                Bounds::new(point(x, y + half), size(w, h - half)),
-                color,
-            ));
-            true
-        }
-        '▌' => {
-            window.paint_quad(fill(
-                Bounds::new(point(x, y), size((w * 0.5).ceil(), h)),
-                color,
-            ));
-            true
-        }
-        '▐' => {
-            let half = (w * 0.5).floor();
-            window.paint_quad(fill(
-                Bounds::new(point(x + half, y), size(w - half, h)),
-                color,
-            ));
-            true
-        }
-        _ => false,
+    font: &Font,
+    font_size: Pixels,
+    cell_w: Pixels,
+    ts: &WindowTextSystem,
+) -> Option<Pixels> {
+    if ch.is_ascii() {
+        return None;
     }
+    let primary = ts.resolve_font(font);
+    if ts.advance(primary, font_size, ch).is_ok() {
+        return None;
+    }
+    let mut buf = [0u8; 4];
+    let s = ch.encode_utf8(&mut buf);
+    let run = TextRun {
+        len: s.len(),
+        font: font.clone(),
+        ..Default::default()
+    };
+    let line = ts.shape_line(SharedString::from(s.to_owned()), font_size, &[run], None);
+    let line_w = f32::from(line.width);
+    let target_w = f32::from(cell_w);
+    (line_w > target_w && line_w > 0.0).then(|| font_size * (target_w / line_w))
+}
+
+fn is_sprite_char(ch: char) -> bool {
+    let mut buf = [0u8; 4];
+    sprites::is_sprite(ch.encode_utf8(&mut buf))
 }
 
 impl EntityInputHandler for TerminalPaneView {
@@ -728,7 +615,13 @@ impl EntityInputHandler for TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         self.ime_preedit.clear();
-        if !text.is_empty() {
+        // While scrollback search is open, keep text out of the PTY (key_down handles search input).
+        if self.search_open {
+            cx.notify();
+            return;
+        }
+        // Ignore control-only characters (e.g. \r, \x08, \t, \x1b) already handled by on_key_down.
+        if !text.is_empty() && !text.bytes().all(|b| b < 0x20 || b == 0x7f) {
             self.clear_selection();
             self.write_bytes(text.as_bytes(), cx);
         } else {
@@ -875,24 +768,32 @@ impl Render for TerminalPaneView {
                     let _ = wake_tx_resize.send(wake_id_resize.clone());
                 }
 
-                let origin_x = bounds.origin.x;
-                let origin_y = bounds.origin.y;
+                let scale = window.scale_factor();
+                let snap_px = |v: Pixels| px((f32::from(v) * scale).round() / scale);
+                let snap_box = |b: Bounds<Pixels>| {
+                    let x0 = snap_px(b.origin.x);
+                    let x1 = snap_px(b.origin.x + b.size.width);
+                    let y0 = snap_px(b.origin.y);
+                    let y1 = snap_px(b.origin.y + b.size.height);
+                    Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+                };
+                let origin_x = snap_px(bounds.origin.x);
+                let origin_y = snap_px(bounds.origin.y);
 
-                // 1. Paint cell backgrounds and cursor quads first.
+                // 1. Paint cell backgrounds and cursor quads first (device-pixel snapped).
                 for (row_idx, runs) in snap.rows.iter().enumerate() {
                     let y = origin_y + cell_h * row_idx as f32;
                     for run in runs {
                         let x = origin_x + cell_w * run.start_col as f32;
                         let w = cell_w * run.cell_count.max(1) as f32;
+                        let rect = snap_box(Bounds::new(point(x, y), size(w, cell_h)));
                         let solid_block_cursor = run.is_cursor
                             && focused
                             && snap.cursor_shape == TerminalCursorShape::Block;
                         if !solid_block_cursor && let Some(bg) = run.bg {
-                            let rect = Bounds::new(point(x, y), size(w, cell_h));
                             window.paint_quad(fill(rect, rgb(bg)));
                         }
                         if run.is_cursor {
-                            let rect = Bounds::new(point(x, y), size(w, cell_h));
                             match (focused, snap.cursor_shape) {
                                 (true, TerminalCursorShape::Block) => {
                                     window.paint_quad(fill(rect, rgb(cursor_bg)));
@@ -1025,62 +926,26 @@ impl Render for TerminalPaneView {
                                 wavy: false,
                             });
                             let is_wide = run.cell_count > run.text.chars().count();
-                            if !is_wide
-                                && run.text.chars().any(|c| {
-                                    matches!(
-                                        c,
-                                        '─' | '━'
-                                            | '│'
-                                            | '┃'
-                                            | '┌'
-                                            | '╭'
-                                            | '┐'
-                                            | '╮'
-                                            | '└'
-                                            | '╰'
-                                            | '┘'
-                                            | '╯'
-                                            | '├'
-                                            | '┤'
-                                            | '┬'
-                                            | '┴'
-                                            | '┼'
-                                            | '█'
-                                            | '▀'
-                                            | '▄'
-                                            | '▌'
-                                            | '▐'
-                                    )
-                                })
-                            {
+                            let needs_per_char_split = !is_wide
+                                && run.text.chars().any(|c| is_sprite_char(c) || !c.is_ascii());
+                            if needs_per_char_split {
                                 let mut seg_start_col = run.start_col;
                                 let mut seg_buf = String::new();
                                 for (offset, ch) in run.text.chars().enumerate() {
                                     let col = run.start_col + offset;
-                                    if matches!(
-                                        ch,
-                                        '─' | '━'
-                                            | '│'
-                                            | '┃'
-                                            | '┌'
-                                            | '╭'
-                                            | '┐'
-                                            | '╮'
-                                            | '└'
-                                            | '╰'
-                                            | '┘'
-                                            | '╯'
-                                            | '├'
-                                            | '┤'
-                                            | '┬'
-                                            | '┴'
-                                            | '┼'
-                                            | '█'
-                                            | '▀'
-                                            | '▄'
-                                            | '▌'
-                                            | '▐'
-                                    ) {
+                                    let sprite = is_sprite_char(ch);
+                                    let fitted = if sprite {
+                                        None
+                                    } else {
+                                        fallback_size(
+                                            ch,
+                                            &font,
+                                            code_font_size,
+                                            cell_w,
+                                            &text_system,
+                                        )
+                                    };
+                                    if sprite || fitted.is_some() {
                                         if !seg_buf.is_empty() {
                                             let seg_run = TextRun {
                                                 len: seg_buf.len(),
@@ -1098,14 +963,41 @@ impl Render for TerminalPaneView {
                                             );
                                             out.push(CachedRowSegment::Shaped {
                                                 start_col: seg_start_col,
+                                                x_offset: px(0.0),
                                                 shaped: std::rc::Rc::new(shaped),
                                             });
                                         }
-                                        out.push(CachedRowSegment::BoxGlyph {
-                                            col,
-                                            ch,
-                                            color: fg_hsla,
-                                        });
+                                        if sprite {
+                                            out.push(CachedRowSegment::Sprite {
+                                                col,
+                                                ch,
+                                                color: fg_hsla,
+                                            });
+                                        } else if let Some(fitted_size) = fitted {
+                                            let mut ch_buf = [0u8; 4];
+                                            let ch_str = ch.encode_utf8(&mut ch_buf).to_owned();
+                                            let ch_run = TextRun {
+                                                len: ch_str.len(),
+                                                font: font.clone(),
+                                                color: fg_hsla,
+                                                background_color: None,
+                                                underline,
+                                                strikethrough: None,
+                                            };
+                                            let shaped = text_system.shape_line(
+                                                SharedString::from(ch_str),
+                                                fitted_size,
+                                                &[ch_run],
+                                                None,
+                                            );
+                                            let x_off =
+                                                ((cell_w - shaped.width) * 0.5).max(px(0.0));
+                                            out.push(CachedRowSegment::Shaped {
+                                                start_col: col,
+                                                x_offset: x_off,
+                                                shaped: std::rc::Rc::new(shaped),
+                                            });
+                                        }
                                         seg_start_col = col + 1;
                                     } else {
                                         if seg_buf.is_empty() {
@@ -1131,6 +1023,7 @@ impl Render for TerminalPaneView {
                                     );
                                     out.push(CachedRowSegment::Shaped {
                                         start_col: seg_start_col,
+                                        x_offset: px(0.0),
                                         shaped: std::rc::Rc::new(shaped),
                                     });
                                 }
@@ -1153,6 +1046,7 @@ impl Render for TerminalPaneView {
                             );
                             out.push(CachedRowSegment::Shaped {
                                 start_col: run.start_col,
+                                x_offset: px(0.0),
                                 shaped: std::rc::Rc::new(shaped),
                             });
                         }
@@ -1160,14 +1054,21 @@ impl Render for TerminalPaneView {
                     });
                     for seg in segments {
                         match seg {
-                            CachedRowSegment::BoxGlyph { col, ch, color } => {
+                            CachedRowSegment::Sprite { col, ch, color } => {
                                 let cx_px = origin_x + cell_w * (*col) as f32;
-                                paint_geometric_box_glyph(
-                                    *ch, cx_px, y, cell_w, cell_h, *color, window,
-                                );
+                                let cell_rect =
+                                    snap_box(Bounds::new(point(cx_px, y), size(cell_w, cell_h)));
+                                let mut ch_buf = [0u8; 4];
+                                let s = ch.encode_utf8(&mut ch_buf);
+                                sprites::paint(s, cell_rect, *color, window);
                             }
-                            CachedRowSegment::Shaped { start_col, shaped } => {
-                                let pos = point(origin_x + cell_w * (*start_col) as f32, y);
+                            CachedRowSegment::Shaped {
+                                start_col,
+                                x_offset,
+                                shaped,
+                            } => {
+                                let pos =
+                                    point(origin_x + cell_w * (*start_col) as f32 + *x_offset, y);
                                 let _ =
                                     shaped.paint(pos, cell_h, TextAlign::Left, None, window, cx);
                             }
@@ -1478,6 +1379,12 @@ impl Render for TerminalPaneView {
                         this.paste_text(&text, cx);
                         cx.stop_propagation();
                     }
+                    return;
+                }
+
+                // Let EntityInputHandler::replace_text_in_range deliver plain printable text
+                // (including space and IME/dead keys) once on both Windows and macOS.
+                if is_plain_text_keystroke(ks) {
                     return;
                 }
 

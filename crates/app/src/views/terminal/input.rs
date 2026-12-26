@@ -35,6 +35,56 @@ fn encode_ss3_or_csi(final_ch: u8, modifier: u8) -> Vec<u8> {
     }
 }
 
+/// Returns `true` for plain printable text keystrokes (including Space and dead-key/IME
+/// text without Ctrl/Alt/Cmd) that GPUI delivers through `EntityInputHandler::replace_text_in_range`
+/// on Windows (`WM_CHAR`) and macOS (`insertText:`).
+///
+/// Deferring these keystrokes to `replace_text_in_range` prevents Windows from double-emitting
+/// printable characters (`WM_KEYDOWN` + `WM_CHAR`) while preserving native IME composition.
+pub fn is_plain_text_keystroke(ks: &Keystroke) -> bool {
+    if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
+        return false;
+    }
+    let key = ks.key.as_str();
+    if matches!(
+        key,
+        "enter"
+            | "backspace"
+            | "tab"
+            | "escape"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "insert"
+            | "delete"
+            | "pageup"
+            | "pagedown"
+            | "f1"
+            | "f2"
+            | "f3"
+            | "f4"
+            | "f5"
+            | "f6"
+            | "f7"
+            | "f8"
+            | "f9"
+            | "f10"
+            | "f11"
+            | "f12"
+    ) {
+        return false;
+    }
+    if key == "space" {
+        return true;
+    }
+    ks.key_char
+        .as_deref()
+        .is_some_and(|s| !s.is_empty() && !s.bytes().all(|b| b < 0x20 || b == 0x7f))
+}
+
 /// Translate a GPUI `Keystroke` into xterm/VT/CSI-u input bytes suitable for writing to a PTY.
 ///
 /// Returns `None` for modifier-only presses or clipboard shortcuts handled by the host view.
@@ -214,5 +264,64 @@ mod tests {
             encode_keystroke(&ks("a", Some("你"), Modifiers::none())),
             Some("你".as_bytes().to_vec())
         );
+    }
+
+    #[test]
+    fn identifies_plain_text_keystrokes_for_ime_path() {
+        assert!(is_plain_text_keystroke(&ks(
+            "s",
+            Some("s"),
+            Modifiers::none()
+        )));
+        assert!(is_plain_text_keystroke(&ks(
+            "s",
+            Some("S"),
+            Modifiers::shift()
+        )));
+        assert!(is_plain_text_keystroke(&ks(
+            "space",
+            Some(" "),
+            Modifiers::none()
+        )));
+        assert!(is_plain_text_keystroke(&ks(
+            "space",
+            None,
+            Modifiers::none()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "enter",
+            Some("\r"),
+            Modifiers::none()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "tab",
+            Some("\t"),
+            Modifiers::none()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "backspace",
+            Some("\x08"),
+            Modifiers::none()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "escape",
+            Some("\x1b"),
+            Modifiers::none()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "c",
+            Some("c"),
+            Modifiers::control()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "s",
+            Some("s"),
+            Modifiers::alt()
+        )));
+        assert!(!is_plain_text_keystroke(&ks(
+            "s",
+            Some("s"),
+            Modifiers::command()
+        )));
     }
 }

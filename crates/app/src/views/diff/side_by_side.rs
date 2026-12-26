@@ -536,36 +536,36 @@ impl GraftWindow {
                                         let entry_click = entry;
                                         let path_click = tip_path;
                                         cell.cursor_pointer()
+                                            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                                                if !hovered {
+                                                    this.cancel_blame_hover();
+                                                }
+                                            }))
                                             .on_mouse_move(cx.listener(
                                                 move |this, ev: &MouseMoveEvent, _, cx| {
-                                                    let already_same = this
-                                                        .diff_blame_popover
-                                                        .as_ref()
-                                                        .is_some_and(|pop| {
-                                                            pop.oid == entry_hover.oid
-                                                        });
-                                                    if !already_same {
-                                                        this.diff_blame_popover =
-                                                            Some(ActiveBlamePopover {
-                                                                left_px: f32::from(ev.position.x)
-                                                                    + 8.0,
-                                                                top_px: f32::from(ev.position.y)
-                                                                    + 8.0,
-                                                                oid: entry_hover.oid.clone(),
-                                                                author: entry_hover.author.clone(),
-                                                                author_email: entry_hover
-                                                                    .author_email
-                                                                    .clone(),
-                                                                date_str: format_blame_datetime(
-                                                                    entry_hover.timestamp,
-                                                                ),
-                                                                path: path_hover.clone(),
-                                                                summary: entry_hover
-                                                                    .summary
-                                                                    .clone(),
-                                                            });
-                                                        cx.notify();
+                                                    if ev.pressed_button.is_some()
+                                                        || this.is_any_drag_active()
+                                                    {
+                                                        this.dismiss_blame_popover(cx);
+                                                        return;
                                                     }
+                                                    this.schedule_blame_hover(
+                                                        ActiveBlamePopover {
+                                                            left_px: f32::from(ev.position.x) + 8.0,
+                                                            top_px: f32::from(ev.position.y) + 8.0,
+                                                            oid: entry_hover.oid.clone(),
+                                                            author: entry_hover.author.clone(),
+                                                            author_email: entry_hover
+                                                                .author_email
+                                                                .clone(),
+                                                            date_str: format_blame_datetime(
+                                                                entry_hover.timestamp,
+                                                            ),
+                                                            path: path_hover.clone(),
+                                                            summary: entry_hover.summary.clone(),
+                                                        },
+                                                        cx,
+                                                    );
                                                 },
                                             ))
                                             .on_mouse_down(
@@ -573,6 +573,7 @@ impl GraftWindow {
                                                 cx.listener(
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
+                                                        this.cancel_blame_hover();
                                                         this.diff_blame_popover =
                                                             Some(ActiveBlamePopover {
                                                                 left_px: f32::from(ev.position.x)
@@ -936,6 +937,7 @@ impl GraftWindow {
                                     .h_full()
                                     .overflow_hidden()
                                     .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                                        this.dismiss_blame_popover(cx);
                                         let (dx, dy) = match ev.delta {
                                             ScrollDelta::Pixels(pt) => {
                                                 (f32::from(pt.x), f32::from(pt.y))
@@ -1078,6 +1080,7 @@ impl GraftWindow {
                                     .h_full()
                                     .overflow_hidden()
                                     .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                                        this.dismiss_blame_popover(cx);
                                         let (dx, dy) = match ev.delta {
                                             ScrollDelta::Pixels(pt) => {
                                                 (f32::from(pt.x), f32::from(pt.y))
@@ -1509,6 +1512,7 @@ impl GraftWindow {
         track_travel_px: f32,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_blame_popover(cx);
         self.diff_hscroll_drag = Some((
             is_right,
             start_mouse_x,
