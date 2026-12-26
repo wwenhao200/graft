@@ -1386,6 +1386,23 @@ pub async fn cherry_pick(repo: &Path, oid: &str) -> Result<()> {
     Ok(())
 }
 
+/// Cherry-pick multiple commits (expected in oldest-first order) in a single `git cherry-pick`.
+pub async fn cherry_pick_commits(repo: &Path, oids: &[String]) -> Result<()> {
+    if oids.is_empty() {
+        bail!("No commits selected for cherry-pick");
+    }
+    let mut args: Vec<&str> = Vec::with_capacity(oids.len() + 1);
+    args.push("cherry-pick");
+    for oid in oids {
+        args.push(validate_git_ref_arg("commit", oid)?);
+    }
+    let out = run_git(repo, &args).await?;
+    if !out.success() {
+        bail!("git cherry-pick failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
 pub async fn revert_commit(repo: &Path, oid: &str) -> Result<()> {
     let oid = validate_git_ref_arg("commit", oid)?;
     let out = run_git(repo, &["revert", "--no-edit", oid]).await?;
@@ -1683,6 +1700,38 @@ pub async fn diff_names_against_local(repo: &Path, rev: &str) -> Result<Vec<(Str
         .collect())
 }
 
+/// List files that differ between two arbitrary revisions (`git diff --name-status <old> <new>`).
+pub async fn diff_names_between_revs(
+    repo: &Path,
+    old_rev: &str,
+    new_rev: &str,
+) -> Result<Vec<(String, String)>> {
+    let old_rev = validate_git_ref_arg("old revision", old_rev)?;
+    let new_rev = validate_git_ref_arg("new revision", new_rev)?;
+    let out = run_git(repo, &["diff", "--name-status", old_rev, new_rev]).await?;
+    if !out.success() {
+        bail!(
+            "git diff --name-status {old_rev} {new_rev} failed: {}",
+            out.stderr.trim()
+        );
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split('\t').collect();
+            let status = parts.first()?.trim().to_string();
+            // For renames/copies (`R100\told\tnew`), prefer the destination path.
+            let path = parts.last()?.trim().to_string();
+            if status.is_empty() || path.is_empty() || parts.len() < 2 {
+                None
+            } else {
+                Some((status, path))
+            }
+        })
+        .collect())
+}
+
 /// Amend only the HEAD commit message without modifying the index or working tree.
 pub async fn amend_commit_message(repo: &Path, message: &str) -> Result<()> {
     let trimmed = message.trim();
@@ -1940,6 +1989,67 @@ pub async fn run_interactive_rebase(
         bail!("git rebase -i failed: {}", out.stderr.trim());
     }
     Ok(())
+}
+
+/// Drop multiple commits from the current branch history in a single non-interactive rebase.
+pub async fn batch_drop_commits(repo: &Path, oldest_oid: &str, drop_oids: &[String]) -> Result<()> {
+    if drop_oids.is_empty() {
+        bail!("No commits selected to drop");
+    }
+    let drop_set: std::collections::HashSet<&str> = drop_oids.iter().map(String::as_str).collect();
+    let mut plan = list_rebase_plan(repo, oldest_oid).await?;
+    let mut matched = 0usize;
+    for entry in &mut plan {
+        if drop_set.contains(entry.oid.as_str()) {
+            entry.action = RebaseAction::Drop;
+            matched += 1;
+        }
+    }
+    if matched == 0 {
+        bail!("Selected commits are not reachable from HEAD");
+    }
+    run_interactive_rebase(repo, oldest_oid, &plan).await
+}
+
+/// Squash multiple selected commits into the oldest selected commit in a single non-interactive rebase.
+pub async fn batch_squash_commits(
+    repo: &Path,
+    oldest_oid: &str,
+    squash_oids: &[String],
+) -> Result<()> {
+    if squash_oids.len() < 2 {
+        bail!("Select at least 2 commits to squash");
+    }
+    let sel_set: std::collections::HashSet<&str> = squash_oids.iter().map(String::as_str).collect();
+    let plan = list_rebase_plan(repo, oldest_oid).await?;
+    let mut target_idx: Option<usize> = None;
+    let mut selected_followers = Vec::new();
+    let mut remaining = Vec::new();
+    for entry in plan {
+        if sel_set.contains(entry.oid.as_str()) {
+            if target_idx.is_none() {
+                target_idx = Some(remaining.len());
+                remaining.push(entry);
+            } else {
+                let mut squashed = entry;
+                squashed.action = RebaseAction::Squash;
+                selected_followers.push(squashed);
+            }
+        } else {
+            remaining.push(entry);
+        }
+    }
+    let Some(idx) = target_idx else {
+        bail!("Selected commits are not reachable from HEAD");
+    };
+    if selected_followers.is_empty() {
+        bail!("Need at least 2 reachable commits to squash");
+    }
+    let mut reordered = Vec::with_capacity(remaining.len() + selected_followers.len());
+    reordered.extend_from_slice(&remaining[..=idx]);
+    reordered.extend(selected_followers);
+    reordered.extend_from_slice(&remaining[idx + 1..]);
+    run_interactive_rebase(repo, oldest_oid, &reordered).await
 }
 
 /// Fast filesystem-only repository probe used by the Welcome Dashboard and Project Switcher
@@ -2823,5 +2933,104 @@ filename main.rs
                 .unwrap();
         assert!(!fail.success);
         assert!(!fail.combined.is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_commit_compare_cherry_pick_squash_and_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("base.txt"), "base\n").unwrap();
+        stage_files(dir.path(), &["base.txt"]).await.unwrap();
+        commit(dir.path(), "chore: base").await.unwrap();
+        let base_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        fs::write(dir.path().join("f1.txt"), "one\n").unwrap();
+        stage_files(dir.path(), &["f1.txt"]).await.unwrap();
+        commit(dir.path(), "feat: one").await.unwrap();
+        let c1 = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        fs::write(dir.path().join("f2.txt"), "two\n").unwrap();
+        stage_files(dir.path(), &["f2.txt"]).await.unwrap();
+        commit(dir.path(), "feat: two").await.unwrap();
+        let c2 = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        fs::write(dir.path().join("f3.txt"), "three\n").unwrap();
+        stage_files(dir.path(), &["f3.txt"]).await.unwrap();
+        commit(dir.path(), "feat: three").await.unwrap();
+        let c3 = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        // Arbitrary two-commit compare: base..c3 lists f1, f2, f3.
+        let diff_files = diff_names_between_revs(dir.path(), &base_oid, &c3)
+            .await
+            .unwrap();
+        let paths: Vec<&str> = diff_files.iter().map(|(_, p)| p.as_str()).collect();
+        assert!(paths.contains(&"f1.txt"));
+        assert!(paths.contains(&"f2.txt"));
+        assert!(paths.contains(&"f3.txt"));
+
+        // Batch squash c1 + c2 into one commit.
+        batch_squash_commits(dir.path(), &c1, &[c1.clone(), c2.clone()])
+            .await
+            .unwrap();
+        let count_after_squash: usize = run_git(dir.path(), &["rev-list", "--count", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(count_after_squash, 3); // base + squashed(c1+c2) + c3
+
+        // Batch drop the top two commits.
+        let top_two: Vec<String> = run_git(dir.path(), &["log", "-2", "--pretty=format:%H"])
+            .await
+            .unwrap()
+            .stdout
+            .lines()
+            .map(|s| s.trim().to_string())
+            .collect();
+        assert_eq!(top_two.len(), 2);
+        batch_drop_commits(dir.path(), &top_two[1], &top_two)
+            .await
+            .unwrap();
+        let head_after_drop = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        assert_eq!(head_after_drop, base_oid);
+
+        // Batch cherry-pick c1 + c2 onto base_oid.
+        cherry_pick_commits(dir.path(), &[c1, c2]).await.unwrap();
+        assert!(dir.path().join("f1.txt").exists());
+        assert!(dir.path().join("f2.txt").exists());
     }
 }

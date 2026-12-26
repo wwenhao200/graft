@@ -1616,6 +1616,13 @@ impl GraftWindow {
                 ),
                 translate("context.drop_commits"),
             ),
+            PendingConfirm::DropCommits { oids } => (
+                format!(
+                    "Drop {} selected commits from the current branch history? This will rewrite commits above them.",
+                    oids.len()
+                ),
+                translate("context.drop_selected").replace("{count}", &oids.len().to_string()),
+            ),
             PendingConfirm::DeleteBranch { name } => (
                 format!("Delete local branch '{name}'?"),
                 translate("context.delete_branch"),
@@ -1649,9 +1656,9 @@ impl GraftWindow {
             | PendingConfirm::CloseDirtyFileTab { .. }
             | PendingConfirm::DeleteProjectEntry { .. } => (false, IntAlertKind::Warning),
             PendingConfirm::ForceRemoveWorktree { .. } => (true, IntAlertKind::Warning),
-            PendingConfirm::ResetHard { .. } | PendingConfirm::DropCommit { .. } => {
-                (true, IntAlertKind::Error)
-            }
+            PendingConfirm::ResetHard { .. }
+            | PendingConfirm::DropCommit { .. }
+            | PendingConfirm::DropCommits { .. } => (true, IntAlertKind::Error),
         };
 
         IntAlertDialog::new(
@@ -3275,6 +3282,315 @@ impl GraftWindow {
             .into_any_element()
     }
 
+    /// Modal showing changed files between two arbitrary commits; clicking a file opens its diff.
+    pub(crate) fn render_commit_compare_modal(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(cmp) = self.commit_compare.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let title = format!(
+            "{} ({}..{} · {} files)",
+            translate("compare_commits.title"),
+            cmp.old_short,
+            cmp.new_short,
+            cmp.files.len()
+        );
+        let files = cmp.files.clone();
+        let selected_file = cmp.selected_file.clone();
+        let old_line = format!("{}  {}", cmp.old_short, cmp.old_summary);
+        let new_line = format!("{}  {}", cmp.new_short, cmp.new_summary);
+
+        IntModalDialog::new("commit-compare-modal", title, p)
+            .width(560.0)
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.commit_compare = None;
+                cx.notify();
+            }))
+            .body(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(8.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .p(p.s(8.0))
+                            .rounded(p.s(4.0))
+                            .border_1()
+                            .border_color(rgb(t.hairline_border))
+                            .bg(rgb(t.editor_bg))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(3.0))
+                            .child(
+                                div()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .truncate()
+                                    .child(format!("Base:   {old_line}")),
+                            )
+                            .child(
+                                div()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .truncate()
+                                    .child(format!("Target: {new_line}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("commit-compare-file-list")
+                            .w_full()
+                            .max_h(p.s(280.0))
+                            .rounded(p.s(4.0))
+                            .border_1()
+                            .border_color(rgb(t.hairline_border))
+                            .bg(rgb(t.editor_bg))
+                            .p(p.s(4.0))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(2.0))
+                            .overflow_scrollbar()
+                            .when(files.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px(p.s(8.0))
+                                        .py(p.s(10.0))
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(translate("compare_commits.empty")),
+                                )
+                            })
+                            .children(files.into_iter().enumerate().map(
+                                |(idx, (status, path))| {
+                                    let is_sel = selected_file.as_deref() == Some(path.as_str());
+                                    let path_click = path.clone();
+                                    let status_col = if status.starts_with('A') {
+                                        t.git_added
+                                    } else if status.starts_with('D') {
+                                        t.git_deleted
+                                    } else {
+                                        t.git_modified
+                                    };
+                                    div()
+                                        .id(SharedString::from(format!("cmp-file-{idx}")))
+                                        .w_full()
+                                        .h(p.s(26.0))
+                                        .px(p.s(8.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(8.0))
+                                        .cursor_pointer()
+                                        .when(is_sel, |s| s.bg(rgb(t.selected_active)))
+                                        .when(!is_sel, |s| {
+                                            s.hover(move |h| h.bg(rgb(t.hover_surface)))
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.select_compare_commit_file(path_click.clone(), cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .w(p.s(24.0))
+                                                .flex_shrink_0()
+                                                .font_family(p.mono_font.clone())
+                                                .text_size(p.font(11.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(status_col))
+                                                .child(status),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(p.font(12.0))
+                                                .text_color(rgb(t.text_primary))
+                                                .truncate()
+                                                .child(path),
+                                        )
+                                },
+                            )),
+                    ),
+            )
+            .footer(
+                IntButton::new("btn-commit-compare-close", translate("dialog.close"), p)
+                    .variant(IntButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.commit_compare = None;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Checkbox multi-branch filter dialog opened via `Branch -> Select...` in Commit Log.
+    pub(crate) fn render_branch_filter_modal(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(modal) = self.branch_filter_modal.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let selected = modal.selected.clone();
+        let mut branch_names: Vec<(String, bool)> = self
+            .workbench
+            .branches
+            .iter()
+            .map(|b| (b.name.clone(), b.is_remote))
+            .collect();
+        branch_names.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        let sel_count = selected.len();
+
+        let modal_title = format!("{} ({sel_count})", translate("branch_filter.title"));
+
+        IntModalDialog::new("branch-filter-modal", modal_title, p)
+            .width(420.0)
+            .on_close(cx.listener(|this, _, _, cx| {
+                this.branch_filter_modal = None;
+                cx.notify();
+            }))
+            .body(
+                div()
+                    .id("branch-filter-list")
+                    .w_full()
+                    .max_h(p.s(300.0))
+                    .rounded(p.s(4.0))
+                    .border_1()
+                    .border_color(rgb(t.hairline_border))
+                    .bg(rgb(t.editor_bg))
+                    .p(p.s(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(4.0))
+                    .overflow_scrollbar()
+                    .when(branch_names.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(p.s(6.0))
+                                .py(p.s(8.0))
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_muted))
+                                .child(translate("branch_filter.empty")),
+                        )
+                    })
+                    .children(branch_names.into_iter().enumerate().map(
+                        |(idx, (name, is_remote))| {
+                            let checked = selected.contains(&name);
+                            let toggle_name = name.clone();
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(p.s(6.0))
+                                .px(p.s(4.0))
+                                .py(p.s(2.0))
+                                .rounded(p.s(4.0))
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .child(
+                                    IntCheckbox::new(
+                                        SharedString::from(format!("chk-br-filter-{idx}")),
+                                        if checked {
+                                            CheckState::Checked
+                                        } else {
+                                            CheckState::Unchecked
+                                        },
+                                        p,
+                                    )
+                                    .label(name)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(m) = this.branch_filter_modal.as_mut() {
+                                                if !m.selected.remove(&toggle_name) {
+                                                    m.selected.insert(toggle_name.clone());
+                                                }
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                )
+                                .when(is_remote, |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(p.font(10.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child("remote"),
+                                    )
+                                })
+                        },
+                    )),
+            )
+            .footer(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        IntButton::new("btn-br-filter-clear", translate("branch_filter.clear"), p)
+                            .variant(IntButtonVariant::Ghost)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(m) = this.branch_filter_modal.as_mut() {
+                                    m.selected.clear();
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(6.0))
+                            .child(
+                                IntButton::new(
+                                    "btn-br-filter-cancel",
+                                    translate("dialog.cancel"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Secondary)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.branch_filter_modal = None;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                IntButton::new(
+                                    "btn-br-filter-apply",
+                                    translate("branch_filter.apply"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Primary)
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(m) = this.branch_filter_modal.take() {
+                                            let mut chosen: Vec<String> =
+                                                m.selected.into_iter().collect();
+                                            chosen.sort();
+                                            this.commit_log_current_branch_only = false;
+                                            this.commit_log_branch_filter = None;
+                                            this.commit_log_multi_branch_filter = chosen;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// IntelliJ Islands compact horizontal-label input dialog for New Branch / New Tag / Checkout / Rename.
     pub(crate) fn render_text_prompt_modal(
         &self,
@@ -3688,7 +4004,74 @@ impl GraftWindow {
                     .unwrap_or_else(|| "HEAD".to_string());
                 let rebase_label =
                     translate("context.rebase_onto_commit").replace("{branch}", &cur_branch);
-                vec![
+                let multi_oids = self.selected_commit_oids.clone();
+                let multi_count = multi_oids.len();
+                let mut items = Vec::new();
+                if multi_count > 1 {
+                    if multi_count == 2 {
+                        let cmp_a = multi_oids[0].clone();
+                        let cmp_b = multi_oids[1].clone();
+                        items.push(
+                            IntMenuItem::action(
+                                "ctx-commit-compare-two",
+                                translate("context.compare_selected_commits"),
+                            )
+                            .with_icon("icons/ui/commit.svg")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.action_compare_two_commits(
+                                        cmp_a.clone(),
+                                        cmp_b.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        );
+                    }
+                    let cp_oids = multi_oids.clone();
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-commit-batch-cherry-pick",
+                            translate("context.cherry_pick_selected")
+                                .replace("{count}", &multi_count.to_string()),
+                        )
+                        .with_icon("icons/ui/merge.svg")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_batch_cherry_pick(cp_oids.clone(), cx);
+                        })),
+                    );
+                    let sq_oids = multi_oids.clone();
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-commit-batch-squash",
+                            translate("context.squash_selected")
+                                .replace("{count}", &multi_count.to_string()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_batch_squash_commits(sq_oids.clone(), cx);
+                        })),
+                    );
+                    let dr_oids = multi_oids.clone();
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-commit-batch-drop",
+                            translate("context.drop_selected")
+                                .replace("{count}", &multi_count.to_string()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.pending_confirm = Some(PendingConfirm::DropCommits {
+                                oids: dr_oids.clone(),
+                            });
+                            cx.notify();
+                        })),
+                    );
+                    items.push(IntMenuItem::Separator);
+                }
+                items.extend(vec![
                     IntMenuItem::action("ctx-commit-hash", translate("context.copy_hash"))
                         .with_icon("icons/ui/commit.svg")
                         .with_shortcut("Ctrl+Alt+Shift+C")
@@ -3874,7 +4257,8 @@ impl GraftWindow {
                         this.context_menu = None;
                         this.action_view_commit_in_browser(oid_browser.clone(), cx);
                     })),
-                ]
+                ]);
+                items
             }
             ContextMenuTarget::Branch { name, is_remote } => {
                 let checkout_name = name.clone();

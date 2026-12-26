@@ -205,6 +205,9 @@ pub(crate) enum PendingConfirm {
     DropCommit {
         oid: String,
     },
+    DropCommits {
+        oids: Vec<String>,
+    },
     DeleteBranch {
         name: String,
     },
@@ -230,6 +233,23 @@ pub(crate) struct PatchPreviewState {
     pub(crate) title: String,
     pub(crate) files: Vec<String>,
     pub(crate) patch: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CommitCompareModalState {
+    pub(crate) old_oid: String,
+    pub(crate) old_short: String,
+    pub(crate) old_summary: String,
+    pub(crate) new_oid: String,
+    pub(crate) new_short: String,
+    pub(crate) new_summary: String,
+    pub(crate) files: Vec<(String, String)>,
+    pub(crate) selected_file: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingBranchFilterModal {
+    pub(crate) selected: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -283,19 +303,39 @@ pub(crate) struct RevisionBrowserState {
 
 #[derive(Debug, Clone)]
 pub(crate) enum PendingTextPrompt {
-    NewBranch { start_point: Option<String> },
-    NewTag { target_oid: String },
+    NewBranch {
+        start_point: Option<String>,
+    },
+    NewTag {
+        target_oid: String,
+    },
     CheckoutRevision,
     FilterByPath,
+    #[allow(dead_code)]
     FilterByBranches,
-    ShelveChanges { paths: Vec<String> },
-    EditCommitMessage { current_summary: String },
-    RenameBranch { old_name: String },
-    NewProjectFile { parent_dir: String },
-    NewProjectFolder { parent_dir: String },
-    RenameProjectEntry { old_rel: String, is_dir: bool },
+    ShelveChanges {
+        paths: Vec<String>,
+    },
+    EditCommitMessage {
+        current_summary: String,
+    },
+    RenameBranch {
+        old_name: String,
+    },
+    NewProjectFile {
+        parent_dir: String,
+    },
+    NewProjectFolder {
+        parent_dir: String,
+    },
+    RenameProjectEntry {
+        old_rel: String,
+        is_dir: bool,
+    },
     NewProjectGroup,
-    RenameProjectGroup { old_name: String },
+    RenameProjectGroup {
+        old_name: String,
+    },
     CloneRepository,
 }
 
@@ -650,6 +690,10 @@ pub struct GraftWindow {
 
     // Selection & Diff / Commit Inspection state
     pub(crate) selected_commit_oid: Option<String>,
+    pub(crate) selected_commit_oids: Vec<String>,
+    pub(crate) selected_commit_anchor_oid: Option<String>,
+    pub(crate) commit_compare: Option<CommitCompareModalState>,
+    pub(crate) branch_filter_modal: Option<PendingBranchFilterModal>,
     pub(crate) selected_commit_details: Option<CommitDetails>,
     pub(crate) selected_commit_file: Option<String>,
     pub(crate) commit_details_cache: VecDeque<(String, CommitDetails)>,
@@ -1162,6 +1206,10 @@ impl GraftWindow {
                 translate("project.no_repo")
             },
             selected_commit_oid: None,
+            selected_commit_oids: Vec::new(),
+            selected_commit_anchor_oid: None,
+            commit_compare: None,
+            branch_filter_modal: None,
             selected_commit_details: None,
             selected_commit_file: None,
             commit_details_cache: VecDeque::with_capacity(32),
@@ -2005,6 +2053,67 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_commit(&mut self, oid: String, cx: &mut Context<Self>) {
+        self.selected_commit_oids = vec![oid.clone()];
+        self.selected_commit_anchor_oid = Some(oid.clone());
+        self.select_commit_primary_only(oid, cx);
+    }
+
+    pub(crate) fn select_commit_with_modifiers(
+        &mut self,
+        oid: String,
+        visible_oids: &[String],
+        ctrl_or_cmd: bool,
+        shift: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if shift {
+            let anchor = self
+                .selected_commit_anchor_oid
+                .clone()
+                .or_else(|| self.selected_commit_oid.clone());
+            if let Some(anchor_oid) = anchor
+                && let (Some(a_idx), Some(b_idx)) = (
+                    visible_oids.iter().position(|x| x == &anchor_oid),
+                    visible_oids.iter().position(|x| x == &oid),
+                )
+            {
+                let (lo, hi) = if a_idx <= b_idx {
+                    (a_idx, b_idx)
+                } else {
+                    (b_idx, a_idx)
+                };
+                self.selected_commit_oids = visible_oids[lo..=hi].to_vec();
+                self.select_commit_primary_only(oid, cx);
+                return;
+            }
+            self.select_commit(oid, cx);
+            return;
+        }
+        if ctrl_or_cmd {
+            if let Some(pos) = self.selected_commit_oids.iter().position(|x| x == &oid) {
+                if self.selected_commit_oids.len() > 1 {
+                    self.selected_commit_oids.remove(pos);
+                    if self.selected_commit_oid.as_deref() == Some(oid.as_str())
+                        && let Some(next_oid) = self.selected_commit_oids.last().cloned()
+                    {
+                        self.select_commit_primary_only(next_oid, cx);
+                    } else {
+                        cx.notify();
+                    }
+                } else {
+                    cx.notify();
+                }
+            } else {
+                self.selected_commit_oids.push(oid.clone());
+                self.selected_commit_anchor_oid = Some(oid.clone());
+                self.select_commit_primary_only(oid, cx);
+            }
+            return;
+        }
+        self.select_commit(oid, cx);
+    }
+
+    fn select_commit_primary_only(&mut self, oid: String, cx: &mut Context<Self>) {
         let short = &oid[..oid.len().min(8)];
         crate::logging::record_breadcrumb(format!("select_commit oid={short}"));
         self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
@@ -3317,6 +3426,10 @@ impl GraftWindow {
         self.has_more_commits = false;
         self.is_loading_more_commits = false;
         self.selected_commit_oid = None;
+        self.selected_commit_oids.clear();
+        self.selected_commit_anchor_oid = None;
+        self.commit_compare = None;
+        self.branch_filter_modal = None;
         self.selected_commit_details = None;
         self.selected_commit_file = None;
         self.commit_details_cache.clear();
@@ -4671,6 +4784,9 @@ impl GraftWindow {
             PendingConfirm::DropCommit { oid } => {
                 self.action_drop_commit(oid, cx);
             }
+            PendingConfirm::DropCommits { oids } => {
+                self.action_batch_drop_commits(oids, cx);
+            }
             PendingConfirm::DeleteBranch { name } => {
                 self.action_delete_branch(name, false, cx);
             }
@@ -5797,6 +5913,228 @@ impl GraftWindow {
             },
             cx,
         );
+    }
+
+    /// Sort a set of commit OIDs oldest-first according to the loaded Commit Log order.
+    pub(crate) fn order_commits_oldest_first(&self, oids: &[String]) -> Vec<String> {
+        let mut indexed: Vec<(usize, String)> = oids
+            .iter()
+            .map(|oid| {
+                let idx = self
+                    .workbench
+                    .commits
+                    .iter()
+                    .position(|c| &c.oid == oid)
+                    .unwrap_or(usize::MAX);
+                (idx, oid.clone())
+            })
+            .collect();
+        // Higher index in Commit Log = older commit.
+        indexed.sort_by_key(|item| std::cmp::Reverse(item.0));
+        indexed.into_iter().map(|(_, oid)| oid).collect()
+    }
+
+    pub(crate) fn action_batch_cherry_pick(&mut self, oids: Vec<String>, cx: &mut Context<Self>) {
+        let ordered = self.order_commits_oldest_first(&oids);
+        if ordered.is_empty() {
+            return;
+        }
+        let count = ordered.len();
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git cherry-pick ({count} commits)"),
+            format!("Cherry-picking {count} commits..."),
+            async move {
+                ops::cherry_pick_commits(&repo, &ordered).await?;
+                Ok(format!("Cherry-picked {count} commits"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_batch_drop_commits(&mut self, oids: Vec<String>, cx: &mut Context<Self>) {
+        let ordered = self.order_commits_oldest_first(&oids);
+        let Some(oldest) = ordered.first().cloned() else {
+            return;
+        };
+        let count = ordered.len();
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git rebase -i (drop {count} commits)"),
+            format!("Dropping {count} commits..."),
+            async move {
+                ops::batch_drop_commits(&repo, &oldest, &ordered).await?;
+                Ok(format!("Dropped {count} commits"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_batch_squash_commits(
+        &mut self,
+        oids: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let ordered = self.order_commits_oldest_first(&oids);
+        if ordered.len() < 2 {
+            return;
+        }
+        let oldest = ordered[0].clone();
+        let count = ordered.len();
+        let repo = self.active_repo_path();
+        self.run_git_write_action(
+            format!("git rebase -i (squash {count} commits)"),
+            format!("Squashing {count} commits..."),
+            async move {
+                ops::batch_squash_commits(&repo, &oldest, &ordered).await?;
+                Ok(format!("Squashed {count} commits"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_compare_two_commits(
+        &mut self,
+        oid_a: String,
+        oid_b: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let ordered = self.order_commits_oldest_first(&[oid_a, oid_b]);
+        if ordered.len() < 2 {
+            return;
+        }
+        let old_oid = ordered[0].clone();
+        let new_oid = ordered[1].clone();
+        let old_short = old_oid.chars().take(7).collect::<String>();
+        let new_short = new_oid.chars().take(7).collect::<String>();
+        let old_summary = self
+            .workbench
+            .commits
+            .iter()
+            .find(|c| c.oid == old_oid)
+            .map(|c| c.summary.clone())
+            .unwrap_or_default();
+        let new_summary = self
+            .workbench
+            .commits
+            .iter()
+            .find(|c| c.oid == new_oid)
+            .map(|c| c.summary.clone())
+            .unwrap_or_default();
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let old_bg = old_oid.clone();
+        let new_bg = new_oid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = run_bg(&bg_rt, async move {
+                ops::diff_names_between_revs(&repo, &old_bg, &new_bg).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                match res {
+                    Ok(files) => {
+                        let first_file = files.first().map(|(_, p)| p.clone());
+                        view.commit_compare = Some(CommitCompareModalState {
+                            old_oid,
+                            old_short,
+                            old_summary,
+                            new_oid,
+                            new_short,
+                            new_summary,
+                            files,
+                            selected_file: first_file.clone(),
+                        });
+                        if let Some(path) = first_file {
+                            view.select_compare_commit_file(path, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        view.push_toast(
+                            translate("compare_commits.title"),
+                            e.to_string(),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_compare_commit_file(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some((old_oid, new_oid)) = self
+            .commit_compare
+            .as_ref()
+            .map(|c| (c.old_oid.clone(), c.new_oid.clone()))
+        else {
+            return;
+        };
+        if let Some(ref mut cmp) = self.commit_compare {
+            cmp.selected_file = Some(path.clone());
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let path_bg = path.clone();
+        let new_oid_tab = new_oid.clone();
+        cx.spawn(async move |this, cx| {
+            let pair = run_bg(&bg_rt, async move {
+                let old_bytes = ops::read_blob_at_revision(&repo, &old_oid, &path_bg)
+                    .await
+                    .unwrap_or_default();
+                let new_bytes = ops::read_blob_at_revision(&repo, &new_oid, &path_bg)
+                    .await
+                    .unwrap_or_default();
+                (old_bytes, new_bytes)
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                let tab_key = DiffTabKey::CommitFile {
+                    oid: new_oid_tab.clone(),
+                    path: path.clone(),
+                };
+                view.open_commit_diff_tab(new_oid_tab, path.clone(), cx);
+                view.diff_source = DiffSource::CommitFile {
+                    path,
+                    old_bytes: pair.0,
+                    new_bytes: pair.1,
+                };
+                view.recompute_diff();
+                view.sync_diff_tab_cache(&tab_key);
+                view.load_diff_blame_if_needed(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_branch_filter_modal(&mut self, cx: &mut Context<Self>) {
+        let mut selected: HashSet<String> = self
+            .commit_log_multi_branch_filter
+            .iter()
+            .cloned()
+            .collect();
+        if selected.is_empty()
+            && let Some(single) = self.commit_log_branch_filter.clone()
+        {
+            selected.insert(single);
+        }
+        self.branch_filter_modal = Some(PendingBranchFilterModal { selected });
+        cx.notify();
     }
 
     pub(crate) fn action_rebase_autosquash(&mut self, base_oid: String, cx: &mut Context<Self>) {
@@ -8238,6 +8576,12 @@ impl Render for GraftWindow {
             })
             .when(self.revision_browser.is_some(), |el| {
                 el.child(self.render_revision_browser_modal(&p, cx))
+            })
+            .when(self.commit_compare.is_some(), |el| {
+                el.child(self.render_commit_compare_modal(&p, cx))
+            })
+            .when(self.branch_filter_modal.is_some(), |el| {
+                el.child(self.render_branch_filter_modal(&p, cx))
             })
             .when(self.log_ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))

@@ -557,7 +557,11 @@ impl GraftWindow {
                                         let oid = commit.oid.clone();
                                         let overflow_oid = commit.oid.clone();
                                         let selected = this.selected_commit_oid.as_deref()
-                                            == Some(commit.oid.as_str());
+                                            == Some(commit.oid.as_str())
+                                            || this
+                                                .selected_commit_oids
+                                                .iter()
+                                                .any(|s| s == &commit.oid);
                                         let sel_bg =
                                             selection_background(selected, pane_active, &p_cloned);
                                         let is_head_commit = commit_idx == 0;
@@ -659,15 +663,42 @@ impl GraftWindow {
                                     .when(row_bg.is_none(), |el| {
                                         el.hover(move |s| s.bg(rgb(tt.hover_surface)))
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.shell.set_active_pane(pane_id);
-                                        this.log_branch_menu_open = false;
-                                        this.log_author_menu_open = false;
-                                        this.log_date_menu_open = false;
-                                        this.log_ref_overflow_oid = None;
-                                        this.context_menu = None;
-                                        this.select_commit(oid.clone(), cx);
-                                    }))
+                                    .on_click({
+                                        let vis_indices_for_click =
+                                            std::rc::Rc::clone(&idx_for_list);
+                                        cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                                            this.shell.set_active_pane(pane_id);
+                                            this.log_branch_menu_open = false;
+                                            this.log_author_menu_open = false;
+                                            this.log_date_menu_open = false;
+                                            this.log_ref_overflow_oid = None;
+                                            this.context_menu = None;
+                                            let mods = ev.modifiers();
+                                            let ctrl_or_cmd = mods.control || mods.platform;
+                                            let shift = mods.shift;
+                                            if ctrl_or_cmd || shift {
+                                                let visible_oids: Vec<String> =
+                                                    vis_indices_for_click
+                                                        .iter()
+                                                        .filter_map(|&idx| {
+                                                            this.workbench
+                                                                .commits
+                                                                .get(idx)
+                                                                .map(|c| c.oid.clone())
+                                                        })
+                                                        .collect();
+                                                this.select_commit_with_modifiers(
+                                                    oid.clone(),
+                                                    &visible_oids,
+                                                    ctrl_or_cmd,
+                                                    shift,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.select_commit(oid.clone(), cx);
+                                            }
+                                        })
+                                    })
                                     .on_mouse_down(MouseButton::Right, {
                                         let ctx_oid = commit.oid.clone();
                                         let ctx_short = short_oid.clone();
@@ -675,7 +706,14 @@ impl GraftWindow {
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
                                             this.shell.set_active_pane(pane_id);
-                                            this.select_commit(ctx_oid.clone(), cx);
+                                            let keep_multi = this.selected_commit_oids.len() > 1
+                                                && this
+                                                    .selected_commit_oids
+                                                    .iter()
+                                                    .any(|s| s == &ctx_oid);
+                                            if !keep_multi {
+                                                this.select_commit(ctx_oid.clone(), cx);
+                                            }
                                             this.open_context_menu(
                                                 f32::from(ev.position.x),
                                                 f32::from(ev.position.y),
@@ -1427,6 +1465,25 @@ impl GraftWindow {
                             .into_any_element()
                         },
                     )
+                    .when(self.selected_commit_oids.len() > 1, |el| {
+                        let badge = translate("commit_log.selected_count")
+                            .replace("{count}", &self.selected_commit_oids.len().to_string());
+                        el.child(
+                            div()
+                                .h(p.s(20.0))
+                                .px(p.s(6.0))
+                                .rounded(p.s(4.0))
+                                .bg(rgb(t.selected_active))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .text_size(p.font(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.text_bright))
+                                .whitespace_nowrap()
+                                .child(badge),
+                        )
+                    })
                     .when(show_author_inline, |el| {
                         let inline_author_options = if self.log_author_menu_open {
                             author_options.clone()
@@ -2208,14 +2265,11 @@ impl GraftWindow {
                                 .items_center()
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.log_branch_menu_open = false;
-                                    this.open_text_prompt(
-                                        crate::workbench::PendingTextPrompt::FilterByBranches,
-                                        window,
-                                        cx,
-                                    );
+                                    this.log_branch_submenu = None;
+                                    this.open_branch_filter_modal(cx);
                                 }))
                                 .child(
                                     div()
