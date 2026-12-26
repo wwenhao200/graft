@@ -4,7 +4,9 @@
 pub mod emulator;
 pub mod input;
 
-use crate::views::terminal::emulator::{TerminalEmulator, TerminalSnapshot};
+use crate::views::terminal::emulator::{
+    TerminalEmulator, TerminalLink, TerminalLinkTarget, TerminalSnapshot,
+};
 use crate::views::terminal::input::encode_keystroke;
 use crate::workbench::{CenterTab, GraftWindow};
 use gpui_kit::component::theme::Theme;
@@ -16,19 +18,31 @@ use graft_agent_manager::runtime::{AttachHandle, RuntimeKind, TerminalAttachChun
 use graft_agent_manager::state::AgentState;
 use graft_theme_intui::IntUiMode;
 use graft_ui_shell::ActivePane;
-use graft_ui_shell::components::IntUiPalette;
+use graft_ui_shell::components::{
+    IntButton, IntButtonVariant, IntContextMenu, IntMenuItem, IntUiPalette,
+};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// Host-level action emitted by `TerminalPaneView` and dispatched by `GraftWindow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalPaneAction {
+    OpenFile { path: String, line: Option<usize> },
+    Restart(String),
+    Close(String),
+}
+
 /// Outcome of draining a terminal's PTY/herdr-core stream.
 /// `grid_changed` only re-renders the isolated `TerminalPaneView` entity;
 /// `metadata_changed` additionally notifies `GraftWindow` so tab dots and Agents badges update.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TerminalDrainOutcome {
     pub metadata_changed: bool,
     pub state: AgentState,
     pub alive: bool,
+    pub pending_actions: Vec<TerminalPaneAction>,
 }
 
 /// Independent GPUI `Entity` owning the interactive terminal emulator, PTY attach handle,
@@ -56,6 +70,24 @@ pub struct TerminalPaneView {
     pub selection_head: Option<(usize, usize)>,
     /// Whether the user is actively dragging a left-button mouse selection.
     pub selecting: bool,
+    /// Active IME composition pre-edit text (for CJK input methods).
+    pub ime_preedit: String,
+    /// Active right-click context menu anchor position `(x, y)` relative to the terminal surface.
+    pub context_menu_pos: Option<(f32, f32)>,
+    /// Whether the in-terminal scrollback search bar (`Ctrl+Shift+F`) is open.
+    pub search_open: bool,
+    /// Current scrollback search query string.
+    pub search_query: String,
+    /// Cached scrollback search matches `(grid_line, start_col, cell_len)`.
+    pub search_matches: Vec<(i32, usize, usize)>,
+    /// Active match index in `search_matches`.
+    pub search_active_idx: usize,
+    /// Optional exit code reported when the underlying process terminates.
+    pub exit_code: Option<i32>,
+    /// Currently hovered `Ctrl+Click` / `Cmd+Click` link `(viewport_row, link)`.
+    pub hovered_link: Option<(usize, TerminalLink)>,
+    /// Outbound host actions (e.g. open file:line, restart, close) drained by `GraftWindow`.
+    pub pending_actions: Vec<TerminalPaneAction>,
     /// Cached grid snapshot `(dark_mode, snapshot)` invalidated on PTY output/resize/scroll.
     pub cached_snapshot: std::cell::RefCell<Option<(bool, std::rc::Rc<TerminalSnapshot>)>>,
     /// Wakeup sender used by the paint-time resize observer to trigger an async PTY resize.
@@ -125,7 +157,8 @@ impl TerminalPaneView {
                             metadata_changed = true;
                         }
                     }
-                    TerminalAttachChunk::Closed(_) => {
+                    TerminalAttachChunk::Closed(code) => {
+                        self.exit_code = code;
                         if self.alive {
                             self.alive = false;
                             metadata_changed = true;
@@ -144,10 +177,12 @@ impl TerminalPaneView {
         if grid_changed || metadata_changed {
             cx.notify();
         }
+        let pending_actions = std::mem::take(&mut self.pending_actions);
         TerminalDrainOutcome {
             metadata_changed,
             state: self.state,
             alive: self.alive,
+            pending_actions,
         }
     }
 
@@ -206,6 +241,372 @@ impl TerminalPaneView {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
     }
+
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() || !self.alive {
+            return;
+        }
+        self.clear_selection();
+        let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+        if self.emulator.bracketed_paste_enabled() {
+            // Strip any embedded bracketed-paste terminator to prevent escape injection.
+            let safe = normalized.replace("\x1b[201~", "");
+            let mut payload = Vec::with_capacity(safe.len() + 12);
+            payload.extend_from_slice(b"\x1b[200~");
+            payload.extend_from_slice(safe.as_bytes());
+            payload.extend_from_slice(b"\x1b[201~");
+            self.write_bytes(&payload, cx);
+        } else {
+            self.write_bytes(normalized.as_bytes(), cx);
+        }
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let max_row = self.emulator.rows().saturating_sub(1);
+        let max_col = self.emulator.cols().saturating_sub(1);
+        self.selection_anchor = Some((0, 0));
+        self.selection_head = Some((max_row, max_col));
+        self.selecting = false;
+        cx.notify();
+    }
+
+    fn send_mouse_event(
+        &mut self,
+        button_code: u8,
+        col: usize,
+        row: usize,
+        pressed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.alive {
+            return;
+        }
+        let c = col + 1;
+        let r = row + 1;
+        if self.emulator.sgr_mouse_enabled() {
+            let suffix = if pressed { 'M' } else { 'm' };
+            let seq = format!("\x1b[<{button_code};{c};{r}{suffix}");
+            let _ = self.attach.write_raw(seq.as_bytes());
+        } else if pressed && c <= 223 && r <= 223 {
+            let seq = [
+                0x1b,
+                b'[',
+                b'M',
+                button_code + 32,
+                (c as u8) + 32,
+                (r as u8) + 32,
+            ];
+            let _ = self.attach.write_raw(&seq);
+        }
+        cx.notify();
+    }
+
+    fn refresh_search_matches(&mut self, jump_to_active: bool) {
+        self.search_matches = self.emulator.search_scrollback(&self.search_query);
+        if self.search_matches.is_empty() {
+            self.search_active_idx = 0;
+            return;
+        }
+        if self.search_active_idx >= self.search_matches.len() {
+            self.search_active_idx = self.search_matches.len() - 1;
+        }
+        if jump_to_active {
+            let line = self.search_matches[self.search_active_idx].0;
+            self.emulator.scroll_to_line(line);
+            self.invalidate_snapshot();
+        }
+    }
+
+    fn step_search(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.search_matches.is_empty() {
+            self.refresh_search_matches(true);
+            cx.notify();
+            return;
+        }
+        let len = self.search_matches.len() as isize;
+        let next = (self.search_active_idx as isize + delta).rem_euclid(len) as usize;
+        self.search_active_idx = next;
+        let line = self.search_matches[next].0;
+        self.emulator.scroll_to_line(line);
+        self.invalidate_snapshot();
+        cx.notify();
+    }
+}
+
+/// Open an HTTP(S) URL in the OS default browser without blocking the UI thread.
+fn open_url_in_system_browser(url: &str) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", url]);
+        let _ = cmd.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+/// Paint pixel-snapped geometric quads for common Unicode box-drawing (`U+2500–U+257F`) and
+/// block elements (`U+2580–U+259F`) so TUI borders and progress bars render with zero seams.
+fn paint_geometric_box_glyph(
+    ch: char,
+    x: Pixels,
+    y: Pixels,
+    w: Pixels,
+    h: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) -> bool {
+    let mid_x = x + (w * 0.5).floor();
+    let mid_y = y + (h * 0.5).floor();
+    let t1 = px(1.0);
+    let t2 = px(2.0);
+    match ch {
+        '─' => {
+            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
+            true
+        }
+        '━' => {
+            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t2)), color));
+            true
+        }
+        '│' => {
+            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
+            true
+        }
+        '┃' => {
+            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t2, h)), color));
+            true
+        }
+        '┌' | '╭' => {
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, mid_y), size(x + w - mid_x, t1)),
+                color,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, mid_y), size(t1, y + h - mid_y)),
+                color,
+            ));
+            true
+        }
+        '┐' | '╮' => {
+            window.paint_quad(fill(
+                Bounds::new(point(x, mid_y), size(mid_x - x + t1, t1)),
+                color,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, mid_y), size(t1, y + h - mid_y)),
+                color,
+            ));
+            true
+        }
+        '└' | '╰' => {
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, mid_y), size(x + w - mid_x, t1)),
+                color,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, y), size(t1, mid_y - y + t1)),
+                color,
+            ));
+            true
+        }
+        '┘' | '╯' => {
+            window.paint_quad(fill(
+                Bounds::new(point(x, mid_y), size(mid_x - x + t1, t1)),
+                color,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, y), size(t1, mid_y - y + t1)),
+                color,
+            ));
+            true
+        }
+        '├' => {
+            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, mid_y), size(x + w - mid_x, t1)),
+                color,
+            ));
+            true
+        }
+        '┤' => {
+            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
+            window.paint_quad(fill(
+                Bounds::new(point(x, mid_y), size(mid_x - x + t1, t1)),
+                color,
+            ));
+            true
+        }
+        '┬' => {
+            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, mid_y), size(t1, y + h - mid_y)),
+                color,
+            ));
+            true
+        }
+        '┴' => {
+            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
+            window.paint_quad(fill(
+                Bounds::new(point(mid_x, y), size(t1, mid_y - y + t1)),
+                color,
+            ));
+            true
+        }
+        '┼' => {
+            window.paint_quad(fill(Bounds::new(point(x, mid_y), size(w, t1)), color));
+            window.paint_quad(fill(Bounds::new(point(mid_x, y), size(t1, h)), color));
+            true
+        }
+        '█' => {
+            window.paint_quad(fill(Bounds::new(point(x, y), size(w, h)), color));
+            true
+        }
+        '▀' => {
+            window.paint_quad(fill(
+                Bounds::new(point(x, y), size(w, (h * 0.5).ceil())),
+                color,
+            ));
+            true
+        }
+        '▄' => {
+            let half = (h * 0.5).floor();
+            window.paint_quad(fill(
+                Bounds::new(point(x, y + half), size(w, h - half)),
+                color,
+            ));
+            true
+        }
+        '▌' => {
+            window.paint_quad(fill(
+                Bounds::new(point(x, y), size((w * 0.5).ceil(), h)),
+                color,
+            ));
+            true
+        }
+        '▐' => {
+            let half = (w * 0.5).floor();
+            window.paint_quad(fill(
+                Bounds::new(point(x + half, y), size(w - half, h)),
+                color,
+            ));
+            true
+        }
+        _ => false,
+    }
+}
+
+impl EntityInputHandler for TerminalPaneView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        _adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.ime_preedit.is_empty() {
+            return None;
+        }
+        let utf16: Vec<u16> = self.ime_preedit.encode_utf16().collect();
+        let start = range.start.min(utf16.len());
+        let end = range.end.min(utf16.len());
+        String::from_utf16(&utf16[start..end]).ok()
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self.ime_preedit.encode_utf16().count();
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        if self.ime_preedit.is_empty() {
+            None
+        } else {
+            Some(0..self.ime_preedit.encode_utf16().count())
+        }
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ime_preedit.is_empty() {
+            self.ime_preedit.clear();
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime_preedit.clear();
+        if !text.is_empty() {
+            self.clear_selection();
+            self.write_bytes(text.as_bytes(), cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime_preedit = new_text.to_string();
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let (cw, ch) = self.last_cell_size.get();
+        let (row, col) = self.emulator.cursor_position();
+        let x = element_bounds.origin.x + px(cw * col as f32);
+        let y = element_bounds.origin.y + px(ch * row as f32);
+        Some(Bounds::new(
+            point(x, y),
+            size(px(cw.max(8.0)), px(ch.max(14.0))),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
 
 impl Render for TerminalPaneView {
@@ -258,11 +659,52 @@ impl Render for TerminalPaneView {
         let wake_tx_resize = self.wake_tx.clone();
         let wake_id_resize = self.id.clone();
         let selection = self.normalized_selection();
+        let focus_handle_ime = self.focus_handle.clone();
+        let entity_handle = cx.entity().clone();
+        let ime_preedit = self.ime_preedit.clone();
+        let cursor_pos = self.emulator.cursor_position();
+        let preedit_bg = if dark_mode {
+            rgb(p.tokens.popover_surface)
+        } else {
+            rgb(p.tokens.hover_surface)
+        };
+        let preedit_fg = rgb(default_fg);
+        let preedit_accent = rgb(p.tokens.accent);
+        let (display_offset, history_size) = self.emulator.scrollback_metrics();
+        let visible_search_highlights: Vec<(usize, usize, usize, bool)> = if self.search_open {
+            let off = display_offset as i32;
+            let rows_i32 = snap.rows_count as i32;
+            self.search_matches
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &(grid_line, col, len))| {
+                    let vp_row = grid_line + off;
+                    if vp_row >= 0 && vp_row < rows_i32 {
+                        Some((vp_row as usize, col, len, idx == self.search_active_idx))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let match_bg = rgba(0xE3B34144);
+        let active_match_bg = rgba(0xE3B34199);
+        let hovered_link = self.hovered_link.clone();
+        let link_underline_color = rgb(p.tokens.accent);
+        let is_alive = self.alive;
+        let exit_code = self.exit_code;
 
         let grid_canvas = canvas(
             move |bounds, _, _| bounds,
             move |bounds, _, window, cx| {
                 origin_cell.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+                window.handle_input(
+                    &focus_handle_ime,
+                    ElementInputHandler::new(bounds, entity_handle.clone()),
+                    cx,
+                );
 
                 let inner_w = f32::from(bounds.size.width).max(cell_w_px * 20.0);
                 let inner_h = f32::from(bounds.size.height).max(cell_h_px * 4.0);
@@ -329,6 +771,28 @@ impl Render for TerminalPaneView {
                     }
                 }
 
+                // 2b. Paint scrollback search match highlights.
+                for &(vp_row, col_start, cell_len, is_active) in &visible_search_highlights {
+                    let x = origin_x + cell_w * col_start as f32;
+                    let y = origin_y + cell_h * vp_row as f32;
+                    let w = cell_w * cell_len.max(1) as f32;
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, y), size(w, cell_h)),
+                        if is_active { active_match_bg } else { match_bg },
+                    ));
+                }
+
+                // 2c. Paint underline for Ctrl/Cmd-hovered URL or file:line link.
+                if let Some((link_row, ref link)) = hovered_link {
+                    let x = origin_x + cell_w * link.start_col as f32;
+                    let y = origin_y + cell_h * (link_row + 1) as f32 - px(2.0);
+                    let w = cell_w * (link.end_col.saturating_sub(link.start_col) + 1) as f32;
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, y), size(w, px(1.5))),
+                        link_underline_color,
+                    ));
+                }
+
                 // 3. Paint monospace text runs locked to exact cell columns.
                 let text_system = window.text_system().clone();
                 for (row_idx, runs) in snap.rows.iter().enumerate() {
@@ -342,6 +806,7 @@ impl Render for TerminalPaneView {
                         } else {
                             rgb(run.fg)
                         };
+                        let fg_hsla: Hsla = fg_color.into();
                         let font = Font {
                             family: mono_family.clone(),
                             features: FontFeatures::default(),
@@ -359,18 +824,109 @@ impl Render for TerminalPaneView {
                         };
                         let underline = run.underline.then(|| UnderlineStyle {
                             thickness: px(1.0),
-                            color: Some(fg_color.into()),
+                            color: Some(fg_hsla),
                             wavy: false,
                         });
+                        let is_wide = run.cell_count > run.text.chars().count();
+                        if !is_wide
+                            && run.text.chars().any(|c| {
+                                matches!(
+                                    c,
+                                    '─' | '━'
+                                        | '│'
+                                        | '┃'
+                                        | '┌'
+                                        | '╭'
+                                        | '┐'
+                                        | '╮'
+                                        | '└'
+                                        | '╰'
+                                        | '┘'
+                                        | '╯'
+                                        | '├'
+                                        | '┤'
+                                        | '┬'
+                                        | '┴'
+                                        | '┼'
+                                        | '█'
+                                        | '▀'
+                                        | '▄'
+                                        | '▌'
+                                        | '▐'
+                                )
+                            })
+                        {
+                            let mut seg_start_col = run.start_col;
+                            let mut seg_buf = String::new();
+                            for (offset, ch) in run.text.chars().enumerate() {
+                                let col = run.start_col + offset;
+                                let cx_px = origin_x + cell_w * col as f32;
+                                if paint_geometric_box_glyph(
+                                    ch, cx_px, y, cell_w, cell_h, fg_hsla, window,
+                                ) {
+                                    if !seg_buf.is_empty() {
+                                        let seg_run = TextRun {
+                                            len: seg_buf.len(),
+                                            font: font.clone(),
+                                            color: fg_hsla,
+                                            background_color: None,
+                                            underline,
+                                            strikethrough: None,
+                                        };
+                                        let shaped = text_system.shape_line(
+                                            SharedString::from(std::mem::take(&mut seg_buf)),
+                                            code_font_size,
+                                            &[seg_run],
+                                            Some(cell_w),
+                                        );
+                                        let pos =
+                                            point(origin_x + cell_w * seg_start_col as f32, y);
+                                        let _ = shaped.paint(
+                                            pos,
+                                            cell_h,
+                                            TextAlign::Left,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                    seg_start_col = col + 1;
+                                } else {
+                                    if seg_buf.is_empty() {
+                                        seg_start_col = col;
+                                    }
+                                    seg_buf.push(ch);
+                                }
+                            }
+                            if !seg_buf.is_empty() {
+                                let seg_run = TextRun {
+                                    len: seg_buf.len(),
+                                    font,
+                                    color: fg_hsla,
+                                    background_color: None,
+                                    underline,
+                                    strikethrough: None,
+                                };
+                                let shaped = text_system.shape_line(
+                                    SharedString::from(seg_buf),
+                                    code_font_size,
+                                    &[seg_run],
+                                    Some(cell_w),
+                                );
+                                let pos = point(origin_x + cell_w * seg_start_col as f32, y);
+                                let _ =
+                                    shaped.paint(pos, cell_h, TextAlign::Left, None, window, cx);
+                            }
+                            continue;
+                        }
                         let text_run = TextRun {
                             len: run.text.len(),
                             font,
-                            color: fg_color.into(),
+                            color: fg_hsla,
                             background_color: None,
                             underline,
                             strikethrough: None,
                         };
-                        let is_wide = run.cell_count > run.text.chars().count();
                         let force_width = if is_wide { None } else { Some(cell_w) };
                         let shaped = text_system.shape_line(
                             SharedString::from(run.text.clone()),
@@ -382,9 +938,54 @@ impl Render for TerminalPaneView {
                         let _ = shaped.paint(pos, cell_h, TextAlign::Left, None, window, cx);
                     }
                 }
+
+                // 4. Paint inline IME composition pre-edit overlay right at the cursor cell.
+                if !ime_preedit.is_empty() {
+                    let preedit_run = TextRun {
+                        len: ime_preedit.len(),
+                        font: base_font.clone(),
+                        color: preedit_fg.into(),
+                        background_color: None,
+                        underline: Some(UnderlineStyle {
+                            thickness: px(1.5),
+                            color: Some(preedit_accent.into()),
+                            wavy: false,
+                        }),
+                        strikethrough: None,
+                    };
+                    let shaped_preedit = text_system.shape_line(
+                        SharedString::from(ime_preedit.clone()),
+                        code_font_size,
+                        &[preedit_run],
+                        None,
+                    );
+                    let px_x = origin_x + cell_w * cursor_pos.1 as f32;
+                    let px_y = origin_y + cell_h * cursor_pos.0 as f32;
+                    let box_w = shaped_preedit.width.max(cell_w) + px(4.0);
+                    window.paint_quad(fill(
+                        Bounds::new(point(px_x, px_y), size(box_w, cell_h)),
+                        preedit_bg,
+                    ));
+                    let _ = shaped_preedit.paint(
+                        point(px_x + px(2.0), px_y),
+                        cell_h,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
             },
         )
         .size_full();
+
+        let has_selection = selection.is_some();
+        let context_menu_pos = self.context_menu_pos;
+        let search_open = self.search_open;
+        let search_query = self.search_query.clone();
+        let search_count = self.search_matches.len();
+        let search_active = self.search_active_idx;
+        let t = p.tokens;
 
         div()
             .id(SharedString::from(format!("term-surface-{}", self.id)))
@@ -396,12 +997,33 @@ impl Render for TerminalPaneView {
             .px(p.s(12.0))
             .py(p.s(8.0))
             .overflow_hidden()
-            .cursor_text()
+            .when(self.hovered_link.is_some(), |el| el.cursor_pointer())
+            .when(self.hovered_link.is_none(), |el| el.cursor_text())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus_handle.focus(window, cx);
+                    this.context_menu_pos = None;
                     let cell = this.hit_test_cell(ev.position);
+                    if (ev.modifiers.control || ev.modifiers.platform)
+                        && let Some(link) = this.emulator.link_at_cell(cell.0, cell.1)
+                    {
+                        match link.target {
+                            TerminalLinkTarget::Url(url) => open_url_in_system_browser(&url),
+                            TerminalLinkTarget::File { path, line } => {
+                                this.pending_actions
+                                    .push(TerminalPaneAction::OpenFile { path, line });
+                                let _ = this.wake_tx.send(this.id.clone());
+                            }
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if this.emulator.mouse_reporting_enabled() && !ev.modifiers.shift {
+                        this.clear_selection();
+                        this.send_mouse_event(0, cell.1, cell.0, true, cx);
+                        return;
+                    }
                     if ev.click_count >= 3 {
                         let max_col = this.emulator.cols().saturating_sub(1);
                         this.selection_anchor = Some((cell.0, 0));
@@ -427,14 +1049,34 @@ impl Render for TerminalPaneView {
                         this.selection_head = Some(cell);
                         cx.notify();
                     }
+                    return;
+                }
+                let next_hover = if ev.modifiers.control || ev.modifiers.platform {
+                    let cell = this.hit_test_cell(ev.position);
+                    this.emulator
+                        .link_at_cell(cell.0, cell.1)
+                        .map(|link| (cell.0, link))
+                } else {
+                    None
+                };
+                if this.hovered_link != next_hover {
+                    this.hovered_link = next_hover;
+                    cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                    let cell = this.hit_test_cell(ev.position);
+                    if this.emulator.mouse_reporting_enabled()
+                        && !ev.modifiers.shift
+                        && !this.selecting
+                    {
+                        this.send_mouse_event(0, cell.1, cell.0, false, cx);
+                        return;
+                    }
                     if this.selecting {
                         this.selecting = false;
-                        let cell = this.hit_test_cell(ev.position);
                         this.selection_head = Some(cell);
                         if this.selection_anchor == this.selection_head {
                             this.clear_selection();
@@ -445,21 +1087,48 @@ impl Render for TerminalPaneView {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.focus_handle.focus(window, cx);
-                    if this.copy_selection(cx) {
-                        this.clear_selection();
+                    if this.emulator.mouse_reporting_enabled() && !ev.modifiers.shift {
+                        let cell = this.hit_test_cell(ev.position);
+                        this.send_mouse_event(2, cell.1, cell.0, true, cx);
                         cx.stop_propagation();
-                        cx.notify();
+                        return;
                     }
+                    let (ox, oy) = this.last_origin.get();
+                    let rel_x = (f32::from(ev.position.x) - ox + 12.0).max(8.0);
+                    let rel_y = (f32::from(ev.position.y) - oy + 8.0).max(8.0);
+                    this.context_menu_pos = Some((rel_x, rel_y));
+                    cx.stop_propagation();
+                    cx.notify();
                 }),
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                this.context_menu_pos = None;
                 let delta_y: f32 = match ev.delta {
                     ScrollDelta::Lines(pt) => pt.y,
                     ScrollDelta::Pixels(pt) => f32::from(pt.y) / 24.0,
                 };
                 let lines = (delta_y * 3.0).round() as i32;
+                if lines == 0 {
+                    return;
+                }
+                if this.emulator.mouse_reporting_enabled() && !ev.modifiers.shift {
+                    let cell = this.hit_test_cell(ev.position);
+                    let btn = if lines > 0 { 64 } else { 65 };
+                    this.send_mouse_event(btn, cell.1, cell.0, true, cx);
+                    return;
+                }
+                if this.emulator.alt_screen_active() && !ev.modifiers.shift {
+                    let seq: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                    let count = lines.unsigned_abs().min(5);
+                    let mut buf = Vec::with_capacity(seq.len() * count as usize);
+                    for _ in 0..count {
+                        buf.extend_from_slice(seq);
+                    }
+                    this.write_bytes(&buf, cx);
+                    return;
+                }
                 this.emulator.scroll_lines(lines);
                 this.clear_selection();
                 this.invalidate_snapshot();
@@ -467,6 +1136,66 @@ impl Render for TerminalPaneView {
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 let ks = &ev.keystroke;
+                // Let the OS IME consume keystrokes while composing pre-edit text.
+                if !this.ime_preedit.is_empty() {
+                    return;
+                }
+                // Toggle scrollback search on Ctrl+Shift+F / Cmd+F
+                if ((ks.modifiers.control && ks.modifiers.shift) || ks.modifiers.platform)
+                    && ks.key.eq_ignore_ascii_case("f")
+                {
+                    this.search_open = !this.search_open;
+                    if this.search_open {
+                        this.refresh_search_matches(true);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if this.search_open {
+                    match ks.key.as_str() {
+                        "escape" => {
+                            this.search_open = false;
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                        "enter" => {
+                            let step = if ks.modifiers.shift { -1 } else { 1 };
+                            this.step_search(step, cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        "backspace" => {
+                            this.search_query.pop();
+                            this.refresh_search_matches(true);
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                        _ => {
+                            if !ks.modifiers.control
+                                && !ks.modifiers.alt
+                                && !ks.modifiers.platform
+                                && let Some(ch) = ks.key_char.as_deref()
+                                && !ch.is_empty()
+                            {
+                                this.search_query.push_str(ch);
+                                this.refresh_search_matches(true);
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                        }
+                    }
+                }
+                if this.context_menu_pos.is_some() && ks.key == "escape" {
+                    this.context_menu_pos = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                this.context_menu_pos = None;
                 // Copy selection on Ctrl+Shift+C / Cmd+C, or Ctrl+C when a selection is active.
                 if ((ks.modifiers.control && ks.modifiers.shift) || ks.modifiers.platform)
                     && ks.key.eq_ignore_ascii_case("c")
@@ -488,15 +1217,14 @@ impl Render for TerminalPaneView {
                     cx.notify();
                     return;
                 }
-                // Paste from clipboard on Ctrl+V / Cmd+V / Ctrl+Shift+V
+                // Paste from clipboard on Ctrl+V / Cmd+V / Ctrl+Shift+V (with bracketed paste).
                 if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.key.eq_ignore_ascii_case("v")
                 {
                     if let Some(item) = cx.read_from_clipboard()
                         && let Some(text) = item.text()
                     {
-                        this.clear_selection();
-                        this.write_bytes(text.as_bytes(), cx);
+                        this.paste_text(&text, cx);
                         cx.stop_propagation();
                     }
                     return;
@@ -509,6 +1237,282 @@ impl Render for TerminalPaneView {
                 }
             }))
             .child(grid_canvas)
+            // Inline exit status banner with one-click Restart / Close when session terminates.
+            .when(!is_alive, |el| {
+                let exit_label = match exit_code {
+                    Some(code) => format!("Process exited (code {code})"),
+                    None => "Process exited".to_string(),
+                };
+                el.child(
+                    div()
+                        .id("term-exit-banner")
+                        .absolute()
+                        .left(p.s(12.0))
+                        .right(p.s(12.0))
+                        .bottom(p.s(10.0))
+                        .h(p.s(34.0))
+                        .px(p.s(12.0))
+                        .rounded(p.s(8.0))
+                        .bg(rgb(t.popover_surface))
+                        .border_1()
+                        .border_color(rgb(t.popup_border))
+                        .shadow(p.overlay_shadow())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(p.s(8.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_secondary))
+                                .child(exit_label),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .child(
+                                    IntButton::new("btn-term-restart", "Restart", &p)
+                                        .variant(IntButtonVariant::Secondary)
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.pending_actions
+                                                .push(TerminalPaneAction::Restart(this.id.clone()));
+                                            let _ = this.wake_tx.send(this.id.clone());
+                                        })),
+                                )
+                                .child(
+                                    IntButton::new("btn-term-close-exited", "Close", &p)
+                                        .variant(IntButtonVariant::Ghost)
+                                        .compact()
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.pending_actions
+                                                .push(TerminalPaneAction::Close(this.id.clone()));
+                                            let _ = this.wake_tx.send(this.id.clone());
+                                        })),
+                                ),
+                        ),
+                )
+            })
+            // Subtle right-edge scrollback thumb & floating Jump-to-Bottom pill when scrolled up.
+            .when(history_size > 0 && display_offset > 0, |el| {
+                let ratio = (display_offset as f32 / history_size.max(1) as f32).clamp(0.0, 1.0);
+                let thumb_top_pct = (1.0 - ratio) * 78.0;
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(3.0))
+                        .top(px(8.0))
+                        .bottom(px(8.0))
+                        .w(px(4.0))
+                        .rounded_full()
+                        .bg(rgba(0x88888822))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(relative(thumb_top_pct / 100.0))
+                                .h(relative(0.22))
+                                .rounded_full()
+                                .bg(rgb(t.text_muted)),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("btn-term-jump-bottom")
+                        .absolute()
+                        .right(p.s(16.0))
+                        .bottom(p.s(12.0))
+                        .h(p.s(26.0))
+                        .px(p.s(10.0))
+                        .rounded_full()
+                        .bg(rgb(t.popover_surface))
+                        .border_1()
+                        .border_color(rgb(t.popup_border))
+                        .shadow(p.overlay_shadow())
+                        .flex()
+                        .items_center()
+                        .gap(p.s(4.0))
+                        .cursor_pointer()
+                        .text_size(p.font(11.0))
+                        .text_color(rgb(t.text_primary))
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.emulator.scroll_to_bottom();
+                            this.invalidate_snapshot();
+                            cx.notify();
+                        }))
+                        .child("↓ Bottom"),
+                )
+            })
+            // Floating scrollback search bar (Ctrl+Shift+F / Cmd+F)
+            .when(search_open, |el| {
+                let count_text = if search_query.is_empty() {
+                    String::new()
+                } else if search_count == 0 {
+                    "0/0".to_string()
+                } else {
+                    format!("{}/{}", search_active + 1, search_count)
+                };
+                el.child(
+                    div()
+                        .id("term-search-bar")
+                        .absolute()
+                        .top(p.s(8.0))
+                        .right(p.s(16.0))
+                        .h(p.s(30.0))
+                        .px(p.s(8.0))
+                        .rounded(p.s(6.0))
+                        .bg(rgb(t.popover_surface))
+                        .border_1()
+                        .border_color(rgb(t.popup_border))
+                        .shadow(p.overlay_shadow())
+                        .flex()
+                        .items_center()
+                        .gap(p.s(6.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .min_w(p.s(140.0))
+                                .max_w(p.s(220.0))
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(if search_query.is_empty() {
+                                    t.text_muted
+                                } else {
+                                    t.text_primary
+                                }))
+                                .truncate()
+                                .child(if search_query.is_empty() {
+                                    "Find in terminal...".to_string()
+                                } else {
+                                    search_query
+                                }),
+                        )
+                        .when(!count_text.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(count_text),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("term-search-prev")
+                                .px(p.s(4.0))
+                                .rounded(p.s(4.0))
+                                .cursor_pointer()
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_secondary))
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.step_search(-1, cx);
+                                }))
+                                .child("↑"),
+                        )
+                        .child(
+                            div()
+                                .id("term-search-next")
+                                .px(p.s(4.0))
+                                .rounded(p.s(4.0))
+                                .cursor_pointer()
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_secondary))
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.step_search(1, cx);
+                                }))
+                                .child("↓"),
+                        )
+                        .child(
+                            div()
+                                .id("term-search-close")
+                                .px(p.s(4.0))
+                                .rounded(p.s(4.0))
+                                .cursor_pointer()
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_secondary))
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.search_open = false;
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                )
+            })
+            .when_some(context_menu_pos, |el, (mx, my)| {
+                let menu = IntContextMenu::new("terminal-context-menu", &p)
+                    .position(mx, my)
+                    .min_width(188.0)
+                    .on_dismiss(cx.listener(|this, _, _, cx| {
+                        this.context_menu_pos = None;
+                        cx.notify();
+                    }))
+                    .item(
+                        IntMenuItem::action("term-ctx-copy", "Copy")
+                            .with_shortcut("Ctrl+Shift+C")
+                            .disabled(!has_selection)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.context_menu_pos = None;
+                                this.copy_selection(cx);
+                                this.clear_selection();
+                                cx.notify();
+                            })),
+                    )
+                    .item(
+                        IntMenuItem::action("term-ctx-paste", "Paste")
+                            .with_shortcut("Ctrl+V")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.context_menu_pos = None;
+                                if let Some(item) = cx.read_from_clipboard()
+                                    && let Some(text) = item.text()
+                                {
+                                    this.paste_text(&text, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .item(IntMenuItem::Separator)
+                    .item(
+                        IntMenuItem::action("term-ctx-select-all", "Select All").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu_pos = None;
+                                this.select_all(cx);
+                            }),
+                        ),
+                    )
+                    .item(
+                        IntMenuItem::action("term-ctx-clear", "Clear Scrollback").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu_pos = None;
+                                this.clear_selection();
+                                this.emulator.clear_scrollback();
+                                this.invalidate_snapshot();
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .item(
+                        IntMenuItem::action("term-ctx-bottom", "Scroll to Bottom").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.context_menu_pos = None;
+                                this.emulator.scroll_to_bottom();
+                                this.invalidate_snapshot();
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                el.child(menu)
+            })
     }
 }
 
@@ -628,6 +1632,15 @@ impl GraftWindow {
                             selection_anchor: None,
                             selection_head: None,
                             selecting: false,
+                            ime_preedit: String::new(),
+                            context_menu_pos: None,
+                            search_open: false,
+                            search_query: String::new(),
+                            search_matches: Vec::new(),
+                            search_active_idx: 0,
+                            exit_code: None,
+                            hovered_link: None,
+                            pending_actions: Vec::new(),
                             cached_snapshot: std::cell::RefCell::new(None),
                             wake_tx: wake_tx_pane,
                             detached: false,
@@ -672,6 +1685,228 @@ impl GraftWindow {
             }
         }
         cx.notify();
+    }
+
+    /// Re-attach live `herdr-core` sessions whose working directory belongs to the active repository
+    /// so restarting Graft restores running coding-agent/terminal sessions seamlessly.
+    pub(crate) fn reattach_herdr_sessions(&mut self, cx: &mut Context<Self>) {
+        if self.herdr_runtime.kind() != RuntimeKind::HerdrCore || !self.has_valid_repo {
+            return;
+        }
+        let repo_root = self.active_repo_path();
+        let existing_ids: std::collections::HashSet<String> = self
+            .open_terminal_tabs
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        let runtime = Arc::clone(&self.herdr_runtime);
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let wake_tx = self.agent_wake_tx.clone();
+        let cols: u16 = 110;
+        let rows: u16 = 32;
+
+        cx.spawn(async move |this, cx| {
+            let attached: Vec<(
+                graft_agent_manager::runtime::TerminalInfo,
+                Box<dyn AttachHandle>,
+            )> = crate::workbench::run_bg(&bg_rt, async move {
+                tokio::task::spawn_blocking(move || {
+                    let Ok(list) = runtime.list_terminals() else {
+                        return Vec::new();
+                    };
+                    let mut out = Vec::new();
+                    for info in list {
+                        if !info.alive || existing_ids.contains(&info.id) {
+                            continue;
+                        }
+                        let same_repo = info.cwd == repo_root || info.cwd.starts_with(&repo_root);
+                        if !same_repo {
+                            continue;
+                        }
+                        let target_id = info.id.clone();
+                        let wake_tx_c = wake_tx.clone();
+                        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                            let _ = wake_tx_c.send(target_id.clone());
+                        });
+                        if let Ok(handle) = runtime.attach(&info.id, cols, rows, Some(wake)) {
+                            out.push((info, handle));
+                        }
+                    }
+                    out
+                })
+                .await
+                .unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+
+            if attached.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                for (info, attach) in attached {
+                    if this.open_terminal_tabs.iter().any(|t| t.id == info.id) {
+                        continue;
+                    }
+                    let wake_tx_pane = this.agent_wake_tx.clone();
+                    let tab_id_pane = info.id.clone();
+                    let state = info.state;
+                    let view = cx.new(|cx| TerminalPaneView {
+                        id: tab_id_pane,
+                        state,
+                        alive: true,
+                        emulator: TerminalEmulator::new(cols as usize, rows as usize),
+                        attach,
+                        focus_handle: cx.focus_handle(),
+                        measured_dims: std::rc::Rc::new(std::cell::Cell::new((cols, rows))),
+                        last_origin: std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))),
+                        last_cell_size: std::rc::Rc::new(std::cell::Cell::new((8.0, 18.0))),
+                        selection_anchor: None,
+                        selection_head: None,
+                        selecting: false,
+                        ime_preedit: String::new(),
+                        context_menu_pos: None,
+                        search_open: false,
+                        search_query: String::new(),
+                        search_matches: Vec::new(),
+                        search_active_idx: 0,
+                        exit_code: None,
+                        hovered_link: None,
+                        pending_actions: Vec::new(),
+                        cached_snapshot: std::cell::RefCell::new(None),
+                        wake_tx: wake_tx_pane,
+                        detached: false,
+                    });
+                    let title = if info.name.is_empty() {
+                        info.command
+                            .clone()
+                            .unwrap_or_else(|| "Terminal".to_string())
+                    } else {
+                        info.name.clone()
+                    };
+                    this.open_terminal_tabs.push(OpenTerminalTab {
+                        id: info.id,
+                        title,
+                        preset: AgentPreset::Terminal,
+                        worktree_path: info.cwd,
+                        state,
+                        alive: true,
+                        view,
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Restart an exited terminal tab with its original preset & worktree path.
+    pub(crate) fn restart_terminal_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(pos) = self.open_terminal_tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let preset = self.open_terminal_tabs[pos].preset;
+        let wt_path = self.open_terminal_tabs[pos].worktree_path.clone();
+        let removed = self.open_terminal_tabs.remove(pos);
+        removed.detach(cx);
+
+        let spec = preset.launch_spec(&wt_path, Vec::new());
+        let new_id = format!("term-{}", self.next_agent_seq);
+        self.next_agent_seq += 1;
+        let title = if preset.is_shell() {
+            spec.program.clone()
+        } else {
+            preset.display_name().to_string()
+        };
+        let cols: u16 = 110;
+        let rows: u16 = 32;
+        let wake_tx = self.agent_wake_tx.clone();
+        let runtime = Arc::clone(&self.herdr_runtime);
+        let bg_rt = Arc::clone(&self.bg_rt);
+
+        cx.spawn(async move |this, cx| {
+            let attach_res: std::io::Result<(String, Box<dyn AttachHandle>)> =
+                crate::workbench::run_bg(&bg_rt, async move {
+                    tokio::task::spawn_blocking(move || {
+                        let make_wakeup = |target_id: String| -> Arc<dyn Fn() + Send + Sync> {
+                            let wake_tx = wake_tx.clone();
+                            Arc::new(move || {
+                                let _ = wake_tx.send(target_id.clone());
+                            })
+                        };
+                        if runtime.kind() == RuntimeKind::HerdrCore {
+                            match runtime.launch(&spec).and_then(|info| {
+                                let wake = make_wakeup(info.id.clone());
+                                runtime
+                                    .attach(&info.id, cols, rows, Some(wake))
+                                    .map(|h| (info.id, h))
+                            }) {
+                                Ok(pair) => Ok(pair),
+                                Err(_) => {
+                                    let wake = make_wakeup(new_id.clone());
+                                    LocalPtyHandle::spawn(&spec, cols, rows, Some(wake)).map(|h| {
+                                        (new_id.clone(), Box::new(h) as Box<dyn AttachHandle>)
+                                    })
+                                }
+                            }
+                        } else {
+                            let wake = make_wakeup(new_id.clone());
+                            LocalPtyHandle::spawn(&spec, cols, rows, Some(wake))
+                                .map(|h| (new_id.clone(), Box::new(h) as Box<dyn AttachHandle>))
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+                })
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+
+            let _ = this.update(cx, |this, cx| {
+                if let Ok((tab_id, attach)) = attach_res {
+                    let wake_tx_pane = this.agent_wake_tx.clone();
+                    let tab_id_pane = tab_id.clone();
+                    let view = cx.new(|cx| TerminalPaneView {
+                        id: tab_id_pane,
+                        state: AgentState::Working,
+                        alive: true,
+                        emulator: TerminalEmulator::new(cols as usize, rows as usize),
+                        attach,
+                        focus_handle: cx.focus_handle(),
+                        measured_dims: std::rc::Rc::new(std::cell::Cell::new((cols, rows))),
+                        last_origin: std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))),
+                        last_cell_size: std::rc::Rc::new(std::cell::Cell::new((8.0, 18.0))),
+                        selection_anchor: None,
+                        selection_head: None,
+                        selecting: false,
+                        ime_preedit: String::new(),
+                        context_menu_pos: None,
+                        search_open: false,
+                        search_query: String::new(),
+                        search_matches: Vec::new(),
+                        search_active_idx: 0,
+                        exit_code: None,
+                        hovered_link: None,
+                        pending_actions: Vec::new(),
+                        cached_snapshot: std::cell::RefCell::new(None),
+                        wake_tx: wake_tx_pane,
+                        detached: false,
+                    });
+                    this.open_terminal_tabs.push(OpenTerminalTab {
+                        id: tab_id.clone(),
+                        title: title.clone(),
+                        preset,
+                        worktree_path: wt_path,
+                        state: AgentState::Working,
+                        alive: true,
+                        view,
+                    });
+                    this.active_center_tab = CenterTab::Terminal(tab_id);
+                    this.status_message = format!("Restarted {title}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn toggle_terminal_launcher(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {

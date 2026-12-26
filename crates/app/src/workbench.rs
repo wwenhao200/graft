@@ -22,8 +22,8 @@ use graft_agent_manager::state::AgentState;
 use graft_agent_manager::{ManagedAgent, summarize_agents};
 use graft_diff_engine::merge::MergeSession;
 use graft_diff_engine::{
-    DiffHunk, DiffOptions, build_unified_hunks, format_hunk_patch, is_binary_or_non_utf8,
-    is_git_lfs_pointer,
+    DiffHunk, DiffOptions, build_unified_hunks, format_hunk_patch, format_line_patch,
+    is_binary_or_non_utf8, is_git_lfs_pointer,
 };
 use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken, ReflogEntry};
 use graft_git_core::pool::{ChangeKind, CommitDetails, FileStatusEntry, GitReadPool};
@@ -780,6 +780,13 @@ pub struct GraftWindow {
     pub(crate) file_editor_dirty: bool,
     pub(crate) file_editor_crlf: bool,
 
+    // Side-by-Side Diff right-pane inline editor state
+    pub(crate) diff_right_editor: Entity<EditorState>,
+    pub(crate) diff_right_editor_syncing: bool,
+    pub(crate) diff_right_edit_path: Option<String>,
+    pub(crate) diff_right_edit_dirty: bool,
+    pub(crate) diff_right_edit_crlf: bool,
+
     // Overlays, modals & welcome navigation
     pub(crate) project_picker_open: bool,
     pub(crate) recent_repo_meta: HashMap<String, ops::ProjectProbeInfo>,
@@ -878,6 +885,7 @@ impl GraftWindow {
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
         let file_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+        let diff_right_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
 
         let prompt_sub = cx.subscribe(
             &prompt_input,
@@ -997,6 +1005,19 @@ impl GraftWindow {
                     && !this.file_editor_dirty
                 {
                     this.file_editor_dirty = true;
+                    cx.notify();
+                }
+            },
+        );
+        let diff_right_editor_sub = cx.subscribe(
+            &diff_right_editor,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && !this.diff_right_editor_syncing
+                    && this.diff_right_edit_path.is_some()
+                    && !this.diff_right_edit_dirty
+                {
+                    this.diff_right_edit_dirty = true;
                     cx.notify();
                 }
             },
@@ -1243,6 +1264,11 @@ impl GraftWindow {
             file_editor_loaded_path: None,
             file_editor_dirty: false,
             file_editor_crlf: false,
+            diff_right_editor,
+            diff_right_editor_syncing: false,
+            diff_right_edit_path: None,
+            diff_right_edit_dirty: false,
+            diff_right_edit_crlf: false,
             project_picker_open: false,
             recent_repo_meta: HashMap::new(),
             branch_picker_open: false,
@@ -1289,6 +1315,7 @@ impl GraftWindow {
                 prompt_sub,
                 merge_sub,
                 file_editor_sub,
+                diff_right_editor_sub,
             ],
         };
         apply_intui_typography(
@@ -1339,6 +1366,7 @@ impl GraftWindow {
             if let Ok(Some(runtime)) = probed {
                 let _ = this.update(cx, |this, cx| {
                     this.herdr_runtime = runtime;
+                    this.reattach_herdr_sessions(cx);
                     cx.notify();
                 });
             }
@@ -2707,6 +2735,7 @@ impl GraftWindow {
     pub(crate) fn drain_agent_events(&mut self, ids: &[String], cx: &mut Context<Self>) {
         let mut changed = false;
         let mut exited_ids = Vec::new();
+        let mut terminal_actions = Vec::new();
         for id in ids {
             if let Some(tab) = self.open_terminal_tabs.iter_mut().find(|t| t.id == *id) {
                 let outcome = tab
@@ -2718,6 +2747,9 @@ impl GraftWindow {
                     tab.state = outcome.state;
                     tab.alive = outcome.alive;
                     changed = true;
+                }
+                if !outcome.pending_actions.is_empty() {
+                    terminal_actions.extend(outcome.pending_actions);
                 }
             }
             if let Some(handle) = self.agent_handles.get_mut(id) {
@@ -2744,6 +2776,40 @@ impl GraftWindow {
         }
         for id in exited_ids {
             self.agent_handles.remove(&id);
+        }
+        for action in terminal_actions {
+            match action {
+                crate::views::terminal::TerminalPaneAction::OpenFile { path, line } => {
+                    let repo_root = self.active_repo_path();
+                    let rel = if Path::new(&path).is_absolute() {
+                        Path::new(&path)
+                            .strip_prefix(&repo_root)
+                            .ok()
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or(path)
+                    } else {
+                        path
+                    };
+                    if repo_root.join(&rel).is_file() {
+                        self.open_project_file_tab(rel.clone(), cx);
+                        if let Some(ln) = line
+                            && let Some(tab) =
+                                self.open_file_tabs.iter_mut().find(|t| t.rel_path == rel)
+                        {
+                            tab.selected_line = Some(ln);
+                        }
+                        changed = true;
+                    }
+                }
+                crate::views::terminal::TerminalPaneAction::Restart(tab_id) => {
+                    self.restart_terminal_tab(&tab_id, cx);
+                    changed = true;
+                }
+                crate::views::terminal::TerminalPaneAction::Close(tab_id) => {
+                    self.close_center_terminal_tab(&tab_id, cx);
+                    changed = true;
+                }
+            }
         }
         if changed {
             self.workbench.agents.sort_by_key(|a| a.state);
@@ -5716,6 +5782,139 @@ impl GraftWindow {
         );
     }
 
+    pub(crate) fn action_stage_lines(
+        &mut self,
+        file_path: String,
+        hunk: DiffHunk,
+        line_indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(patch) = format_line_patch(&file_path, &hunk, &line_indices, false) else {
+            return;
+        };
+        let repo = self.active_repo_path();
+        let n = line_indices.len();
+        self.run_git_write_action(
+            format!("git apply --cached ({file_path}, {n} line(s))"),
+            format!("Staging line(s) in {file_path}..."),
+            async move {
+                ops::stage_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Staged {n} line(s) in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unstage_lines(
+        &mut self,
+        file_path: String,
+        hunk: DiffHunk,
+        line_indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(patch) = format_line_patch(&file_path, &hunk, &line_indices, true) else {
+            return;
+        };
+        let repo = self.active_repo_path();
+        let n = line_indices.len();
+        self.run_git_write_action(
+            format!("git apply --cached --reverse ({file_path}, {n} line(s))"),
+            format!("Unstaging line(s) in {file_path}..."),
+            async move {
+                ops::unstage_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Unstaged {n} line(s) in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_revert_lines(
+        &mut self,
+        file_path: String,
+        hunk: DiffHunk,
+        line_indices: Vec<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(patch) = format_line_patch(&file_path, &hunk, &line_indices, true) else {
+            return;
+        };
+        let repo = self.active_repo_path();
+        let n = line_indices.len();
+        self.run_git_write_action(
+            format!("git apply --reverse ({file_path}, {n} line(s))"),
+            format!("Reverting line(s) in {file_path}..."),
+            async move {
+                ops::revert_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Reverted {n} line(s) in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn enter_diff_right_edit(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.active_repo_path();
+        let (text, uses_crlf) =
+            match crate::views::project_files::read_editable_file(&root, rel_path) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.push_toast(translate("file_viewer.edit_failed"), err, true, cx);
+                    return;
+                }
+            };
+        let lang = graft_syntax::detect_language(Path::new(rel_path), text.lines().next())
+            .gpui_language_name()
+            .unwrap_or("text");
+        self.diff_right_editor_syncing = true;
+        self.diff_right_editor.update(cx, |ed, cx| {
+            ed.set_value(text, window, cx);
+            ed.set_highlighter(lang, cx);
+        });
+        self.diff_right_editor_syncing = false;
+        self.diff_right_edit_path = Some(rel_path.to_string());
+        self.diff_right_edit_dirty = false;
+        self.diff_right_edit_crlf = uses_crlf;
+        self.diff_view_mode = DiffViewMode::SideBySide;
+        self.shell.set_active_pane(ActivePane::DiffOrMerge);
+        self.diff_right_editor
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn save_diff_right_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rel_path) = self.diff_right_edit_path.clone() else {
+            return false;
+        };
+        let content = self.diff_right_editor.read(cx).value().to_string();
+        let root = self.active_repo_path();
+        if let Err(err) = crate::views::project_files::write_editable_file(
+            &root,
+            &rel_path,
+            &content,
+            self.diff_right_edit_crlf,
+        ) {
+            self.push_toast(translate("file_viewer.save_failed"), err, true, cx);
+            return false;
+        }
+        self.diff_right_edit_dirty = false;
+        self.push_toast(translate("file_viewer.saved"), rel_path, false, cx);
+        self.reload_repo(cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn exit_diff_right_edit(&mut self, cx: &mut Context<Self>) {
+        self.diff_right_edit_path = None;
+        self.diff_right_edit_dirty = false;
+        cx.notify();
+    }
+
     pub(crate) fn action_save_merge_result(&mut self, cx: &mut Context<Self>) {
         let Some((rel_path, session)) = self.active_merge.as_ref() else {
             return;
@@ -6414,15 +6613,19 @@ impl GraftWindow {
             cx.notify();
             return;
         }
-        if primary
-            && !mods.shift
-            && !mods.alt
-            && key == "s"
-            && let CenterTab::File(ref active_path) = self.active_center_tab
-            && self.file_editor_path.as_deref() == Some(active_path.as_str())
-        {
-            self.save_active_file_editor(cx);
-            return;
+        if primary && !mods.shift && !mods.alt && key == "s" {
+            if let CenterTab::File(ref active_path) = self.active_center_tab
+                && self.file_editor_path.as_deref() == Some(active_path.as_str())
+            {
+                self.save_active_file_editor(cx);
+                return;
+            }
+            if let DiffSource::WorkingFile { ref path, .. } = self.diff_source
+                && self.diff_right_edit_path.as_deref() == Some(path.as_str())
+            {
+                self.save_diff_right_edit(cx);
+                return;
+            }
         }
         if primary
             && !mods.shift

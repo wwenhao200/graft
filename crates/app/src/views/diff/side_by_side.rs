@@ -22,7 +22,8 @@ use gpui_kit::*;
 use graft_diff_engine::{
     DiffHunk, DiffLineKind, SideBySideRow, build_side_by_side_rows, compute_inline_diff_spans,
 };
-use graft_ui_shell::components::IntUiPalette;
+use graft_ui_shell::components::{IntCodeEditor, IntUiPalette, ScrollableElement};
+use std::collections::HashMap;
 
 /// Estimate horizontal content width (in px) for the left and right Side-by-Side panes.
 pub(super) fn compute_sbs_content_widths(hunks: &[DiffHunk], p: &IntUiPalette) -> (f32, f32) {
@@ -243,6 +244,31 @@ impl GraftWindow {
             let mut left_gutter_rows = Vec::with_capacity(rows.len());
             let mut right_gutter_rows = Vec::with_capacity(rows.len());
             let mut right_code_rows = Vec::with_capacity(rows.len());
+
+            // Map hunk old/new line numbers back to `hunk.lines` indices for per-line staging.
+            let mut old_ln_to_idx: HashMap<usize, usize> = HashMap::new();
+            let mut new_ln_to_idx: HashMap<usize, usize> = HashMap::new();
+            if working_info.is_some() {
+                let mut o_ln = hunk.old_start;
+                let mut n_ln = hunk.new_start;
+                for (l_idx, (kind, _)) in hunk.lines.iter().enumerate() {
+                    match kind {
+                        DiffLineKind::Removed => {
+                            old_ln_to_idx.insert(o_ln, l_idx);
+                            o_ln += 1;
+                        }
+                        DiffLineKind::Added => {
+                            new_ln_to_idx.insert(n_ln, l_idx);
+                            n_ln += 1;
+                        }
+                        DiffLineKind::Context => {
+                            o_ln += 1;
+                            n_ln += 1;
+                        }
+                        DiffLineKind::Padding => {}
+                    }
+                }
+            }
 
             for (row_idx, row) in rows.iter().enumerate() {
                 let hl_mode = self.diff_highlight_mode;
@@ -590,6 +616,112 @@ impl GraftWindow {
                                     .text_size(p.code_font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(r_num),
+                            )
+                        })
+                        .when_some(working_info.as_ref(), |el, (file_path, scope)| {
+                            let is_staged = *scope == DiffStagedScope::Staged;
+                            let mut row_line_indices = Vec::new();
+                            if row.left_kind == DiffLineKind::Removed
+                                && let Some(ln) = row.left_line_no
+                                && let Some(&idx) = old_ln_to_idx.get(&ln)
+                            {
+                                row_line_indices.push(idx);
+                            }
+                            if row.right_kind == DiffLineKind::Added
+                                && let Some(ln) = row.right_line_no
+                                && let Some(&idx) = new_ln_to_idx.get(&ln)
+                            {
+                                row_line_indices.push(idx);
+                            }
+                            if row_line_indices.is_empty() {
+                                return el.child(div().w(p.code_s(28.0)).h_full().flex_shrink_0());
+                            }
+                            let fp_stage = file_path.clone();
+                            let fp_revert = file_path.clone();
+                            let hk_stage = hunk.clone();
+                            let hk_revert = hunk.clone();
+                            let idx_stage = row_line_indices.clone();
+                            let idx_revert = row_line_indices;
+                            el.child(
+                                div()
+                                    .w(p.code_s(28.0))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "sbs-stage-line-{hunk_idx}-{row_idx}"
+                                            )))
+                                            .w(px(13.0))
+                                            .h(px(15.0))
+                                            .rounded(px(2.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(p.code_font(11.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
+                                            })
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if is_staged {
+                                                    this.action_unstage_lines(
+                                                        fp_stage.clone(),
+                                                        hk_stage.clone(),
+                                                        idx_stage.clone(),
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    this.action_stage_lines(
+                                                        fp_stage.clone(),
+                                                        hk_stage.clone(),
+                                                        idx_stage.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            }))
+                                            .child(if is_staged { "−" } else { "+" }),
+                                    )
+                                    .when(!is_staged, |row_el| {
+                                        row_el.child(
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "sbs-revert-line-{hunk_idx}-{row_idx}"
+                                                )))
+                                                .w(px(13.0))
+                                                .h(px(15.0))
+                                                .rounded(px(2.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(p.code_font(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .cursor_pointer()
+                                                .hover(move |s| {
+                                                    s.bg(rgb(t.danger)).text_color(rgb(t.danger_fg))
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.action_revert_lines(
+                                                        fp_revert.clone(),
+                                                        hk_revert.clone(),
+                                                        idx_revert.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child("×"),
+                                        )
+                                    }),
                             )
                         })
                         .child(
@@ -999,6 +1131,159 @@ impl GraftWindow {
         }
 
         div().w_full().flex().flex_col().children(sections)
+    }
+
+    /// Editable Side-by-Side Diff mode: read-only left/old revision pane paired with a live
+    /// syntax-highlighted `IntCodeEditor` on the right working-tree pane (`Ctrl+S` saves & refreshes).
+    pub(super) fn render_side_by_side_editable_right(
+        &self,
+        hunks: &[DiffHunk],
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = p.tokens;
+        let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
+        let cache = if self.diff_show_syntax {
+            self.diff_syntax_cache.as_deref()
+        } else {
+            None
+        };
+        let show_ws = self.diff_show_whitespaces;
+        let left_ratio = clamp_diff_split_ratio(self.diff_split_ratio);
+        let right_ratio = 1.0 - left_ratio;
+
+        let mut left_rows: Vec<AnyElement> = Vec::new();
+        let mut emitted = 0usize;
+        for hunk in hunks {
+            if emitted >= MAX_DIFF_LINES {
+                break;
+            }
+            let mut old_ln = hunk.old_start;
+            for (kind, text) in &hunk.lines {
+                if emitted >= MAX_DIFF_LINES {
+                    break;
+                }
+                if matches!(kind, DiffLineKind::Added | DiffLineKind::Padding) {
+                    continue;
+                }
+                let is_removed = *kind == DiffLineKind::Removed;
+                let bg = if is_removed {
+                    t.diff_del_bg
+                } else {
+                    t.editor_bg
+                };
+                let bar = if is_removed {
+                    Some(t.diff_del_gutter)
+                } else {
+                    None
+                };
+                let syn = resolve_line_syntax(cache, false, Some(old_ln), Theme::global(cx));
+                let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
+                let ln_label = format!("{old_ln:>3}");
+                old_ln += 1;
+                emitted += 1;
+                left_rows.push(
+                    div()
+                        .w_full()
+                        .h(px(line_h))
+                        .flex()
+                        .items_center()
+                        .font_family(p.mono_font.clone())
+                        .text_size(p.code_font(12.0))
+                        .bg(rgb(bg))
+                        .child(
+                            div()
+                                .w(p.code_s(38.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .bg(rgb(t.diff_gutter_bg))
+                                .border_r_1()
+                                .border_color(rgb(t.diff_gutter_border))
+                                .child(
+                                    div()
+                                        .w(p.code_s(34.0))
+                                        .pr(p.code_s(6.0))
+                                        .flex()
+                                        .justify_end()
+                                        .text_size(p.code_font(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(ln_label),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(3.0))
+                                        .h_full()
+                                        .when_some(bar, |el, col| el.bg(rgb(col))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .pl(p.code_s(8.0))
+                                .pr(p.code_s(12.0))
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .text_color(rgb(t.text_primary))
+                                .child(styled_code_line_with_selection(
+                                    text,
+                                    &syn,
+                                    &[],
+                                    del_word_bg,
+                                    show_ws,
+                                    None,
+                                )),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        div()
+            .size_full()
+            .flex()
+            .overflow_hidden()
+            .child(
+                with_split_flex(div(), left_ratio)
+                    .min_w_0()
+                    .h_full()
+                    .bg(rgb(t.editor_bg))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("sbs-edit-left-scroll")
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_scrollbar()
+                            .children(left_rows),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(rgb(t.island_border)),
+            )
+            .child(
+                with_split_flex(div(), right_ratio)
+                    .min_w_0()
+                    .h_full()
+                    .bg(rgb(t.editor_bg))
+                    .text_size(p.code_font(12.0))
+                    .line_height(px(line_h))
+                    .child(
+                        IntCodeEditor::new(&self.diff_right_editor)
+                            .bordered(false)
+                            .readonly(false)
+                            .h_full(),
+                    ),
+            )
     }
 
     /// Always-visible IntelliJ Islands horizontal scrollbar strip pinned to the bottom

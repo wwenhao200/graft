@@ -5,7 +5,7 @@ use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
 
 /// Simple dimensions adapter passed to `alacritty_terminal::Term`.
@@ -41,6 +41,21 @@ pub struct StyledRun {
     pub italic: bool,
     pub underline: bool,
     pub is_cursor: bool,
+}
+
+/// Target of a clickable `Ctrl+Click` / `Cmd+Click` link detected in terminal output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalLinkTarget {
+    Url(String),
+    File { path: String, line: Option<usize> },
+}
+
+/// Viewport link span on a single terminal row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalLink {
+    pub start_col: usize,
+    pub end_col: usize,
+    pub target: TerminalLinkTarget,
 }
 
 /// Renderable snapshot of the visible terminal grid.
@@ -118,6 +133,166 @@ impl TerminalEmulator {
 
     pub fn rows(&self) -> usize {
         self.rows
+    }
+
+    /// Whether the active application requested xterm bracketed paste mode (`DECSET 2004`).
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    /// Whether the active application requested mouse event reporting.
+    pub fn mouse_reporting_enabled(&self) -> bool {
+        self.term.mode().intersects(
+            TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+        )
+    }
+
+    /// Whether the active application requested SGR (1006) extended mouse coordinates.
+    pub fn sgr_mouse_enabled(&self) -> bool {
+        self.term.mode().contains(TermMode::SGR_MOUSE)
+    }
+
+    /// Whether the terminal is currently on the alternate screen buffer (e.g. vim, less, TUI agents).
+    pub fn alt_screen_active(&self) -> bool {
+        self.term.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    /// Current scrollback viewport metrics: `(display_offset, history_size)`.
+    pub fn scrollback_metrics(&self) -> (usize, usize) {
+        let grid = self.term.grid();
+        (grid.display_offset(), grid.history_size())
+    }
+
+    /// Search across visible + scrollback history case-insensitively, returning `(grid_line, start_col, char_len)`.
+    pub fn search_scrollback(&self, query: &str) -> Vec<(i32, usize, usize)> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let needle_chars: Vec<char> = needle.chars().collect();
+        let grid = self.term.grid();
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        let mut matches = Vec::new();
+        for line_num in top..=bottom {
+            let line = Line(line_num);
+            let mut row_chars: Vec<(usize, char)> = Vec::with_capacity(self.cols);
+            for col_idx in 0..self.cols {
+                let cell = &grid[line][Column(col_idx)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                for lc in ch.to_lowercase() {
+                    row_chars.push((col_idx, lc));
+                }
+            }
+            if row_chars.len() < needle_chars.len() {
+                continue;
+            }
+            let mut i = 0;
+            while i + needle_chars.len() <= row_chars.len() {
+                if row_chars[i..i + needle_chars.len()]
+                    .iter()
+                    .zip(needle_chars.iter())
+                    .all(|((_, a), b)| a == b)
+                {
+                    let start_col = row_chars[i].0;
+                    let end_col = row_chars[i + needle_chars.len() - 1].0;
+                    matches.push((line_num, start_col, (end_col - start_col) + 1));
+                    i += needle_chars.len();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        matches
+    }
+
+    /// Scroll the viewport so `grid_line` is visible (centered when possible).
+    pub fn scroll_to_line(&mut self, grid_line: i32) {
+        let target_offset = (-grid_line + (self.rows as i32 / 2)).max(0) as usize;
+        let history = self.term.grid().history_size();
+        let clamped = target_offset.min(history);
+        let current = self.term.grid().display_offset();
+        let delta = clamped as i32 - current as i32;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+        }
+    }
+
+    /// Clear both scrollback history and visible screen buffer.
+    pub fn clear_scrollback(&mut self) {
+        self.feed(b"\x1b[3J\x1b[2J\x1b[H");
+    }
+
+    /// Current live cursor `(row, col)` in viewport coordinates.
+    pub fn cursor_position(&self) -> (usize, usize) {
+        let point = self.term.grid().cursor.point;
+        let row = point.line.0.max(0) as usize;
+        let col = point.column.0;
+        (
+            row.min(self.rows.saturating_sub(1)),
+            col.min(self.cols.saturating_sub(1)),
+        )
+    }
+
+    /// Detect a clickable HTTP(S) URL or `path/to/file.ext[:line[:col]]` token at viewport `(row, col)`.
+    pub fn link_at_cell(&self, row: usize, col: usize) -> Option<TerminalLink> {
+        if row >= self.rows || col >= self.cols {
+            return None;
+        }
+        let grid = self.term.grid();
+        let display_offset = grid.display_offset() as i32;
+        let line = Line(row as i32 - display_offset);
+        let mut chars: Vec<char> = Vec::with_capacity(self.cols);
+        for c_idx in 0..self.cols {
+            let ch = grid[line][Column(c_idx)].c;
+            chars.push(if ch == '\0' { ' ' } else { ch });
+        }
+        if chars[col].is_whitespace() {
+            return None;
+        }
+        let mut left = col;
+        while left > 0 && !chars[left - 1].is_whitespace() {
+            left -= 1;
+        }
+        let mut right = col;
+        while right + 1 < self.cols && !chars[right + 1].is_whitespace() {
+            right += 1;
+        }
+        while left < right && matches!(chars[left], '(' | '[' | '<' | '\'' | '"' | '`') {
+            left += 1;
+        }
+        while right > left
+            && matches!(
+                chars[right],
+                ')' | ']' | '>' | '\'' | '"' | '`' | ',' | ';' | '.' | ':'
+            )
+        {
+            right -= 1;
+        }
+        if col < left || col > right {
+            return None;
+        }
+        let token: String = chars[left..=right].iter().collect();
+        if token.starts_with("https://") || token.starts_with("http://") {
+            return Some(TerminalLink {
+                start_col: left,
+                end_col: right,
+                target: TerminalLinkTarget::Url(token),
+            });
+        }
+
+        let (raw_path, line_num) = parse_file_and_line(&token)?;
+        Some(TerminalLink {
+            start_col: left,
+            end_col: right,
+            target: TerminalLinkTarget::File {
+                path: raw_path,
+                line: line_num,
+            },
+        })
     }
 
     /// Extract plain text from an inclusive `(row, col)` viewport selection range.
@@ -290,6 +465,41 @@ impl TerminalEmulator {
             cursor_visible,
         }
     }
+}
+
+fn parse_file_and_line(token: &str) -> Option<(String, Option<usize>)> {
+    let mut path_part = token;
+    let mut line_num: Option<usize> = None;
+
+    if let Some((before_last, last)) = path_part.rsplit_once(':')
+        && !last.is_empty()
+        && last.chars().all(|c| c.is_ascii_digit())
+    {
+        if let Some((before_prev, prev)) = before_last.rsplit_once(':')
+            && !prev.is_empty()
+            && prev.chars().all(|c| c.is_ascii_digit())
+        {
+            path_part = before_prev;
+            line_num = prev.parse::<usize>().ok().filter(|&n| n >= 1);
+        } else {
+            path_part = before_last;
+            line_num = last.parse::<usize>().ok().filter(|&n| n >= 1);
+        }
+    }
+
+    let normalized = path_part.replace('\\', "/");
+    let trimmed = normalized.strip_prefix("./").unwrap_or(&normalized);
+    let has_sep = trimmed.contains('/');
+    let file_name = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let has_ext = file_name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (1..=8).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+    });
+    if !has_ext || (!has_sep && line_num.is_none()) {
+        return None;
+    }
+    Some((trimmed.to_string(), line_num))
 }
 
 fn resolve_color(color: Color, dark: bool, default_fg: u32, default_bg: u32) -> u32 {

@@ -344,6 +344,92 @@ pub fn format_hunk_patch(file_path: &str, hunk: &DiffHunk) -> String {
     out
 }
 
+/// Format a line-filtered unified patch for a subset of changed lines inside `hunk`.
+///
+/// - When `reverse == false` (forward staging via `git apply --cached`):
+///   - Selected `Added` lines stay `+`; unselected `Added` lines are omitted.
+///   - Selected `Removed` lines stay `-`; unselected `Removed` lines become `' '` context.
+/// - When `reverse == true` (unstaging/reverting via `git apply [--cached] --reverse`):
+///   - Selected `Added` lines stay `+` (so `--reverse` removes them); unselected `Added` lines
+///     become `' '` context (preserved in the target).
+///   - Selected `Removed` lines stay `-` (so `--reverse` restores them); unselected `Removed` lines
+///     are omitted.
+///
+/// Returns `None` if `selected_line_indices` contains no `Added` or `Removed` line in `hunk`.
+pub fn format_line_patch(
+    file_path: &str,
+    hunk: &DiffHunk,
+    selected_line_indices: &[usize],
+    reverse: bool,
+) -> Option<String> {
+    let selected: std::collections::HashSet<usize> = selected_line_indices
+        .iter()
+        .copied()
+        .filter(|&idx| idx < hunk.lines.len())
+        .collect();
+
+    let has_selected_change = selected.iter().any(|&idx| {
+        matches!(
+            hunk.lines[idx].0,
+            DiffLineKind::Added | DiffLineKind::Removed
+        )
+    });
+    if !has_selected_change {
+        return None;
+    }
+
+    let mut old_count = 0usize;
+    let mut new_count = 0usize;
+    let mut body = String::new();
+
+    for (idx, (kind, text)) in hunk.lines.iter().enumerate() {
+        let is_sel = selected.contains(&idx);
+        match kind {
+            DiffLineKind::Context => {
+                body.push(' ');
+                body.push_str(text);
+                body.push('\n');
+                old_count += 1;
+                new_count += 1;
+            }
+            DiffLineKind::Added => {
+                if is_sel {
+                    body.push('+');
+                    body.push_str(text);
+                    body.push('\n');
+                    new_count += 1;
+                } else if reverse {
+                    body.push(' ');
+                    body.push_str(text);
+                    body.push('\n');
+                    old_count += 1;
+                    new_count += 1;
+                }
+            }
+            DiffLineKind::Removed => {
+                if is_sel {
+                    body.push('-');
+                    body.push_str(text);
+                    body.push('\n');
+                    old_count += 1;
+                } else if !reverse {
+                    body.push(' ');
+                    body.push_str(text);
+                    body.push('\n');
+                    old_count += 1;
+                    new_count += 1;
+                }
+            }
+            DiffLineKind::Padding => {}
+        }
+    }
+
+    Some(format!(
+        "--- a/{file_path}\n+++ b/{file_path}\n@@ -{},{} +{},{} @@\n{body}",
+        hunk.old_start, old_count, hunk.new_start, new_count
+    ))
+}
+
 /// Format a reversed hunk patch suitable for reverting a hunk in the working tree.
 pub fn format_reverse_hunk_patch(file_path: &str, hunk: &DiffHunk) -> String {
     let mut out = format!(
@@ -728,5 +814,62 @@ mod tests {
                 .flat_map(|h| h.lines.iter())
                 .any(|(k, l)| *k == DiffLineKind::Added && l == "line_2200_changed")
         );
+    }
+
+    #[test]
+    fn format_line_patch_forward_stages_single_added_and_removed_line() {
+        let hunk = DiffHunk {
+            old_start: 10,
+            old_count: 3,
+            new_start: 10,
+            new_count: 4,
+            lines: vec![
+                (DiffLineKind::Context, "ctx_top".into()),
+                (DiffLineKind::Removed, "old_1".into()),
+                (DiffLineKind::Removed, "old_2".into()),
+                (DiffLineKind::Added, "new_1".into()),
+                (DiffLineKind::Added, "new_2".into()),
+                (DiffLineKind::Added, "new_3".into()),
+            ],
+        };
+
+        // Stage only `new_2` (index 4): unselected Removed lines become context, unselected Added omitted.
+        let p_add = format_line_patch("src/lib.rs", &hunk, &[4], false).expect("patch");
+        assert!(p_add.contains("@@ -10,3 +10,4 @@\n"));
+        assert!(p_add.ends_with(" ctx_top\n old_1\n old_2\n+new_2\n"));
+
+        // Stage only `old_1` (index 1): old_2 stays as context, Added lines omitted.
+        let p_del = format_line_patch("src/lib.rs", &hunk, &[1], false).expect("patch");
+        assert!(p_del.contains("@@ -10,3 +10,2 @@\n"));
+        assert!(p_del.ends_with(" ctx_top\n-old_1\n old_2\n"));
+
+        // Selecting only context returns None.
+        assert!(format_line_patch("src/lib.rs", &hunk, &[0], false).is_none());
+    }
+
+    #[test]
+    fn format_line_patch_reverse_unstages_or_reverts_single_lines() {
+        let hunk = DiffHunk {
+            old_start: 5,
+            old_count: 2,
+            new_start: 5,
+            new_count: 3,
+            lines: vec![
+                (DiffLineKind::Context, "ctx".into()),
+                (DiffLineKind::Removed, "old_a".into()),
+                (DiffLineKind::Added, "new_a".into()),
+                (DiffLineKind::Added, "new_b".into()),
+            ],
+        };
+
+        // Reverse-revert only `new_b` (index 3): unselected Added becomes context, unselected Removed omitted.
+        let p_rev_add = format_line_patch("src/lib.rs", &hunk, &[3], true).expect("patch");
+        assert!(p_rev_add.contains("@@ -5,2 +5,3 @@\n"));
+        assert!(p_rev_add.ends_with(" ctx\n new_a\n+new_b\n"));
+
+        // Reverse-revert only `old_a` (index 1): unselected Added lines stay context, `old_a` is `-`.
+        let p_rev_del = format_line_patch("src/lib.rs", &hunk, &[1], true).expect("patch");
+        assert!(p_rev_del.contains("@@ -5,4 +5,3 @@\n"));
+        assert!(p_rev_del.ends_with(" ctx\n-old_a\n new_a\n new_b\n"));
     }
 }

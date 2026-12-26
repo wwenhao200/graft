@@ -1114,6 +1114,15 @@ impl GraftWindow {
             && matches!(&self.diff_content, DiffContent::Hunks(h) if !h.is_empty())
             && !left_rev.is_empty();
 
+        let active_working_path: Option<String> = match &self.diff_source {
+            DiffSource::WorkingFile { path, .. } => Some(path.clone()),
+            _ => None,
+        };
+        let is_right_editing = active_working_path.is_some()
+            && self.diff_right_edit_path == active_working_path
+            && self.diff_view_mode == DiffViewMode::SideBySide;
+        let is_right_edit_dirty = is_right_editing && self.diff_right_edit_dirty;
+
         let body = match &self.diff_content {
             DiffContent::Empty => div()
                 .size_full()
@@ -1153,9 +1162,15 @@ impl GraftWindow {
                 .into_any_element(),
             DiffContent::Hunks(hunks) => match self.diff_view_mode {
                 DiffViewMode::Unified => self.render_unified_hunks(hunks, p, cx).into_any_element(),
-                DiffViewMode::SideBySide => self
-                    .render_side_by_side_hunks(hunks, p, cx)
-                    .into_any_element(),
+                DiffViewMode::SideBySide => {
+                    if is_right_editing {
+                        self.render_side_by_side_editable_right(hunks, p, cx)
+                            .into_any_element()
+                    } else {
+                        self.render_side_by_side_hunks(hunks, p, cx)
+                            .into_any_element()
+                    }
+                }
             },
         };
 
@@ -1805,6 +1820,71 @@ impl GraftWindow {
                                     .child(diff_count_label),
                             )
                         })
+                        .when_some(
+                            if !unified_active {
+                                active_working_path.clone()
+                            } else {
+                                None
+                            },
+                            |el, edit_path| {
+                                if is_right_editing {
+                                    el.child(
+                                        IntButton::new(
+                                            "btn-diff-save-right",
+                                            if is_right_edit_dirty {
+                                                translate("file_viewer.save")
+                                            } else {
+                                                translate("file_viewer.done")
+                                            },
+                                            p,
+                                        )
+                                        .variant(if is_right_edit_dirty {
+                                            IntButtonVariant::Secondary
+                                        } else {
+                                            IntButtonVariant::Ghost
+                                        })
+                                        .icon_colored(
+                                            "icons/ui/check.svg",
+                                            if is_right_edit_dirty {
+                                                t.accent
+                                            } else {
+                                                t.text_secondary
+                                            },
+                                        )
+                                        .compact()
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if is_right_edit_dirty {
+                                                    if this.save_diff_right_edit(cx) {
+                                                        this.exit_diff_right_edit(cx);
+                                                    }
+                                                } else {
+                                                    this.exit_diff_right_edit(cx);
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                } else {
+                                    el.child(
+                                        IntButton::new(
+                                            "btn-diff-edit-right",
+                                            translate("file_viewer.edit"),
+                                            p,
+                                        )
+                                        .variant(IntButtonVariant::Ghost)
+                                        .icon("icons/ui/edit.svg")
+                                        .compact()
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.enter_diff_right_edit(&edit_path, window, cx);
+                                            }),
+                                        ),
+                                    )
+                                }
+                            },
+                        )
                         .child(
                             div()
                                 .h(p.s(26.0))
@@ -1853,6 +1933,9 @@ impl GraftWindow {
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.diff_view_mode = DiffViewMode::Unified;
+                                            if !this.diff_right_edit_dirty {
+                                                this.diff_right_edit_path = None;
+                                            }
                                             cx.notify();
                                         }))
                                         .child(p.icon(
@@ -2380,7 +2463,7 @@ impl GraftWindow {
                             .w_full()
                             .flex()
                             .overflow_hidden()
-                            .child(if is_empty_diff {
+                            .child(if is_empty_diff || is_right_editing {
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -2398,12 +2481,12 @@ impl GraftWindow {
                                     ))
                                     .into_any_element()
                             })
-                            .when(!overview_markers.is_empty(), |el| {
+                            .when(!overview_markers.is_empty() && !is_right_editing, |el| {
                                 el.child(render_overview_stripe(overview_markers))
                             }),
                     )
                     .when_some(
-                        if self.diff_view_mode == DiffViewMode::SideBySide {
+                        if self.diff_view_mode == DiffViewMode::SideBySide && !is_right_editing {
                             match &self.diff_content {
                                 DiffContent::Hunks(hunks) => {
                                     self.render_sbs_hscroll_bar(hunks, p, cx)

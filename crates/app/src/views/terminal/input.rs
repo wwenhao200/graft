@@ -3,7 +3,39 @@
 
 use gpui_kit::Keystroke;
 
-/// Translate a GPUI `Keystroke` into xterm/VT input bytes suitable for writing to a PTY.
+/// Compute the xterm CSI modifier parameter (`1 + shift + 2*alt + 4*ctrl`).
+fn xterm_modifier_code(shift: bool, alt: bool, ctrl: bool) -> u8 {
+    1 + u8::from(shift) + (u8::from(alt) << 1) + (u8::from(ctrl) << 2)
+}
+
+/// Encode a CSI final-letter sequence (`\x1b[A` or `\x1b[1;{mod}A`).
+fn encode_csi_letter(final_ch: u8, modifier: u8) -> Vec<u8> {
+    if modifier <= 1 {
+        vec![0x1b, b'[', final_ch]
+    } else {
+        format!("\x1b[1;{modifier}{}", final_ch as char).into_bytes()
+    }
+}
+
+/// Encode a CSI tilde sequence (`\x1b[{num}~` or `\x1b[{num};{mod}~`).
+fn encode_csi_tilde(num: u8, modifier: u8) -> Vec<u8> {
+    if modifier <= 1 {
+        format!("\x1b[{num}~").into_bytes()
+    } else {
+        format!("\x1b[{num};{modifier}~").into_bytes()
+    }
+}
+
+/// Encode an SS3 function key (`F1`–`F4`: `\x1bOP` or `\x1b[1;{mod}P`).
+fn encode_ss3_or_csi(final_ch: u8, modifier: u8) -> Vec<u8> {
+    if modifier <= 1 {
+        vec![0x1b, b'O', final_ch]
+    } else {
+        format!("\x1b[1;{modifier}{}", final_ch as char).into_bytes()
+    }
+}
+
+/// Translate a GPUI `Keystroke` into xterm/VT/CSI-u input bytes suitable for writing to a PTY.
 ///
 /// Returns `None` for modifier-only presses or clipboard shortcuts handled by the host view.
 pub fn encode_keystroke(ks: &Keystroke) -> Option<Vec<u8>> {
@@ -18,7 +50,7 @@ pub fn encode_keystroke(ks: &Keystroke) -> Option<Vec<u8>> {
         return None;
     }
 
-    // Leave Ctrl+Shift+C (copy) and Ctrl+V (paste) to the host view.
+    // Leave Ctrl+Shift+C (copy) and Ctrl+V / Ctrl+Shift+V (paste) to the host view.
     if ctrl && key.eq_ignore_ascii_case("v") {
         return None;
     }
@@ -26,46 +58,80 @@ pub fn encode_keystroke(ks: &Keystroke) -> Option<Vec<u8>> {
         return None;
     }
 
-    // Ctrl+A .. Ctrl+Z -> 0x01 .. 0x1A
+    let modifier = xterm_modifier_code(shift, alt, ctrl);
+
+    // Special Enter / Backspace / Space modifier combinations (including CSI u for Shift+Enter,
+    // used by Claude Code, Codex, and modern TUI editors for multi-line prompt input).
+    match key {
+        "enter" if shift && !ctrl && !alt => return Some(b"\x1b[13;2u".to_vec()),
+        "enter" if ctrl && !alt => return Some(format!("\x1b[13;{modifier}u").into_bytes()),
+        "enter" if alt => return Some(b"\x1b\r".to_vec()),
+        "enter" => return Some(b"\r".to_vec()),
+        "backspace" if alt => return Some(b"\x1b\x7f".to_vec()),
+        "backspace" if ctrl => return Some(vec![0x17]),
+        "backspace" => return Some(b"\x7f".to_vec()),
+        "space" if ctrl => return Some(vec![0x00]),
+        "tab" if shift => return Some(b"\x1b[Z".to_vec()),
+        "tab" => return Some(b"\t".to_vec()),
+        "escape" => return Some(b"\x1b".to_vec()),
+        "up" => return Some(encode_csi_letter(b'A', modifier)),
+        "down" => return Some(encode_csi_letter(b'B', modifier)),
+        "right" => return Some(encode_csi_letter(b'C', modifier)),
+        "left" => return Some(encode_csi_letter(b'D', modifier)),
+        "home" => return Some(encode_csi_letter(b'H', modifier)),
+        "end" => return Some(encode_csi_letter(b'F', modifier)),
+        "insert" => return Some(encode_csi_tilde(2, modifier)),
+        "delete" => return Some(encode_csi_tilde(3, modifier)),
+        "pageup" => return Some(encode_csi_tilde(5, modifier)),
+        "pagedown" => return Some(encode_csi_tilde(6, modifier)),
+        "f1" => return Some(encode_ss3_or_csi(b'P', modifier)),
+        "f2" => return Some(encode_ss3_or_csi(b'Q', modifier)),
+        "f3" => return Some(encode_ss3_or_csi(b'R', modifier)),
+        "f4" => return Some(encode_ss3_or_csi(b'S', modifier)),
+        "f5" => return Some(encode_csi_tilde(15, modifier)),
+        "f6" => return Some(encode_csi_tilde(17, modifier)),
+        "f7" => return Some(encode_csi_tilde(18, modifier)),
+        "f8" => return Some(encode_csi_tilde(19, modifier)),
+        "f9" => return Some(encode_csi_tilde(20, modifier)),
+        "f10" => return Some(encode_csi_tilde(21, modifier)),
+        "f11" => return Some(encode_csi_tilde(23, modifier)),
+        "f12" => return Some(encode_csi_tilde(24, modifier)),
+        "space" => return Some(b" ".to_vec()),
+        _ => {}
+    }
+
+    // Ctrl+A .. Ctrl+Z and standard C0 control punctuation
     if ctrl && !alt && key.len() == 1 {
         let ch = key.as_bytes()[0].to_ascii_lowercase();
         if ch.is_ascii_lowercase() {
             return Some(vec![ch - b'a' + 1]);
         }
+        let ctrl_byte = match ch {
+            b'[' => Some(0x1b),
+            b'\\' => Some(0x1c),
+            b']' => Some(0x1d),
+            b'^' | b'6' => Some(0x1e),
+            b'_' | b'-' => Some(0x1f),
+            b'@' | b'2' => Some(0x00),
+            _ => None,
+        };
+        if let Some(b) = ctrl_byte {
+            return Some(vec![b]);
+        }
     }
 
-    let bytes: &[u8] = match key {
-        "enter" => b"\r",
-        "backspace" => b"\x7f",
-        "tab" if shift => b"\x1b[Z",
-        "tab" => b"\t",
-        "escape" => b"\x1b",
-        "up" => b"\x1b[A",
-        "down" => b"\x1b[B",
-        "right" => b"\x1b[C",
-        "left" => b"\x1b[D",
-        "home" => b"\x1b[H",
-        "end" => b"\x1b[F",
-        "pageup" => b"\x1b[5~",
-        "pagedown" => b"\x1b[6~",
-        "delete" => b"\x1b[3~",
-        "space" => b" ",
-        _ => {
-            if let Some(ch_str) = ks.key_char.as_deref()
-                && !ch_str.is_empty()
-            {
-                let mut out = Vec::with_capacity(ch_str.len() + usize::from(alt));
-                if alt {
-                    out.push(0x1b);
-                }
-                out.extend_from_slice(ch_str.as_bytes());
-                return Some(out);
-            }
-            return None;
+    if let Some(ch_str) = ks.key_char.as_deref()
+        && !ch_str.is_empty()
+    {
+        let mut out = Vec::with_capacity(ch_str.len() + usize::from(alt));
+        if alt {
+            out.push(0x1b);
         }
-    };
+        out.extend_from_slice(ch_str.as_bytes());
+        return Some(out);
+    }
 
-    Some(bytes.to_vec())
+    None
 }
 
 #[cfg(test)]
@@ -88,12 +154,48 @@ mod tests {
             Some(b"\r".to_vec())
         );
         assert_eq!(
+            encode_keystroke(&ks("enter", None, Modifiers::shift())),
+            Some(b"\x1b[13;2u".to_vec())
+        );
+        assert_eq!(
             encode_keystroke(&ks("tab", None, Modifiers::shift())),
             Some(b"\x1b[Z".to_vec())
         );
         assert_eq!(
             encode_keystroke(&ks("up", None, Modifiers::none())),
             Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("right", None, Modifiers::control())),
+            Some(b"\x1b[1;5C".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("left", None, Modifiers::alt())),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("backspace", None, Modifiers::alt())),
+            Some(b"\x1b\x7f".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("f1", None, Modifiers::none())),
+            Some(b"\x1bOP".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("f5", None, Modifiers::none())),
+            Some(b"\x1b[15~".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("f12", None, Modifiers::shift())),
+            Some(b"\x1b[24;2~".to_vec())
+        );
+        assert_eq!(
+            encode_keystroke(&ks("space", None, Modifiers::control())),
+            Some(vec![0x00])
+        );
+        assert_eq!(
+            encode_keystroke(&ks("]", None, Modifiers::control())),
+            Some(vec![0x1d])
         );
         assert_eq!(
             encode_keystroke(&ks("c", None, Modifiers::control())),

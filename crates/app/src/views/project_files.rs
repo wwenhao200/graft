@@ -1378,41 +1378,38 @@ impl GraftWindow {
                             })),
                     )
                     .when(is_editing, |el| {
-                        el.child(if is_dirty {
-                            IntBadge::accent(translate("file_viewer.modified"), p)
-                        } else {
-                            IntBadge::neutral(translate("file_viewer.editing"), p)
-                        })
-                        .child(
+                        el.child(
                             IntButton::new(
                                 "btn-file-viewer-save",
-                                translate("file_viewer.save"),
-                                p,
-                            )
-                            .variant(IntButtonVariant::Primary)
-                            .compact()
-                            .disabled(!is_dirty)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.save_active_file_editor(cx);
-                            })),
-                        )
-                        .child(
-                            IntButton::new(
-                                "btn-file-viewer-done",
                                 if is_dirty {
-                                    translate("file_viewer.discard")
+                                    translate("file_viewer.save")
                                 } else {
                                     translate("file_viewer.done")
                                 },
                                 p,
                             )
-                            .variant(IntButtonVariant::Ghost)
+                            .variant(if is_dirty {
+                                IntButtonVariant::Secondary
+                            } else {
+                                IntButtonVariant::Ghost
+                            })
+                            .icon_colored(
+                                "icons/ui/check.svg",
+                                if is_dirty { t.accent } else { t.text_secondary },
+                            )
                             .compact()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.exit_file_edit_mode(cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if is_dirty {
+                                        if this.save_active_file_editor(cx) {
+                                            this.exit_file_edit_mode(cx);
+                                        }
+                                    } else {
+                                        this.exit_file_edit_mode(cx);
+                                    }
+                                },
+                            )),
                         )
                     })
                     .when(!is_editing && can_edit, |el| {
@@ -1433,7 +1430,6 @@ impl GraftWindow {
                                 },
                             )),
                         )
-                        .child(IntBadge::neutral(translate("file_viewer.read_only"), p))
                     })
                     .when(!is_editing && !can_edit, |el| {
                         el.child(IntBadge::neutral(translate("file_viewer.read_only"), p))

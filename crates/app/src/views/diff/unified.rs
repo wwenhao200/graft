@@ -8,7 +8,7 @@ use super::syntax::{
     byte_index_from_x, resolve_line_syntax, styled_code_line_with_selection, word_byte_range_at,
 };
 use super::{DIFF_LINE_HEIGHT_PX, MAX_DIFF_LINES};
-use crate::workbench::{DiffHighlightMode, DiffSource, GraftWindow};
+use crate::workbench::{DiffHighlightMode, DiffSource, DiffStagedScope, GraftWindow};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -35,7 +35,11 @@ impl GraftWindow {
             None
         };
         let render_cache = self.diff_render_cache.as_deref();
-        let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
+        let working_info: Option<(String, DiffStagedScope)> = match &self.diff_source {
+            DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
+            _ => None,
+        };
+        let is_working = working_info.is_some();
         let mut rendered: Vec<AnyElement> = Vec::new();
         let mut prev_old_end = 1usize;
 
@@ -74,10 +78,11 @@ impl GraftWindow {
 
             let mut old_ln = hunk.old_start;
             let mut new_ln = hunk.new_start;
-            for (global_row, (kind, text)) in (rendered.len()..).zip(hunk.lines.iter()) {
+            for (line_idx, (kind, text)) in hunk.lines.iter().enumerate() {
                 if rendered.len() >= MAX_DIFF_LINES {
                     break;
                 }
+                let global_row = rendered.len();
                 let (old_label, new_label, bg, gutter_bar, syntax_runs, word_spans, word_bg) =
                     match kind {
                         DiffLineKind::Added => {
@@ -156,7 +161,104 @@ impl GraftWindow {
                 let is_first_row = global_row == 0;
                 let origin_track = self.diff_unified_code_origin_x.clone();
 
-                // Official JetBrains Unified Diff: Dual Old|New line numbers + 3px vertical VCS bar + clean code margin
+                let is_changed_line = matches!(kind, DiffLineKind::Added | DiffLineKind::Removed);
+                let line_actions: Option<AnyElement> =
+                    working_info.as_ref().map(|(file_path, scope)| {
+                        let is_staged = *scope == DiffStagedScope::Staged;
+                        if !is_changed_line {
+                            return div()
+                                .w(p.code_s(28.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .into_any_element();
+                        }
+                        let fp_stage = file_path.clone();
+                        let fp_revert = file_path.clone();
+                        let hk_stage = hunk.clone();
+                        let hk_revert = hunk.clone();
+                        div()
+                            .w(p.code_s(28.0))
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "uni-stage-line-{hunk_idx}-{line_idx}"
+                                    )))
+                                    .w(px(13.0))
+                                    .h(px(15.0))
+                                    .rounded(px(2.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(p.code_font(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_staged {
+                                            this.action_unstage_lines(
+                                                fp_stage.clone(),
+                                                hk_stage.clone(),
+                                                vec![line_idx],
+                                                cx,
+                                            );
+                                        } else {
+                                            this.action_stage_lines(
+                                                fp_stage.clone(),
+                                                hk_stage.clone(),
+                                                vec![line_idx],
+                                                cx,
+                                            );
+                                        }
+                                    }))
+                                    .child(if is_staged { "−" } else { "+" }),
+                            )
+                            .when(!is_staged, |row| {
+                                row.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "uni-revert-line-{hunk_idx}-{line_idx}"
+                                        )))
+                                        .w(px(13.0))
+                                        .h(px(15.0))
+                                        .rounded(px(2.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(p.code_font(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(rgb(t.danger)).text_color(rgb(t.danger_fg))
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.action_revert_lines(
+                                                fp_revert.clone(),
+                                                hk_revert.clone(),
+                                                vec![line_idx],
+                                                cx,
+                                            );
+                                        }))
+                                        .child("×"),
+                                )
+                            })
+                            .into_any_element()
+                    });
+
+                // Official JetBrains Unified Diff: Dual Old|New line numbers + optional line actions + 3px vertical VCS bar + clean code margin
                 rendered.push(
                     div()
                         .w_full()
@@ -169,7 +271,7 @@ impl GraftWindow {
                         .bg(rgb(line_bg))
                         .child(
                             div()
-                                .w(p.code_s(61.0))
+                                .w(p.code_s(if is_working { 89.0 } else { 61.0 }))
                                 .h_full()
                                 .flex()
                                 .items_center()
@@ -207,6 +309,7 @@ impl GraftWindow {
                                         .text_color(rgb(t.text_muted))
                                         .child(new_label),
                                 )
+                                .when_some(line_actions, |el, acts| el.child(acts))
                                 .child(
                                     div()
                                         .w(px(3.0))
