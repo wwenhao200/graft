@@ -50,13 +50,13 @@ impl HistogramCounters {
         let bucket = bucket_index(ms);
         self.buckets[bucket].fetch_add(1, Ordering::Relaxed);
         self.total.fetch_add(1, Ordering::Relaxed);
-        if ms > 16.7 {
+        if ms >= 16.7 {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
-        if ms > 50.0 {
+        if ms >= 50.0 {
             self.jank.fetch_add(1, Ordering::Relaxed);
         }
-        if ms > 200.0 {
+        if ms >= 200.0 {
             self.severe_jank.fetch_add(1, Ordering::Relaxed);
         }
         let scaled = (ms * 100.0).round() as u64;
@@ -120,7 +120,7 @@ fn percentile_from_buckets(buckets: &[u64; 8], total: u64, max_ms: f64, p: f64) 
             return if idx == 7 {
                 max_ms.max(500.0)
             } else {
-                BUCKET_UPPER_BOUNDS_MS[idx].min(max_ms.max(BUCKET_UPPER_BOUNDS_MS[idx]))
+                BUCKET_UPPER_BOUNDS_MS[idx].min(max_ms)
             };
         }
     }
@@ -129,12 +129,13 @@ fn percentile_from_buckets(buckets: &[u64; 8], total: u64, max_ms: f64, p: f64) 
 
 fn build_snapshot(
     buckets: [u64; 8],
-    total: u64,
+    _total: u64,
     dropped: u64,
     jank: u64,
     severe_jank: u64,
     max_ms: f64,
 ) -> FrameSnapshot {
+    let total: u64 = buckets.iter().sum();
     if total == 0 {
         return FrameSnapshot::default();
     }
@@ -144,9 +145,9 @@ fn build_snapshot(
         p95_ms: percentile_from_buckets(&buckets, total, max_ms, 0.95),
         p99_ms: percentile_from_buckets(&buckets, total, max_ms, 0.99),
         max_ms,
-        dropped_count: dropped,
-        jank_count: jank,
-        severe_jank_count: severe_jank,
+        dropped_count: dropped.min(total),
+        jank_count: jank.min(total),
+        severe_jank_count: severe_jank.min(total),
         buckets,
     }
 }
@@ -172,13 +173,15 @@ impl FrameTracker {
     }
 
     /// Record a single frame/render duration in milliseconds (zero heap allocation).
+    /// Non-finite (`NaN`) or negative durations are ignored so they do not bias percentiles.
     pub fn record_frame_ms(&self, duration_ms: f64) {
-        let clamped = if duration_ms.is_finite() && duration_ms >= 0.0 {
+        if duration_ms.is_nan() || duration_ms < 0.0 {
+            return;
+        }
+        let clamped = if duration_ms.is_finite() {
             duration_ms.min(MAX_RECORDABLE_MS)
-        } else if duration_ms.is_infinite() && duration_ms.is_sign_positive() {
-            MAX_RECORDABLE_MS
         } else {
-            0.0
+            MAX_RECORDABLE_MS
         };
         self.session.record(clamped);
         self.window.record(clamped);

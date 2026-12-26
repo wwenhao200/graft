@@ -7,7 +7,7 @@ use crate::schema::FreezeSeverity;
 use crate::session::now_unix_ms;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,8 @@ pub struct FreezeEvent {
 struct WatchdogShared {
     started: Instant,
     armed: AtomicBool,
-    stop: AtomicBool,
+    stop_lock: Mutex<bool>,
+    stop_cvar: Condvar,
     last_ack_rel_ms: AtomicU64,
     warning_count: AtomicU64,
     severe_count: AtomicU64,
@@ -64,7 +65,8 @@ impl FreezeWatchdog {
         let shared = Arc::new(WatchdogShared {
             started: Instant::now(),
             armed: AtomicBool::new(false),
-            stop: AtomicBool::new(false),
+            stop_lock: Mutex::new(false),
+            stop_cvar: Condvar::new(),
             last_ack_rel_ms: AtomicU64::new(0),
             warning_count: AtomicU64::new(0),
             severe_count: AtomicU64::new(0),
@@ -83,9 +85,24 @@ impl FreezeWatchdog {
                 let mut last_reported_ack = u64::MAX;
                 let mut reported_level: u8 = 0; // 0 = none, 1 = warn, 2 = severe
 
-                while !bg.stop.load(Ordering::Acquire) {
-                    thread::sleep(poll);
-                    if bg.stop.load(Ordering::Acquire) || !bg.armed.load(Ordering::Acquire) {
+                loop {
+                    let stopped = match bg.stop_lock.lock() {
+                        Ok(guard) => {
+                            if *guard {
+                                true
+                            } else {
+                                bg.stop_cvar
+                                    .wait_timeout(guard, poll)
+                                    .map(|(g, _)| *g)
+                                    .unwrap_or(true)
+                            }
+                        }
+                        Err(_) => true,
+                    };
+                    if stopped {
+                        break;
+                    }
+                    if !bg.armed.load(Ordering::Acquire) {
                         continue;
                     }
                     let ack = bg.last_ack_rel_ms.load(Ordering::Acquire);
@@ -177,7 +194,10 @@ impl FreezeWatchdog {
     }
 
     pub fn stop(&self) {
-        self.shared.stop.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.shared.stop_lock.lock() {
+            *guard = true;
+            self.shared.stop_cvar.notify_all();
+        }
         if let Ok(mut guard) = self.handle.lock() {
             if let Some(h) = guard.take() {
                 let _ = h.join();
