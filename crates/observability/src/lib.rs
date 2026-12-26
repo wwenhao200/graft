@@ -5,3 +5,4 @@
 
 pub mod privacy;
 pub mod schema;
+pub mod session;
