@@ -786,6 +786,7 @@ pub struct GraftWindow {
     pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
     pub(crate) terminal_launcher_open: bool,
     pub(crate) terminal_launcher_pos: (f32, f32),
+    pub(crate) terminal_launcher_selected_idx: usize,
     pub(crate) detected_agent_presets: Vec<graft_agent_manager::presets::DetectedAgentPreset>,
     pub(crate) herdr_runtime: Arc<dyn graft_agent_manager::runtime::AgentRuntime>,
     pub(crate) active_center_tab: CenterTab,
@@ -862,9 +863,11 @@ pub struct GraftWindow {
 
     // Overlays, modals & welcome navigation
     pub(crate) project_picker_open: bool,
+    pub(crate) project_picker_selected_idx: usize,
     pub(crate) recent_repo_meta: HashMap<String, ops::ProjectProbeInfo>,
     pub(crate) branch_picker_open: bool,
     pub(crate) branch_picker_query: String,
+    pub(crate) branch_picker_selected_idx: usize,
     pub(crate) palette_open: bool,
     pub(crate) palette_query: String,
     pub(crate) palette_selected_idx: usize,
@@ -993,6 +996,7 @@ impl GraftWindow {
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.branch_picker_query = input.read(cx).value().to_string();
+                    this.branch_picker_selected_idx = 0;
                     cx.notify();
                 }
             },
@@ -1334,6 +1338,7 @@ impl GraftWindow {
             open_terminal_tabs: Vec::new(),
             terminal_launcher_open: false,
             terminal_launcher_pos: (0.0, 0.0),
+            terminal_launcher_selected_idx: 0,
             detected_agent_presets: graft_agent_manager::presets::detect_installed_presets(),
             herdr_runtime: Arc::new(graft_agent_manager::runtime::LocalProcessRuntime::new()),
             active_center_tab: CenterTab::GitLog,
@@ -1398,9 +1403,11 @@ impl GraftWindow {
             diff_right_edit_dirty: false,
             diff_right_edit_crlf: false,
             project_picker_open: false,
+            project_picker_selected_idx: 0,
             recent_repo_meta: HashMap::new(),
             branch_picker_open: false,
             branch_picker_query: String::new(),
+            branch_picker_selected_idx: 0,
             palette_open: false,
             palette_query: String::new(),
             palette_selected_idx: 0,
@@ -3411,7 +3418,9 @@ impl GraftWindow {
             self.close_transient_popovers();
             self.refresh_recent_repo_meta();
             self.branch_picker_open = false;
+            self.terminal_launcher_open = false;
             self.palette_open = false;
+            self.project_picker_selected_idx = 0;
             if self.settings_open {
                 self.cancel_settings_draft(None, cx);
             }
@@ -3637,11 +3646,13 @@ impl GraftWindow {
         if self.branch_picker_open {
             self.close_transient_popovers();
             self.project_picker_open = false;
+            self.terminal_launcher_open = false;
             self.palette_open = false;
             if self.settings_open {
                 self.cancel_settings_draft(Some(window), cx);
             }
             self.branch_picker_query.clear();
+            self.branch_picker_selected_idx = 0;
             self.branch_picker_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
                 input.focus_handle(cx).focus(window, cx);
@@ -7289,12 +7300,40 @@ impl GraftWindow {
             mods.control
         };
 
-        // When `+` terminal/agent launcher popup is open, handle Escape and `1..9` quick-launch digits.
+        // When `+` terminal/agent launcher popup is open, handle Escape, Up/Down/Enter, and `1..9` digits.
         if self.terminal_launcher_open {
             if key == "escape" {
                 self.terminal_launcher_open = false;
                 cx.notify();
                 return;
+            }
+            let count = self.terminal_launcher_items().len();
+            match key {
+                "down" => {
+                    self.terminal_launcher_selected_idx =
+                        graft_ui_shell::components::popover_step_index(
+                            self.terminal_launcher_selected_idx,
+                            1,
+                            count,
+                        );
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.terminal_launcher_selected_idx =
+                        graft_ui_shell::components::popover_step_index(
+                            self.terminal_launcher_selected_idx,
+                            -1,
+                            count,
+                        );
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.activate_selected_terminal_launcher_item(window, cx);
+                    return;
+                }
+                _ => {}
             }
             if !primary && !mods.alt && key.len() == 1 {
                 let b = key.as_bytes()[0];
@@ -7352,8 +7391,22 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
-            if self.pending_push.is_some() {
+            if let Some(push) = self.pending_push.as_mut() {
+                if push.push_menu_open || push.push_tags_menu_open {
+                    push.push_menu_open = false;
+                    push.push_tags_menu_open = false;
+                    cx.notify();
+                    return;
+                }
                 self.pending_push = None;
+                cx.notify();
+                return;
+            }
+            if self.branch_filter_modal.take().is_some() {
+                cx.notify();
+                return;
+            }
+            if self.commit_compare.take().is_some() {
                 cx.notify();
                 return;
             }
@@ -7480,6 +7533,70 @@ impl GraftWindow {
                     cx,
                 );
                 return;
+            }
+        }
+
+        // Project switcher keyboard navigation (`Up`/`Down`/`Enter`)
+        if self.project_picker_open {
+            let count = self.project_picker_items().len();
+            match key {
+                "down" => {
+                    self.project_picker_selected_idx =
+                        graft_ui_shell::components::popover_step_index(
+                            self.project_picker_selected_idx,
+                            1,
+                            count,
+                        );
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.project_picker_selected_idx =
+                        graft_ui_shell::components::popover_step_index(
+                            self.project_picker_selected_idx,
+                            -1,
+                            count,
+                        );
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.activate_selected_project_picker_item(window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        // Branch & worktree switcher keyboard navigation (`Up`/`Down`/`Enter`)
+        if self.branch_picker_open {
+            let count = self.branch_picker_items().len();
+            match key {
+                "down" => {
+                    self.branch_picker_selected_idx =
+                        graft_ui_shell::components::popover_step_index(
+                            self.branch_picker_selected_idx,
+                            1,
+                            count,
+                        );
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.branch_picker_selected_idx =
+                        graft_ui_shell::components::popover_step_index(
+                            self.branch_picker_selected_idx,
+                            -1,
+                            count,
+                        );
+                    cx.notify();
+                    return;
+                }
+                "enter" => {
+                    self.activate_selected_branch_picker_item(window, cx);
+                    return;
+                }
+                _ => {}
             }
         }
 

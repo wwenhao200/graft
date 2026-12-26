@@ -1912,10 +1912,47 @@ impl GraftWindow {
     pub(crate) fn toggle_terminal_launcher(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         self.terminal_launcher_open = !self.terminal_launcher_open;
         if self.terminal_launcher_open {
+            self.close_transient_popovers();
+            self.project_picker_open = false;
+            self.branch_picker_open = false;
             self.terminal_launcher_pos = (x, y);
+            self.terminal_launcher_selected_idx = 0;
             self.detected_agent_presets = detect_installed_presets();
         }
         cx.notify();
+    }
+
+    /// Ordered keyboard-navigable entries for the `+` terminal/agent launcher popover.
+    pub(crate) fn terminal_launcher_items(&self) -> Vec<Option<AgentPreset>> {
+        let mut items = vec![Some(AgentPreset::Terminal)];
+        for item in &self.detected_agent_presets {
+            if item.available {
+                items.push(Some(item.preset));
+            }
+        }
+        items.push(None); // New worktree...
+        items
+    }
+
+    pub(crate) fn activate_selected_terminal_launcher_item(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.terminal_launcher_items();
+        if items.is_empty() {
+            return;
+        }
+        let idx = self.terminal_launcher_selected_idx.min(items.len() - 1);
+        let entry = items[idx];
+        match entry {
+            Some(preset) => self.launch_terminal_tab(preset, window, cx),
+            None => {
+                self.terminal_launcher_open = false;
+                self.shell.active_left_panel = Some(graft_ui_shell::ToolPanel::Worktrees);
+                cx.notify();
+            }
+        }
     }
 
     /// Compact Herdr-App-style `+` dropdown menu for launching Terminal, installed coding agents,
@@ -1930,26 +1967,29 @@ impl GraftWindow {
         let menu_left = px((x - 16.0).max(8.0));
         let menu_top = px((y + 8.0).max(36.0));
         let presets = self.detected_agent_presets.clone();
+        let total_items = self.terminal_launcher_items().len();
+        let selected_idx = if total_items == 0 {
+            0
+        } else {
+            self.terminal_launcher_selected_idx.min(total_items - 1)
+        };
+        let mut avail_cursor = 1usize;
+        let preset_kbd_indices: Vec<Option<usize>> = presets
+            .iter()
+            .map(|item| {
+                if item.available {
+                    let i = avail_cursor;
+                    avail_cursor += 1;
+                    Some(i)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let worktree_kbd_idx = avail_cursor;
 
-        div()
-            .id("terminal-launcher-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.terminal_launcher_open = false;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    this.terminal_launcher_open = false;
-                    cx.notify();
-                }),
-            )
-            .on_scroll(cx.listener(|this, _, _, cx| {
+        graft_ui_shell::components::IntPopoverBackdrop::new("terminal-launcher-backdrop")
+            .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.terminal_launcher_open = false;
                 cx.notify();
             }))
@@ -1975,6 +2015,9 @@ impl GraftWindow {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
                         cx.stop_propagation();
                     })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_scroll(|_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -1989,7 +2032,10 @@ impl GraftWindow {
                             .items_center()
                             .justify_between()
                             .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .when(selected_idx == 0, |el| el.bg(rgb(t.selected_active)))
+                            .when(selected_idx != 0, |el| {
+                                el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                            })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.launch_terminal_tab(AgentPreset::Terminal, window, cx);
                             }))
@@ -2028,6 +2074,7 @@ impl GraftWindow {
                     .children(presets.into_iter().enumerate().map(|(idx, item)| {
                         let preset = item.preset;
                         let available = item.available;
+                        let kbd_selected = preset_kbd_indices[idx] == Some(selected_idx);
                         let trailing = if let Some(digit) = item.shortcut_digit {
                             digit.to_string()
                         } else {
@@ -2041,9 +2088,12 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .when(kbd_selected, |el| el.bg(rgb(t.selected_active)))
                             .when(available, |el| {
                                 el.cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .when(!kbd_selected, |e| {
+                                        e.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.launch_terminal_tab(preset, window, cx);
                                     }))
@@ -2084,7 +2134,12 @@ impl GraftWindow {
                             .text_size(p.font(13.0))
                             .text_color(rgb(t.text_primary))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .when(selected_idx == worktree_kbd_idx, |el| {
+                                el.bg(rgb(t.selected_active))
+                            })
+                            .when(selected_idx != worktree_kbd_idx, |el| {
+                                el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.terminal_launcher_open = false;
                                 this.shell.active_left_panel =

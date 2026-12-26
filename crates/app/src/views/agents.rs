@@ -70,13 +70,16 @@ impl GraftWindow {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.toggle_terminal_launcher(
                                         f32::from(ev.position.x),
                                         f32::from(ev.position.y),
                                         cx,
                                     );
+                                    if this.terminal_launcher_open {
+                                        this.focus_handle.focus(window, cx);
+                                    }
                                 }),
                             )
                             .child("+"),

@@ -59,6 +59,28 @@ pub(crate) fn project_monogram_bg(name: &str, p: &IntUiPalette) -> u32 {
     lanes[hash % lanes.len()]
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProjectPickerItem {
+    NewRepo,
+    OpenRepo,
+    CloneRepo,
+    AllProjects,
+    CurrentRepo,
+    OpenRecent(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BranchPickerItem {
+    Pull,
+    Commit,
+    Push,
+    NewBranch,
+    CheckoutRevision,
+    Branch(String),
+    Worktree(usize),
+    Tag(String),
+}
+
 impl GraftWindow {
     /// Merged IntelliJ Islands client-side TitleBar + 40px Main Toolbar.
     pub(crate) fn render_toolbar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
@@ -405,7 +427,220 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Floating Project Switcher Popover anchored below the toolbar Project Widget.
+    /// Ordered keyboard-navigable rows in the Project Switcher popover.
+    pub(crate) fn project_picker_items(&self) -> Vec<ProjectPickerItem> {
+        let mut items = vec![
+            ProjectPickerItem::NewRepo,
+            ProjectPickerItem::OpenRepo,
+            ProjectPickerItem::CloneRepo,
+        ];
+        if self.has_valid_repo {
+            items.push(ProjectPickerItem::AllProjects);
+            items.push(ProjectPickerItem::CurrentRepo);
+        }
+        let mut grouped_keys = std::collections::HashSet::new();
+        for grp in &self.state.project_groups {
+            let mut members = Vec::new();
+            for r in &grp.repos {
+                let key = crate::config::normalize_repo_key(r);
+                grouped_keys.insert(key);
+                if !(self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(r))) {
+                    members.push(r.clone());
+                }
+            }
+            if members.is_empty() || grp.collapsed {
+                continue;
+            }
+            for repo_str in members {
+                items.push(ProjectPickerItem::OpenRecent(repo_str));
+            }
+        }
+        for repo_str in &self.state.recent_repos {
+            let key = crate::config::normalize_repo_key(repo_str);
+            if grouped_keys.contains(&key) {
+                continue;
+            }
+            if self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(repo_str)) {
+                continue;
+            }
+            items.push(ProjectPickerItem::OpenRecent(repo_str.clone()));
+        }
+        items
+    }
+
+    pub(crate) fn activate_selected_project_picker_item(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.project_picker_items();
+        if items.is_empty() {
+            return;
+        }
+        let idx = self.project_picker_selected_idx.min(items.len() - 1);
+        let item = items[idx].clone();
+        match item {
+            ProjectPickerItem::NewRepo => self.prompt_init_repository(cx),
+            ProjectPickerItem::OpenRepo => self.prompt_open_repository(cx),
+            ProjectPickerItem::CloneRepo => {
+                self.project_picker_open = false;
+                self.open_text_prompt(
+                    crate::workbench::PendingTextPrompt::CloneRepository,
+                    window,
+                    cx,
+                );
+            }
+            ProjectPickerItem::AllProjects => self.close_repository(cx),
+            ProjectPickerItem::CurrentRepo => {
+                self.project_picker_open = false;
+                cx.notify();
+            }
+            ProjectPickerItem::OpenRecent(repo_str) => {
+                self.open_recent_repository(PathBuf::from(repo_str), cx);
+            }
+        }
+    }
+
+    /// Ordered keyboard-navigable rows in the Branch & Worktree Switcher popover.
+    pub(crate) fn branch_picker_items(&self) -> Vec<BranchPickerItem> {
+        let q = self.branch_picker_query.trim();
+        let grouped = self.workbench.grouped_branches();
+        let filtered_wts: Vec<usize> = self
+            .workbench
+            .worktrees
+            .iter()
+            .enumerate()
+            .filter(|(_, wt)| {
+                let label = wt.branch.as_deref().unwrap_or(wt.head_oid.as_str());
+                let dir = wt
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                q.is_empty() || speed_search_matches(q, label) || speed_search_matches(q, dir)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        let filtered_local: Vec<&graft_git_core::pool::BranchInfo> = grouped
+            .local
+            .iter()
+            .filter(|b| q.is_empty() || speed_search_matches(q, &b.name))
+            .collect();
+        let filtered_remote: Vec<&graft_git_core::pool::BranchInfo> = grouped
+            .remote
+            .iter()
+            .filter(|b| q.is_empty() || speed_search_matches(q, &b.name))
+            .take(30)
+            .collect();
+        let filtered_tags: Vec<String> = self
+            .tags
+            .iter()
+            .filter(|tag| {
+                q.is_empty() || tag.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
+            })
+            .cloned()
+            .collect();
+
+        let show_actions = q.is_empty();
+        let recent_collapsed = self.branch_popup_collapsed.contains("recent") && q.is_empty();
+        let wt_collapsed = self.branch_popup_collapsed.contains("worktrees") && q.is_empty();
+        let local_collapsed = self.branch_popup_collapsed.contains("local") && q.is_empty();
+        let remote_collapsed = self.branch_popup_collapsed.contains("remote") && q.is_empty();
+        let tags_collapsed = self.branch_popup_collapsed.contains("tags") && q.is_empty();
+
+        let mut items = Vec::new();
+        if show_actions {
+            items.push(BranchPickerItem::Pull);
+            items.push(BranchPickerItem::Commit);
+            items.push(BranchPickerItem::Push);
+            items.push(BranchPickerItem::NewBranch);
+            items.push(BranchPickerItem::CheckoutRevision);
+        }
+        if !recent_collapsed {
+            for b in filtered_local.iter().take(5) {
+                items.push(BranchPickerItem::Branch(b.name.clone()));
+            }
+        }
+        if !filtered_wts.is_empty() && !wt_collapsed {
+            for idx in filtered_wts {
+                items.push(BranchPickerItem::Worktree(idx));
+            }
+        }
+        if !local_collapsed {
+            for b in &filtered_local {
+                items.push(BranchPickerItem::Branch(b.name.clone()));
+            }
+        }
+        if !filtered_remote.is_empty() && !remote_collapsed {
+            for b in &filtered_remote {
+                items.push(BranchPickerItem::Branch(b.name.clone()));
+            }
+        }
+        if !tags_collapsed {
+            for tag in filtered_tags {
+                items.push(BranchPickerItem::Tag(tag));
+            }
+        }
+        items
+    }
+
+    pub(crate) fn activate_selected_branch_picker_item(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.branch_picker_items();
+        if items.is_empty() {
+            return;
+        }
+        let idx = self.branch_picker_selected_idx.min(items.len() - 1);
+        let item = items[idx].clone();
+        match item {
+            BranchPickerItem::Pull => {
+                self.branch_picker_open = false;
+                self.action_pull(cx);
+            }
+            BranchPickerItem::Commit => {
+                self.branch_picker_open = false;
+                self.shell.active_left_panel = Some(ToolPanel::Commit);
+                self.shell
+                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                cx.notify();
+            }
+            BranchPickerItem::Push => {
+                self.branch_picker_open = false;
+                self.open_push_modal(cx);
+            }
+            BranchPickerItem::NewBranch => {
+                self.open_text_prompt(
+                    crate::workbench::PendingTextPrompt::NewBranch { start_point: None },
+                    window,
+                    cx,
+                );
+            }
+            BranchPickerItem::CheckoutRevision => {
+                self.open_text_prompt(
+                    crate::workbench::PendingTextPrompt::CheckoutRevision,
+                    window,
+                    cx,
+                );
+            }
+            BranchPickerItem::Branch(branch_name) => {
+                self.branch_picker_open = false;
+                self.action_click_branch(branch_name, cx);
+            }
+            BranchPickerItem::Worktree(idx) => {
+                self.branch_picker_open = false;
+                let _ = self.switch_worktree_index(idx, cx);
+                cx.notify();
+            }
+            BranchPickerItem::Tag(tag) => {
+                self.branch_picker_open = false;
+                self.action_checkout_revision(tag, cx);
+            }
+        }
+    }
+
     pub(crate) fn render_project_picker_popover(
         &self,
         p: &IntUiPalette,
@@ -423,10 +658,26 @@ impl GraftWindow {
             p.s_f32(STRIPE_WIDTH_PX as f32)
         };
 
+        let total_project_items = self.project_picker_items().len();
+        let kbd_sel = if total_project_items == 0 {
+            0
+        } else {
+            self.project_picker_selected_idx
+                .min(total_project_items - 1)
+        };
+        let base_actions = 3usize + usize::from(self.has_valid_repo);
+        let current_kbd_idx = if self.has_valid_repo {
+            Some(base_actions)
+        } else {
+            None
+        };
+        let mut recent_kbd_idx = base_actions + usize::from(self.has_valid_repo);
+
         let render_picker_repo_row = |row_id: String,
                                       repo_str: String,
                                       is_current: bool,
                                       indented: bool,
+                                      is_kbd_selected: bool,
                                       cx: &mut Context<Self>|
          -> AnyElement {
             let path_buf = PathBuf::from(&repo_str);
@@ -477,8 +728,11 @@ impl GraftWindow {
                 .justify_between()
                 .gap(p.s(10.0))
                 .cursor_pointer()
-                .when(is_current, |el| el.bg(rgb(t.selected_active)))
-                .when(!is_current, |el| {
+                .when(is_kbd_selected, |el| el.bg(rgb(t.selected_active)))
+                .when(!is_kbd_selected && is_current, |el| {
+                    el.bg(rgb(t.hover_surface))
+                })
+                .when(!is_current && !is_kbd_selected, |el| {
                     el.hover(move |s| s.bg(rgb(t.hover_surface)))
                         .active(move |s| s.bg(rgb(t.pressed_surface)))
                 })
@@ -685,11 +939,14 @@ impl GraftWindow {
             );
             if !grp.collapsed {
                 for (m_idx, repo_str) in members.into_iter().enumerate() {
+                    let row_selected = recent_kbd_idx == kbd_sel;
+                    recent_kbd_idx += 1;
                     recent_items.push(render_picker_repo_row(
                         format!("g{g_idx}-m{m_idx}"),
                         repo_str,
                         false,
                         true,
+                        row_selected,
                         cx,
                     ));
                 }
@@ -703,11 +960,14 @@ impl GraftWindow {
             if self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(repo_str)) {
                 continue;
             }
+            let row_selected = recent_kbd_idx == kbd_sel;
+            recent_kbd_idx += 1;
             recent_items.push(render_picker_repo_row(
                 format!("u{idx}"),
                 repo_str.clone(),
                 false,
                 false,
+                row_selected,
                 cx,
             ));
         }
@@ -728,6 +988,7 @@ impl GraftWindow {
                     .child(
                         IntListRow::new("project-picker-new", p)
                             .height(28)
+                            .selected(kbd_sel == 0, true)
                             .leading(p.icon("icons/ui/plus.svg", IconSize::Sm, t.icon_default))
                             .label(translate("project.new_repo"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -737,6 +998,7 @@ impl GraftWindow {
                     .child(
                         IntListRow::new("project-picker-open", p)
                             .height(28)
+                            .selected(kbd_sel == 1, true)
                             .leading(p.icon("icons/ui/folder.svg", IconSize::Sm, t.accent))
                             .label(translate("project.open_repo"))
                             .trailing(
@@ -753,6 +1015,7 @@ impl GraftWindow {
                     .child(
                         IntListRow::new("project-picker-clone", p)
                             .height(28)
+                            .selected(kbd_sel == 2, true)
                             .leading(p.icon("icons/ui/branch.svg", IconSize::Sm, t.icon_default))
                             .label(translate("project.clone_repo"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -768,6 +1031,7 @@ impl GraftWindow {
                         el.child(
                             IntListRow::new("project-picker-all-projects", p)
                                 .height(28)
+                                .selected(kbd_sel == 3, true)
                                 .leading(p.icon("icons/ui/dock.svg", IconSize::Sm, t.icon_default))
                                 .label(translate("project.all_projects"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -798,6 +1062,7 @@ impl GraftWindow {
                             cur_path,
                             true,
                             false,
+                            current_kbd_idx == Some(kbd_sel),
                             cx,
                         ))
                     })
@@ -966,6 +1231,37 @@ impl GraftWindow {
 
         // Recent section: HEAD branch + up to 4 recent local branches (grouped by slash folder like IDEA).
         let recent_branches: Vec<_> = filtered_local.iter().copied().take(5).collect();
+        let total_branch_items = self.branch_picker_items().len();
+        let kbd_sel = if total_branch_items == 0 {
+            0
+        } else {
+            self.branch_picker_selected_idx.min(total_branch_items - 1)
+        };
+        let recent_start = if show_actions { 5usize } else { 0usize };
+        let wt_start = recent_start
+            + if !recent_collapsed {
+                recent_branches.len()
+            } else {
+                0
+            };
+        let local_start = wt_start
+            + if !filtered_wts.is_empty() && !wt_collapsed {
+                filtered_wts.len()
+            } else {
+                0
+            };
+        let remote_start = local_start
+            + if !local_collapsed {
+                filtered_local.len()
+            } else {
+                0
+            };
+        let tags_start = remote_start
+            + if !filtered_remote.is_empty() && !remote_collapsed {
+                filtered_remote.len()
+            } else {
+                0
+            };
 
         IntPopoverCard::new("branch-picker-popover", p)
             .position(p.s_f32(158.0), p.s_f32((TOOLBAR_HEIGHT_PX + 4) as f32))
@@ -1034,6 +1330,7 @@ impl GraftWindow {
                                 translate("popup.update_project"),
                                 Some(sc_pull),
                             )
+                            .selected(kbd_sel == 0, true)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker_open = false;
                                 this.action_pull(cx);
@@ -1046,6 +1343,7 @@ impl GraftWindow {
                                 translate("popup.commit"),
                                 Some(sc_commit),
                             )
+                            .selected(kbd_sel == 1, true)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker_open = false;
                                 this.shell.active_left_panel = Some(ToolPanel::Commit);
@@ -1061,6 +1359,7 @@ impl GraftWindow {
                                 translate("popup.push"),
                                 Some(sc_push),
                             )
+                            .selected(kbd_sel == 2, true)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker_open = false;
                                 this.open_push_modal(cx);
@@ -1074,6 +1373,7 @@ impl GraftWindow {
                                 translate("popup.new_branch"),
                                 Some(sc_new_branch),
                             )
+                            .selected(kbd_sel == 3, true)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.open_text_prompt(
@@ -1093,6 +1393,7 @@ impl GraftWindow {
                                 translate("popup.checkout_tag_rev"),
                                 None,
                             )
+                            .selected(kbd_sel == 4, true)
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.open_text_prompt(
@@ -1157,7 +1458,7 @@ impl GraftWindow {
                             let mut row = IntListRow::new(format!("picker-recent-{idx}"), p)
                                 .height(self.shell.row_height_px)
                                 .indent(if folder_prefix.is_some() { 2 } else { 1 })
-                                .selected(is_head, true)
+                                .selected(recent_start + idx == kbd_sel, true)
                                 .leading(p.icon(
                                     if is_head {
                                         "icons/ui/tag.svg"
@@ -1204,49 +1505,50 @@ impl GraftWindow {
                             cx,
                         ))
                         .when(!wt_collapsed, |el| {
-                            el.children(filtered_wts.into_iter().map(|(idx, wt)| {
-                                let active = idx == self.workbench.active_worktree_idx;
-                                let label = wt
-                                    .branch
-                                    .clone()
-                                    .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
-                                let folder = wt
-                                    .path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let mut row = IntListRow::new(format!("picker-wt-{idx}"), p)
-                                    .height(self.shell.row_height_px)
-                                    .indent(1)
-                                    .selected(active, true)
-                                    .leading(p.icon(
-                                        "icons/ui/worktree.svg",
-                                        IconSize::Md,
-                                        t.badge_worktree_fg,
-                                    ))
-                                    .label(label)
-                                    .secondary(folder)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.branch_picker_open = false;
-                                        let _ = this.switch_worktree_index(idx, cx);
-                                        cx.notify();
-                                    }));
-                                if wt.is_main {
-                                    row = row.trailing(IntBadge::neutral(
-                                        translate("worktree.main_badge"),
-                                        p,
-                                    ));
-                                }
-                                if wt.dirty_count > 0 {
-                                    row = row.trailing(IntBadge::colored(
-                                        format!("{}*", wt.dirty_count),
-                                        t.badge_head_bg,
-                                        t.badge_head_fg,
-                                    ));
-                                }
-                                row
-                            }))
+                            el.children(filtered_wts.into_iter().enumerate().map(
+                                |(pos, (idx, wt))| {
+                                    let label = wt
+                                        .branch
+                                        .clone()
+                                        .unwrap_or_else(|| wt.head_oid.chars().take(7).collect());
+                                    let folder = wt
+                                        .path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let mut row = IntListRow::new(format!("picker-wt-{idx}"), p)
+                                        .height(self.shell.row_height_px)
+                                        .indent(1)
+                                        .selected(wt_start + pos == kbd_sel, true)
+                                        .leading(p.icon(
+                                            "icons/ui/worktree.svg",
+                                            IconSize::Md,
+                                            t.badge_worktree_fg,
+                                        ))
+                                        .label(label)
+                                        .secondary(folder)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.branch_picker_open = false;
+                                            let _ = this.switch_worktree_index(idx, cx);
+                                            cx.notify();
+                                        }));
+                                    if wt.is_main {
+                                        row = row.trailing(IntBadge::neutral(
+                                            translate("worktree.main_badge"),
+                                            p,
+                                        ));
+                                    }
+                                    if wt.dirty_count > 0 {
+                                        row = row.trailing(IntBadge::colored(
+                                            format!("{}*", wt.dirty_count),
+                                            t.badge_head_bg,
+                                            t.badge_head_fg,
+                                        ));
+                                    }
+                                    row
+                                },
+                            ))
                         })
                     })
                     // Local section
@@ -1276,7 +1578,7 @@ impl GraftWindow {
                             let mut row = IntListRow::new(format!("picker-local-{idx}"), p)
                                 .height(self.shell.row_height_px)
                                 .indent(1)
-                                .selected(is_head, true)
+                                .selected(local_start + idx == kbd_sel, true)
                                 .leading(p.icon(
                                     if is_head {
                                         "icons/ui/tag.svg"
@@ -1326,6 +1628,7 @@ impl GraftWindow {
                                 IntListRow::new(format!("picker-remote-{idx}"), p)
                                     .height(self.shell.row_height_px)
                                     .indent(1)
+                                    .selected(remote_start + idx == kbd_sel, true)
                                     .leading(p.icon(
                                         "icons/ui/remote-branch.svg",
                                         IconSize::Sm,
@@ -1374,6 +1677,7 @@ impl GraftWindow {
                         } else {
                             el.children(filtered_tags.into_iter().enumerate().map(|(i, tag)| {
                                 let checkout_tag = tag.clone();
+                                let tag_selected = tags_start + i == kbd_sel;
                                 div()
                                     .id(SharedString::from(format!("picker-tag-{i}")))
                                     .h(p.s(26.0))
@@ -1385,7 +1689,10 @@ impl GraftWindow {
                                     .items_center()
                                     .gap(p.s(8.0))
                                     .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .when(tag_selected, |el| el.bg(rgb(t.selected_active)))
+                                    .when(!tag_selected, |el| {
+                                        el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.branch_picker_open = false;
                                         this.action_checkout_revision(checkout_tag.clone(), cx);

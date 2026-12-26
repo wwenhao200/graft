@@ -2737,12 +2737,8 @@ impl GraftWindow {
             (x, 120.0)
         };
 
-        div()
-            .id("log-ref-overflow-backdrop")
-            .absolute()
-            .inset_0()
-            .on_click(cx.listener(|this, _, _, cx| {
-                cx.stop_propagation();
+        graft_ui_shell::components::IntPopoverBackdrop::new("log-ref-overflow-backdrop")
+            .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.log_ref_overflow_oid = None;
                 this.log_ref_overflow_pos = None;
                 cx.notify();
@@ -2756,7 +2752,6 @@ impl GraftWindow {
                     .max_h(p.s(260.0))
                     .p(p.s(8.0))
                     .gap(p.s(4.0))
-                    .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .w_full()

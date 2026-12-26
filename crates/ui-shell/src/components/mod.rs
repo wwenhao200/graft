@@ -26,7 +26,10 @@ pub use dropdown::{IntDropdown, IntDropdownOption};
 pub use focus_ring::{TabStopScope, focus_ring_filled, focus_ring_outlined};
 pub use input::{IntCodeEditor, IntTextArea, IntTextField};
 pub use list_row::{IntListRow, selection_background, split_highlight_segments};
-pub use overlay::{AlertButtonSlot, IntAlertDialog, IntAlertKind, IntModalDialog, IntPopoverCard};
+pub use overlay::{
+    AlertButtonSlot, IntAlertDialog, IntAlertKind, IntModalDialog, IntPopoverBackdrop,
+    IntPopoverCard, popover_step_index,
+};
 pub use palette::{IconSize, IntUiPalette, icon_svg_sized};
 pub use panel_header::{IntPanelHeader, IntPanelTab};
 pub use scroll::{

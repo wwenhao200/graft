@@ -152,37 +152,11 @@ impl IntContextMenu {
 impl RenderOnce for IntContextMenu {
     fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
-        let mut backdrop = div()
-            .id(SharedString::from(format!("{}-backdrop", self.id)))
-            .absolute()
-            .inset_0()
-            .occlude();
+        let mut backdrop = crate::components::overlay::IntPopoverBackdrop::new(SharedString::from(
+            format!("{}-backdrop", self.id),
+        ));
         if let Some(cb) = self.on_dismiss {
-            let cb_left = Rc::clone(&cb);
-            let cb_right = Rc::clone(&cb);
-            let cb_mid = Rc::clone(&cb);
-            let cb_scroll = Rc::clone(&cb);
-            backdrop = backdrop
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    cb_left(&(), window, cx);
-                })
-                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                    cx.stop_propagation();
-                    cb_right(&(), window, cx);
-                })
-                .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-                    cx.stop_propagation();
-                    cb_mid(&(), window, cx);
-                })
-                .on_scroll(move |_, window, cx| {
-                    cx.stop_propagation();
-                    cb_scroll(&(), window, cx);
-                });
-        } else {
-            backdrop = backdrop
-                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation());
+            backdrop = backdrop.on_dismiss(move |_, window, cx| cb(&(), window, cx));
         }
 
         let p = &self.palette;

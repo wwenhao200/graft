@@ -5153,24 +5153,11 @@ impl GraftWindow {
         let path_copy = pop.path.clone();
         let summary_copy = pop.summary.clone();
 
-        div()
-            .id("blame-popover-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.diff_blame_popover = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    this.diff_blame_popover = None;
-                    cx.notify();
-                }),
-            )
+        graft_ui_shell::components::IntPopoverBackdrop::new("blame-popover-backdrop")
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.diff_blame_popover = None;
+                cx.notify();
+            }))
             .child(
                 div()
                     .id("blame-popover-card")
@@ -5197,6 +5184,12 @@ impl GraftWindow {
                         cx.stop_propagation();
                     })
                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_scroll(|_, _, cx| {
                         cx.stop_propagation();
                     })
                     .child(

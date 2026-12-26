@@ -13,6 +13,81 @@ use graft_theme_intui::IntUiTokens;
 use std::rc::Rc;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+type DismissHandler = Rc<dyn Fn(&(), &mut Window, &mut App) + 'static>;
+
+/// Step a popover highlight index forward or backward with wrap-around.
+pub fn popover_step_index(current: usize, delta: isize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let len = count as isize;
+    ((current % count) as isize + delta).rem_euclid(len) as usize
+}
+
+/// Shared full-viewport transparent backdrop for anchored popovers and context menus.
+/// Enforces consistent Left / Right / Middle mouse-down + wheel scroll dismissal while
+/// stopping propagation so underlying panes never receive stray clicks or scrolls.
+#[derive(IntoElement)]
+pub struct IntPopoverBackdrop {
+    id: ElementId,
+    on_dismiss: Option<DismissHandler>,
+    children: Vec<AnyElement>,
+}
+
+impl IntPopoverBackdrop {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            on_dismiss: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn on_dismiss(mut self, handler: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn child(mut self, el: impl IntoElement) -> Self {
+        self.children.push(el.into_any_element());
+        self
+    }
+}
+
+impl RenderOnce for IntPopoverBackdrop {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let mut backdrop = div().id(self.id).absolute().inset_0().occlude();
+        if let Some(cb) = self.on_dismiss {
+            let cb_left = Rc::clone(&cb);
+            let cb_right = Rc::clone(&cb);
+            let cb_mid = Rc::clone(&cb);
+            let cb_scroll = Rc::clone(&cb);
+            backdrop = backdrop
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_left(&(), window, cx);
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_right(&(), window, cx);
+                })
+                .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_mid(&(), window, cx);
+                })
+                .on_scroll(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_scroll(&(), window, cx);
+                });
+        } else {
+            backdrop = backdrop
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation());
+        }
+        backdrop.children(self.children)
+    }
+}
 
 /// Elevated Int UI floating popover card (`8px` radius, subtle shadow, backdrop click-away).
 #[derive(IntoElement)]
@@ -23,7 +98,7 @@ pub struct IntPopoverCard {
     width_px: f32,
     advertiser: Option<SharedString>,
     palette: IntUiPalette,
-    on_dismiss: Option<ClickHandler>,
+    on_dismiss: Option<DismissHandler>,
     children: Vec<AnyElement>,
 }
 
@@ -57,10 +132,7 @@ impl IntPopoverCard {
         self
     }
 
-    pub fn on_dismiss(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_dismiss(mut self, handler: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
     }
@@ -75,49 +147,49 @@ impl RenderOnce for IntPopoverCard {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         crate::components::focus_ring::set_tab_stops_suppressed(false);
         let t = self.palette.tokens;
-        let mut backdrop = div()
-            .id(SharedString::from(format!("{}-backdrop", self.id)))
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+        let mut backdrop =
+            IntPopoverBackdrop::new(SharedString::from(format!("{}-backdrop", self.id)));
         if let Some(cb) = self.on_dismiss {
-            backdrop = backdrop.on_click(move |ev, window, cx| cb(ev, window, cx));
+            backdrop = backdrop.on_dismiss(move |_, window, cx| cb(&(), window, cx));
         }
 
         let p = &self.palette;
-        div().absolute().inset_0().child(backdrop).child(
-            div()
-                .id(self.id)
-                .absolute()
-                .top(p.s(self.top_px))
-                .left(p.s(self.left_px))
-                .w(p.s(self.width_px))
-                .rounded(p.s(OVERLAY_RADIUS_PX as f32))
-                .bg(rgb(t.popover_surface))
-                .border_1()
-                .border_color(rgb(t.popup_border))
-                .shadow(p.overlay_shadow())
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .children(self.children)
-                .when_some(self.advertiser, |el, hint| {
-                    el.child(
-                        div()
-                            .px(p.s(12.0))
-                            .py(p.s(6.0))
-                            .bg(rgb(t.popup_advertiser_bg))
-                            .flex()
-                            .items_center()
-                            .text_size(p.font(12.0))
-                            .line_height(p.line_height(16.0))
-                            .text_color(rgb(t.text_muted))
-                            .child(hint),
-                    )
-                }),
-        )
+        let card = div()
+            .id(self.id)
+            .absolute()
+            .top(p.s(self.top_px))
+            .left(p.s(self.left_px))
+            .w(p.s(self.width_px))
+            .rounded(p.s(OVERLAY_RADIUS_PX as f32))
+            .bg(rgb(t.popover_surface))
+            .border_1()
+            .border_color(rgb(t.popup_border))
+            .shadow(p.overlay_shadow())
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .children(self.children)
+            .when_some(self.advertiser, |el, hint| {
+                el.child(
+                    div()
+                        .px(p.s(12.0))
+                        .py(p.s(6.0))
+                        .bg(rgb(t.popup_advertiser_bg))
+                        .flex()
+                        .items_center()
+                        .text_size(p.font(12.0))
+                        .line_height(p.line_height(16.0))
+                        .text_color(rgb(t.text_muted))
+                        .child(hint),
+                )
+            });
+
+        backdrop.child(card)
     }
 }
 
@@ -718,6 +790,15 @@ mod tests {
         let p = IntUiPalette::from_mode(IntUiMode::Dark);
         let default_alert = IntAlertDialog::new("a1", "Delete branch?", "Cannot undo.", &p);
         assert_eq!(default_alert.resolved_width_px(), 370.0);
+    }
+
+    #[::core::prelude::v1::test]
+    fn popover_step_index_wraps_and_handles_empty() {
+        assert_eq!(popover_step_index(0, 1, 0), 0);
+        assert_eq!(popover_step_index(0, 1, 4), 1);
+        assert_eq!(popover_step_index(3, 1, 4), 0);
+        assert_eq!(popover_step_index(0, -1, 4), 3);
+        assert_eq!(popover_step_index(10, 1, 4), 3);
 
         let wide_alert =
             IntAlertDialog::new("a2", "Force push?", "History will be overwritten.", &p)
