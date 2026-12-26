@@ -35,6 +35,7 @@ pub struct FlushReport {
     pub sent_batches: usize,
     pub dropped_batches: usize,
     pub deferred_batches: usize,
+    pub retry_after: Option<Duration>,
 }
 
 /// Reserved configuration for Phase 3 HTTP/JSON server ingestion (`POST <endpoint>/v1/ingest`).
@@ -149,8 +150,14 @@ impl LocalOutboxQueue {
                     let _ = fs::remove_file(&path);
                     report.dropped_batches += 1;
                 }
-                Ok(SendOutcome::RetryAfter(_)) | Err(_) => {
+                Ok(SendOutcome::RetryAfter(wait)) => {
                     report.deferred_batches += 1;
+                    report.retry_after = Some(wait);
+                    break;
+                }
+                Err(_) => {
+                    report.deferred_batches += 1;
+                    report.retry_after = Some(Duration::from_secs(60));
                     break;
                 }
             }

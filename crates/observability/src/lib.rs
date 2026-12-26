@@ -121,6 +121,8 @@ struct ObservabilityRuntime {
     ops: Arc<OpTracker>,
     memory: Arc<MemoryTracker>,
     watchdog: FreezeWatchdog,
+    active_view: Arc<Mutex<String>>,
+    store: Arc<LocalJsonlStore>,
     outbox: Arc<LocalOutboxQueue>,
     remote: Arc<Mutex<RemoteSettingsState>>,
     breadcrumbs: Arc<Mutex<VecDeque<String>>>,
@@ -160,6 +162,7 @@ pub fn init(config: ObservabilityConfig) {
             upload_performance: config.upload_performance,
         }));
         let breadcrumbs = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_BREADCRUMBS)));
+        let active_view = Arc::new(Mutex::new("startup".to_string()));
 
         let (tx, rx) = mpsc::sync_channel::<WorkerMsg>(WORKER_CHANNEL_CAPACITY);
 
@@ -195,6 +198,7 @@ pub fn init(config: ObservabilityConfig) {
         let bg_frames = Arc::clone(&frames);
         let bg_memory = Arc::clone(&memory);
         let bg_session = Arc::clone(&session);
+        let bg_active_view = Arc::clone(&active_view);
         let bg_app = app_meta.clone();
         let transport: Arc<dyn RemoteTransport> = Arc::new(NoopTransport);
 
@@ -204,6 +208,7 @@ pub fn init(config: ObservabilityConfig) {
                 let mut last_heartbeat = Instant::now();
                 let mut last_mem_sample = Instant::now();
                 let mut last_frame_flush = Instant::now();
+                let mut next_retry_at: Option<Instant> = None;
 
                 let persist = |env: &TelemetryEnvelope| {
                     let _ = bg_store.append_envelope(env);
@@ -248,7 +253,9 @@ pub fn init(config: ObservabilityConfig) {
                                 );
                                 persist(&env);
                             }
-                            let _ = bg_outbox.flush_with(transport.as_ref());
+                            if next_retry_at.is_none_or(|t| Instant::now() >= t) {
+                                let _ = bg_outbox.flush_with(transport.as_ref());
+                            }
                             break;
                         }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -257,7 +264,11 @@ pub fn init(config: ObservabilityConfig) {
                     if last_heartbeat.elapsed() >= Duration::from_secs(10) {
                         last_heartbeat = Instant::now();
                         let rss = bg_memory.snapshot().current_rss_mb;
-                        bg_session.heartbeat("active", rss);
+                        let view = bg_active_view
+                            .lock()
+                            .map(|g| g.clone())
+                            .unwrap_or_else(|_| "unknown".to_string());
+                        bg_session.heartbeat(&view, rss);
                     }
                     if last_mem_sample.elapsed() >= Duration::from_secs(30) {
                         last_mem_sample = Instant::now();
@@ -283,7 +294,10 @@ pub fn init(config: ObservabilityConfig) {
                             );
                             persist(&env);
                         }
-                        let _ = bg_outbox.flush_with(transport.as_ref());
+                        if next_retry_at.is_none_or(|t| Instant::now() >= t) {
+                            let rep = bg_outbox.flush_with(transport.as_ref());
+                            next_retry_at = rep.retry_after.map(|d| Instant::now() + d);
+                        }
                     }
                 }
             })
@@ -298,6 +312,8 @@ pub fn init(config: ObservabilityConfig) {
             ops,
             memory,
             watchdog,
+            active_view,
+            store,
             outbox,
             remote,
             breadcrumbs,
@@ -379,6 +395,9 @@ pub fn ack_ui_thread() {
 pub fn set_active_view(view: &str) {
     if let Some(rt) = RUNTIME.get() {
         rt.watchdog.set_active_view(view);
+        if let Ok(mut g) = rt.active_view.lock() {
+            *g = view.to_string();
+        }
     }
 }
 
@@ -420,13 +439,33 @@ pub fn record_panic(location: &str, message: &str, thread: &str) {
         rt.session.record_panic_exit();
         let active_view = rt.watchdog.active_view();
         let crumbs = recent_breadcrumbs();
-        rt.emit(TelemetryEvent::CrashReport {
-            location: redact(location),
-            message: redact(message),
-            thread: redact(thread),
-            active_view,
-            breadcrumbs: crumbs,
-        });
+        let env = TelemetryEnvelope::new(
+            generate_id("evt"),
+            now_unix_ms(),
+            rt.app_meta.clone(),
+            rt.session.metadata(),
+            TelemetryEvent::CrashReport {
+                location: redact(location),
+                message: redact(message),
+                thread: redact(thread),
+                active_view,
+                breadcrumbs: crumbs,
+            },
+        );
+        // Persist synchronously so CrashReport is never lost if the process exits immediately.
+        let _ = rt.store.append_envelope(&env);
+        let queue_crash = rt
+            .remote
+            .lock()
+            .map(|r| {
+                r.enabled
+                    && r.upload_crashes
+                    && !r.endpoint.as_deref().unwrap_or("").trim().is_empty()
+            })
+            .unwrap_or(false);
+        if queue_crash {
+            let _ = rt.outbox.enqueue(&env);
+        }
     }
 }
 
