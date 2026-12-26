@@ -260,6 +260,7 @@ pub(crate) struct PendingPushModal {
 pub(crate) struct PendingInteractiveRebaseModal {
     pub(crate) base_oid: String,
     pub(crate) entries: Vec<ops::RebasePlanEntry>,
+    pub(crate) reword_inputs: HashMap<String, Entity<InputState>>,
 }
 
 #[derive(Debug, Clone)]
@@ -6158,8 +6159,11 @@ impl GraftWindow {
                 }
                 match res {
                     Ok(entries) if !entries.is_empty() => {
-                        view.pending_rebase =
-                            Some(PendingInteractiveRebaseModal { base_oid, entries });
+                        view.pending_rebase = Some(PendingInteractiveRebaseModal {
+                            base_oid,
+                            entries,
+                            reword_inputs: HashMap::new(),
+                        });
                         cx.notify();
                     }
                     Ok(_) => {
@@ -6179,10 +6183,44 @@ impl GraftWindow {
         .detach();
     }
 
+    pub(crate) fn ensure_rebase_reword_input(
+        &mut self,
+        oid: String,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(m) = self.pending_rebase.as_mut() {
+            let input = m
+                .reword_inputs
+                .entry(oid)
+                .or_insert_with(|| {
+                    cx.new(|cx| {
+                        let mut st =
+                            InputState::new(window, cx).placeholder("New commit message...");
+                        st.set_value(initial, window, cx);
+                        st
+                    })
+                })
+                .clone();
+            input.read(cx).focus_handle(cx).focus(window, cx);
+        }
+    }
+
     pub(crate) fn action_run_interactive_rebase(&mut self, cx: &mut Context<Self>) {
-        let Some(modal) = self.pending_rebase.take() else {
+        let Some(mut modal) = self.pending_rebase.take() else {
             return;
         };
+        for entry in &mut modal.entries {
+            if entry.action == ops::RebaseAction::Reword
+                && let Some(input) = modal.reword_inputs.get(&entry.oid)
+            {
+                let text = input.read(cx).value().to_string();
+                if !text.trim().is_empty() {
+                    entry.reword_message = Some(text);
+                }
+            }
+        }
         let repo = self.active_repo_path();
         let short: String = modal.base_oid.chars().take(7).collect();
         let count = modal.entries.len();
@@ -6191,7 +6229,14 @@ impl GraftWindow {
             format!("Running interactive rebase from {short}..."),
             async move {
                 ops::run_interactive_rebase(&repo, &modal.base_oid, &modal.entries).await?;
-                Ok(format!("Interactive rebase completed ({count} commit(s))"))
+                if ops::detect_repo_operation_state(&repo).await
+                    == Some(ops::RepoOperationState::Rebase)
+                {
+                    Ok("Interactive rebase paused for editing — amend changes, then click Continue"
+                        .to_string())
+                } else {
+                    Ok(format!("Interactive rebase completed ({count} commit(s))"))
+                }
             },
             cx,
         );

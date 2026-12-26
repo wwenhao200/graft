@@ -1464,6 +1464,8 @@ pub async fn rebase_autosquash(repo: &Path, base_oid: &str) -> Result<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebaseAction {
     Pick,
+    Reword,
+    Edit,
     Squash,
     Fixup,
     Drop,
@@ -1473,6 +1475,8 @@ impl RebaseAction {
     pub fn as_keyword(self) -> &'static str {
         match self {
             Self::Pick => "pick",
+            Self::Reword => "reword",
+            Self::Edit => "edit",
             Self::Squash => "squash",
             Self::Fixup => "fixup",
             Self::Drop => "drop",
@@ -1481,7 +1485,9 @@ impl RebaseAction {
 
     pub fn next_cycle(self) -> Self {
         match self {
-            Self::Pick => Self::Squash,
+            Self::Pick => Self::Reword,
+            Self::Reword => Self::Edit,
+            Self::Edit => Self::Squash,
             Self::Squash => Self::Fixup,
             Self::Fixup => Self::Drop,
             Self::Drop => Self::Pick,
@@ -1496,18 +1502,46 @@ pub struct RebasePlanEntry {
     pub short_oid: String,
     pub summary: String,
     pub action: RebaseAction,
+    /// Replacement commit message used when `action == RebaseAction::Reword`.
+    pub reword_message: Option<String>,
 }
 
 /// Serialize a visual rebase plan into Git's `git-rebase-todo` format.
+///
+/// `RebaseAction::Reword` with a non-empty `reword_message` is emitted as `pick` followed by
+/// `exec git commit --amend --no-verify -m '<escaped>'` so it runs non-interactively and
+/// survives `edit` pauses without external temp files.
 pub fn format_rebase_todo(entries: &[RebasePlanEntry]) -> String {
     let mut out = String::new();
     for entry in entries {
-        out.push_str(entry.action.as_keyword());
-        out.push(' ');
-        out.push_str(&entry.oid);
-        out.push(' ');
-        out.push_str(entry.summary.trim());
-        out.push('\n');
+        match entry.action {
+            RebaseAction::Reword => {
+                out.push_str("pick ");
+                out.push_str(&entry.oid);
+                out.push(' ');
+                out.push_str(entry.summary.trim());
+                out.push('\n');
+                if let Some(msg) = entry
+                    .reword_message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let escaped = msg.replace('\'', "'\\''");
+                    out.push_str(&format!(
+                        "exec git commit --amend --no-verify -m '{escaped}'\n"
+                    ));
+                }
+            }
+            _ => {
+                out.push_str(entry.action.as_keyword());
+                out.push(' ');
+                out.push_str(&entry.oid);
+                out.push(' ');
+                out.push_str(entry.summary.trim());
+                out.push('\n');
+            }
+        }
     }
     out
 }
@@ -1545,6 +1579,7 @@ pub async fn list_rebase_plan(repo: &Path, base_oid: &str) -> Result<Vec<RebaseP
             short_oid: short_oid.to_string(),
             summary: summary.to_string(),
             action: RebaseAction::Pick,
+            reword_message: None,
         });
     }
     Ok(entries)
@@ -2257,6 +2292,84 @@ filename main.rs
             .await
             .unwrap();
         assert!(!dir.path().join("r2.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn interactive_rebase_reword_and_edit_pause_continue() {
+        let dir = tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("init.txt"), "init\n").unwrap();
+        stage_files(dir.path(), &["init.txt"]).await.unwrap();
+        commit(dir.path(), "chore: init").await.unwrap();
+
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        stage_files(dir.path(), &["a.txt"]).await.unwrap();
+        commit(dir.path(), "feat: first commit").await.unwrap();
+        let base_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        fs::write(dir.path().join("b.txt"), "two\n").unwrap();
+        stage_files(dir.path(), &["b.txt"]).await.unwrap();
+        commit(dir.path(), "feat: second commit").await.unwrap();
+
+        let mut plan = list_rebase_plan(dir.path(), &base_oid).await.unwrap();
+        assert_eq!(plan.len(), 2);
+        plan[0].action = RebaseAction::Reword;
+        plan[0].reword_message = Some("feat: reworded 'first' commit".to_string());
+        plan[1].action = RebaseAction::Edit;
+
+        let todo = format_rebase_todo(&plan);
+        assert!(todo.contains("exec git commit --amend --no-verify -m"));
+        assert!(todo.contains("edit "));
+
+        // Running interactive rebase should reword commit 0 and pause at commit 1 (`edit`).
+        run_interactive_rebase(dir.path(), &base_oid, &plan)
+            .await
+            .unwrap();
+        assert_eq!(
+            detect_repo_operation_state(dir.path()).await,
+            Some(RepoOperationState::Rebase),
+            "interactive rebase should pause in Rebase state at `edit` commit"
+        );
+
+        // Amend while paused and continue the rebase to completion.
+        fs::write(dir.path().join("b.txt"), "two-edited\n").unwrap();
+        stage_files(dir.path(), &["b.txt"]).await.unwrap();
+        commit_with_options(
+            dir.path(),
+            Some("feat: second commit edited"),
+            CommitOptions {
+                amend: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        continue_repo_operation(dir.path(), RepoOperationState::Rebase)
+            .await
+            .unwrap();
+        assert_eq!(detect_repo_operation_state(dir.path()).await, None);
+
+        let log_out = run_git(dir.path(), &["log", "-2", "--pretty=format:%s"])
+            .await
+            .unwrap()
+            .stdout;
+        assert!(log_out.contains("feat: second commit edited"));
+        assert!(log_out.contains("feat: reworded 'first' commit"));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+            "two-edited\n"
+        );
     }
 
     #[tokio::test]

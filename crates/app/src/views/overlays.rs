@@ -2731,11 +2731,20 @@ impl GraftWindow {
                 .children(entries.into_iter().enumerate().map(|(idx, entry)| {
                     let badge_color = match entry.action {
                         graft_git_core::ops::RebaseAction::Pick => t.accent,
+                        graft_git_core::ops::RebaseAction::Reword => t.git_modified,
+                        graft_git_core::ops::RebaseAction::Edit => t.warning,
                         graft_git_core::ops::RebaseAction::Squash => t.git_added,
-                        graft_git_core::ops::RebaseAction::Fixup => t.warning,
+                        graft_git_core::ops::RebaseAction::Fixup => t.text_secondary,
                         graft_git_core::ops::RebaseAction::Drop => t.danger,
                     };
                     let is_dropped = entry.action == graft_git_core::ops::RebaseAction::Drop;
+                    let is_reword = entry.action == graft_git_core::ops::RebaseAction::Reword;
+                    let is_edit = entry.action == graft_git_core::ops::RebaseAction::Edit;
+                    let reword_input = if is_reword {
+                        modal.reword_inputs.get(&entry.oid).cloned()
+                    } else {
+                        None
+                    };
                     div()
                         .id(SharedString::from(format!("rebase-plan-row-{idx}")))
                         .w_full()
@@ -2746,119 +2755,165 @@ impl GraftWindow {
                         .border_color(rgb(t.hairline_border))
                         .bg(rgb(t.editor_bg))
                         .flex()
-                        .items_center()
-                        .gap(p.s(8.0))
+                        .flex_col()
+                        .gap(p.s(5.0))
                         .child(
                             div()
-                                .id(SharedString::from(format!("rebase-action-pill-{idx}")))
-                                .w(p.s(56.0))
-                                .py(p.s(2.0))
-                                .rounded(p.s(4.0))
-                                .border_1()
-                                .border_color(rgb(badge_color))
-                                .cursor_pointer()
+                                .w_full()
                                 .flex()
                                 .items_center()
-                                .justify_center()
-                                .font_family(p.mono_font.clone())
-                                .text_size(p.font(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(badge_color))
-                                .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.pending_rebase.as_mut()
-                                        && let Some(item) = m.entries.get_mut(idx)
-                                    {
-                                        let mut next = item.action.next_cycle();
-                                        if idx == 0
-                                            && matches!(
-                                                next,
-                                                graft_git_core::ops::RebaseAction::Squash
-                                                    | graft_git_core::ops::RebaseAction::Fixup
-                                            )
-                                        {
-                                            next = graft_git_core::ops::RebaseAction::Drop;
-                                        }
-                                        item.action = next;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(entry.action.as_keyword()),
-                        )
-                        .child(
-                            div()
-                                .font_family(p.mono_font.clone())
-                                .text_size(p.font(11.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(entry.short_oid),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(p.font(12.0))
-                                .text_color(rgb(if is_dropped {
-                                    t.text_muted
-                                } else {
-                                    t.text_primary
-                                }))
-                                .truncate()
-                                .child(entry.summary),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(p.s(2.0))
-                                .flex_shrink_0()
+                                .gap(p.s(8.0))
                                 .child(
-                                    IntIconButton::new(
-                                        SharedString::from(format!("rebase-move-up-{idx}")),
-                                        "icons/ui/chevron-up.svg",
-                                        p,
-                                    )
-                                    .compact()
-                                    .disabled(idx == 0)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
+                                    div()
+                                        .id(SharedString::from(format!("rebase-action-pill-{idx}")))
+                                        .w(p.s(56.0))
+                                        .py(p.s(2.0))
+                                        .rounded(p.s(4.0))
+                                        .border_1()
+                                        .border_color(rgb(badge_color))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .font_family(p.mono_font.clone())
+                                        .text_size(p.font(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(badge_color))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let mut reword_target: Option<(String, String)> = None;
                                             if let Some(m) = this.pending_rebase.as_mut()
-                                                && idx > 0
-                                                && idx < m.entries.len()
+                                                && let Some(item) = m.entries.get_mut(idx)
                                             {
-                                                m.entries.swap(idx - 1, idx);
-                                                if matches!(
-                                                    m.entries[0].action,
-                                                    graft_git_core::ops::RebaseAction::Squash
-                                                        | graft_git_core::ops::RebaseAction::Fixup
-                                                ) {
-                                                    m.entries[0].action =
-                                                        graft_git_core::ops::RebaseAction::Pick;
+                                                let mut next = item.action.next_cycle();
+                                                if idx == 0
+                                                    && matches!(
+                                                        next,
+                                                        graft_git_core::ops::RebaseAction::Squash
+                                                            | graft_git_core::ops::RebaseAction::Fixup
+                                                    )
+                                                {
+                                                    next = graft_git_core::ops::RebaseAction::Drop;
                                                 }
-                                                cx.notify();
+                                                item.action = next;
+                                                if next == graft_git_core::ops::RebaseAction::Reword
+                                                {
+                                                    let oid = item.oid.clone();
+                                                    let initial = item
+                                                        .reword_message
+                                                        .clone()
+                                                        .unwrap_or_else(|| item.summary.clone());
+                                                    reword_target = Some((oid, initial));
+                                                }
                                             }
-                                        },
-                                    )),
+                                            if let Some((oid, initial)) = reword_target {
+                                                this.ensure_rebase_reword_input(
+                                                    oid, initial, window, cx,
+                                                );
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(entry.action.as_keyword()),
                                 )
                                 .child(
-                                    IntIconButton::new(
-                                        SharedString::from(format!("rebase-move-down-{idx}")),
-                                        "icons/ui/chevron-down.svg",
-                                        p,
+                                    div()
+                                        .font_family(p.mono_font.clone())
+                                        .text_size(p.font(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .child(entry.short_oid),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(if is_dropped {
+                                            t.text_muted
+                                        } else {
+                                            t.text_primary
+                                        }))
+                                        .truncate()
+                                        .child(entry.summary),
+                                )
+                                .when(is_edit, |row| {
+                                    row.child(
+                                        div()
+                                            .px(p.s(5.0))
+                                            .py(p.s(1.0))
+                                            .rounded(p.s(3.0))
+                                            .bg(rgb(t.hover_surface))
+                                            .text_size(p.font(11.0))
+                                            .text_color(rgb(t.warning))
+                                            .flex_shrink_0()
+                                            .child("pauses"),
                                     )
-                                    .compact()
-                                    .disabled(idx + 1 >= total)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if let Some(m) = this.pending_rebase.as_mut()
-                                                && idx + 1 < m.entries.len()
-                                            {
-                                                m.entries.swap(idx, idx + 1);
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(2.0))
+                                        .flex_shrink_0()
+                                        .child(
+                                            IntIconButton::new(
+                                                SharedString::from(format!("rebase-move-up-{idx}")),
+                                                "icons/ui/chevron-up.svg",
+                                                p,
+                                            )
+                                            .compact()
+                                            .disabled(idx == 0)
+                                            .on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    if let Some(m) = this.pending_rebase.as_mut()
+                                                        && idx > 0
+                                                        && idx < m.entries.len()
+                                                    {
+                                                        m.entries.swap(idx - 1, idx);
+                                                        if matches!(
+                                                            m.entries[0].action,
+                                                            graft_git_core::ops::RebaseAction::Squash
+                                                                | graft_git_core::ops::RebaseAction::Fixup
+                                                        ) {
+                                                            m.entries[0].action =
+                                                                graft_git_core::ops::RebaseAction::Pick;
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            IntIconButton::new(
+                                                SharedString::from(format!(
+                                                    "rebase-move-down-{idx}"
+                                                )),
+                                                "icons/ui/chevron-down.svg",
+                                                p,
+                                            )
+                                            .compact()
+                                            .disabled(idx + 1 >= total)
+                                            .on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    if let Some(m) = this.pending_rebase.as_mut()
+                                                        && idx + 1 < m.entries.len()
+                                                    {
+                                                        m.entries.swap(idx, idx + 1);
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            )),
+                                        ),
                                 ),
                         )
+                        .when_some(reword_input, |card, input| {
+                            card.child(div().w_full().pl(p.s(64.0)).child(
+                                IntTextField::new(
+                                    SharedString::from(format!("rebase-reword-input-{idx}")),
+                                    p,
+                                )
+                                .input(&input),
+                            ))
+                        })
                 })),
         )
         .footer(
