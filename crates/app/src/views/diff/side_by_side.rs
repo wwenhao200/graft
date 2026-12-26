@@ -1424,6 +1424,8 @@ impl GraftWindow {
                 .h(px(12.0))
                 .flex_shrink_0()
                 .flex()
+                .rounded_b(p.s(graft_ui_shell::ISLAND_RADIUS_PX as f32))
+                .overflow_hidden()
                 .bg(rgb(t.editor_bg))
                 .border_t_1()
                 .border_color(rgb(t.diff_gutter_border))

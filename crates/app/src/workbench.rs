@@ -3235,8 +3235,18 @@ impl GraftWindow {
         }
     }
 
-    /// Open (or focus & refresh) the dedicated IntelliJ-style separate Diff window.
+    /// Open (or focus & refresh) the dedicated IntelliJ-style separate Diff window,
+    /// closing the in-window Diff tab so the detached window is the single active Diff view.
     pub(crate) fn open_diff_in_separate_window(&mut self, cx: &mut Context<Self>) {
+        if let CenterTab::Diff(key) = self.active_center_tab.clone() {
+            if let Some(idx) = self.open_diff_tabs.iter().position(|t| t.key == key) {
+                self.open_diff_tabs.remove(idx);
+            }
+            self.active_center_tab = CenterTab::GitLog;
+            self.shell
+                .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
+            cx.notify();
+        }
         if let Some(handle) = self.diff_window_handle {
             let reused = handle
                 .update(cx, |_, window, _| {
