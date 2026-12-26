@@ -127,6 +127,7 @@ struct ObservabilityRuntime {
     remote: Arc<Mutex<RemoteSettingsState>>,
     breadcrumbs: Arc<Mutex<VecDeque<String>>>,
     tx: SyncSender<WorkerMsg>,
+    local_enabled: AtomicBool,
     shutdown_flag: AtomicBool,
     worker_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -318,6 +319,7 @@ pub fn init(config: ObservabilityConfig) {
             remote,
             breadcrumbs,
             tx: tx.clone(),
+            local_enabled: AtomicBool::new(true),
             shutdown_flag: AtomicBool::new(false),
             worker_handle: Mutex::new(worker_handle),
         });
@@ -342,6 +344,9 @@ pub fn init(config: ObservabilityConfig) {
 
 impl ObservabilityRuntime {
     fn emit(&self, event: TelemetryEvent) {
+        if !self.local_enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let env = TelemetryEnvelope::new(
             generate_id("evt"),
             now_unix_ms(),
@@ -382,7 +387,9 @@ pub fn shutdown() {
 
 pub fn record_frame_ms(duration_ms: f64) {
     if let Some(rt) = RUNTIME.get() {
-        rt.frames.record_frame_ms(duration_ms);
+        if rt.local_enabled.load(Ordering::Relaxed) {
+            rt.frames.record_frame_ms(duration_ms);
+        }
     }
 }
 
@@ -409,6 +416,9 @@ pub fn record_op(
     item_count: Option<u64>,
 ) {
     if let Some(rt) = RUNTIME.get() {
+        if !rt.local_enabled.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(evt) = rt.ops.record_op(category, name, duration_ms, ok, item_count) {
             rt.emit(evt);
         }
@@ -417,6 +427,9 @@ pub fn record_op(
 
 pub fn record_breadcrumb(event: impl AsRef<str>) {
     if let Some(rt) = RUNTIME.get() {
+        if !rt.local_enabled.load(Ordering::Relaxed) {
+            return;
+        }
         let entry = format!("[+{}ms] {}", rt.session.uptime_ms(), redact(event.as_ref()));
         if let Ok(mut q) = rt.breadcrumbs.lock() {
             if q.len() >= MAX_BREADCRUMBS {
@@ -533,6 +546,23 @@ pub fn dec_active_git_ops() {
     if let Some(rt) = RUNTIME.get() {
         rt.memory.dec_active_git_ops();
     }
+}
+
+pub fn set_local_diagnostics_enabled(enabled: bool) {
+    if let Some(rt) = RUNTIME.get() {
+        rt.local_enabled.store(enabled, Ordering::Relaxed);
+    }
+}
+
+/// Zero-I/O, lock-free status-bar health badge state: `(has_unclean_exit, severe_freeze_count)`.
+pub fn health_badge_state() -> (bool, u64) {
+    let Some(rt) = RUNTIME.get() else {
+        return (false, 0);
+    };
+    if !rt.local_enabled.load(Ordering::Relaxed) {
+        return (false, 0);
+    }
+    (rt.last_unclean_exit.is_some(), rt.watchdog.severe_count())
 }
 
 pub fn update_remote_config(

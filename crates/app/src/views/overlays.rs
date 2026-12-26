@@ -1453,7 +1453,9 @@ impl GraftWindow {
                     .into_any_element()
             }
             SettingsCategory::Diagnostics => {
-                let local_state = if draft.telemetry.local_diagnostics_enabled {
+                let local_enabled = draft.telemetry.local_diagnostics_enabled;
+                let remote_enabled = draft.telemetry.remote_upload_enabled;
+                let local_state = if local_enabled {
                     CheckState::Checked
                 } else {
                     CheckState::Unchecked
@@ -1463,7 +1465,7 @@ impl GraftWindow {
                 } else {
                     CheckState::Unchecked
                 };
-                let remote_state = if draft.telemetry.remote_upload_enabled {
+                let remote_state = if remote_enabled {
                     CheckState::Checked
                 } else {
                     CheckState::Unchecked
@@ -1511,12 +1513,16 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("set-diag-indicator-row")
+                            .pl(p.s(20.0))
                             .min_h(p.s(28.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .when(local_enabled, |el| el.cursor_pointer())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !local_enabled {
+                                    return;
+                                }
                                 this.update_settings_draft(
                                     |d| {
                                         d.telemetry.show_health_indicator =
@@ -1526,11 +1532,18 @@ impl GraftWindow {
                                     cx,
                                 );
                             }))
-                            .child(IntCheckbox::new("set-diag-indicator", indicator_state, p))
+                            .child(
+                                IntCheckbox::new("set-diag-indicator", indicator_state, p)
+                                    .disabled(!local_enabled),
+                            )
                             .child(
                                 div()
                                     .text_size(p.font(13.0))
-                                    .text_color(rgb(t.text_primary))
+                                    .text_color(rgb(if local_enabled {
+                                        t.text_primary
+                                    } else {
+                                        t.disabled_fg
+                                    }))
                                     .child(translate("settings.diagnostics.health_indicator")),
                             ),
                     )
@@ -1576,19 +1589,29 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .when(remote_enabled, |el| el.cursor_pointer())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !remote_enabled {
+                                    return;
+                                }
                                 this.update_settings_draft(
                                     |d| d.telemetry.upload_crashes = !d.telemetry.upload_crashes,
                                     Some(window),
                                     cx,
                                 );
                             }))
-                            .child(IntCheckbox::new("set-diag-crashes", crashes_state, p))
+                            .child(
+                                IntCheckbox::new("set-diag-crashes", crashes_state, p)
+                                    .disabled(!remote_enabled),
+                            )
                             .child(
                                 div()
                                     .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_secondary))
+                                    .text_color(rgb(if remote_enabled {
+                                        t.text_secondary
+                                    } else {
+                                        t.disabled_fg
+                                    }))
                                     .child(translate("settings.diagnostics.upload_crashes")),
                             ),
                     )
@@ -1600,8 +1623,11 @@ impl GraftWindow {
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
+                            .when(remote_enabled, |el| el.cursor_pointer())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !remote_enabled {
+                                    return;
+                                }
                                 this.update_settings_draft(
                                     |d| {
                                         d.telemetry.upload_performance =
@@ -1611,11 +1637,18 @@ impl GraftWindow {
                                     cx,
                                 );
                             }))
-                            .child(IntCheckbox::new("set-diag-perf", perf_state, p))
+                            .child(
+                                IntCheckbox::new("set-diag-perf", perf_state, p)
+                                    .disabled(!remote_enabled),
+                            )
                             .child(
                                 div()
                                     .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_secondary))
+                                    .text_color(rgb(if remote_enabled {
+                                        t.text_secondary
+                                    } else {
+                                        t.disabled_fg
+                                    }))
                                     .child(translate("settings.diagnostics.upload_perf")),
                             ),
                     )

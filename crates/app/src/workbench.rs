@@ -991,6 +991,7 @@ pub struct GraftWindow {
     pub(crate) settings_open: bool,
     pub(crate) diagnostics_open: bool,
     pub(crate) diagnostics_tab: DiagnosticsTab,
+    pub(crate) diagnostics_snapshot: Option<graft_observability::DiagnosticsSnapshot>,
     pub(crate) settings_category: SettingsCategory,
     pub(crate) settings_draft: Option<AppSettings>,
     pub(crate) settings_search_query: String,
@@ -1553,6 +1554,7 @@ impl GraftWindow {
             settings_open: false,
             diagnostics_open: false,
             diagnostics_tab: DiagnosticsTab::Performance,
+            diagnostics_snapshot: None,
             settings_category: SettingsCategory::Appearance,
             settings_draft: None,
             settings_search_query: String::new(),
@@ -4559,6 +4561,9 @@ impl GraftWindow {
         self.settings_open_dropdown = None;
         if let Some(draft) = self.settings_draft.clone() {
             self.settings = draft;
+            graft_observability::set_local_diagnostics_enabled(
+                self.settings.telemetry.local_diagnostics_enabled,
+            );
             graft_observability::update_remote_config(
                 self.settings.telemetry.remote_upload_enabled,
                 self.settings.telemetry.remote_endpoint.clone(),
@@ -7941,6 +7946,10 @@ impl GraftWindow {
         // Topmost-only Escape dismissal hierarchy
         if key == "escape" {
             self.double_shift.reset();
+            if self.diagnostics_open {
+                self.close_diagnostics(cx);
+                return;
+            }
             if self.diff_blame_popover.take().is_some() {
                 cx.notify();
                 return;
@@ -9253,7 +9262,9 @@ impl Render for GraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_started = std::time::Instant::now();
         graft_observability::ack_ui_thread();
-        let active_view_label = if !self.has_valid_repo {
+        let active_view_label = if self.diagnostics_open {
+            "diagnostics"
+        } else if !self.has_valid_repo {
             "welcome"
         } else if self.settings_open {
             "settings"
@@ -9598,9 +9609,14 @@ impl Render for GraftWindow {
 }
 
 impl GraftWindow {
+    pub(crate) fn refresh_diagnostics_snapshot(&mut self) {
+        self.diagnostics_snapshot = Some(graft_observability::snapshot());
+    }
+
     pub(crate) fn open_diagnostics(&mut self, cx: &mut Context<Self>) {
         crate::logging::record_breadcrumb("open_diagnostics");
         self.diagnostics_open = true;
+        self.diagnostics_snapshot = Some(graft_observability::snapshot());
         self.settings_open = false;
         self.context_menu = None;
         cx.notify();
@@ -9608,6 +9624,7 @@ impl GraftWindow {
 
     pub(crate) fn close_diagnostics(&mut self, cx: &mut Context<Self>) {
         self.diagnostics_open = false;
+        self.diagnostics_snapshot = None;
         cx.notify();
     }
 
