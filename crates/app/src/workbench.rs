@@ -1807,6 +1807,7 @@ impl GraftWindow {
                     view.load_submodules(cx);
                 }
                 view.load_repo_op_and_remotes(cx);
+                view.refresh_continuous_diff_after_reload(cx);
                 view.sync_status_bar();
                 view.is_loading = false;
                 view.status_message = format!(

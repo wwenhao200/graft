@@ -73,7 +73,7 @@ pub(crate) enum ContinuousDiffRow {
     },
     Notice {
         file_idx: usize,
-        message: &'static str,
+        message_key: &'static str,
     },
     HunkHeader {
         file_idx: usize,
@@ -152,19 +152,19 @@ impl MultiFileDiffState {
                     DiffContent::Binary => {
                         self.rows.push(ContinuousDiffRow::Notice {
                             file_idx,
-                            message: "Binary file — diff preview unavailable",
+                            message_key: "diff.continuous.binary",
                         });
                     }
                     DiffContent::LfsPointer => {
                         self.rows.push(ContinuousDiffRow::Notice {
                             file_idx,
-                            message: "Git LFS pointer file — open single file to pull",
+                            message_key: "diff.continuous.lfs_pointer",
                         });
                     }
                     DiffContent::Empty => {
                         self.rows.push(ContinuousDiffRow::Notice {
                             file_idx,
-                            message: "No textual differences",
+                            message_key: "diff.continuous.no_diff",
                         });
                     }
                     DiffContent::Hunks(hunks) => {
@@ -244,7 +244,7 @@ impl MultiFileDiffState {
                         if truncated {
                             self.rows.push(ContinuousDiffRow::Notice {
                                 file_idx,
-                                message: "Diff truncated in All Files view — open single file for full diff",
+                                message_key: "diff.continuous.truncated",
                             });
                         }
                     }
@@ -337,6 +337,21 @@ impl GraftWindow {
             self.diff_continuous_top_row.set(0);
         }
         cx.notify();
+    }
+
+    /// Refresh working-tree continuous diff after a repository reload when active.
+    pub(crate) fn refresh_continuous_diff_after_reload(&mut self, cx: &mut Context<Self>) {
+        if !self.diff_all_files_mode {
+            return;
+        }
+        let is_working_or_none = matches!(
+            self.diff_continuous_state.as_ref().map(|s| &s.scope),
+            Some(MultiFileDiffScope::WorkingTree) | None
+        );
+        if is_working_or_none {
+            self.invalidate_continuous_diff_state();
+            self.sync_continuous_diff_state(cx);
+        }
     }
 
     /// Drop cached continuous diff sections (e.g. on repo switch or diff option change).
@@ -832,9 +847,10 @@ impl GraftWindow {
                             .text_size(p.font(10.0))
                             .text_color(rgb(t.text_secondary))
                             .child(format!(
-                                "{} / {} ({loaded_files} loaded)",
+                                "{} / {} ({loaded_files} {})",
                                 sticky_idx + 1,
-                                total_files
+                                total_files,
+                                translate("diff.continuous.loaded_suffix")
                             )),
                     )
                     .child(
@@ -969,7 +985,9 @@ impl GraftWindow {
         match row {
             ContinuousDiffRow::FileHeader { file_idx } => {
                 let fidx = *file_idx;
-                let sec = &state.sections[fidx];
+                let Some(sec) = state.sections.get(fidx) else {
+                    return div().h(line_h).w_full().into_any_element();
+                };
                 let (name, dir) = split_file_dir_name(&sec.path);
                 let name = name.to_string();
                 let dir = dir.map(str::to_string);
@@ -1080,7 +1098,10 @@ impl GraftWindow {
                 .text_color(rgb(t.text_muted))
                 .child(translate("diff.continuous.loading"))
                 .into_any_element(),
-            ContinuousDiffRow::Notice { file_idx, message } => div()
+            ContinuousDiffRow::Notice {
+                file_idx,
+                message_key,
+            } => div()
                 .id(SharedString::from(format!(
                     "diff-cont-notice-{file_idx}-{global_row_idx}"
                 )))
@@ -1091,14 +1112,14 @@ impl GraftWindow {
                 .items_center()
                 .text_size(p.font(11.0))
                 .text_color(rgb(t.text_muted))
-                .child(*message)
+                .child(translate(message_key))
                 .into_any_element(),
             ContinuousDiffRow::HunkHeader { file_idx, hunk_idx } => {
-                let header = match &state.sections[*file_idx].state {
-                    MultiFileSectionState::Loaded {
+                let header = match state.sections.get(*file_idx).map(|s| &s.state) {
+                    Some(MultiFileSectionState::Loaded {
                         content: DiffContent::Hunks(hunks),
                         ..
-                    } => hunks
+                    }) => hunks
                         .get(*hunk_idx)
                         .map(|h| {
                             format!(
