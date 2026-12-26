@@ -1909,14 +1909,767 @@ impl GraftWindow {
         let branch_val = modal.branch.clone();
         let force_lease = modal.force_with_lease;
         let push_tags = modal.push_tags;
+        let push_tags_all = modal.push_tags_all;
+        let is_loading = modal.is_loading;
+        let is_new_branch = modal.is_new_branch;
+        let selected_commit_oid = modal.selected_commit_oid.clone();
+        let selected_file = modal.selected_file.clone();
+        let push_menu_open = modal.push_menu_open;
+        let push_tags_menu_open = modal.push_tags_menu_open;
         let remotes_list: Vec<String> = if self.remotes.is_empty() {
             vec!["origin".to_string()]
         } else {
             self.remotes.iter().map(|(n, _)| n.clone()).collect()
         };
+        let repo_name = self
+            .active_repo_path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repository")
+            .to_string();
+        let dialog_title = format!("Push Commits to {repo_name}");
 
-        IntModalDialog::new("push-options-dialog", translate("push_modal.title"), p)
-            .width(420.0)
+        // Collect files for the right-hand tree: either the selected commit's files or
+        // the deduplicated union across all outgoing commits when the branch row is selected.
+        let active_files: Vec<graft_git_core::pool::CommitFileChange> =
+            if let Some(sel_oid) = selected_commit_oid.as_deref() {
+                modal
+                    .commits
+                    .iter()
+                    .find(|c| c.oid == sel_oid)
+                    .map(|c| c.files.clone())
+                    .unwrap_or_default()
+            } else {
+                let mut seen = std::collections::HashSet::new();
+                let mut merged = Vec::new();
+                for commit in &modal.commits {
+                    for f in &commit.files {
+                        if seen.insert(f.path.clone()) {
+                            merged.push(f.clone());
+                        }
+                    }
+                }
+                merged
+            };
+        let total_files = active_files.len();
+        let all_dir_keys = crate::views::diff::collect_commit_file_dir_keys(&active_files);
+        let file_tree = crate::views::diff::build_commit_file_tree(&active_files);
+        let mut flat_rows = Vec::new();
+        crate::views::diff::flatten_commit_file_tree(
+            &file_tree,
+            "",
+            0,
+            &modal.collapsed_dirs,
+            &mut flat_rows,
+        );
+
+        let commits_snapshot = modal.commits.clone();
+        let header_selected = selected_commit_oid.is_none();
+        let can_cycle_remote = remotes_list.len() > 1;
+        let next_remote = if can_cycle_remote {
+            let cur_idx = remotes_list
+                .iter()
+                .position(|r| r == &remote_val)
+                .unwrap_or(0);
+            remotes_list[(cur_idx + 1) % remotes_list.len()].clone()
+        } else {
+            remote_val.clone()
+        };
+        let branch_for_remote_cycle = branch_val.clone();
+
+        // Build left-pane branch header + outgoing commits list
+        let left_pane = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(rgb(t.editor_bg))
+            .border_r_1()
+            .border_color(rgb(t.hairline_border))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("push-branch-mapping-row")
+                    .h(p.s(28.0))
+                    .px(p.s(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(p.s(6.0))
+                    .cursor_pointer()
+                    .text_size(p.font(12.0))
+                    .when(header_selected, |el| el.bg(rgb(t.selected_active)))
+                    .when(!header_selected, |el| {
+                        el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(m) = this.pending_push.as_mut() {
+                            m.selected_commit_oid = None;
+                            m.selected_file = None;
+                            m.push_menu_open = false;
+                            m.push_tags_menu_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .text_color(rgb(t.text_bright))
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_nowrap()
+                            .child(branch_val.clone()),
+                    )
+                    .child(div().text_color(rgb(t.text_muted)).child("→"))
+                    .child(
+                        div()
+                            .id("push-remote-link")
+                            .text_color(rgb(t.accent))
+                            .whitespace_nowrap()
+                            .when(can_cycle_remote, |el| {
+                                let nr = next_remote.clone();
+                                let br = branch_for_remote_cycle.clone();
+                                el.underline().cursor_pointer().on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(m) = this.pending_push.as_mut() {
+                                            m.remote = nr.clone();
+                                            m.is_loading = true;
+                                            m.commits.clear();
+                                            m.selected_commit_oid = None;
+                                            m.selected_file = None;
+                                        }
+                                        this.load_push_preview_async(nr.clone(), br.clone(), cx);
+                                        cx.notify();
+                                    },
+                                ))
+                            })
+                            .child(remote_val.clone()),
+                    )
+                    .child(div().text_color(rgb(t.text_muted)).child(":"))
+                    .child(
+                        div()
+                            .text_color(rgb(t.accent))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(branch_val.clone()),
+                    )
+                    .when(is_new_branch, |el| {
+                        el.child(
+                            div()
+                                .px(p.s(6.0))
+                                .py(p.s(1.0))
+                                .rounded(p.s(4.0))
+                                .bg(rgb(t.hover_surface))
+                                .border_1()
+                                .border_color(rgb(t.hairline_border))
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_secondary))
+                                .flex_shrink_0()
+                                .child("New"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("push-commits-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .py(p.s(2.0))
+                    .flex()
+                    .flex_col()
+                    .overflow_scrollbar()
+                    .when(is_loading, |el| {
+                        el.child(
+                            div()
+                                .px(p.s(22.0))
+                                .py(p.s(10.0))
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_muted))
+                                .child("Loading outgoing commits..."),
+                        )
+                    })
+                    .when(!is_loading && commits_snapshot.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .px(p.s(22.0))
+                                .py(p.s(10.0))
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_muted))
+                                .child("No commits to push"),
+                        )
+                    })
+                    .children(commits_snapshot.into_iter().enumerate().map(|(idx, c)| {
+                        let is_sel = selected_commit_oid.as_deref() == Some(c.oid.as_str());
+                        let oid_pick = c.oid.clone();
+                        div()
+                            .id(SharedString::from(format!("push-commit-row-{idx}")))
+                            .h(p.s(24.0))
+                            .pl(p.s(22.0))
+                            .pr(p.s(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .when(is_sel, |el| el.bg(rgb(t.selected_active)))
+                            .when(!is_sel, |el| el.hover(move |s| s.bg(rgb(t.hover_surface))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(m) = this.pending_push.as_mut() {
+                                    m.selected_commit_oid = Some(oid_pick.clone());
+                                    m.selected_file = None;
+                                    m.push_menu_open = false;
+                                    m.push_tags_menu_open = false;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(if is_sel {
+                                        t.text_bright
+                                    } else {
+                                        t.text_primary
+                                    }))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(c.summary),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(c.short_oid),
+                            )
+                    })),
+            );
+
+        // Build right-pane changed files toolbar + directory tree
+        let can_show_diff = selected_commit_oid.is_some() && selected_file.is_some();
+        let diff_oid = selected_commit_oid.clone();
+        let diff_file = selected_file.clone();
+        let all_dir_keys_collapse = all_dir_keys.clone();
+        let file_count_label = if total_files == 1 {
+            "1 file".to_string()
+        } else {
+            format!("{total_files} files")
+        };
+
+        let mut tree_rows_el: Vec<AnyElement> = Vec::with_capacity(flat_rows.len());
+        for (idx, row) in flat_rows.into_iter().enumerate() {
+            match row {
+                crate::views::diff::CommitFileTreeRow::Dir {
+                    key,
+                    label,
+                    file_count,
+                    depth,
+                    expanded,
+                } => {
+                    let toggle_key = key.clone();
+                    let indent = p.s(8.0 + (depth as f32) * 14.0);
+                    let count_text = if file_count == 1 {
+                        "1 file".to_string()
+                    } else {
+                        format!("{file_count} files")
+                    };
+                    tree_rows_el.push(
+                        div()
+                            .id(SharedString::from(format!("push-tree-dir-{idx}")))
+                            .h(p.s(24.0))
+                            .pl(indent)
+                            .pr(p.s(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(5.0))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(m) = this.pending_push.as_mut() {
+                                    if !m.collapsed_dirs.remove(&toggle_key) {
+                                        m.collapsed_dirs.insert(toggle_key.clone());
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .w(p.s(12.0))
+                                    .text_size(p.font(10.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(if expanded { "▾" } else { "▸" }),
+                            )
+                            .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_secondary))
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .whitespace_nowrap()
+                                    .child(count_text),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                crate::views::diff::CommitFileTreeRow::File {
+                    label,
+                    change,
+                    depth,
+                } => {
+                    let fpath = change.path.clone();
+                    let is_sel = selected_file.as_deref() == Some(fpath.as_str());
+                    let color = crate::views::diff::commit_change_color(change.status, p);
+                    let indent = p.s(22.0 + (depth as f32) * 14.0);
+                    tree_rows_el.push(
+                        div()
+                            .id(SharedString::from(format!("push-tree-file-{idx}")))
+                            .h(p.s(24.0))
+                            .pl(indent)
+                            .pr(p.s(8.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(6.0))
+                            .cursor_pointer()
+                            .when(is_sel, |el| el.bg(rgb(t.selected_active)))
+                            .when(!is_sel, |el| el.hover(move |s| s.bg(rgb(t.hover_surface))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(m) = this.pending_push.as_mut() {
+                                    m.selected_file = Some(fpath.clone());
+                                    cx.notify();
+                                }
+                            }))
+                            .child(p.icon("icons/ui/file.svg", IconSize::Sm, color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(color))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(label),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+
+        let right_pane = div()
+            .w(p.s(370.0))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(t.panel_surface))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(p.s(30.0))
+                    .px(p.s(8.0))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(p.s(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(6.0))
+                            .child(
+                                IntIconButton::new("push-show-diff-btn", "icons/ui/diff.svg", p)
+                                    .compact()
+                                    .tooltip("Show Diff")
+                                    .disabled(!can_show_diff)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let (Some(oid), Some(path)) =
+                                            (diff_oid.clone(), diff_file.clone())
+                                        {
+                                            this.pending_push = None;
+                                            this.select_commit_file(oid.clone(), path.clone(), cx);
+                                            this.open_commit_diff_tab(oid, path, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_muted))
+                                    .child(file_count_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(2.0))
+                            .child(
+                                IntIconButton::new(
+                                    "push-tree-expand-all",
+                                    "icons/ui/chevron-down.svg",
+                                    p,
+                                )
+                                .compact()
+                                .tooltip("Expand All")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(m) = this.pending_push.as_mut() {
+                                            m.collapsed_dirs.clear();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                IntIconButton::new(
+                                    "push-tree-collapse-all",
+                                    "icons/ui/chevron-up.svg",
+                                    p,
+                                )
+                                .compact()
+                                .tooltip("Collapse All")
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(m) = this.pending_push.as_mut() {
+                                            m.collapsed_dirs =
+                                                all_dir_keys_collapse.iter().cloned().collect();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("push-files-tree-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .py(p.s(4.0))
+                    .flex()
+                    .flex_col()
+                    .overflow_scrollbar()
+                    .when(tree_rows_el.is_empty() && !is_loading, |el| {
+                        el.child(
+                            div()
+                                .px(p.s(12.0))
+                                .py(p.s(10.0))
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_muted))
+                                .child("No changed files"),
+                        )
+                    })
+                    .children(tree_rows_el),
+            );
+
+        let push_btn_bg = if force_lease { 0xDB5C5C } else { t.accent };
+        let push_btn_hover = if force_lease {
+            0xC75450
+        } else {
+            t.accent_hover
+        };
+        let push_btn_label = if force_lease { "Force Push" } else { "Push" };
+        let remote_push = remote_val.clone();
+        let branch_push = branch_val.clone();
+
+        // Flush IntelliJ-style footer bar: left Push tags + mode selector; right Push split button + Cancel
+        let footer_bar = div()
+            .relative()
+            .w_full()
+            .h(p.s(48.0))
+            .px(p.s(16.0))
+            .border_t_1()
+            .border_color(rgb(t.hairline_border))
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(p.s(8.0))
+                    .child(
+                        IntCheckbox::new(
+                            "push-opt-tags",
+                            if push_tags {
+                                CheckState::Checked
+                            } else {
+                                CheckState::Unchecked
+                            },
+                            p,
+                        )
+                        .label("Push tags:")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(m) = this.pending_push.as_mut() {
+                                m.push_tags = !m.push_tags;
+                                m.push_tags_menu_open = false;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        div()
+                            .id("push-tags-mode-btn")
+                            .w(p.s(132.0))
+                            .h(p.s(26.0))
+                            .px(p.s(8.0))
+                            .rounded(p.s(4.0))
+                            .border_1()
+                            .border_color(rgb(if push_tags {
+                                t.popup_border
+                            } else {
+                                t.hairline_border
+                            }))
+                            .bg(rgb(t.editor_bg))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(if push_tags {
+                                t.text_primary
+                            } else {
+                                t.text_muted
+                            }))
+                            .when(push_tags, |el| {
+                                el.cursor_pointer()
+                                    .hover(move |s| s.border_color(rgb(t.accent)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(m) = this.pending_push.as_mut() {
+                                            m.push_tags_menu_open = !m.push_tags_menu_open;
+                                            m.push_menu_open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                            })
+                            .child(if push_tags_all {
+                                "All"
+                            } else {
+                                "Current Branch"
+                            })
+                            .child(div().text_size(p.font(10.0)).child("▾")),
+                    )
+                    .when(push_tags && push_tags_menu_open, |el| {
+                        el.child(
+                            div()
+                                .id("push-tags-mode-menu")
+                                .absolute()
+                                .left(p.s(92.0))
+                                .bottom(p.s(32.0))
+                                .w(p.s(144.0))
+                                .p(p.s(4.0))
+                                .rounded(p.s(6.0))
+                                .bg(rgb(t.panel_surface))
+                                .border_1()
+                                .border_color(rgb(t.popup_border))
+                                .shadow(p.overlay_shadow())
+                                .flex()
+                                .flex_col()
+                                .gap(p.s(2.0))
+                                .child(
+                                    div()
+                                        .id("push-tags-opt-all")
+                                        .h(p.s(24.0))
+                                        .px(p.s(8.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(m) = this.pending_push.as_mut() {
+                                                m.push_tags_all = true;
+                                                m.push_tags_menu_open = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("All"),
+                                )
+                                .child(
+                                    div()
+                                        .id("push-tags-opt-branch")
+                                        .h(p.s(24.0))
+                                        .px(p.s(8.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(m) = this.pending_push.as_mut() {
+                                                m.push_tags_all = false;
+                                                m.push_tags_menu_open = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("Current Branch"),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap(p.s(8.0))
+                    .when(push_menu_open, |el| {
+                        el.child(
+                            div()
+                                .id("push-split-dropdown-menu")
+                                .absolute()
+                                .right(p.s(82.0))
+                                .bottom(p.s(36.0))
+                                .w(p.s(220.0))
+                                .p(p.s(4.0))
+                                .rounded(p.s(6.0))
+                                .bg(rgb(t.panel_surface))
+                                .border_1()
+                                .border_color(rgb(t.popup_border))
+                                .shadow(p.overlay_shadow())
+                                .flex()
+                                .flex_col()
+                                .gap(p.s(2.0))
+                                .child(
+                                    div()
+                                        .id("push-mode-normal")
+                                        .h(p.s(26.0))
+                                        .px(p.s(8.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .cursor_pointer()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(m) = this.pending_push.as_mut() {
+                                                m.force_with_lease = false;
+                                                m.push_menu_open = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("Push")
+                                        .when(!force_lease, |s| {
+                                            s.child(div().text_color(rgb(t.accent)).child("✓"))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id("push-mode-force-lease")
+                                        .h(p.s(26.0))
+                                        .px(p.s(8.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .cursor_pointer()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(m) = this.pending_push.as_mut() {
+                                                m.force_with_lease = true;
+                                                m.push_menu_open = false;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("Force Push (--force-with-lease)")
+                                        .when(force_lease, |s| {
+                                            s.child(div().text_color(rgb(t.accent)).child("✓"))
+                                        }),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .h(p.s(28.0))
+                            .rounded(p.s(4.0))
+                            .bg(rgb(push_btn_bg))
+                            .flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .id("btn-push-confirm")
+                                    .h_full()
+                                    .px(p.s(14.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_size(p.font(13.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(white())
+                                    .hover(move |s| s.bg(rgb(push_btn_hover)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pending_push = None;
+                                        this.action_push_with_options(
+                                            remote_push.clone(),
+                                            branch_push.clone(),
+                                            force_lease,
+                                            push_tags,
+                                            push_tags_all,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(push_btn_label),
+                            )
+                            .child(div().w(px(1.0)).h(p.s(16.0)).bg(rgba(0xFFFFFF44)))
+                            .child(
+                                div()
+                                    .id("btn-push-split-caret")
+                                    .h_full()
+                                    .px(p.s(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .text_size(p.font(10.0))
+                                    .text_color(white())
+                                    .hover(move |s| s.bg(rgb(push_btn_hover)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(m) = this.pending_push.as_mut() {
+                                            m.push_menu_open = !m.push_menu_open;
+                                            m.push_tags_menu_open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child("▾"),
+                            ),
+                    )
+                    .child(
+                        IntButton::new("btn-push-cancel", translate("dialog.cancel"), p)
+                            .variant(IntButtonVariant::Secondary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.pending_push = None;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        IntModalDialog::new("push-options-dialog", dialog_title, p)
+            .width(920.0)
+            .height(540.0)
+            .header_bar(true)
+            .flush_body()
+            .flush_footer()
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.pending_push = None;
@@ -1924,129 +2677,15 @@ impl GraftWindow {
             }))
             .body(
                 div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(p.s(8.0))
-                    .child(
-                        div()
-                            .text_size(p.font(12.0))
-                            .text_color(rgb(t.text_secondary))
-                            .child(translate("push_modal.remote")),
-                    )
-                    .child(div().flex().items_center().gap(p.s(6.0)).children(
-                        remotes_list.into_iter().enumerate().map(|(idx, r_name)| {
-                            let active = r_name == remote_val;
-                            let r_pick = r_name.clone();
-                            div()
-                                .id(SharedString::from(format!("push-remote-opt-{idx}")))
-                                .px(p.s(8.0))
-                                .py(p.s(3.0))
-                                .rounded(p.s(4.0))
-                                .border_1()
-                                .cursor_pointer()
-                                .text_size(p.font(12.0))
-                                .when(active, |s| {
-                                    s.bg(rgb(t.selected_inactive))
-                                        .border_color(rgb(t.accent))
-                                        .text_color(rgb(t.text_bright))
-                                })
-                                .when(!active, |s| {
-                                    s.border_color(rgb(t.hairline_border))
-                                        .text_color(rgb(t.text_secondary))
-                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.pending_push.as_mut() {
-                                        m.remote = r_pick.clone();
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(r_name)
-                        }),
-                    )),
+                    .overflow_hidden()
+                    .child(left_pane)
+                    .child(right_pane),
             )
-            .body(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(p.font(12.0))
-                            .text_color(rgb(t.text_secondary))
-                            .child(translate("push_modal.branch")),
-                    )
-                    .child(
-                        div()
-                            .font_family(p.mono_font.clone())
-                            .text_size(p.font(12.0))
-                            .text_color(rgb(t.text_bright))
-                            .child(branch_val.clone()),
-                    ),
-            )
-            .body(
-                IntCheckbox::new(
-                    "push-opt-force-lease",
-                    if force_lease {
-                        CheckState::Checked
-                    } else {
-                        CheckState::Unchecked
-                    },
-                    p,
-                )
-                .label(translate("push_modal.force_with_lease"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(m) = this.pending_push.as_mut() {
-                        m.force_with_lease = !m.force_with_lease;
-                        cx.notify();
-                    }
-                })),
-            )
-            .body(
-                IntCheckbox::new(
-                    "push-opt-tags",
-                    if push_tags {
-                        CheckState::Checked
-                    } else {
-                        CheckState::Unchecked
-                    },
-                    p,
-                )
-                .label(translate("push_modal.push_tags"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(m) = this.pending_push.as_mut() {
-                        m.push_tags = !m.push_tags;
-                        cx.notify();
-                    }
-                })),
-            )
-            .footer(
-                IntButton::new("btn-push-cancel", translate("dialog.cancel"), p)
-                    .variant(IntButtonVariant::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pending_push = None;
-                        cx.notify();
-                    })),
-            )
-            .footer(
-                IntButton::new("btn-push-confirm", translate("push_modal.confirm"), p)
-                    .variant(if force_lease {
-                        IntButtonVariant::Danger
-                    } else {
-                        IntButtonVariant::Primary
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pending_push = None;
-                        this.action_push_with_options(
-                            remote_val.clone(),
-                            branch_val.clone(),
-                            force_lease,
-                            push_tags,
-                            cx,
-                        );
-                    })),
-            )
+            .footer(footer_bar)
             .into_any_element()
     }
 
@@ -2240,7 +2879,7 @@ impl GraftWindow {
         .into_any_element()
     }
 
-    /// Reusable IntelliJ Islands single-input dialog for New Branch / New Tag / Checkout Revision.
+    /// IntelliJ Islands compact horizontal-label input dialog for New Branch / New Tag / Checkout / Rename.
     pub(crate) fn render_text_prompt_modal(
         &self,
         p: &IntUiPalette,
@@ -2250,42 +2889,65 @@ impl GraftWindow {
             return div().into_any_element();
         };
         let t = p.tokens;
-        let (title, subtitle, confirm_label) = match prompt {
+        let is_new_branch = matches!(
+            prompt,
+            crate::workbench::PendingTextPrompt::NewBranch { .. }
+        );
+        let (title, field_label, subtitle, confirm_label) = match prompt {
             crate::workbench::PendingTextPrompt::NewBranch { start_point } => {
-                let sub = start_point
-                    .as_ref()
-                    .map(|sp| format!("Base revision: {}", sp.chars().take(7).collect::<String>()));
+                let title = match start_point {
+                    Some(sp) => {
+                        let ref_label =
+                            if sp.len() >= 40 && sp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                sp.chars().take(7).collect::<String>()
+                            } else {
+                                sp.clone()
+                            };
+                        format!("Create Branch from {ref_label}")
+                    }
+                    None => match self.shell.status.active_branch.as_deref() {
+                        Some(cur) if !cur.is_empty() => format!("Create Branch from {cur}"),
+                        _ => translate("popup.new_branch"),
+                    },
+                };
                 (
-                    translate("popup.new_branch"),
-                    sub,
+                    title,
+                    "Branch Name:".to_string(),
+                    None,
                     translate("dialog.prompt.create"),
                 )
             }
             crate::workbench::PendingTextPrompt::NewTag { target_oid } => (
-                translate("context.new_tag"),
-                Some(format!(
-                    "Target commit: {}",
+                format!(
+                    "{} ({})",
+                    translate("context.new_tag"),
                     target_oid.chars().take(7).collect::<String>()
-                )),
+                ),
+                "Tag Name:".to_string(),
+                None,
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::CheckoutRevision => (
                 translate("popup.checkout_tag_rev"),
+                "Revision:".to_string(),
                 None,
                 translate("dialog.prompt.checkout"),
             ),
             crate::workbench::PendingTextPrompt::FilterByPath => (
                 translate("commit_log.filter_paths"),
+                "Path:".to_string(),
                 None,
                 translate("dialog.prompt.apply"),
             ),
             crate::workbench::PendingTextPrompt::FilterByBranches => (
                 "Select Branches".to_string(),
+                "Branches:".to_string(),
                 None,
                 translate("dialog.prompt.apply"),
             ),
             crate::workbench::PendingTextPrompt::ShelveChanges { paths } => (
                 translate("shelf.shelve_now"),
+                "Shelf Name:".to_string(),
                 if paths.is_empty() {
                     None
                 } else {
@@ -2295,85 +2957,181 @@ impl GraftWindow {
             ),
             crate::workbench::PendingTextPrompt::EditCommitMessage { .. } => (
                 translate("context.edit_commit_message"),
+                "Message:".to_string(),
                 None,
                 translate("dialog.prompt.save"),
             ),
             crate::workbench::PendingTextPrompt::RenameBranch { old_name } => (
-                translate("context.rename_branch"),
-                Some(format!("Current name: {old_name}")),
+                format!("{} ({old_name})", translate("context.rename_branch")),
+                "New Name:".to_string(),
+                None,
                 translate("dialog.prompt.rename"),
             ),
             crate::workbench::PendingTextPrompt::NewProjectFile { parent_dir } => (
                 translate("context.new_file"),
+                "File Name:".to_string(),
                 if parent_dir.is_empty() {
                     None
                 } else {
-                    Some(format!("Parent folder: {parent_dir}"))
+                    Some(format!("Folder: {parent_dir}"))
                 },
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::NewProjectFolder { parent_dir } => (
                 translate("context.new_folder"),
+                "Folder Name:".to_string(),
                 if parent_dir.is_empty() {
                     None
                 } else {
-                    Some(format!("Parent folder: {parent_dir}"))
+                    Some(format!("Parent: {parent_dir}"))
                 },
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::RenameProjectEntry { old_rel, .. } => (
                 translate("context.rename"),
-                Some(format!("Current path: {old_rel}")),
+                "New Path:".to_string(),
+                Some(format!("Current: {old_rel}")),
                 translate("dialog.prompt.rename"),
             ),
             crate::workbench::PendingTextPrompt::NewProjectGroup => (
                 translate("project.new_group"),
+                "Group Name:".to_string(),
                 None,
                 translate("dialog.prompt.create"),
             ),
             crate::workbench::PendingTextPrompt::RenameProjectGroup { old_name } => (
-                translate("project.rename_group"),
-                Some(old_name.clone()),
+                format!("{} ({old_name})", translate("project.rename_group")),
+                "Group Name:".to_string(),
+                None,
                 translate("dialog.prompt.rename"),
             ),
             crate::workbench::PendingTextPrompt::CloneRepository => (
                 translate("project.clone_title"),
+                "URL:".to_string(),
                 Some(translate("project.clone_dir_label")),
                 translate("project.clone_action"),
             ),
         };
 
+        let label_col_w = p.s(96.0);
         let mut dialog = IntModalDialog::new("text-prompt-dialog", title, p)
-            .width(400.0)
+            .width(480.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.pending_prompt = None;
                 cx.notify();
             }));
-        if let Some(sub) = subtitle {
+
+        dialog = dialog.body(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(p.s(10.0))
+                .child(
+                    div()
+                        .w(label_col_w)
+                        .flex_shrink_0()
+                        .text_size(p.font(13.0))
+                        .text_color(rgb(t.text_primary))
+                        .whitespace_nowrap()
+                        .child(field_label),
+                )
+                .child(div().flex_1().min_w_0().child(
+                    IntTextField::new("text-prompt-input-wrap", p).input(&self.prompt_input),
+                )),
+        );
+
+        if is_new_branch {
+            let checkout_checked = self.prompt_branch_checkout;
+            let overwrite_checked = self.prompt_branch_overwrite;
             dialog = dialog.body(
                 div()
-                    .text_size(p.font(12.0))
-                    .font_family(p.mono_font.clone())
-                    .text_color(rgb(t.text_muted))
-                    .child(sub),
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(p.s(10.0))
+                    .child(div().w(label_col_w).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(16.0))
+                            .child(
+                                IntCheckbox::new(
+                                    "prompt-branch-checkout",
+                                    if checkout_checked {
+                                        CheckState::Checked
+                                    } else {
+                                        CheckState::Unchecked
+                                    },
+                                    p,
+                                )
+                                .label("Checkout branch")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.prompt_branch_checkout = !this.prompt_branch_checkout;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                IntCheckbox::new(
+                                    "prompt-branch-overwrite",
+                                    if overwrite_checked {
+                                        CheckState::Checked
+                                    } else {
+                                        CheckState::Unchecked
+                                    },
+                                    p,
+                                )
+                                .label("Overwrite existing branch")
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.prompt_branch_overwrite =
+                                            !this.prompt_branch_overwrite;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    ),
+            );
+        } else if let Some(sub) = subtitle {
+            dialog = dialog.body(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(p.s(10.0))
+                    .child(div().w(label_col_w).flex_shrink_0())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(p.font(12.0))
+                            .font_family(p.mono_font.clone())
+                            .text_color(rgb(t.text_muted))
+                            .child(sub),
+                    ),
             );
         }
+
         dialog
-            .body(IntTextField::new("text-prompt-input-wrap", p).input(&self.prompt_input))
+            .footer(
+                IntButton::new("btn-prompt-confirm", confirm_label, p)
+                    .variant(IntButtonVariant::Primary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.submit_pending_prompt(cx);
+                    })),
+            )
             .footer(
                 IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
                     .variant(IntButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pending_prompt = None;
                         cx.notify();
-                    })),
-            )
-            .footer(
-                IntButton::new("btn-prompt-confirm", confirm_label, p)
-                    .variant(IntButtonVariant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.submit_pending_prompt(cx);
                     })),
             )
             .into_any_element()

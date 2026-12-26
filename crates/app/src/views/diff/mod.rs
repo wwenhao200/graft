@@ -22,12 +22,11 @@ mod side_by_side;
 mod syntax;
 mod unified;
 
-pub(crate) use commit_tree::split_commit_body_and_trailers;
-use commit_tree::{
-    CommitFileTreeRow, build_commit_file_module_tree, build_commit_file_tree,
-    collect_commit_file_dir_keys, commit_change_code, commit_change_color,
-    flatten_commit_file_tree,
+pub(crate) use commit_tree::{
+    CommitFileTreeRow, build_commit_file_tree, collect_commit_file_dir_keys, commit_change_color,
+    flatten_commit_file_tree, split_commit_body_and_trailers,
 };
+use commit_tree::{build_commit_file_module_tree, commit_change_code};
 #[cfg(test)]
 use side_by_side::compute_sbs_divider_bands;
 use side_by_side::{SbsChangeKind, classify_sbs_row};

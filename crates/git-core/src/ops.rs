@@ -309,6 +309,18 @@ pub async fn push_with_options(
     force_with_lease: bool,
     push_tags: bool,
 ) -> Result<()> {
+    push_with_tag_mode(repo, remote, branch, force_with_lease, push_tags, true).await
+}
+
+/// Push with optional `--force-with-lease` and tag mode (`--tags` for all, `--follow-tags` for current branch).
+pub async fn push_with_tag_mode(
+    repo: &Path,
+    remote: &str,
+    branch: &str,
+    force_with_lease: bool,
+    push_tags: bool,
+    all_tags: bool,
+) -> Result<()> {
     let remote = validate_git_ref_arg("remote", remote)?;
     let branch = validate_git_ref_arg("branch", branch)?;
     let mut args = vec!["push"];
@@ -316,7 +328,11 @@ pub async fn push_with_options(
         args.push("--force-with-lease");
     }
     if push_tags {
-        args.push("--tags");
+        if all_tags {
+            args.push("--tags");
+        } else {
+            args.push("--follow-tags");
+        }
     }
     args.push(remote);
     args.push(branch);
@@ -325,6 +341,124 @@ pub async fn push_with_options(
         bail!("git push failed: {}", out.stderr.trim());
     }
     Ok(())
+}
+
+/// A single outgoing commit shown in the IntelliJ-style Push Commits preview modal.
+#[derive(Debug, Clone)]
+pub struct OutgoingCommit {
+    pub oid: String,
+    pub short_oid: String,
+    pub summary: String,
+    pub author: String,
+    pub timestamp: i64,
+    pub files: Vec<crate::pool::CommitFileChange>,
+}
+
+/// Preview payload for the Push Commits modal: whether the remote branch is new plus outgoing commits.
+#[derive(Debug, Clone)]
+pub struct PushPreviewData {
+    pub is_new_branch: bool,
+    pub commits: Vec<OutgoingCommit>,
+}
+
+/// Inspect outgoing commits and their changed files for `branch` against `remote`.
+pub async fn preview_push_commits(
+    repo: &Path,
+    remote: &str,
+    branch: &str,
+) -> Result<PushPreviewData> {
+    let remote = validate_git_ref_arg("remote", remote)?;
+    let branch = validate_git_ref_arg("branch", branch)?;
+    let remote_ref = format!("refs/remotes/{remote}/{branch}");
+    let verify = run_git(repo, &["rev-parse", "--verify", "--quiet", &remote_ref]).await?;
+    let is_new_branch = !verify.success();
+
+    let range_arg = format!("{remote_ref}..{branch}");
+    let not_remotes_arg = format!("--remotes={remote}");
+    let mut args: Vec<&str> = vec![
+        "log",
+        "-n",
+        "100",
+        "--name-status",
+        "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ct",
+    ];
+    if is_new_branch {
+        args.push(branch);
+        args.push("--not");
+        args.push(&not_remotes_arg);
+    } else {
+        args.push(&range_arg);
+    }
+    let out = run_git(repo, &args).await?;
+    if !out.success() {
+        return Ok(PushPreviewData {
+            is_new_branch,
+            commits: Vec::new(),
+        });
+    }
+
+    let mut commits = Vec::new();
+    for block in out.stdout.split('\x1e') {
+        let block = block.trim_start_matches(['\r', '\n']);
+        if block.is_empty() {
+            continue;
+        }
+        let mut lines = block.lines();
+        let Some(header) = lines.next() else {
+            continue;
+        };
+        let fields: Vec<&str> = header.split('\x1f').collect();
+        if fields.len() < 5 {
+            continue;
+        }
+        let mut files = Vec::new();
+        for line in lines {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut parts = line.split('\t');
+            let Some(status) = parts.next() else {
+                continue;
+            };
+            let first_char = status.chars().next().unwrap_or('M');
+            let status = match first_char {
+                'A' => crate::pool::ChangeKind::Added,
+                'D' => crate::pool::ChangeKind::Deleted,
+                'R' => crate::pool::ChangeKind::Renamed,
+                'C' => crate::pool::ChangeKind::Copied,
+                _ => crate::pool::ChangeKind::Modified,
+            };
+            let (original_path, path) = match first_char {
+                'R' | 'C' => {
+                    let old = parts.next().unwrap_or("");
+                    let new = parts.next().unwrap_or(old);
+                    ((!old.is_empty()).then(|| old.to_string()), new)
+                }
+                _ => (None, parts.next().unwrap_or("")),
+            };
+            if !path.is_empty() {
+                files.push(crate::pool::CommitFileChange {
+                    status,
+                    path: path.to_string(),
+                    original_path,
+                });
+            }
+        }
+        commits.push(OutgoingCommit {
+            oid: fields[0].to_string(),
+            short_oid: fields[1].to_string(),
+            summary: fields[2].to_string(),
+            author: fields[3].to_string(),
+            timestamp: fields[4].trim().parse::<i64>().unwrap_or(0),
+            files,
+        });
+    }
+
+    Ok(PushPreviewData {
+        is_new_branch,
+        commits,
+    })
 }
 
 /// List configured Git remotes as `(name, url)` pairs (deduplicated by name).
@@ -980,15 +1114,34 @@ pub async fn checkout_revision(repo: &Path, revision: &str) -> Result<()> {
 
 /// Create and switch to a new branch, optionally starting at `start_point` (commit OID / ref).
 pub async fn create_branch_at(repo: &Path, name: &str, start_point: Option<&str>) -> Result<()> {
+    create_branch_with_options(repo, name, start_point, true, false).await
+}
+
+/// Create a branch with IntelliJ-style `checkout` and `overwrite` options.
+pub async fn create_branch_with_options(
+    repo: &Path,
+    name: &str,
+    start_point: Option<&str>,
+    checkout: bool,
+    overwrite: bool,
+) -> Result<()> {
     let trimmed = validate_git_ref_arg("branch name", name)?;
-    let out = if let Some(sp) = start_point {
-        let sp = validate_git_ref_arg("start point", sp)?;
-        run_git(repo, &["checkout", "-b", trimmed, sp]).await?
-    } else {
-        run_git(repo, &["checkout", "-b", trimmed]).await?
+    let mut args: Vec<&str> = match (checkout, overwrite) {
+        (true, false) => vec!["checkout", "-b", trimmed],
+        (true, true) => vec!["checkout", "-B", trimmed],
+        (false, false) => vec!["branch", trimmed],
+        (false, true) => vec!["branch", "-f", trimmed],
     };
+    let sp_validated = match start_point {
+        Some(sp) => Some(validate_git_ref_arg("start point", sp)?),
+        None => None,
+    };
+    if let Some(sp) = sp_validated {
+        args.push(sp);
+    }
+    let out = run_git(repo, &args).await?;
     if !out.success() {
-        bail!("git checkout -b {trimmed} failed: {}", out.stderr.trim());
+        bail!("git {} failed: {}", args.join(" "), out.stderr.trim());
     }
     Ok(())
 }

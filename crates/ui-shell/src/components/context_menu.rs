@@ -94,6 +94,8 @@ impl IntMenuItem {
     }
 }
 
+type DismissHandler = Rc<dyn Fn(&(), &mut Window, &mut App)>;
+
 /// Int UI floating context menu (`8px` radius, `t.popover_surface`, `1px` `t.popup_border`,
 /// `overlay_shadow()`, `24px` rows with `16px` icon gutter and right-aligned mono shortcuts).
 #[derive(IntoElement)]
@@ -103,7 +105,7 @@ pub struct IntContextMenu {
     top_px: f32,
     min_width_px: f32,
     palette: IntUiPalette,
-    on_dismiss: Option<ClickHandler>,
+    on_dismiss: Option<DismissHandler>,
     items: Vec<IntMenuItem>,
 }
 
@@ -131,10 +133,7 @@ impl IntContextMenu {
         self
     }
 
-    pub fn on_dismiss(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_dismiss(mut self, handler: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
     }
@@ -157,11 +156,33 @@ impl RenderOnce for IntContextMenu {
             .id(SharedString::from(format!("{}-backdrop", self.id)))
             .absolute()
             .inset_0()
-            .occlude()
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+            .occlude();
         if let Some(cb) = self.on_dismiss {
-            backdrop = backdrop.on_click(move |ev, window, cx| cb(ev, window, cx));
+            let cb_left = Rc::clone(&cb);
+            let cb_right = Rc::clone(&cb);
+            let cb_mid = Rc::clone(&cb);
+            let cb_scroll = Rc::clone(&cb);
+            backdrop = backdrop
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_left(&(), window, cx);
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_right(&(), window, cx);
+                })
+                .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_mid(&(), window, cx);
+                })
+                .on_scroll(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb_scroll(&(), window, cx);
+                });
+        } else {
+            backdrop = backdrop
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation());
         }
 
         let p = &self.palette;
@@ -327,6 +348,9 @@ impl RenderOnce for IntContextMenu {
             .shadow(p.overlay_shadow())
             .flex()
             .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation());
 
         if needs_scroll {

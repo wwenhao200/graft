@@ -46,6 +46,16 @@ pub struct TerminalPaneView {
     pub focus_handle: FocusHandle,
     /// Latest viewport-measured `(cols, rows)` written by the paint-time bounds observer.
     pub measured_dims: std::rc::Rc<std::cell::Cell<(u16, u16)>>,
+    /// Latest canvas origin `(x, y)` in window coordinates for mouse-to-cell hit testing.
+    pub last_origin: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// Latest measured monospace cell size `(cell_w, cell_h)` in logical pixels.
+    pub last_cell_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// Active text selection anchor `(row, col)` in viewport coordinates.
+    pub selection_anchor: Option<(usize, usize)>,
+    /// Active text selection head `(row, col)` in viewport coordinates.
+    pub selection_head: Option<(usize, usize)>,
+    /// Whether the user is actively dragging a left-button mouse selection.
+    pub selecting: bool,
     /// Cached grid snapshot `(dark_mode, snapshot)` invalidated on PTY output/resize/scroll.
     pub cached_snapshot: std::cell::RefCell<Option<(bool, std::rc::Rc<TerminalSnapshot>)>>,
     /// Wakeup sender used by the paint-time resize observer to trigger an async PTY resize.
@@ -157,8 +167,44 @@ impl TerminalPaneView {
             return;
         }
         self.emulator.resize(cols as usize, rows as usize);
+        self.clear_selection();
         self.invalidate_snapshot();
         let _ = self.attach.resize(cols, rows);
+    }
+
+    fn hit_test_cell(&self, pos: Point<Pixels>) -> (usize, usize) {
+        let (ox, oy) = self.last_origin.get();
+        let (cw, ch) = self.last_cell_size.get();
+        let cw = cw.max(5.0);
+        let ch = ch.max(12.0);
+        let max_col = self.emulator.cols().saturating_sub(1);
+        let max_row = self.emulator.rows().saturating_sub(1);
+        let col = (((f32::from(pos.x) - ox) / cw).floor().max(0.0) as usize).min(max_col);
+        let row = (((f32::from(pos.y) - oy) / ch).floor().max(0.0) as usize).min(max_row);
+        (row, col)
+    }
+
+    fn normalized_selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, b) = (self.selection_anchor?, self.selection_head?);
+        if a <= b { Some((a, b)) } else { Some((b, a)) }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection_anchor = None;
+        self.selection_head = None;
+        self.selecting = false;
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((start, end)) = self.normalized_selection() else {
+            return false;
+        };
+        let text = self.emulator.extract_text_range(start, end);
+        if text.is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        true
     }
 }
 
@@ -167,36 +213,178 @@ impl Render for TerminalPaneView {
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let dark_mode = p.mode == IntUiMode::Dark;
         let term_bg = if dark_mode { 0x16171A } else { 0xFFFFFF };
+        let default_fg = if dark_mode { 0xDFE1E5 } else { 0x1E1F22 };
         let cursor_bg = if dark_mode { 0xDFE1E5 } else { 0x1E1F22 };
+        let selection_bg = if dark_mode {
+            rgba(0x3574F066)
+        } else {
+            rgba(0x3574F044)
+        };
         let snap = self.snapshot_cached(dark_mode);
         let focused = self.focus_handle.is_focused(window);
         let code_font_size = p.code_font(13.0);
-        let line_h = p.s(19.0);
-        let char_w = px((f32::from(code_font_size) * 0.6).max(5.0));
-        let line_h_px = f32::from(line_h).max(12.0);
-        let char_w_px = f32::from(char_w).max(5.0);
-        let pad_x_px = f32::from(p.s(28.0));
-        let pad_y_px = f32::from(p.s(20.0));
+        let mono_family = p.mono_font.clone();
+        let base_font = Font {
+            family: mono_family.clone(),
+            features: FontFeatures::default(),
+            fallbacks: None,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        };
+        // Measure true monospace glyph advance from DirectWrite / CoreText so box-drawing
+        // borders and right-edge alignment match the real PTY column count exactly.
+        let sample_run = TextRun {
+            len: 10,
+            font: base_font.clone(),
+            color: rgb(default_fg).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let sample = window.text_system().shape_line(
+            SharedString::from("MMMMMMMMMM"),
+            code_font_size,
+            &[sample_run],
+            None,
+        );
+        let cell_w = (sample.width / 10.0).max(px(5.0));
+        let cell_h = px((f32::from(code_font_size) * 1.38).round().max(14.0));
+        let cell_w_px = f32::from(cell_w);
+        let cell_h_px = f32::from(cell_h);
+        self.last_cell_size.set((cell_w_px, cell_h_px));
+
         let dims_cell = self.measured_dims.clone();
+        let origin_cell = self.last_origin.clone();
         let wake_tx_resize = self.wake_tx.clone();
         let wake_id_resize = self.id.clone();
+        let selection = self.normalized_selection();
 
-        let resize_observer = canvas(
+        let grid_canvas = canvas(
             move |bounds, _, _| bounds,
-            move |bounds, _, _, _| {
-                let inner_w = (f32::from(bounds.size.width) - pad_x_px).max(char_w_px * 20.0);
-                let inner_h = (f32::from(bounds.size.height) - pad_y_px).max(line_h_px * 4.0);
-                let next_cols = (inner_w / char_w_px).floor().clamp(20.0, 400.0) as u16;
-                let next_rows = (inner_h / line_h_px).floor().clamp(4.0, 200.0) as u16;
+            move |bounds, _, window, cx| {
+                origin_cell.set((f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
+
+                let inner_w = f32::from(bounds.size.width).max(cell_w_px * 20.0);
+                let inner_h = f32::from(bounds.size.height).max(cell_h_px * 4.0);
+                let next_cols = (inner_w / cell_w_px).floor().clamp(20.0, 400.0) as u16;
+                let next_rows = (inner_h / cell_h_px).floor().clamp(4.0, 200.0) as u16;
                 let prev = dims_cell.get();
                 if prev != (next_cols, next_rows) {
                     dims_cell.set((next_cols, next_rows));
                     let _ = wake_tx_resize.send(wake_id_resize.clone());
                 }
+
+                let origin_x = bounds.origin.x;
+                let origin_y = bounds.origin.y;
+
+                // 1. Paint cell backgrounds and cursor quads first.
+                for (row_idx, runs) in snap.rows.iter().enumerate() {
+                    let y = origin_y + cell_h * row_idx as f32;
+                    for run in runs {
+                        let x = origin_x + cell_w * run.start_col as f32;
+                        let w = cell_w * run.cell_count.max(1) as f32;
+                        if run.is_cursor {
+                            let rect = Bounds::new(point(x, y), size(w, cell_h));
+                            if focused {
+                                window.paint_quad(fill(rect, rgb(cursor_bg)));
+                            } else {
+                                window.paint_quad(quad(
+                                    rect,
+                                    Corners::default(),
+                                    Hsla::transparent_black(),
+                                    Edges::all(px(1.0)),
+                                    rgb(cursor_bg),
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                        } else if let Some(bg) = run.bg {
+                            let rect = Bounds::new(point(x, y), size(w, cell_h));
+                            window.paint_quad(fill(rect, rgb(bg)));
+                        }
+                    }
+                }
+
+                // 2. Paint active mouse text selection highlight.
+                if let Some(((r0, c0), (r1, c1))) = selection {
+                    let max_row = snap.rows_count.saturating_sub(1);
+                    let max_col = snap.cols.saturating_sub(1);
+                    let r0 = r0.min(max_row);
+                    let r1 = r1.min(max_row);
+                    for row_idx in r0..=r1 {
+                        let col_start = if row_idx == r0 { c0.min(max_col) } else { 0 };
+                        let col_end = if row_idx == r1 {
+                            c1.min(max_col)
+                        } else {
+                            max_col
+                        };
+                        if col_end >= col_start {
+                            let x = origin_x + cell_w * col_start as f32;
+                            let y = origin_y + cell_h * row_idx as f32;
+                            let w = cell_w * (col_end - col_start + 1) as f32;
+                            window.paint_quad(fill(
+                                Bounds::new(point(x, y), size(w, cell_h)),
+                                selection_bg,
+                            ));
+                        }
+                    }
+                }
+
+                // 3. Paint monospace text runs locked to exact cell columns.
+                let text_system = window.text_system().clone();
+                for (row_idx, runs) in snap.rows.iter().enumerate() {
+                    let y = origin_y + cell_h * row_idx as f32;
+                    for run in runs {
+                        if run.text.is_empty() || run.text.bytes().all(|b| b == b' ') {
+                            continue;
+                        }
+                        let fg_color = if run.is_cursor && focused {
+                            rgb(term_bg)
+                        } else {
+                            rgb(run.fg)
+                        };
+                        let font = Font {
+                            family: mono_family.clone(),
+                            features: FontFeatures::default(),
+                            fallbacks: None,
+                            weight: if run.bold {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::NORMAL
+                            },
+                            style: if run.italic {
+                                FontStyle::Italic
+                            } else {
+                                FontStyle::Normal
+                            },
+                        };
+                        let underline = run.underline.then(|| UnderlineStyle {
+                            thickness: px(1.0),
+                            color: Some(fg_color.into()),
+                            wavy: false,
+                        });
+                        let text_run = TextRun {
+                            len: run.text.len(),
+                            font,
+                            color: fg_color.into(),
+                            background_color: None,
+                            underline,
+                            strikethrough: None,
+                        };
+                        let is_wide = run.cell_count > run.text.chars().count();
+                        let force_width = if is_wide { None } else { Some(cell_w) };
+                        let shaped = text_system.shape_line(
+                            SharedString::from(run.text.clone()),
+                            code_font_size,
+                            &[text_run],
+                            force_width,
+                        );
+                        let pos = point(origin_x + cell_w * run.start_col as f32, y);
+                        let _ = shaped.paint(pos, cell_h, TextAlign::Left, None, window, cx);
+                    }
+                }
             },
         )
-        .absolute()
-        .inset_0();
+        .size_full();
 
         div()
             .id(SharedString::from(format!("term-surface-{}", self.id)))
@@ -205,19 +393,65 @@ impl Render for TerminalPaneView {
             .size_full()
             .rounded_b(p.s(graft_ui_shell::ISLAND_RADIUS_PX as f32))
             .bg(rgb(term_bg))
-            .px(p.s(14.0))
-            .py(p.s(10.0))
-            .flex()
-            .flex_col()
+            .px(p.s(12.0))
+            .py(p.s(8.0))
             .overflow_hidden()
-            .font_family(p.mono_font.clone())
-            .text_size(code_font_size)
-            .child(resize_observer)
+            .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    let cell = this.hit_test_cell(ev.position);
+                    if ev.click_count >= 3 {
+                        let max_col = this.emulator.cols().saturating_sub(1);
+                        this.selection_anchor = Some((cell.0, 0));
+                        this.selection_head = Some((cell.0, max_col));
+                        this.selecting = false;
+                    } else if ev.click_count == 2 {
+                        let (left, right) = this.emulator.word_bounds_at(cell.0, cell.1);
+                        this.selection_anchor = Some((cell.0, left));
+                        this.selection_head = Some((cell.0, right));
+                        this.selecting = false;
+                    } else {
+                        this.selection_anchor = Some(cell);
+                        this.selection_head = Some(cell);
+                        this.selecting = true;
+                    }
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.selecting && ev.dragging() {
+                    let cell = this.hit_test_cell(ev.position);
+                    if this.selection_head != Some(cell) {
+                        this.selection_head = Some(cell);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                    if this.selecting {
+                        this.selecting = false;
+                        let cell = this.hit_test_cell(ev.position);
+                        this.selection_head = Some(cell);
+                        if this.selection_anchor == this.selection_head {
+                            this.clear_selection();
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
                 cx.listener(|this, _, window, cx| {
                     this.focus_handle.focus(window, cx);
-                    cx.notify();
+                    if this.copy_selection(cx) {
+                        this.clear_selection();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
@@ -227,18 +461,41 @@ impl Render for TerminalPaneView {
                 };
                 let lines = (delta_y * 3.0).round() as i32;
                 this.emulator.scroll_lines(lines);
+                this.clear_selection();
                 this.invalidate_snapshot();
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 let ks = &ev.keystroke;
-                // Paste from clipboard on Ctrl+V / Cmd+V
+                // Copy selection on Ctrl+Shift+C / Cmd+C, or Ctrl+C when a selection is active.
+                if ((ks.modifiers.control && ks.modifiers.shift) || ks.modifiers.platform)
+                    && ks.key.eq_ignore_ascii_case("c")
+                    && this.copy_selection(cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if ks.modifiers.control
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt
+                    && !ks.modifiers.platform
+                    && ks.key.eq_ignore_ascii_case("c")
+                    && this.selection_anchor.is_some()
+                    && this.copy_selection(cx)
+                {
+                    this.clear_selection();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                // Paste from clipboard on Ctrl+V / Cmd+V / Ctrl+Shift+V
                 if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.key.eq_ignore_ascii_case("v")
                 {
                     if let Some(item) = cx.read_from_clipboard()
                         && let Some(text) = item.text()
                     {
+                        this.clear_selection();
                         this.write_bytes(text.as_bytes(), cx);
                         cx.stop_propagation();
                     }
@@ -246,45 +503,12 @@ impl Render for TerminalPaneView {
                 }
 
                 if let Some(bytes) = encode_keystroke(ks) {
+                    this.clear_selection();
                     this.write_bytes(&bytes, cx);
                     cx.stop_propagation();
                 }
             }))
-            .children(snap.rows.iter().map(|runs| {
-                div()
-                    .w_full()
-                    .h(line_h)
-                    .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .children(runs.iter().map(|run| {
-                        if run.is_cursor {
-                            div()
-                                .min_w(char_w)
-                                .h(line_h - p.s(2.0))
-                                .flex()
-                                .items_center()
-                                .when(focused, |c| c.bg(rgb(cursor_bg)).text_color(rgb(term_bg)))
-                                .when(!focused, |c| {
-                                    c.text_color(rgb(run.fg))
-                                        .border_1()
-                                        .border_color(rgb(cursor_bg))
-                                })
-                                .when(run.bold, |el| el.font_weight(FontWeight::BOLD))
-                                .when(run.italic, |el| el.italic())
-                                .when(run.underline, |el| el.underline())
-                                .child(run.text.clone())
-                        } else {
-                            div()
-                                .text_color(rgb(run.fg))
-                                .when_some(run.bg, |el, bg| el.bg(rgb(bg)))
-                                .when(run.bold, |el| el.font_weight(FontWeight::BOLD))
-                                .when(run.italic, |el| el.italic())
-                                .when(run.underline, |el| el.underline())
-                                .child(run.text.clone())
-                        }
-                    }))
-            }))
+            .child(grid_canvas)
     }
 }
 
@@ -399,6 +623,11 @@ impl GraftWindow {
                             attach,
                             focus_handle: cx.focus_handle(),
                             measured_dims: std::rc::Rc::new(std::cell::Cell::new((cols, rows))),
+                            last_origin: std::rc::Rc::new(std::cell::Cell::new((0.0, 0.0))),
+                            last_cell_size: std::rc::Rc::new(std::cell::Cell::new((8.0, 18.0))),
+                            selection_anchor: None,
+                            selection_head: None,
+                            selecting: false,
                             cached_snapshot: std::cell::RefCell::new(None),
                             wake_tx: wake_tx_pane,
                             detached: false,
@@ -478,6 +707,17 @@ impl GraftWindow {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.terminal_launcher_open = false;
+                    cx.notify();
+                }),
+            )
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.terminal_launcher_open = false;
+                cx.notify();
+            }))
             .child(
                 div()
                     .id("terminal-launcher-menu")
@@ -495,6 +735,12 @@ impl GraftWindow {
                     .flex_col()
                     .gap(p.s(2.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_scroll(|_, _, cx| {
                         cx.stop_propagation();
                     })
                     // Plain shell terminal entry

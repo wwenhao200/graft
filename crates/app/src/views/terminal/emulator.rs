@@ -32,6 +32,8 @@ impl Dimensions for TermDimensions {
 /// Contiguous run of characters sharing identical ANSI styling on a single terminal row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledRun {
+    pub start_col: usize,
+    pub cell_count: usize,
     pub text: String,
     pub fg: u32,
     pub bg: Option<u32>,
@@ -44,6 +46,8 @@ pub struct StyledRun {
 /// Renderable snapshot of the visible terminal grid.
 #[derive(Debug, Clone)]
 pub struct TerminalSnapshot {
+    pub cols: usize,
+    pub rows_count: usize,
     pub rows: Vec<Vec<StyledRun>>,
     #[allow(dead_code)]
     pub cursor_row: usize,
@@ -116,7 +120,75 @@ impl TerminalEmulator {
         self.rows
     }
 
-    /// Produce a coalesced styled-run snapshot for GPUI painting.
+    /// Extract plain text from an inclusive `(row, col)` viewport selection range.
+    pub fn extract_text_range(&self, start: (usize, usize), end: (usize, usize)) -> String {
+        let ((r0, c0), (r1, c1)) = if start <= end {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        let grid = self.term.grid();
+        let display_offset = grid.display_offset() as i32;
+        let max_row = self.rows.saturating_sub(1);
+        let max_col = self.cols.saturating_sub(1);
+        let r0 = r0.min(max_row);
+        let r1 = r1.min(max_row);
+        let mut out_lines = Vec::with_capacity(r1 - r0 + 1);
+        for row_idx in r0..=r1 {
+            let line = Line(row_idx as i32 - display_offset);
+            let col_start = if row_idx == r0 { c0.min(max_col) } else { 0 };
+            let col_end = if row_idx == r1 {
+                c1.min(max_col)
+            } else {
+                max_col
+            };
+            let mut s = String::new();
+            for col_idx in col_start..=col_end {
+                let cell = &grid[line][Column(col_idx)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = if cell.c == '\0' { ' ' } else { cell.c };
+                s.push(ch);
+            }
+            out_lines.push(s.trim_end_matches(' ').to_string());
+        }
+        out_lines.join("\n")
+    }
+
+    /// Find the inclusive `(start_col, end_col)` word bounds on `row` around `col` (for double-click selection).
+    pub fn word_bounds_at(&self, row: usize, col: usize) -> (usize, usize) {
+        if row >= self.rows || col >= self.cols {
+            return (col, col);
+        }
+        let grid = self.term.grid();
+        let display_offset = grid.display_offset() as i32;
+        let line = Line(row as i32 - display_offset);
+        let is_word_char = |c: char| -> bool {
+            c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '\\' | ':')
+        };
+        let at_ch = grid[line][Column(col)].c;
+        let target_is_word = is_word_char(at_ch);
+        let mut left = col;
+        while left > 0 {
+            let prev = grid[line][Column(left - 1)].c;
+            if is_word_char(prev) != target_is_word {
+                break;
+            }
+            left -= 1;
+        }
+        let mut right = col;
+        while right + 1 < self.cols {
+            let next = grid[line][Column(right + 1)].c;
+            if is_word_char(next) != target_is_word {
+                break;
+            }
+            right += 1;
+        }
+        (left, right)
+    }
+
+    /// Produce a grid-aligned styled-run snapshot for GPUI canvas painting.
     pub fn snapshot(&self, dark_mode: bool) -> TerminalSnapshot {
         let default_fg = if dark_mode { 0xDFE1E5 } else { 0x1E1F22 };
         let default_bg = if dark_mode { 0x16171A } else { 0xFFFFFF };
@@ -136,6 +208,11 @@ impl TerminalEmulator {
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
+                let cell_span = if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
                 let is_cursor = cursor_visible && row_idx == cursor_row && col_idx == cursor_col;
                 let inverse = cell.flags.contains(Flags::INVERSE);
                 let mut fg = resolve_color(cell.fg, dark_mode, default_fg, default_bg);
@@ -153,9 +230,13 @@ impl TerminalEmulator {
                 let underline = cell.flags.contains(Flags::UNDERLINE);
                 let ch = if cell.c == '\0' { ' ' } else { cell.c };
 
+                // Keep wide chars (CJK/emoji) as isolated runs so their exact 2-cell grid column
+                // never drifts from subsequent ASCII/box-drawing characters on the same row.
                 if !is_cursor
+                    && cell_span == 1
                     && let Some(last) = runs.last_mut()
                     && !last.is_cursor
+                    && last.start_col + last.cell_count == col_idx
                     && last.fg == fg
                     && last.bg == bg_opt
                     && last.bold == bold
@@ -163,10 +244,13 @@ impl TerminalEmulator {
                     && last.underline == underline
                 {
                     last.text.push(ch);
+                    last.cell_count += 1;
                 } else {
                     let mut text = String::with_capacity(if is_cursor { 4 } else { 16 });
                     text.push(ch);
                     runs.push(StyledRun {
+                        start_col: col_idx,
+                        cell_count: cell_span,
                         text,
                         fg,
                         bg: bg_opt,
@@ -180,8 +264,13 @@ impl TerminalEmulator {
             // Trim trailing unstyled spaces after the cursor to keep GPUI text layout fast.
             while let Some(last) = runs.last_mut() {
                 if !last.is_cursor && last.bg.is_none() && !last.underline {
-                    let trimmed_len = last.text.trim_end_matches(' ').len();
-                    last.text.truncate(trimmed_len);
+                    let trimmed = last.text.trim_end_matches(' ');
+                    let removed = last.text.len() - trimmed.len();
+                    if removed > 0 {
+                        let new_len = trimmed.len();
+                        last.text.truncate(new_len);
+                        last.cell_count = last.cell_count.saturating_sub(removed);
+                    }
                     if last.text.is_empty() {
                         runs.pop();
                         continue;
@@ -193,6 +282,8 @@ impl TerminalEmulator {
         }
 
         TerminalSnapshot {
+            cols: self.cols,
+            rows_count: self.rows,
             rows: out_rows,
             cursor_row,
             cursor_col,

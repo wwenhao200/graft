@@ -7,7 +7,7 @@ use graft_git_core::pool::{ChangeKind, CommitFileChange};
 use graft_ui_shell::components::IntUiPalette;
 use std::collections::{BTreeMap, HashSet};
 
-pub(super) fn commit_change_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
+pub(crate) fn commit_change_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
     let t = p.tokens;
     match kind {
         ChangeKind::Added => t.git_added,
@@ -31,7 +31,7 @@ pub(super) fn commit_change_code(kind: ChangeKind) -> &'static str {
 }
 
 #[derive(Default)]
-pub(super) struct CommitFileTreeNode<'a> {
+pub(crate) struct CommitFileTreeNode<'a> {
     dirs: BTreeMap<String, CommitFileTreeNode<'a>>,
     files: Vec<(String, &'a CommitFileChange)>,
 }
@@ -56,7 +56,7 @@ impl<'a> CommitFileTreeNode<'a> {
     }
 }
 
-pub(super) enum CommitFileTreeRow<'a> {
+pub(crate) enum CommitFileTreeRow<'a> {
     Dir {
         key: String,
         label: String,
@@ -71,7 +71,7 @@ pub(super) enum CommitFileTreeRow<'a> {
     },
 }
 
-pub(super) fn build_commit_file_tree<'a>(files: &'a [CommitFileChange]) -> CommitFileTreeNode<'a> {
+pub(crate) fn build_commit_file_tree<'a>(files: &'a [CommitFileChange]) -> CommitFileTreeNode<'a> {
     let mut root = CommitFileTreeNode::default();
     for change in files {
         root.insert(change);
@@ -101,7 +101,7 @@ pub(super) fn build_commit_file_module_tree<'a>(
     root
 }
 
-pub(super) fn flatten_commit_file_tree<'a>(
+pub(crate) fn flatten_commit_file_tree<'a>(
     node: &CommitFileTreeNode<'a>,
     prefix: &str,
     depth: usize,
@@ -138,7 +138,7 @@ pub(super) fn flatten_commit_file_tree<'a>(
     }
 }
 
-pub(super) fn collect_commit_file_dir_keys(files: &[CommitFileChange]) -> Vec<String> {
+pub(crate) fn collect_commit_file_dir_keys(files: &[CommitFileChange]) -> Vec<String> {
     let mut keys = Vec::new();
     let mut seen = HashSet::new();
     for f in files {

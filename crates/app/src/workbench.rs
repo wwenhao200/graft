@@ -245,6 +245,15 @@ pub(crate) struct PendingPushModal {
     pub(crate) branch: String,
     pub(crate) force_with_lease: bool,
     pub(crate) push_tags: bool,
+    pub(crate) push_tags_all: bool,
+    pub(crate) is_loading: bool,
+    pub(crate) is_new_branch: bool,
+    pub(crate) commits: Vec<ops::OutgoingCommit>,
+    pub(crate) selected_commit_oid: Option<String>,
+    pub(crate) selected_file: Option<String>,
+    pub(crate) collapsed_dirs: HashSet<String>,
+    pub(crate) push_menu_open: bool,
+    pub(crate) push_tags_menu_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -660,6 +669,8 @@ pub struct GraftWindow {
     pub(crate) patch_preview: Option<PatchPreviewState>,
     pub(crate) tags: Vec<String>,
     pub(crate) pending_prompt: Option<PendingTextPrompt>,
+    pub(crate) prompt_branch_checkout: bool,
+    pub(crate) prompt_branch_overwrite: bool,
     pub(crate) pending_reset: Option<PendingResetModal>,
     pub(crate) pending_push: Option<PendingPushModal>,
     pub(crate) pending_rebase: Option<PendingInteractiveRebaseModal>,
@@ -1141,6 +1152,8 @@ impl GraftWindow {
             patch_preview: None,
             tags: Vec::new(),
             pending_prompt: None,
+            prompt_branch_checkout: true,
+            prompt_branch_overwrite: false,
             pending_reset: None,
             pending_push: None,
             pending_rebase: None,
@@ -3964,25 +3977,52 @@ impl GraftWindow {
     }
 
     pub(crate) fn open_push_modal(&mut self, cx: &mut Context<Self>) {
-        self.close_transient_popovers();
-        let remote = self
-            .remotes
-            .first()
-            .map(|(n, _)| n.clone())
-            .unwrap_or_else(|| "origin".to_string());
         let branch = self
             .shell
             .status
             .active_branch
             .clone()
             .unwrap_or_else(|| "main".to_string());
-        self.pending_push = Some(PendingPushModal {
-            remote,
-            branch,
-            force_with_lease: false,
-            push_tags: false,
-        });
-        cx.notify();
+        self.open_push_modal_for_branch(branch, cx);
+    }
+
+    pub(crate) fn load_push_preview_async(
+        &mut self,
+        remote: String,
+        branch: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo {
+            if let Some(m) = self.pending_push.as_mut() {
+                m.is_loading = false;
+            }
+            return;
+        }
+        let repo = self.active_repo_path();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let req_remote = remote.clone();
+        let req_branch = branch.clone();
+        cx.spawn(async move |this, cx| {
+            let preview = run_bg(&bg_rt, async move {
+                ops::preview_push_commits(&repo, &remote, &branch).await
+            })
+            .await
+            .and_then(|r| r);
+            let _ = this.update(cx, |view, cx| {
+                if let Some(m) = view.pending_push.as_mut()
+                    && m.remote == req_remote
+                    && m.branch == req_branch
+                {
+                    m.is_loading = false;
+                    if let Ok(data) = preview {
+                        m.is_new_branch = data.is_new_branch;
+                        m.commits = data.commits;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn action_push_with_options(
@@ -3991,6 +4031,7 @@ impl GraftWindow {
         branch: String,
         force_with_lease: bool,
         push_tags: bool,
+        all_tags: bool,
         cx: &mut Context<Self>,
     ) {
         let repo = self.active_repo_path();
@@ -3999,7 +4040,11 @@ impl GraftWindow {
             flags.push_str(" --force-with-lease");
         }
         if push_tags {
-            flags.push_str(" --tags");
+            flags.push_str(if all_tags {
+                " --tags"
+            } else {
+                " --follow-tags"
+            });
         }
         let cmd_label = format!("git push{flags} {remote} {branch}");
         let r = remote.clone();
@@ -4008,7 +4053,8 @@ impl GraftWindow {
             cmd_label,
             format!("Pushing {remote}/{branch}..."),
             async move {
-                ops::push_with_options(&repo, &r, &b, force_with_lease, push_tags).await?;
+                ops::push_with_tag_mode(&repo, &r, &b, force_with_lease, push_tags, all_tags)
+                    .await?;
                 Ok(format!("Pushed {r}/{b}"))
             },
             cx,
@@ -4474,11 +4520,21 @@ impl GraftWindow {
             .map(|(n, _)| n.clone())
             .unwrap_or_else(|| "origin".to_string());
         self.pending_push = Some(PendingPushModal {
-            remote,
-            branch,
+            remote: remote.clone(),
+            branch: branch.clone(),
             force_with_lease: false,
             push_tags: false,
+            push_tags_all: true,
+            is_loading: true,
+            is_new_branch: false,
+            commits: Vec::new(),
+            selected_commit_oid: None,
+            selected_file: None,
+            collapsed_dirs: HashSet::new(),
+            push_menu_open: false,
+            push_tags_menu_open: false,
         });
+        self.load_push_preview_async(remote, branch, cx);
         cx.notify();
     }
 
@@ -5042,6 +5098,8 @@ impl GraftWindow {
             PendingTextPrompt::RenameProjectGroup { old_name } => old_name.clone(),
             _ => String::new(),
         };
+        self.prompt_branch_checkout = true;
+        self.prompt_branch_overwrite = false;
         self.pending_prompt = Some(prompt);
         self.prompt_input.update(cx, |inp, cx| {
             inp.set_placeholder(placeholder, window, cx);
@@ -5120,19 +5178,38 @@ impl GraftWindow {
             PendingTextPrompt::NewBranch { start_point } => {
                 let branch_name = value.clone();
                 let sp_clone = start_point.clone();
+                let checkout = self.prompt_branch_checkout;
+                let overwrite = self.prompt_branch_overwrite;
+                let verb = match (checkout, overwrite) {
+                    (true, false) => "checkout -b",
+                    (true, true) => "checkout -B",
+                    (false, false) => "branch",
+                    (false, true) => "branch -f",
+                };
                 let cmd_label = match &start_point {
                     Some(sp) => format!(
-                        "git checkout -b {branch_name} {}",
+                        "git {verb} {branch_name} {}",
                         sp.chars().take(7).collect::<String>()
                     ),
-                    None => format!("git checkout -b {branch_name}"),
+                    None => format!("git {verb} {branch_name}"),
                 };
                 self.run_git_write_action(
                     cmd_label,
                     format!("Creating branch {branch_name}..."),
                     async move {
-                        ops::create_branch_at(&repo, &branch_name, sp_clone.as_deref()).await?;
-                        Ok(format!("Created and switched to '{branch_name}'"))
+                        ops::create_branch_with_options(
+                            &repo,
+                            &branch_name,
+                            sp_clone.as_deref(),
+                            checkout,
+                            overwrite,
+                        )
+                        .await?;
+                        if checkout {
+                            Ok(format!("Created and switched to '{branch_name}'"))
+                        } else {
+                            Ok(format!("Created branch '{branch_name}'"))
+                        }
                     },
                     cx,
                 );
