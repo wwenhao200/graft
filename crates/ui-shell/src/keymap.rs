@@ -32,6 +32,7 @@ pub enum CommandId {
     ZoomOut,
     ResetZoom,
     OpenSettings,
+    OpenDiagnostics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +170,12 @@ pub const KEYMAP: &[Keybinding] = &[
         mac: "Cmd+,",
         windows: "Ctrl+Alt+S",
         label: "Settings",
+    },
+    Keybinding {
+        command: CommandId::OpenDiagnostics,
+        mac: "",
+        windows: "",
+        label: "Diagnostics: Performance & Crash Monitor",
     },
 ];
 

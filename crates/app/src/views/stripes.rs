@@ -457,6 +457,32 @@ impl GraftWindow {
                                 )),
                         )
                         .child(div().w(px(1.0)).h(p.s(11.0)).bg(rgb(t.hairline_border)))
+                        .when(self.settings.telemetry.show_health_indicator, |el| {
+                            let diag_snap = graft_observability::snapshot();
+                            let alert_label = if diag_snap.last_unclean_exit.is_some() {
+                                Some(translate("diagnostics.pill_unclean"))
+                            } else if diag_snap.severe_freeze_count > 0 {
+                                Some(translate("diagnostics.pill_freeze"))
+                            } else {
+                                None
+                            };
+                            el.when_some(alert_label, |el, label| {
+                                el.child(
+                                    div()
+                                        .id("status-diagnostics-pill")
+                                        .px(p.s(6.0))
+                                        .py(px(1.0))
+                                        .rounded(p.s(4.0))
+                                        .cursor_pointer()
+                                        .text_color(rgb(t.git_modified))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_diagnostics(cx);
+                                        }))
+                                        .child(label),
+                                )
+                            })
+                        })
                         .child(div().px(p.s(4.0)).text_color(rgb(t.text_muted)).child("LF"))
                         .child(
                             div()

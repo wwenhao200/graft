@@ -6,6 +6,7 @@ pub mod bottom_panels;
 pub mod branches;
 pub mod changes;
 pub mod commit_log;
+pub mod diagnostics;
 pub mod diff;
 pub mod merge;
 pub mod overlays;

@@ -3003,6 +3003,7 @@ dependencies = [
  "graft-diff-engine",
  "graft-git-core",
  "graft-i18n",
+ "graft-observability",
  "graft-syntax",
  "graft-theme-intui",
  "graft-ui-shell",
@@ -3032,6 +3033,7 @@ name = "graft-git-core"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "graft-observability",
  "serde",
  "tempfile",
  "tokio",
@@ -3044,6 +3046,19 @@ dependencies = [
  "rust-i18n 3.1.5",
  "serde",
  "sys-locale",
+]
+
+[[package]]
+name = "graft-observability"
+version = "0.1.2"
+dependencies = [
+ "anyhow",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]

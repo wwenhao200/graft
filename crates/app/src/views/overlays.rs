@@ -75,6 +75,7 @@ fn category_label(cat: SettingsCategory) -> String {
         SettingsCategory::Git => translate("settings.cat.git"),
         SettingsCategory::Worktrees => translate("settings.cat.worktrees"),
         SettingsCategory::Agents => translate("settings.cat.agents"),
+        SettingsCategory::Diagnostics => translate("settings.cat.diagnostics"),
         SettingsCategory::Keymap => translate("settings.cat.keymap"),
     }
 }
@@ -129,6 +130,20 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
         ],
         SettingsCategory::Worktrees => &["worktree", "template", "path", "folder"],
         SettingsCategory::Agents => &["agent", "claude", "codex", "gemini", "opencode", "cli"],
+        SettingsCategory::Diagnostics => &[
+            "diagnostics",
+            "observability",
+            "telemetry",
+            "crash",
+            "jank",
+            "freeze",
+            "performance",
+            "logs",
+            "诊断",
+            "卡顿",
+            "崩溃",
+            "日志",
+        ],
         SettingsCategory::Keymap => &["keymap", "shortcut", "hotkey", "binding", "keyboard"],
     };
     if keywords.iter().any(|kw| speed_search_matches(q, kw)) {
@@ -349,6 +364,7 @@ impl GraftWindow {
                         CommandId::OpenSettings | CommandId::ManageRemotes => {
                             ("icons/ui/settings.svg", t.icon_default)
                         }
+                        CommandId::OpenDiagnostics => ("icons/ui/info.svg", t.accent),
                     };
                     IntListRow::new(format!("pal-item-{idx}"), p)
                         .height(26)
@@ -1434,6 +1450,194 @@ impl GraftWindow {
                                     .child(bin),
                             )
                     }))
+                    .into_any_element()
+            }
+            SettingsCategory::Diagnostics => {
+                let local_state = if draft.telemetry.local_diagnostics_enabled {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                let indicator_state = if draft.telemetry.show_health_indicator {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                let remote_state = if draft.telemetry.remote_upload_enabled {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                let crashes_state = if draft.telemetry.upload_crashes {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                let perf_state = if draft.telemetry.upload_performance {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(8.0))
+                    .child(
+                        div()
+                            .id("set-diag-local-row")
+                            .min_h(p.s(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.telemetry.local_diagnostics_enabled =
+                                            !d.telemetry.local_diagnostics_enabled;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-diag-local", local_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(translate("settings.diagnostics.local_enabled")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-diag-indicator-row")
+                            .min_h(p.s(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.telemetry.show_health_indicator =
+                                            !d.telemetry.show_health_indicator;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-diag-indicator", indicator_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(translate("settings.diagnostics.health_indicator")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt(p.s(8.0))
+                            .text_size(p.font(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(t.text_secondary))
+                            .child(translate("settings.diagnostics.remote_section")),
+                    )
+                    .child(
+                        div()
+                            .id("set-diag-remote-row")
+                            .min_h(p.s(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.telemetry.remote_upload_enabled =
+                                            !d.telemetry.remote_upload_enabled;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-diag-remote", remote_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(translate("settings.diagnostics.remote_enabled")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-diag-crashes-row")
+                            .pl(p.s(20.0))
+                            .min_h(p.s(26.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| d.telemetry.upload_crashes = !d.telemetry.upload_crashes,
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-diag-crashes", crashes_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(translate("settings.diagnostics.upload_crashes")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-diag-perf-row")
+                            .pl(p.s(20.0))
+                            .min_h(p.s(26.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.telemetry.upload_performance =
+                                            !d.telemetry.upload_performance;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new("set-diag-perf", perf_state, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(translate("settings.diagnostics.upload_perf")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt(p.s(4.0))
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(translate("settings.diagnostics.privacy_note")),
+                    )
+                    .child(
+                        div().pt(p.s(6.0)).child(
+                            IntButton::new(
+                                "set-open-diag-btn",
+                                translate("settings.diagnostics.open_monitor"),
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_diagnostics(cx);
+                            })),
+                        ),
+                    )
                     .into_any_element()
             }
             SettingsCategory::Keymap => {

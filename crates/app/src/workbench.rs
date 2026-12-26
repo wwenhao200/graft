@@ -478,6 +478,14 @@ impl SearchEverywhereScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DiagnosticsTab {
+    #[default]
+    Performance,
+    SlowOps,
+    Crashes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsCategory {
     #[default]
     Appearance,
@@ -486,17 +494,19 @@ pub(crate) enum SettingsCategory {
     Git,
     Worktrees,
     Agents,
+    Diagnostics,
     Keymap,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Notifications,
         Self::Editor,
         Self::Git,
         Self::Worktrees,
         Self::Agents,
+        Self::Diagnostics,
         Self::Keymap,
     ];
 }
@@ -979,6 +989,8 @@ pub struct GraftWindow {
     pub(crate) palette_scope: SearchEverywhereScope,
     pub(crate) palette_include_remotes: bool,
     pub(crate) settings_open: bool,
+    pub(crate) diagnostics_open: bool,
+    pub(crate) diagnostics_tab: DiagnosticsTab,
     pub(crate) settings_category: SettingsCategory,
     pub(crate) settings_draft: Option<AppSettings>,
     pub(crate) settings_search_query: String,
@@ -1539,6 +1551,8 @@ impl GraftWindow {
             palette_scope: SearchEverywhereScope::All,
             palette_include_remotes: false,
             settings_open: false,
+            diagnostics_open: false,
+            diagnostics_tab: DiagnosticsTab::Performance,
             settings_category: SettingsCategory::Appearance,
             settings_draft: None,
             settings_search_query: String::new(),
@@ -4545,6 +4559,12 @@ impl GraftWindow {
         self.settings_open_dropdown = None;
         if let Some(draft) = self.settings_draft.clone() {
             self.settings = draft;
+            graft_observability::update_remote_config(
+                self.settings.telemetry.remote_upload_enabled,
+                self.settings.telemetry.remote_endpoint.clone(),
+                self.settings.telemetry.upload_crashes,
+                self.settings.telemetry.upload_performance,
+            );
             self.apply_settings_runtime(&self.settings.clone(), window, cx);
             self.persist_settings();
         }
@@ -7795,6 +7815,7 @@ impl GraftWindow {
             CommandId::ZoomOut => self.adjust_ui_zoom(-1, window, cx),
             CommandId::ResetZoom => self.reset_ui_zoom(window, cx),
             CommandId::OpenSettings => self.toggle_settings(cx),
+            CommandId::OpenDiagnostics => self.open_diagnostics(cx),
             CommandId::SearchEverywhere => self.toggle_palette(window, cx),
             CommandId::NextDiffChange => self.navigate_diff_hunk(1, cx),
             CommandId::PrevDiffChange => self.navigate_diff_hunk(-1, cx),
@@ -9570,6 +9591,89 @@ impl Render for GraftWindow {
             .when(self.context_menu.is_some(), |el| {
                 el.child(self.render_context_menu(&p, cx))
             })
+            .when(self.diagnostics_open, |el| {
+                el.child(self.render_diagnostics_modal(&p, cx))
+            })
+    }
+}
+
+impl GraftWindow {
+    pub(crate) fn open_diagnostics(&mut self, cx: &mut Context<Self>) {
+        crate::logging::record_breadcrumb("open_diagnostics");
+        self.diagnostics_open = true;
+        self.settings_open = false;
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    pub(crate) fn close_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.diagnostics_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn export_diagnostics_bundle(&mut self, cx: &mut Context<Self>) {
+        let Some(logs_dir) = graft_observability::logs_dir() else {
+            self.push_toast(
+                translate("diagnostics.title"),
+                translate("diagnostics.export_failed").replace("{err}", "runtime not initialized"),
+                true,
+                cx,
+            );
+            return;
+        };
+        let ts = graft_observability::session::now_unix_ms() / 1000;
+        let out_path = logs_dir.join(format!("graft-diagnostics-{ts}.zip"));
+        match graft_observability::export_bundle(&out_path) {
+            Ok(count) => {
+                let msg = translate("diagnostics.exported_toast")
+                    .replace("{count}", &count.to_string())
+                    .replace("{path}", &out_path.display().to_string());
+                self.push_toast(translate("diagnostics.title"), msg, false, cx);
+            }
+            Err(err) => {
+                let msg = translate("diagnostics.export_failed")
+                    .replace("{err}", &err.to_string());
+                self.push_toast(translate("diagnostics.title"), msg, true, cx);
+            }
+        }
+    }
+
+    pub(crate) fn open_logs_folder(&mut self, cx: &mut Context<Self>) {
+        let dir = graft_observability::logs_dir()
+            .unwrap_or_else(|| crate::config::app_data_dir().join("logs"));
+        let _ = std::fs::create_dir_all(&dir);
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(&dir).spawn();
+        cx.notify();
+    }
+
+    pub(crate) fn copy_diagnostics_summary(&mut self, cx: &mut Context<Self>) {
+        let snap = graft_observability::snapshot();
+        let text = format!(
+            "Graft {} ({}/{}) | Crash-Free: {:.1}% | Frame P95: {:.1}ms (jank={} severe={}) | Freezes: {}/{} | Memory: {}MB (peak {}MB) | Slow ops: {} | Crashes: {}",
+            snap.app_version,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            snap.session_stats.crash_free_rate() * 100.0,
+            snap.frame.p95_ms,
+            snap.frame.jank_count,
+            snap.frame.severe_jank_count,
+            snap.warning_freeze_count,
+            snap.severe_freeze_count,
+            snap.memory.current_rss_mb,
+            snap.memory.peak_rss_mb,
+            snap.recent_slow_ops.len(),
+            snap.crash_logs.len(),
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.push_toast(
+            translate("diagnostics.title"),
+            translate("diagnostics.copied_toast"),
+            false,
+            cx,
+        );
     }
 }
 
