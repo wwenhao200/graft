@@ -220,6 +220,60 @@ pub struct CommitOptions {
     pub amend: bool,
     pub signoff: bool,
     pub no_verify: bool,
+    pub gpg_sign: bool,
+}
+
+/// Full outcome of a `git commit` invocation, including hook stdout/stderr.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitRunOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub combined: String,
+}
+
+/// Strip `#`-prefixed Git comment lines from a commit template and trim outer whitespace.
+pub fn parse_commit_template_text(raw: &str) -> Option<String> {
+    let filtered: Vec<&str> = raw
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    let joined = filtered.join("\n");
+    let trimmed = joined.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Read the repository's configured commit message template (`commit.template` or `.gitmessage`).
+pub async fn read_commit_template(repo: &Path) -> Option<String> {
+    if let Ok(out) = run_git(repo, &["config", "--path", "--get", "commit.template"]).await
+        && out.success()
+    {
+        let configured = out.stdout.trim();
+        if !configured.is_empty() {
+            let candidate = std::path::PathBuf::from(configured);
+            let resolved = if candidate.is_absolute() {
+                candidate
+            } else {
+                repo.join(candidate)
+            };
+            if let Ok(raw) = std::fs::read_to_string(&resolved)
+                && let Some(parsed) = parse_commit_template_text(&raw)
+            {
+                return Some(parsed);
+            }
+        }
+    }
+
+    let fallback = repo.join(".gitmessage");
+    if let Ok(raw) = std::fs::read_to_string(&fallback) {
+        return parse_commit_template_text(&raw);
+    }
+
+    None
 }
 
 /// Read the full commit message (`%B`) of `HEAD` for Amend autofill.
@@ -231,12 +285,12 @@ pub async fn read_head_commit_message(repo: &Path) -> Result<String> {
     Ok(out.stdout.trim_end().to_string())
 }
 
-/// Create or amend a commit with optional `--signoff` (`-s`) and `--no-verify`.
-pub async fn commit_with_options(
+/// Create or amend a commit and return the full stdout/stderr (including hook output).
+pub async fn commit_with_options_detailed(
     repo: &Path,
     message: Option<&str>,
     opts: CommitOptions,
-) -> Result<String> {
+) -> Result<CommitRunOutput> {
     let trimmed = message.map(str::trim).filter(|s| !s.is_empty());
     if !opts.amend && trimmed.is_none() {
         bail!("Commit message cannot be empty");
@@ -251,6 +305,9 @@ pub async fn commit_with_options(
     if opts.no_verify {
         args.push("--no-verify");
     }
+    if opts.gpg_sign {
+        args.push("-S");
+    }
     if let Some(msg) = trimmed {
         args.push("-m");
         args.push(msg);
@@ -258,10 +315,38 @@ pub async fn commit_with_options(
         args.push("--no-edit");
     }
     let out = run_git(repo, &args).await?;
-    if !out.success() {
-        bail!("git commit failed: {}", out.stderr.trim());
+    let stdout_t = out.stdout.trim();
+    let stderr_t = out.stderr.trim();
+    let combined = match (stdout_t.is_empty(), stderr_t.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stdout_t.to_string(),
+        (true, false) => stderr_t.to_string(),
+        (false, false) => format!("{stdout_t}\n{stderr_t}"),
+    };
+    Ok(CommitRunOutput {
+        success: out.success(),
+        stdout: out.stdout,
+        stderr: out.stderr,
+        combined,
+    })
+}
+
+/// Create or amend a commit with optional `--signoff` (`-s`), `--no-verify`, and `-S`.
+pub async fn commit_with_options(
+    repo: &Path,
+    message: Option<&str>,
+    opts: CommitOptions,
+) -> Result<String> {
+    let res = commit_with_options_detailed(repo, message, opts).await?;
+    if !res.success {
+        let detail = if !res.stderr.trim().is_empty() {
+            res.stderr.trim()
+        } else {
+            res.stdout.trim()
+        };
+        bail!("git commit failed: {detail}");
     }
-    Ok(out.stdout)
+    Ok(res.stdout)
 }
 
 pub async fn commit(repo: &Path, message: &str) -> Result<String> {
@@ -2472,6 +2557,7 @@ filename main.rs
                 amend: false,
                 signoff: true,
                 no_verify: true,
+                gpg_sign: false,
             },
         )
         .await
@@ -2670,5 +2756,72 @@ filename main.rs
         assert_eq!(parsed[2].short_oid, "3333333");
         assert_eq!(parsed[3].path, "sub/conflict");
         assert_eq!(parsed[3].state, SubmoduleState::Conflict);
+    }
+
+    #[tokio::test]
+    async fn reads_commit_template_and_captures_detailed_commit_output() {
+        assert_eq!(
+            parse_commit_template_text("# Header comment\n\nfeat(scope): \n  # indented\nBody"),
+            Some("feat(scope): \nBody".to_string())
+        );
+        assert_eq!(
+            parse_commit_template_text("# only comments\n  # more"),
+            None
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        // Fallback to `.gitmessage` when `commit.template` is unset.
+        fs::write(
+            dir.path().join(".gitmessage"),
+            "# Default template\nchore: summary\n",
+        )
+        .unwrap();
+        assert_eq!(
+            read_commit_template(dir.path()).await,
+            Some("chore: summary".to_string())
+        );
+
+        // Explicit `commit.template` takes precedence over `.gitmessage`.
+        fs::write(
+            dir.path().join("custom.tpl"),
+            "# Custom\nfeat(ui): template title\n",
+        )
+        .unwrap();
+        run_git(dir.path(), &["config", "commit.template", "custom.tpl"])
+            .await
+            .unwrap();
+        assert_eq!(
+            read_commit_template(dir.path()).await,
+            Some("feat(ui): template title".to_string())
+        );
+
+        // Detailed commit output succeeds on staged file and captures output on failure.
+        fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        stage_files(dir.path(), &["a.txt"]).await.unwrap();
+        let ok = commit_with_options_detailed(
+            dir.path(),
+            Some("feat: initial"),
+            CommitOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(ok.success);
+        assert!(!ok.combined.is_empty());
+
+        // Nothing staged -> git commit exits non-zero, returning detailed output instead of losing stdout/stderr.
+        let fail =
+            commit_with_options_detailed(dir.path(), Some("feat: empty"), CommitOptions::default())
+                .await
+                .unwrap();
+        assert!(!fail.success);
+        assert!(!fail.combined.is_empty());
     }
 }

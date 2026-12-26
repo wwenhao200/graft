@@ -128,6 +128,8 @@ pub struct AppSettings {
     pub display_balloon_notifications: bool,
     #[serde(default)]
     pub enable_system_notifications: bool,
+    #[serde(default)]
+    pub commit_gpg_sign: bool,
 }
 
 impl AppSettings {
@@ -167,6 +169,7 @@ impl Default for AppSettings {
             editor_font_family: EDITOR_FONT_FAMILY_DEFAULT.to_string(),
             display_balloon_notifications: true,
             enable_system_notifications: false,
+            commit_gpg_sign: false,
         }
     }
 }

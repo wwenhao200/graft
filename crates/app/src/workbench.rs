@@ -773,6 +773,12 @@ pub struct GraftWindow {
     pub(crate) amend_commit: bool,
     pub(crate) commit_signoff: bool,
     pub(crate) commit_no_verify: bool,
+    pub(crate) commit_template_text: Option<String>,
+    pub(crate) commit_template_applied_once: bool,
+    pub(crate) pending_commit_input_restore: Option<String>,
+    pub(crate) commit_hook_output: Option<String>,
+    pub(crate) commit_hook_failed: bool,
+    pub(crate) commit_hook_output_expanded: bool,
     pub(crate) next_agent_seq: usize,
     pub(crate) agent_handles: HashMap<String, AgentProcessHandle>,
     pub(crate) agent_wake_tx: UnboundedSender<String>,
@@ -1265,6 +1271,12 @@ impl GraftWindow {
             amend_commit: false,
             commit_signoff: false,
             commit_no_verify: false,
+            commit_template_text: None,
+            commit_template_applied_once: false,
+            pending_commit_input_restore: None,
+            commit_hook_output: None,
+            commit_hook_failed: false,
+            commit_hook_output_expanded: false,
             next_agent_seq: 1,
             agent_handles: HashMap::new(),
             agent_wake_tx,
@@ -3355,6 +3367,12 @@ impl GraftWindow {
         self.amend_commit = false;
         self.commit_signoff = false;
         self.commit_no_verify = false;
+        self.commit_template_text = None;
+        self.commit_template_applied_once = false;
+        self.pending_commit_input_restore = None;
+        self.commit_hook_output = None;
+        self.commit_hook_failed = false;
+        self.commit_hook_output_expanded = false;
         self.commit_log_current_branch_only = false;
         self.commit_log_branch_filter = None;
         self.commit_log_filter_query.clear();
@@ -4336,16 +4354,26 @@ impl GraftWindow {
             let res = run_bg(&bg_rt, async move {
                 let op = ops::detect_repo_operation_state(&repo).await;
                 let remotes = ops::list_remotes(&repo).await.unwrap_or_default();
-                (op, remotes)
+                let template = ops::read_commit_template(&repo).await;
+                (op, remotes, template)
             })
             .await;
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen {
                     return;
                 }
-                if let Ok((op, remotes)) = res {
+                if let Ok((op, remotes, template)) = res {
                     view.repo_op_state = op;
                     view.remotes = remotes;
+                    view.commit_template_text = template;
+                    if !view.commit_template_applied_once
+                        && let Some(tpl) = view.commit_template_text.clone()
+                        && view.commit_input.read(cx).value().trim().is_empty()
+                        && view.pending_commit_input_restore.is_none()
+                    {
+                        view.commit_template_applied_once = true;
+                        view.pending_commit_input_restore = Some(tpl);
+                    }
                     cx.notify();
                 }
             });
@@ -6513,10 +6541,16 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.has_valid_repo {
+            self.status_message = translate("project.no_repo");
+            cx.notify();
+            return;
+        }
         let repo = self.active_repo_path();
         let amend = self.amend_commit;
         let signoff = self.commit_signoff;
         let no_verify = self.commit_no_verify;
+        let gpg_sign = self.settings.commit_gpg_sign;
         let msg = self.commit_input.read(cx).value().to_string();
         if !amend && msg.trim().is_empty() {
             self.status_message = "Enter a commit message before committing".to_string();
@@ -6534,12 +6568,28 @@ impl GraftWindow {
             input.set_value("", window, cx);
         });
 
-        let cmd_label = if amend {
-            "git commit --amend".to_string()
-        } else if also_push {
-            format!("git commit && git push origin {branch}")
+        let mut flags = Vec::new();
+        if amend {
+            flags.push("--amend");
+        }
+        if signoff {
+            flags.push("-s");
+        }
+        if gpg_sign {
+            flags.push("-S");
+        }
+        if no_verify {
+            flags.push("--no-verify");
+        }
+        let flag_str = if flags.is_empty() {
+            String::new()
         } else {
-            "git commit".to_string()
+            format!(" {}", flags.join(" "))
+        };
+        let cmd_label = if also_push {
+            format!("git commit{flag_str} && git push origin {branch}")
+        } else {
+            format!("git commit{flag_str}")
         };
         let progress = if amend {
             "Amending last commit...".to_string()
@@ -6549,30 +6599,148 @@ impl GraftWindow {
             "Creating commit...".to_string()
         };
 
-        self.run_git_write_action(
-            cmd_label,
-            progress,
-            async move {
+        self.commit_hook_output = None;
+        self.commit_hook_failed = false;
+        self.status_message = progress;
+        cx.notify();
+
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let saved_msg = msg.clone();
+        let push_branch = branch.clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = run_bg(&bg_rt, async move {
                 let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
-                let out = ops::commit_with_options(
+                let res = ops::commit_with_options_detailed(
                     &repo,
                     msg_opt,
                     ops::CommitOptions {
                         amend,
                         signoff,
                         no_verify,
+                        gpg_sign,
                     },
                 )
                 .await?;
-                if also_push {
-                    ops::push(&repo, "origin", &branch, false).await?;
-                    Ok(format!("Committed & pushed to origin/{branch}"))
-                } else {
-                    Ok(format!("Committed: {}", out.trim()))
+                if !res.success {
+                    return Ok((res, None));
                 }
-            },
-            cx,
-        );
+                let push_res = if also_push {
+                    Some(ops::push(&repo, "origin", &push_branch, false).await)
+                } else {
+                    None
+                };
+                Ok::<_, anyhow::Error>((res, push_res))
+            })
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
+
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                match outcome {
+                    Ok((commit_res, push_res)) => {
+                        if !commit_res.success {
+                            let detail = if commit_res.combined.is_empty() {
+                                "git commit failed".to_string()
+                            } else {
+                                commit_res.combined.clone()
+                            };
+                            view.commit_hook_output = Some(detail.clone());
+                            view.commit_hook_failed = true;
+                            view.commit_hook_output_expanded = true;
+                            if !saved_msg.trim().is_empty()
+                                && view.commit_input.read(cx).value().trim().is_empty()
+                            {
+                                view.pending_commit_input_restore = Some(saved_msg);
+                            }
+                            view.record_console_log(cmd_label, detail.clone(), false);
+                            view.status_message = format!("Error: {detail}");
+                            view.show_toast(
+                                graft_ui_shell::components::IntBannerKind::Error,
+                                translate("toast.git_error"),
+                                Some(detail),
+                                cx,
+                            );
+                            cx.notify();
+                            return;
+                        }
+
+                        // Surface hook output drawer if hooks printed stderr or multi-line logs.
+                        let has_stderr = !commit_res.stderr.trim().is_empty();
+                        if has_stderr || commit_res.combined.lines().count() > 2 {
+                            view.commit_hook_output = Some(commit_res.combined.clone());
+                            view.commit_hook_failed = false;
+                            view.commit_hook_output_expanded = has_stderr;
+                        }
+
+                        match push_res {
+                            Some(Err(push_err)) => {
+                                let err_text = format!("Committed, but push failed: {push_err}");
+                                view.record_console_log(cmd_label, err_text.clone(), false);
+                                view.status_message = format!("Error: {err_text}");
+                                view.show_toast(
+                                    graft_ui_shell::components::IntBannerKind::Error,
+                                    translate("toast.git_error"),
+                                    Some(err_text),
+                                    cx,
+                                );
+                                view.reload_repo(cx);
+                            }
+                            Some(Ok(_)) => {
+                                let ok_msg = format!("Committed & pushed to origin/{branch}");
+                                view.record_console_log(cmd_label, ok_msg.clone(), true);
+                                view.status_message = ok_msg.clone();
+                                view.show_toast(
+                                    graft_ui_shell::components::IntBannerKind::Success,
+                                    translate("toast.git_success"),
+                                    Some(ok_msg),
+                                    cx,
+                                );
+                                view.reload_repo(cx);
+                            }
+                            None => {
+                                let summary = commit_res
+                                    .stdout
+                                    .lines()
+                                    .next()
+                                    .unwrap_or("Commit created")
+                                    .trim();
+                                let ok_msg = format!("Committed: {summary}");
+                                view.record_console_log(cmd_label, ok_msg.clone(), true);
+                                view.status_message = ok_msg.clone();
+                                view.show_toast(
+                                    graft_ui_shell::components::IntBannerKind::Success,
+                                    translate("toast.git_success"),
+                                    Some(ok_msg),
+                                    cx,
+                                );
+                                view.reload_repo(cx);
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let err_text = format!("{err}");
+                        if !saved_msg.trim().is_empty()
+                            && view.commit_input.read(cx).value().trim().is_empty()
+                        {
+                            view.pending_commit_input_restore = Some(saved_msg);
+                        }
+                        view.record_console_log(cmd_label, err_text.clone(), false);
+                        view.status_message = format!("Error: {err_text}");
+                        view.show_toast(
+                            graft_ui_shell::components::IntBannerKind::Error,
+                            translate("toast.git_error"),
+                            Some(err_text),
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn execute_palette_command(
@@ -7813,6 +7981,15 @@ impl Render for GraftWindow {
         if self.last_window_title != desired_title {
             window.set_window_title(&desired_title);
             self.last_window_title = desired_title;
+        }
+
+        if has_repo
+            && let Some(restore_text) = self.pending_commit_input_restore.take()
+            && self.commit_input.read(cx).value().trim().is_empty()
+        {
+            self.commit_input.update(cx, |input, cx| {
+                input.set_value(restore_text, window, cx);
+            });
         }
 
         if has_repo

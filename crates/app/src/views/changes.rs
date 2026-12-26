@@ -1383,8 +1383,10 @@ impl GraftWindow {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(p.s(10.0))
+                            .gap_x(p.s(10.0))
+                            .gap_y(p.s(4.0))
                             .child(
                                 IntCheckbox::new(
                                     "chk-commit-signoff",
@@ -1403,6 +1405,23 @@ impl GraftWindow {
                             )
                             .child(
                                 IntCheckbox::new(
+                                    "chk-commit-gpg-sign",
+                                    if self.settings.commit_gpg_sign {
+                                        CheckState::Checked
+                                    } else {
+                                        CheckState::Unchecked
+                                    },
+                                    p,
+                                )
+                                .label(translate("changes.commit_gpg_sign"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.settings.commit_gpg_sign = !this.settings.commit_gpg_sign;
+                                    this.persist_settings();
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                IntCheckbox::new(
                                     "chk-commit-no-verify",
                                     if self.commit_no_verify {
                                         CheckState::Checked
@@ -1416,7 +1435,37 @@ impl GraftWindow {
                                     this.commit_no_verify = !this.commit_no_verify;
                                     cx.notify();
                                 })),
-                            ),
+                            )
+                            .when_some(self.commit_template_text.clone(), |el, tpl| {
+                                el.child(
+                                    div()
+                                        .id("btn-commit-template")
+                                        .cursor_pointer()
+                                        .px(p.s(6.0))
+                                        .py(p.s(1.0))
+                                        .rounded(p.s(4.0))
+                                        .border_1()
+                                        .border_color(rgb(t.hairline_border))
+                                        .bg(rgb(t.editor_bg))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .text_size(p.font(11.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .tooltip(move |window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(translate(
+                                                "changes.commit_template_tooltip",
+                                            ))
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let val = tpl.clone();
+                                            this.commit_input.update(cx, |input, cx| {
+                                                input.set_value(val, window, cx);
+                                            });
+                                            cx.notify();
+                                        }))
+                                        .child(translate("changes.commit_template")),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1539,7 +1588,108 @@ impl GraftWindow {
                                     },
                                 )),
                             ),
-                    ),
+                    )
+                    .when_some(self.commit_hook_output.clone(), |el, hook_out| {
+                        let failed = self.commit_hook_failed;
+                        let expanded = self.commit_hook_output_expanded;
+                        let border_col = if failed {
+                            t.danger
+                        } else {
+                            t.hairline_border
+                        };
+                        let label_col = if failed {
+                            t.danger
+                        } else {
+                            t.text_secondary
+                        };
+                        let chevron = if expanded {
+                            "icons/ui/chevron-down.svg"
+                        } else {
+                            "icons/ui/chevron-right.svg"
+                        };
+                        let title = if failed {
+                            translate("changes.hook_output_failed")
+                        } else {
+                            translate("changes.hook_output")
+                        };
+                        el.child(
+                            div()
+                                .id("commit-hook-drawer")
+                                .mt(p.s(4.0))
+                                .rounded(p.s(4.0))
+                                .border_1()
+                                .border_color(rgb(border_col))
+                                .bg(rgb(t.editor_bg))
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .px(p.s(6.0))
+                                        .py(p.s(3.0))
+                                        .child(
+                                            div()
+                                                .id("btn-toggle-hook-output")
+                                                .flex_1()
+                                                .min_w_0()
+                                                .flex()
+                                                .items_center()
+                                                .gap(p.s(4.0))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.commit_hook_output_expanded =
+                                                        !this.commit_hook_output_expanded;
+                                                    cx.notify();
+                                                }))
+                                                .child(p.icon(chevron, IconSize::Xs, label_col))
+                                                .child(
+                                                    div()
+                                                        .text_size(p.font(11.0))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(label_col))
+                                                        .truncate()
+                                                        .child(title),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("btn-clear-hook-output")
+                                                .cursor_pointer()
+                                                .px(p.s(4.0))
+                                                .rounded(p.s(3.0))
+                                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                .text_size(p.font(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.commit_hook_output = None;
+                                                    this.commit_hook_failed = false;
+                                                    this.commit_hook_output_expanded = false;
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        ),
+                                )
+                                .when(expanded, |d| {
+                                    d.child(
+                                        div()
+                                            .id("commit-hook-output-scroll")
+                                            .max_h(p.s(132.0))
+                                            .px(p.s(8.0))
+                                            .py(p.s(6.0))
+                                            .border_t_1()
+                                            .border_color(rgb(t.hairline_border))
+                                            .font_family(p.mono_font.clone())
+                                            .text_size(p.font(11.0))
+                                            .text_color(rgb(t.text_primary))
+                                            .overflow_scrollbar()
+                                            .child(hook_out),
+                                    )
+                                }),
+                        )
+                    }),
             )
             })
             .when(speed_active, |el| {
