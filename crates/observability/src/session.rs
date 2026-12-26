@@ -204,10 +204,10 @@ impl SessionManager {
             guard.panic_exits = guard.panic_exits.saturating_add(1);
             write_json_best_effort(&self.logs_dir.join(SESSION_STATS_FILE), &*guard);
         }
-        let _ = fs::remove_file(self.logs_dir.join(ACTIVE_SESSION_FILE));
+        self.remove_active_marker_if_owned();
     }
 
-    /// Mark this session as cleanly closed and remove `session.active.json`.
+    /// Mark this session as cleanly closed and remove `session.active.json` if still owned by this session.
     pub fn finish_clean(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
@@ -216,7 +216,19 @@ impl SessionManager {
             guard.clean_exits = guard.clean_exits.saturating_add(1);
             write_json_best_effort(&self.logs_dir.join(SESSION_STATS_FILE), &*guard);
         }
-        let _ = fs::remove_file(self.logs_dir.join(ACTIVE_SESSION_FILE));
+        self.remove_active_marker_if_owned();
+    }
+
+    fn remove_active_marker_if_owned(&self) {
+        let active_path = self.logs_dir.join(ACTIVE_SESSION_FILE);
+        let owned = fs::read_to_string(&active_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<ActiveSessionMarker>(&s).ok())
+            .map(|m| m.session_id == self.session_id)
+            .unwrap_or(true);
+        if owned {
+            let _ = fs::remove_file(active_path);
+        }
     }
 }
 
@@ -241,7 +253,16 @@ fn load_json_or_default<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> 
 
 fn write_json_best_effort<T: Serialize>(path: &Path, value: &T) {
     if let Ok(text) = serde_json::to_string_pretty(value) {
-        let tmp = path.with_extension("tmp");
+        let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(
+            "{}.{}.{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("graft"),
+            std::process::id(),
+            seq
+        );
+        let tmp = path.with_file_name(tmp_name);
         if fs::write(&tmp, text.as_bytes()).is_ok() {
             if fs::rename(&tmp, path).is_err() {
                 let _ = fs::write(path, text.as_bytes());
@@ -253,7 +274,7 @@ fn write_json_best_effort<T: Serialize>(path: &Path, value: &T) {
 
 /// Check whether a process with `pid` is currently running on the host OS.
 pub fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
+    if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
     if pid == std::process::id() {
@@ -262,18 +283,20 @@ pub fn is_pid_alive(pid: u32) -> bool {
 
     #[cfg(target_os = "windows")]
     {
-        use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
         use windows::Win32::System::Threading::{
             GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         };
         unsafe {
-            let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                return false;
-            };
-            let mut exit_code: u32 = 0;
-            let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
-            let _ = CloseHandle(handle);
-            ok && exit_code == STILL_ACTIVE.0 as u32
+            match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(handle) => {
+                    let mut exit_code: u32 = 0;
+                    let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
+                    let _ = CloseHandle(handle);
+                    ok && exit_code == STILL_ACTIVE.0 as u32
+                }
+                Err(err) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+            }
         }
     }
 
@@ -375,5 +398,25 @@ mod tests {
         assert!(unclean.is_none());
         assert_eq!(mgr.stats().total_sessions, 1);
         assert_eq!(mgr.stats().unclean_exits, 0);
+    }
+
+    #[test]
+    fn panic_exit_is_mutually_exclusive_with_finish_clean_and_install_id_persists() {
+        let dir = tempdir().expect("tempdir");
+        let (mgr1, _) = SessionManager::start(dir.path(), "0.1.2");
+        let id1 = mgr1.metadata().install_id;
+        assert_eq!(id1.len(), 36);
+
+        mgr1.record_panic_exit();
+        mgr1.finish_clean(); // must not double-count
+        assert_eq!(mgr1.stats().panic_exits, 1);
+        assert_eq!(mgr1.stats().clean_exits, 0);
+        assert!((mgr1.stats().crash_free_rate() - 0.0).abs() < f64::EPSILON);
+
+        let (mgr2, unclean) = SessionManager::start(dir.path(), "0.1.2");
+        assert!(unclean.is_none());
+        assert_eq!(mgr2.metadata().install_id, id1);
+        assert!(!is_pid_alive(u32::MAX));
+        assert!(!is_pid_alive(0));
     }
 }
