@@ -800,6 +800,11 @@ pub struct GraftWindow {
     pub(crate) file_viewer_find_open: bool,
     pub(crate) file_viewer_find_query: String,
     pub(crate) file_viewer_find_match_idx: usize,
+    pub(crate) file_viewer_find_case_sensitive: bool,
+    pub(crate) file_viewer_find_regex: bool,
+    pub(crate) file_viewer_replace_open: bool,
+    pub(crate) file_viewer_replace_query: String,
+    pub(crate) file_viewer_goto_open: bool,
     pub(crate) last_window_title: String,
 
     // Tree collapse toggles (Branches & Commit Tree)
@@ -889,6 +894,8 @@ pub struct GraftWindow {
     pub(crate) settings_search_input: Entity<InputState>,
     pub(crate) welcome_search_input: Entity<InputState>,
     pub(crate) file_viewer_find_input: Entity<InputState>,
+    pub(crate) file_viewer_replace_input: Entity<InputState>,
+    pub(crate) file_viewer_goto_input: Entity<InputState>,
     pub(crate) prompt_input: Entity<InputState>,
 
     // Event-driven filesystem watcher (zero idle polling)
@@ -948,8 +955,15 @@ impl GraftWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder(settings_search_placeholder));
         let welcome_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(welcome_search_placeholder));
-        let file_viewer_find_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Find in file..."));
+        let file_viewer_find_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(translate("file_viewer.find_placeholder"))
+        });
+        let file_viewer_replace_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(translate("file_viewer.replace_placeholder"))
+        });
+        let file_viewer_goto_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(translate("file_viewer.goto_placeholder"))
+        });
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
         let file_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
@@ -1040,6 +1054,29 @@ impl GraftWindow {
                     cx.notify();
                 }
                 _ => {}
+            },
+        );
+        let file_viewer_replace_sub = cx.subscribe_in(
+            &file_viewer_replace_input,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.file_viewer_replace_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.replace_in_active_file(false, window, cx);
+                }
+                _ => {}
+            },
+        );
+        let file_viewer_goto_sub = cx.subscribe_in(
+            &file_viewer_goto_input,
+            window,
+            |this: &mut Self, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_file_viewer_goto(window, cx);
+                }
             },
         );
         let welcome_search_sub = cx.subscribe(
@@ -1311,6 +1348,11 @@ impl GraftWindow {
             file_viewer_find_open: false,
             file_viewer_find_query: String::new(),
             file_viewer_find_match_idx: 0,
+            file_viewer_find_case_sensitive: false,
+            file_viewer_find_regex: false,
+            file_viewer_replace_open: false,
+            file_viewer_replace_query: String::new(),
+            file_viewer_goto_open: false,
             last_window_title: String::new(),
             commit_panel_tab: 0,
             branch_popup_collapsed: HashSet::from(["remote", "tags"]),
@@ -1386,6 +1428,8 @@ impl GraftWindow {
             settings_search_input,
             welcome_search_input,
             file_viewer_find_input,
+            file_viewer_replace_input,
+            file_viewer_goto_input,
             prompt_input,
             auto_refresh_flag,
             fs_tx,
@@ -1398,6 +1442,8 @@ impl GraftWindow {
                 settings_search_sub,
                 welcome_search_sub,
                 file_viewer_find_sub,
+                file_viewer_replace_sub,
+                file_viewer_goto_sub,
                 prompt_sub,
                 merge_sub,
                 file_editor_sub,
@@ -1567,6 +1613,16 @@ impl GraftWindow {
                 .is_focused(window)
             || self
                 .file_viewer_find_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .file_viewer_replace_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .file_viewer_goto_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1808,6 +1864,9 @@ impl GraftWindow {
                 }
                 view.load_repo_op_and_remotes(cx);
                 view.refresh_continuous_diff_after_reload(cx);
+                if let CenterTab::File(active_file) = view.active_center_tab.clone() {
+                    view.load_file_tab_git_gutter(active_file, cx);
+                }
                 view.sync_status_bar();
                 view.is_loading = false;
                 view.status_message = format!(
@@ -2557,8 +2616,9 @@ impl GraftWindow {
     /// Open a deduplicated read-only syntax-highlighted file tab in the center editor tab bar.
     pub(crate) fn open_project_file_tab(&mut self, rel_path: String, cx: &mut Context<Self>) {
         if self.open_file_tabs.iter().any(|t| t.rel_path == rel_path) {
-            self.active_center_tab = CenterTab::File(rel_path);
+            self.active_center_tab = CenterTab::File(rel_path.clone());
             self.shell.set_active_pane(ActivePane::DiffOrMerge);
+            self.load_file_tab_git_gutter(rel_path, cx);
             cx.notify();
             return;
         }
@@ -2580,8 +2640,9 @@ impl GraftWindow {
                     if !view.open_file_tabs.iter().any(|t| t.rel_path == rel_path) {
                         view.open_file_tabs.push(tab);
                     }
-                    view.active_center_tab = CenterTab::File(rel_path);
+                    view.active_center_tab = CenterTab::File(rel_path.clone());
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
+                    view.load_file_tab_git_gutter(rel_path, cx);
                     cx.notify();
                 }
             });
@@ -3491,6 +3552,11 @@ impl GraftWindow {
         self.file_viewer_find_open = false;
         self.file_viewer_find_query.clear();
         self.file_viewer_find_match_idx = 0;
+        self.file_viewer_find_case_sensitive = false;
+        self.file_viewer_find_regex = false;
+        self.file_viewer_replace_open = false;
+        self.file_viewer_replace_query.clear();
+        self.file_viewer_goto_open = false;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
         self.project_flat_rows.clear();
@@ -7334,8 +7400,14 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
+            if self.file_viewer_goto_open {
+                self.file_viewer_goto_open = false;
+                cx.notify();
+                return;
+            }
             if self.file_viewer_find_open {
                 self.file_viewer_find_open = false;
+                self.file_viewer_replace_open = false;
                 cx.notify();
                 return;
             }
@@ -7519,16 +7591,15 @@ impl GraftWindow {
         if primary
             && !mods.shift
             && !mods.alt
-            && key == "f"
-            && let CenterTab::File(ref active_path) = self.active_center_tab
-            && self.file_editor_path.as_deref() != Some(active_path.as_str())
+            && matches!(key, "f" | "h" | "g")
+            && matches!(self.active_center_tab, CenterTab::File(_))
         {
-            self.file_viewer_find_open = true;
-            self.file_viewer_find_input
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
-            cx.notify();
+            match key {
+                "f" => self.open_file_viewer_find(false, window, cx),
+                "h" => self.open_file_viewer_find(true, window, cx),
+                "g" => self.open_file_viewer_goto(window, cx),
+                _ => {}
+            }
             return;
         }
         if (cfg!(target_os = "macos") && mods.platform && key == ",")

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::views::diff::{LineCaptures, highlight_text_lines, resolve_captures_style};
-use crate::workbench::GraftWindow;
+use crate::workbench::{GraftWindow, run_bg};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use graft_diff_engine::{DiffLineKind, DiffOptions, build_unified_hunks};
 use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_syntax::{LanguageId, detect_language};
@@ -45,6 +46,13 @@ pub(crate) enum FileViewerContent {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitGutterMark {
+    Added,
+    Modified,
+    DeletedAbove,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct CenterFileTab {
     pub rel_path: String,
@@ -53,6 +61,7 @@ pub(crate) struct CenterFileTab {
     pub content: FileViewerContent,
     pub selected_line: Option<usize>,
     pub soft_wrap: bool,
+    pub git_gutter: HashMap<usize, GitGutterMark>,
 }
 
 /// Read immediate children of `repo_root / rel_dir` (skipping `.git`), sorted directories-first.
@@ -244,6 +253,7 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
                 content: FileViewerContent::Error(format!("Failed to read file: {e}")),
                 selected_line: None,
                 soft_wrap: false,
+                git_gutter: HashMap::new(),
             };
         }
     };
@@ -258,6 +268,7 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
             },
             selected_line: None,
             soft_wrap: false,
+            git_gutter: HashMap::new(),
         };
     }
 
@@ -271,6 +282,7 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
                 content: FileViewerContent::Error(format!("Failed to read file: {e}")),
                 selected_line: None,
                 soft_wrap: false,
+                git_gutter: HashMap::new(),
             };
         }
     };
@@ -285,6 +297,7 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
             },
             selected_line: None,
             soft_wrap: false,
+            git_gutter: HashMap::new(),
         };
     }
 
@@ -298,6 +311,7 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
             },
             selected_line: None,
             soft_wrap: false,
+            git_gutter: HashMap::new(),
         };
     };
 
@@ -329,6 +343,7 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
         },
         selected_line: None,
         soft_wrap: false,
+        git_gutter: HashMap::new(),
     }
 }
 
@@ -411,24 +426,190 @@ pub(crate) fn flatten_project_tree(
     }
 }
 
-/// Returns 1-based line numbers matching `query` (case-insensitive substring).
-pub(crate) fn find_matching_line_numbers(lines: &[String], query: &str) -> Vec<usize> {
-    let trimmed = query.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
+/// Returns 1-based line numbers matching `query` with optional case sensitivity and regex.
+pub(crate) fn find_matching_line_numbers_with_options(
+    lines: &[String],
+    query: &str,
+    case_sensitive: bool,
+    use_regex: bool,
+) -> Result<Vec<usize>, String> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
     }
-    let needle = trimmed.to_ascii_lowercase();
-    lines
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, line)| {
-            if line.to_ascii_lowercase().contains(&needle) {
-                Some(idx + 1)
-            } else {
-                None
+    if use_regex {
+        let re = regex::RegexBuilder::new(query)
+            .case_insensitive(!case_sensitive)
+            .build()
+            .map_err(|e| e.to_string())?;
+        return Ok(lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| re.is_match(line).then_some(idx + 1))
+            .collect());
+    }
+    if case_sensitive {
+        Ok(lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| line.contains(query).then_some(idx + 1))
+            .collect())
+    } else {
+        let needle = query.to_lowercase();
+        Ok(lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| line.to_lowercase().contains(&needle).then_some(idx + 1))
+            .collect())
+    }
+}
+
+/// Returns 1-based line numbers matching `query` (case-insensitive substring).
+#[cfg(test)]
+pub(crate) fn find_matching_line_numbers(lines: &[String], query: &str) -> Vec<usize> {
+    find_matching_line_numbers_with_options(lines, query, false, false).unwrap_or_default()
+}
+
+/// Replace one or all occurrences of `query` in `text`, respecting case sensitivity and regex.
+/// When `replace_all` is false and `target_line_1based` is provided, replaces the first match
+/// on that line (falling back to the first match in the document if none is on that line).
+pub(crate) fn replace_in_text(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    case_sensitive: bool,
+    use_regex: bool,
+    replace_all: bool,
+    target_line_1based: Option<usize>,
+) -> Result<(String, usize), String> {
+    if query.is_empty() {
+        return Ok((text.to_string(), 0));
+    }
+    let pattern = if use_regex {
+        query.to_string()
+    } else {
+        regex::escape(query)
+    };
+    let re = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!case_sensitive)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    if replace_all {
+        let count = re.find_iter(text).count();
+        if count == 0 {
+            return Ok((text.to_string(), 0));
+        }
+        let replaced = if use_regex {
+            re.replace_all(text, replacement).into_owned()
+        } else {
+            re.replace_all(text, regex::NoExpand(replacement))
+                .into_owned()
+        };
+        return Ok((replaced, count));
+    }
+
+    // Single replacement: prefer first match on `target_line_1based`.
+    let mut match_span = None;
+    if let Some(target_ln) = target_line_1based
+        && target_ln >= 1
+    {
+        let mut offset = 0usize;
+        for (idx, seg) in text.split_inclusive('\n').enumerate() {
+            if idx + 1 == target_ln {
+                let line_body = seg.trim_end_matches(['\r', '\n']);
+                if let Some(m) = re.find(line_body) {
+                    match_span = Some((offset + m.start(), offset + m.end()));
+                }
+                break;
             }
-        })
-        .collect()
+            offset += seg.len();
+        }
+    }
+    if match_span.is_none()
+        && let Some(m) = re.find(text)
+    {
+        match_span = Some((m.start(), m.end()));
+    }
+
+    let Some((start, end)) = match_span else {
+        return Ok((text.to_string(), 0));
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..start]);
+    if use_regex {
+        let rep = re.replace(&text[start..end], replacement);
+        out.push_str(&rep);
+    } else {
+        out.push_str(replacement);
+    }
+    out.push_str(&text[end..]);
+    Ok((out, 1))
+}
+
+/// Parse a Go-to-Line query such as `"42"` or `"42:10"` and clamp to `1..=total_lines`.
+pub(crate) fn parse_goto_line(input: &str, total_lines: usize) -> Option<usize> {
+    if total_lines == 0 {
+        return None;
+    }
+    let line_part = input.trim().split(':').next()?.trim();
+    let parsed: usize = line_part.parse().ok()?;
+    if parsed == 0 {
+        return Some(1);
+    }
+    Some(parsed.min(total_lines))
+}
+
+/// Compute 1-based line Git gutter marks comparing `HEAD` text against current working text.
+pub(crate) fn compute_git_gutter_marks(
+    head_text: &str,
+    working_text: &str,
+) -> HashMap<usize, GitGutterMark> {
+    let mut marks = HashMap::new();
+    let hunks = build_unified_hunks(head_text, working_text, DiffOptions::default());
+    for hunk in &hunks {
+        let mut new_ln = hunk.new_start;
+        let mut i = 0usize;
+        while i < hunk.lines.len() {
+            match hunk.lines[i].0 {
+                DiffLineKind::Context | DiffLineKind::Padding => {
+                    new_ln += 1;
+                    i += 1;
+                }
+                DiffLineKind::Removed => {
+                    let mut removed = 0usize;
+                    while i < hunk.lines.len() && hunk.lines[i].0 == DiffLineKind::Removed {
+                        removed += 1;
+                        i += 1;
+                    }
+                    let mut added = 0usize;
+                    while i < hunk.lines.len() && hunk.lines[i].0 == DiffLineKind::Added {
+                        let mark = if added < removed {
+                            GitGutterMark::Modified
+                        } else {
+                            GitGutterMark::Added
+                        };
+                        marks.insert(new_ln, mark);
+                        new_ln += 1;
+                        added += 1;
+                        i += 1;
+                    }
+                    if added == 0 {
+                        marks
+                            .entry(new_ln.max(1))
+                            .or_insert(GitGutterMark::DeletedAbove);
+                    }
+                }
+                DiffLineKind::Added => {
+                    while i < hunk.lines.len() && hunk.lines[i].0 == DiffLineKind::Added {
+                        marks.insert(new_ln, GitGutterMark::Added);
+                        new_ln += 1;
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    marks
 }
 
 fn change_kind_priority(kind: ChangeKind) -> u8 {
@@ -500,20 +681,30 @@ impl GraftWindow {
         };
         let active_path = active_path.clone();
         let query = self.file_viewer_find_query.clone();
+        let case_sensitive = self.file_viewer_find_case_sensitive;
+        let use_regex = self.file_viewer_find_regex;
+        let mut target_line = None;
         if let Some(tab) = self
             .open_file_tabs
             .iter_mut()
             .find(|t| t.rel_path == active_path)
             && let FileViewerContent::Text { lines, .. } = &tab.content
         {
-            let matches = find_matching_line_numbers(lines, &query);
+            let matches =
+                find_matching_line_numbers_with_options(lines, &query, case_sensitive, use_regex)
+                    .unwrap_or_default();
             if matches.is_empty() {
                 self.file_viewer_find_match_idx = 0;
             } else {
                 let idx = self.file_viewer_find_match_idx % matches.len();
                 self.file_viewer_find_match_idx = idx;
                 tab.selected_line = Some(matches[idx]);
+                target_line = Some(matches[idx]);
             }
+        }
+        if let Some(ln) = target_line {
+            self.file_viewer_scroll_handle
+                .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
         }
     }
 
@@ -524,13 +715,18 @@ impl GraftWindow {
         };
         let active_path = active_path.clone();
         let query = self.file_viewer_find_query.clone();
+        let case_sensitive = self.file_viewer_find_case_sensitive;
+        let use_regex = self.file_viewer_find_regex;
+        let mut target_line = None;
         if let Some(tab) = self
             .open_file_tabs
             .iter_mut()
             .find(|t| t.rel_path == active_path)
             && let FileViewerContent::Text { lines, .. } = &tab.content
         {
-            let matches = find_matching_line_numbers(lines, &query);
+            let matches =
+                find_matching_line_numbers_with_options(lines, &query, case_sensitive, use_regex)
+                    .unwrap_or_default();
             if matches.is_empty() {
                 self.file_viewer_find_match_idx = 0;
                 return;
@@ -540,7 +736,220 @@ impl GraftWindow {
             let next = (cur + delta).rem_euclid(len) as usize;
             self.file_viewer_find_match_idx = next;
             tab.selected_line = Some(matches[next]);
+            target_line = Some(matches[next]);
         }
+        if let Some(ln) = target_line {
+            self.file_viewer_scroll_handle
+                .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
+        }
+    }
+
+    /// Open Find (or Find & Replace) bar in the active File Editor tab.
+    pub(crate) fn open_file_viewer_find(
+        &mut self,
+        with_replace: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_viewer_find_open = true;
+        if with_replace {
+            self.file_viewer_replace_open = true;
+        }
+        self.file_viewer_goto_open = false;
+        self.file_viewer_find_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        self.sync_file_viewer_find_selection();
+        cx.notify();
+    }
+
+    /// Open the compact Go-to-Line (`Ctrl+G`) bar for the active File Editor tab.
+    pub(crate) fn open_file_viewer_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_viewer_goto_open = true;
+        let prefill = if let crate::workbench::CenterTab::File(ref path) = self.active_center_tab {
+            self.open_file_tabs
+                .iter()
+                .find(|t| t.rel_path == *path)
+                .and_then(|t| t.selected_line)
+                .map(|ln| ln.to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        self.file_viewer_goto_input.update(cx, |inp, cx| {
+            inp.set_value(prefill, window, cx);
+        });
+        self.file_viewer_goto_input
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    /// Jump to the parsed line number from `file_viewer_goto_input` and close the Go-to-Line bar.
+    pub(crate) fn submit_file_viewer_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let crate::workbench::CenterTab::File(active_path) = self.active_center_tab.clone() else {
+            self.file_viewer_goto_open = false;
+            cx.notify();
+            return;
+        };
+        let raw = self.file_viewer_goto_input.read(cx).value().to_string();
+        let mut jumped = None;
+        if let Some(tab) = self
+            .open_file_tabs
+            .iter_mut()
+            .find(|t| t.rel_path == active_path)
+            && let FileViewerContent::Text { total_lines, .. } = &tab.content
+            && let Some(ln) = parse_goto_line(&raw, *total_lines)
+        {
+            tab.selected_line = Some(ln);
+            jumped = Some(ln);
+        }
+        if let Some(ln) = jumped {
+            self.file_viewer_scroll_handle
+                .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
+            if self.file_editor_path.as_deref() == Some(active_path.as_str()) {
+                self.file_editor.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }
+        self.file_viewer_goto_open = false;
+        cx.notify();
+    }
+
+    /// Replace current or all matches in the active File Editor tab, entering edit mode if needed.
+    pub(crate) fn replace_in_active_file(
+        &mut self,
+        replace_all: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let crate::workbench::CenterTab::File(active_path) = self.active_center_tab.clone() else {
+            return;
+        };
+        let query = self.file_viewer_find_query.clone();
+        if query.is_empty() {
+            return;
+        }
+        let replacement = self.file_viewer_replace_query.clone();
+        let case_sensitive = self.file_viewer_find_case_sensitive;
+        let use_regex = self.file_viewer_find_regex;
+        let target_line = self
+            .open_file_tabs
+            .iter()
+            .find(|t| t.rel_path == active_path)
+            .and_then(|t| t.selected_line);
+
+        if self.file_editor_path.as_deref() != Some(active_path.as_str()) {
+            self.enter_file_edit_mode(&active_path, window, cx);
+            if self.file_editor_path.as_deref() != Some(active_path.as_str()) {
+                return;
+            }
+        }
+
+        let current_text = self.file_editor.read(cx).value().to_string();
+        match replace_in_text(
+            &current_text,
+            &query,
+            &replacement,
+            case_sensitive,
+            use_regex,
+            replace_all,
+            target_line,
+        ) {
+            Ok((new_text, count)) if count > 0 => {
+                self.file_editor_syncing = true;
+                self.file_editor.update(cx, |ed, cx| {
+                    ed.set_value(new_text.clone(), window, cx);
+                });
+                self.file_editor_syncing = false;
+                self.file_editor_dirty = true;
+
+                // Keep the tab's line vector synchronized for match counting and Go-to-Line.
+                if let Some(tab) = self
+                    .open_file_tabs
+                    .iter_mut()
+                    .find(|t| t.rel_path == active_path)
+                    && let FileViewerContent::Text {
+                        lines,
+                        total_lines,
+                        truncated,
+                        ..
+                    } = &mut tab.content
+                {
+                    let updated: Vec<String> = new_text
+                        .lines()
+                        .map(|l| l.trim_end_matches('\r').to_string())
+                        .collect();
+                    *total_lines = updated.len();
+                    *truncated = updated.len() > MAX_VIEWER_LINES;
+                    *lines = if *truncated {
+                        updated[..MAX_VIEWER_LINES].to_vec()
+                    } else {
+                        updated
+                    };
+                }
+                self.sync_file_viewer_find_selection();
+                self.push_toast(
+                    translate("file_viewer.replace"),
+                    format!("{count} {}", translate("file_viewer.replaced_toast")),
+                    false,
+                    cx,
+                );
+                cx.notify();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                self.push_toast(translate("file_viewer.invalid_regex"), err, true, cx);
+            }
+        }
+    }
+
+    /// Asynchronously compute live Git gutter marks (`Added` / `Modified` / `DeletedAbove`) against `HEAD`.
+    pub(crate) fn load_file_tab_git_gutter(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        if !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let pool = self.pool.clone();
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let req_gen = self.repo_generation;
+        let path_bg = rel_path.clone();
+
+        cx.spawn(async move |this, cx| {
+            let marks = run_bg(&bg_rt, async move {
+                let (head_bytes, working_bytes) = pool
+                    .read_working_file_pair(&repo, &path_bg)
+                    .await
+                    .unwrap_or_default();
+                if head_bytes.iter().take(8192).any(|&b| b == 0)
+                    || working_bytes.iter().take(8192).any(|&b| b == 0)
+                {
+                    return HashMap::new();
+                }
+                let head_text = String::from_utf8_lossy(&head_bytes);
+                let working_text = String::from_utf8_lossy(&working_bytes);
+                compute_git_gutter_marks(&head_text, &working_text)
+            })
+            .await
+            .ok();
+
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen {
+                    return;
+                }
+                if let Some(marks) = marks
+                    && let Some(tab) = view
+                        .open_file_tabs
+                        .iter_mut()
+                        .find(|t| t.rel_path == rel_path)
+                {
+                    tab.git_gutter = marks;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Handles keyboard navigation (`up`/`down`/`left`/`right`/`enter`) in the Project tree.
@@ -1111,7 +1520,6 @@ impl GraftWindow {
         }
         self.file_editor_path = Some(rel_path.to_string());
         self.file_editor_dirty = false;
-        self.file_viewer_find_open = false;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
         self.file_editor.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -1142,7 +1550,8 @@ impl GraftWindow {
             }
             *entry = reloaded;
         }
-        self.push_toast(translate("file_viewer.saved"), rel_path, false, cx);
+        self.push_toast(translate("file_viewer.saved"), rel_path.clone(), false, cx);
+        self.load_file_tab_git_gutter(rel_path, cx);
         self.reload_repo(cx);
         cx.notify();
         true
@@ -1193,15 +1602,42 @@ impl GraftWindow {
             _ => None,
         };
 
-        let find_matches: Vec<usize> = if self.file_viewer_find_open {
-            match &tab.content {
-                FileViewerContent::Text { lines, .. } => {
-                    find_matching_line_numbers(lines, &self.file_viewer_find_query)
+        let (find_matches, find_regex_invalid): (Vec<usize>, bool) = if self.file_viewer_find_open {
+            if is_editing {
+                let live_lines: Vec<String> = self
+                    .file_editor
+                    .read(cx)
+                    .value()
+                    .lines()
+                    .map(|l| l.trim_end_matches('\r').to_string())
+                    .collect();
+                match find_matching_line_numbers_with_options(
+                    &live_lines,
+                    &self.file_viewer_find_query,
+                    self.file_viewer_find_case_sensitive,
+                    self.file_viewer_find_regex,
+                ) {
+                    Ok(m) => (m, false),
+                    Err(_) => (Vec::new(), true),
                 }
-                _ => Vec::new(),
+            } else {
+                match &tab.content {
+                    FileViewerContent::Text { lines, .. } => {
+                        match find_matching_line_numbers_with_options(
+                            lines,
+                            &self.file_viewer_find_query,
+                            self.file_viewer_find_case_sensitive,
+                            self.file_viewer_find_regex,
+                        ) {
+                            Ok(m) => (m, false),
+                            Err(_) => (Vec::new(), true),
+                        }
+                    }
+                    _ => (Vec::new(), false),
+                }
             }
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
         let find_match_set: HashSet<usize> = find_matches.iter().copied().collect();
         let active_find_line: Option<usize> = if find_matches.is_empty() {
@@ -1257,10 +1693,20 @@ impl GraftWindow {
                         let copy_text = selected_line_text.clone();
                         el.child(
                             div()
+                                .id("btn-file-viewer-goto-ln")
+                                .px(p.s(5.0))
+                                .py(p.s(2.0))
+                                .rounded(p.s(4.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .font_family(p.mono_font.clone())
                                 .text_size(p.font(11.0))
                                 .text_color(rgb(t.text_secondary))
                                 .whitespace_nowrap()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file_viewer_goto(window, cx);
+                                }))
                                 .child(format!("Ln {ln}")),
                         )
                         .when_some(copy_text, |el, line_str| {
@@ -1283,22 +1729,40 @@ impl GraftWindow {
                             )
                         })
                     })
-                    .when(!is_editing, |el| {
+                    .when(can_edit && selected_line.is_none(), |el| {
+                        el.child(
+                            div()
+                                .id("btn-file-viewer-goto-empty")
+                                .px(p.s(5.0))
+                                .py(p.s(2.0))
+                                .rounded(p.s(4.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .font_family(p.mono_font.clone())
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_muted))
+                                .whitespace_nowrap()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_file_viewer_goto(window, cx);
+                                }))
+                                .child("Ln —"),
+                        )
+                    })
+                    .when(can_edit, |el| {
                         el.child(
                             IntIconButton::new("btn-file-viewer-find", "icons/ui/search.svg", p)
                                 .compact()
                                 .active(self.file_viewer_find_open)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.file_viewer_find_open = !this.file_viewer_find_open;
                                     if this.file_viewer_find_open {
-                                        this.file_viewer_find_input
-                                            .read(cx)
-                                            .focus_handle(cx)
-                                            .focus(window, cx);
-                                        this.sync_file_viewer_find_selection();
+                                        this.file_viewer_find_open = false;
+                                        this.file_viewer_replace_open = false;
+                                        cx.notify();
+                                    } else {
+                                        this.open_file_viewer_find(false, window, cx);
                                     }
-                                    cx.notify();
                                 })),
                         )
                     })
@@ -1373,6 +1837,7 @@ impl GraftWindow {
                                     {
                                         this.file_editor_loaded_path = None;
                                     }
+                                    this.load_file_tab_git_gutter(path_reload.clone(), cx);
                                     cx.notify();
                                 }
                             })),
@@ -1594,6 +2059,12 @@ impl GraftWindow {
                                                 } else {
                                                     None
                                                 };
+                                                let gutter_mark = cur_tab.git_gutter.get(&line_no).copied();
+                                                let gutter_bar_color = gutter_mark.map(|m| match m {
+                                                    GitGutterMark::Added => t.diff_add_gutter,
+                                                    GitGutterMark::Modified => t.diff_mod_gutter,
+                                                    GitGutterMark::DeletedAbove => t.diff_del_gutter,
+                                                });
                                                 items.push(
                                                     div()
                                                         .id(SharedString::from(format!(
@@ -1640,6 +2111,22 @@ impl GraftWindow {
                                                                 }
                                                             },
                                                         ))
+                                                        .child(
+                                                            div()
+                                                                .w(px(3.0))
+                                                                .h(if matches!(
+                                                                    gutter_mark,
+                                                                    Some(GitGutterMark::DeletedAbove)
+                                                                ) {
+                                                                    px(4.0)
+                                                                } else {
+                                                                    line_h
+                                                                })
+                                                                .flex_shrink_0()
+                                                                .when_some(gutter_bar_color, |s, c| {
+                                                                    s.bg(rgb(c))
+                                                                }),
+                                                        )
                                                         .child(
                                                             div()
                                                                 .w(gutter_w)
@@ -1726,6 +2213,13 @@ impl GraftWindow {
                                 None
                             };
 
+                            let gutter_mark = tab.git_gutter.get(&line_no).copied();
+                            let gutter_bar_color = gutter_mark.map(|m| match m {
+                                GitGutterMark::Added => t.diff_add_gutter,
+                                GitGutterMark::Modified => t.diff_mod_gutter,
+                                GitGutterMark::DeletedAbove => t.diff_del_gutter,
+                            });
+
                             div()
                                 .id(SharedString::from(format!("file-viewer-line-{idx}")))
                                 .min_h(line_h)
@@ -1753,6 +2247,22 @@ impl GraftWindow {
                                         cx.notify();
                                     }
                                 }))
+                                .child(
+                                    div()
+                                        .w(px(3.0))
+                                        .h(
+                                            if matches!(
+                                                gutter_mark,
+                                                Some(GitGutterMark::DeletedAbove)
+                                            ) {
+                                                px(4.0)
+                                            } else {
+                                                line_h
+                                            },
+                                        )
+                                        .flex_shrink_0()
+                                        .when_some(gutter_bar_color, |s, c| s.bg(rgb(c))),
+                                )
                                 .child(
                                     div()
                                         .w(gutter_w)
@@ -1829,13 +2339,23 @@ impl GraftWindow {
             }
         };
 
-        let find_bar = (self.file_viewer_find_open && !is_editing).then(|| {
+        let find_bar = self.file_viewer_find_open.then(|| {
             let find_focused = self
                 .file_viewer_find_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window);
-            let count_label = if self.file_viewer_find_query.trim().is_empty() {
+            let replace_focused = self
+                .file_viewer_replace_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            let case_on = self.file_viewer_find_case_sensitive;
+            let regex_on = self.file_viewer_find_regex;
+            let replace_open = self.file_viewer_replace_open;
+            let count_label = if find_regex_invalid {
+                translate("file_viewer.invalid_regex").to_string()
+            } else if self.file_viewer_find_query.trim().is_empty() {
                 String::new()
             } else if find_matches.is_empty() {
                 "0 results".to_string()
@@ -1848,6 +2368,213 @@ impl GraftWindow {
             };
             div()
                 .id("file-viewer-find-bar")
+                .w_full()
+                .bg(rgb(t.panel_surface))
+                .border_b_1()
+                .border_color(rgb(t.hairline_border))
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .h(p.s(32.0))
+                        .w_full()
+                        .px(p.s(12.0))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(6.0))
+                        .child(
+                            IntIconButton::new(
+                                "btn-file-find-toggle-replace",
+                                if replace_open {
+                                    "icons/ui/chevron-down.svg"
+                                } else {
+                                    "icons/ui/chevron-right.svg"
+                                },
+                                p,
+                            )
+                            .compact()
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.file_viewer_replace_open = !this.file_viewer_replace_open;
+                                    if this.file_viewer_replace_open {
+                                        this.file_viewer_replace_input
+                                            .read(cx)
+                                            .focus_handle(cx)
+                                            .focus(window, cx);
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(p.icon("icons/ui/search.svg", IconSize::Sm, t.text_muted))
+                        .child(
+                            div().w(p.s(220.0)).flex_shrink_0().child(
+                                IntTextField::new("file-viewer-find-field", p)
+                                    .focused(find_focused)
+                                    .compact()
+                                    .clearable(
+                                        !self.file_viewer_find_query.is_empty(),
+                                        cx.listener(|this, _, window, cx| {
+                                            this.file_viewer_find_query.clear();
+                                            this.file_viewer_find_match_idx = 0;
+                                            this.file_viewer_find_input.update(cx, |inp, cx| {
+                                                inp.set_value("", window, cx);
+                                            });
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .input(&self.file_viewer_find_input),
+                            ),
+                        )
+                        .child(
+                            IntButton::new("btn-file-find-case", "Aa", p)
+                                .variant(if case_on {
+                                    IntButtonVariant::Secondary
+                                } else {
+                                    IntButtonVariant::Ghost
+                                })
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.file_viewer_find_case_sensitive =
+                                        !this.file_viewer_find_case_sensitive;
+                                    this.file_viewer_find_match_idx = 0;
+                                    this.sync_file_viewer_find_selection();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            IntButton::new("btn-file-find-regex", ".*", p)
+                                .variant(if regex_on {
+                                    IntButtonVariant::Secondary
+                                } else {
+                                    IntButtonVariant::Ghost
+                                })
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.file_viewer_find_regex = !this.file_viewer_find_regex;
+                                    this.file_viewer_find_match_idx = 0;
+                                    this.sync_file_viewer_find_selection();
+                                    cx.notify();
+                                })),
+                        )
+                        .when(!count_label.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(
+                                        if find_regex_invalid || find_matches.is_empty() {
+                                            t.danger
+                                        } else {
+                                            t.text_muted
+                                        },
+                                    ))
+                                    .whitespace_nowrap()
+                                    .child(count_label),
+                            )
+                        })
+                        .child(
+                            IntIconButton::new("btn-file-find-prev", "icons/ui/arrow-up.svg", p)
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.step_file_viewer_find(-1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            IntIconButton::new("btn-file-find-next", "icons/ui/arrow-down.svg", p)
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.step_file_viewer_find(1);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            IntIconButton::new("btn-file-find-close", "icons/ui/close.svg", p)
+                                .compact()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.file_viewer_find_open = false;
+                                    this.file_viewer_replace_open = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(replace_open, |el| {
+                    el.child(
+                        div()
+                            .id("file-viewer-replace-row")
+                            .h(p.s(30.0))
+                            .w_full()
+                            .px(p.s(12.0))
+                            .pl(p.s(38.0))
+                            .pb(p.s(2.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(6.0))
+                            .child(
+                                div().w(p.s(220.0)).flex_shrink_0().child(
+                                    IntTextField::new("file-viewer-replace-field", p)
+                                        .focused(replace_focused)
+                                        .compact()
+                                        .input(&self.file_viewer_replace_input),
+                                ),
+                            )
+                            .child(
+                                IntButton::new(
+                                    "btn-file-replace-one",
+                                    translate("file_viewer.replace"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Secondary)
+                                .compact()
+                                .disabled(
+                                    self.file_viewer_find_query.is_empty() || find_regex_invalid,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.replace_in_active_file(false, window, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                IntButton::new(
+                                    "btn-file-replace-all",
+                                    translate("file_viewer.replace_all"),
+                                    p,
+                                )
+                                .variant(IntButtonVariant::Ghost)
+                                .compact()
+                                .disabled(
+                                    self.file_viewer_find_query.is_empty() || find_regex_invalid,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.replace_in_active_file(true, window, cx);
+                                    },
+                                )),
+                            ),
+                    )
+                })
+        });
+
+        let goto_bar = self.file_viewer_goto_open.then(|| {
+            let goto_focused = self
+                .file_viewer_goto_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
+            div()
+                .id("file-viewer-goto-bar")
                 .h(p.s(32.0))
                 .w_full()
                 .px(p.s(12.0))
@@ -1858,65 +2585,38 @@ impl GraftWindow {
                 .items_center()
                 .gap(p.s(6.0))
                 .flex_shrink_0()
-                .child(p.icon("icons/ui/search.svg", IconSize::Sm, t.text_muted))
                 .child(
-                    div().w(p.s(220.0)).flex_shrink_0().child(
-                        IntTextField::new("file-viewer-find-field", p)
-                            .focused(find_focused)
+                    div()
+                        .text_size(p.font(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_secondary))
+                        .whitespace_nowrap()
+                        .child(translate("file_viewer.goto_line")),
+                )
+                .child(
+                    div().w(p.s(140.0)).flex_shrink_0().child(
+                        IntTextField::new("file-viewer-goto-field", p)
+                            .focused(goto_focused)
                             .compact()
-                            .clearable(
-                                !self.file_viewer_find_query.is_empty(),
-                                cx.listener(|this, _, window, cx| {
-                                    this.file_viewer_find_query.clear();
-                                    this.file_viewer_find_match_idx = 0;
-                                    this.file_viewer_find_input.update(cx, |inp, cx| {
-                                        inp.set_value("", window, cx);
-                                    });
-                                    cx.notify();
-                                }),
-                            )
-                            .input(&self.file_viewer_find_input),
+                            .input(&self.file_viewer_goto_input),
                     ),
                 )
-                .when(!count_label.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .font_family(p.mono_font.clone())
-                            .text_size(p.font(11.0))
-                            .text_color(rgb(if find_matches.is_empty() {
-                                t.danger
-                            } else {
-                                t.text_muted
-                            }))
-                            .whitespace_nowrap()
-                            .child(count_label),
-                    )
-                })
                 .child(
-                    IntIconButton::new("btn-file-find-prev", "icons/ui/arrow-up.svg", p)
+                    IntButton::new("btn-file-goto-submit", translate("file_viewer.go"), p)
+                        .variant(IntButtonVariant::Secondary)
                         .compact()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.step_file_viewer_find(-1);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    IntIconButton::new("btn-file-find-next", "icons/ui/arrow-down.svg", p)
-                        .compact()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.step_file_viewer_find(1);
-                            cx.notify();
+                            this.submit_file_viewer_goto(window, cx);
                         })),
                 )
                 .child(div().flex_1())
                 .child(
-                    IntIconButton::new("btn-file-find-close", "icons/ui/close.svg", p)
+                    IntIconButton::new("btn-file-goto-close", "icons/ui/close.svg", p)
                         .compact()
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.file_viewer_find_open = false;
+                            this.file_viewer_goto_open = false;
                             cx.notify();
                         })),
                 )
@@ -1933,6 +2633,7 @@ impl GraftWindow {
                 cx.notify();
             }))
             .child(meta_bar)
+            .children(goto_bar)
             .children(find_bar)
             .child(body)
             .into_any_element()
@@ -1954,6 +2655,57 @@ mod tests {
         assert_eq!(find_matching_line_numbers(&lines, "graft"), vec![2, 3]);
         assert!(find_matching_line_numbers(&lines, "   ").is_empty());
         assert!(find_matching_line_numbers(&lines, "missing").is_empty());
+    }
+
+    #[core::prelude::v1::test]
+    fn find_and_replace_supports_case_regex_and_single_vs_all() {
+        let lines = vec![
+            "alpha beta Alpha".to_string(),
+            "num 123 and 456".to_string(),
+            "ALPHA end".to_string(),
+        ];
+        assert_eq!(
+            find_matching_line_numbers_with_options(&lines, "Alpha", true, false).unwrap(),
+            vec![1]
+        );
+        assert_eq!(
+            find_matching_line_numbers_with_options(&lines, r"\d{3}", false, true).unwrap(),
+            vec![2]
+        );
+        assert!(find_matching_line_numbers_with_options(&lines, "[unclosed", false, true).is_err());
+
+        let doc = lines.join("\n");
+        let (single, cnt1) =
+            replace_in_text(&doc, "alpha", "X", false, false, false, Some(3)).unwrap();
+        assert_eq!(cnt1, 1);
+        assert!(single.ends_with("X end"));
+        assert!(single.starts_with("alpha beta Alpha"));
+
+        let (all, cnt_all) =
+            replace_in_text(&doc, r"\b\d+\b", "NUM", false, true, true, None).unwrap();
+        assert_eq!(cnt_all, 2);
+        assert!(all.contains("num NUM and NUM"));
+    }
+
+    #[core::prelude::v1::test]
+    fn parse_goto_line_handles_line_colon_col_and_clamping() {
+        assert_eq!(parse_goto_line("42", 100), Some(42));
+        assert_eq!(parse_goto_line("42:10", 100), Some(42));
+        assert_eq!(parse_goto_line("999", 50), Some(50));
+        assert_eq!(parse_goto_line("0", 50), Some(1));
+        assert_eq!(parse_goto_line("abc", 50), None);
+        assert_eq!(parse_goto_line("5", 0), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn compute_git_gutter_marks_detects_added_modified_and_deleted_above() {
+        let head = "line1\nline2\nline3\nline4\nline5\n";
+        let working = "line1\nline2_mod\nline3\nline5\nline6_added\n";
+        let marks = compute_git_gutter_marks(head, working);
+        assert_eq!(marks.get(&2), Some(&GitGutterMark::Modified));
+        assert_eq!(marks.get(&4), Some(&GitGutterMark::DeletedAbove));
+        assert_eq!(marks.get(&5), Some(&GitGutterMark::Added));
+        assert_eq!(marks.get(&1), None);
     }
 
     #[core::prelude::v1::test]
