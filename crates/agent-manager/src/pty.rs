@@ -16,9 +16,9 @@ use std::thread;
 /// immediately launch and interact with `pwsh`, `claude`, `codex`, etc. inside Graft's GPUI
 /// terminal view.
 pub struct LocalPtyHandle {
-    master: Box<dyn MasterPty + Send>,
+    master: Option<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
-    child: Box<dyn Child + Send + Sync>,
+    child: Option<Box<dyn Child + Send + Sync>>,
     rx: Receiver<TerminalAttachChunk>,
 }
 
@@ -84,25 +84,31 @@ impl LocalPtyHandle {
                             let _ = w.write_all(b"\x1b[1;1R");
                             let _ = w.flush();
                         }
+                        let mut receiver_alive = true;
                         let text = String::from_utf8_lossy(&bytes);
-                        if let Some(state) = extract_latest_state(&text) {
-                            let _ = tx.send(TerminalAttachChunk::StateChanged(state));
+                        if let Some(state) = extract_latest_state(&text)
+                            && tx.send(TerminalAttachChunk::StateChanged(state)).is_err()
+                        {
+                            receiver_alive = false;
                         }
-                        if tx.send(TerminalAttachChunk::Output(bytes)).is_err() {
-                            break;
+                        if receiver_alive && tx.send(TerminalAttachChunk::Output(bytes)).is_err() {
+                            receiver_alive = false;
                         }
-                        if let Some(cb) = &wakeup {
+                        if receiver_alive && let Some(cb) = &wakeup {
                             cb();
                         }
+                        // Important on Windows ConPTY: never break early when the UI receiver
+                        // drops. Keep draining `reader` until EOF so `ClosePseudoConsole` on
+                        // `MasterPty::drop` cannot deadlock waiting for pipe space.
                     }
                 }
             }
         });
 
         Ok(Self {
-            master: pair.master,
+            master: Some(pair.master),
             writer,
-            child,
+            child: Some(child),
             rx,
         })
     }
@@ -167,14 +173,17 @@ impl AttachHandle for LocalPtyHandle {
     }
 
     fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
-        self.master
-            .resize(PtySize {
-                rows: rows.max(4),
-                cols: cols.max(20),
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .map_err(|e| io::Error::other(format!("pty resize failed: {e}")))
+        if let Some(master) = self.master.as_ref() {
+            master
+                .resize(PtySize {
+                    rows: rows.max(4),
+                    cols: cols.max(20),
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(|e| io::Error::other(format!("pty resize failed: {e}")))?;
+        }
+        Ok(())
     }
 
     fn poll_chunks(&mut self) -> Vec<TerminalAttachChunk> {
@@ -189,7 +198,19 @@ impl AttachHandle for LocalPtyHandle {
         if let Ok(mut guard) = self.writer.lock() {
             guard.take();
         }
-        let _ = self.child.kill();
+        let child = self.child.take();
+        let master = self.master.take();
+        if child.is_some() || master.is_some() {
+            // Tear down child + ConPTY master off the UI thread so `ClosePseudoConsole`
+            // can never stall or deadlock the GPUI main loop.
+            thread::spawn(move || {
+                if let Some(mut child) = child {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                drop(master);
+            });
+        }
         Ok(())
     }
 }

@@ -4,7 +4,6 @@
 use crate::workbench::{CenterTab, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_agent_manager::presets::AgentPreset;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     IntBadge, IntButton, IntButtonVariant, IntListRow, IntPanelHeader, IntSpeedSearchBar,
@@ -23,7 +22,6 @@ impl GraftWindow {
         let pane_id = ActivePane::LeftDock(ToolPanel::Agents);
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
-        let detected = &self.detected_agent_presets;
 
         let total = self.open_terminal_tabs.len();
         let filtered: Vec<_> = self
@@ -47,7 +45,42 @@ impl GraftWindow {
             .child(
                 IntPanelHeader::new(translate("panel.agents"), p)
                     .count(total)
-                    .active(pane_active),
+                    .active(pane_active)
+                    .action(
+                        div()
+                            .id("agents-panel-plus-btn")
+                            .w(p.s(22.0))
+                            .h(p.s(22.0))
+                            .rounded(p.s(5.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_size(p.font(15.0))
+                            .text_color(rgb(if self.terminal_launcher_open {
+                                t.text_bright
+                            } else {
+                                t.text_secondary
+                            }))
+                            .when(self.terminal_launcher_open, |el| {
+                                el.bg(rgb(t.hover_surface))
+                            })
+                            .hover(move |s| {
+                                s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_terminal_launcher(
+                                        f32::from(ev.position.x),
+                                        f32::from(ev.position.y),
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child("+"),
+                    ),
             )
             .child(
                 div()
@@ -55,15 +88,20 @@ impl GraftWindow {
                     .min_w_0()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_col()
                     .overflow_hidden()
                     .child(
                         div()
                             .id("agents-list-scroll")
-                            .size_full()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
                             .p(p.s(4.0))
                             .flex()
                             .flex_col()
                             .gap(p.s(2.0))
+                            .overflow_scrollbar()
                             .when(filtered.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -120,53 +158,11 @@ impl GraftWindow {
                                         if let Some(target) =
                                             this.open_terminal_tabs.iter().find(|t| t.id == id)
                                         {
-                                            target.focus_handle.focus(window, cx);
+                                            target.focus(window, cx);
                                         }
                                         cx.notify();
                                     }))
                             })),
-                    )
-                    // Quick-launch presets section
-                    .child(
-                        div()
-                            .p(p.s(8.0))
-                            .border_t_1()
-                            .border_color(rgb(t.hairline_border))
-                            .flex()
-                            .flex_col()
-                            .gap(p.s(4.0))
-                            .flex_shrink_0()
-                            .child(
-                                IntListRow::new("agent-preset-terminal", p)
-                                    .height(24)
-                                    .label("Terminal")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.launch_terminal_tab(AgentPreset::Terminal, window, cx);
-                                    })),
-                            )
-                            .children(detected.iter().enumerate().map(|(idx, item)| {
-                                let preset = item.preset;
-                                let available = item.available;
-                                let trailing = if let Some(d) = item.shortcut_digit {
-                                    IntBadge::accent(d.to_string(), p)
-                                } else {
-                                    IntBadge::colored(
-                                        "not installed",
-                                        t.hover_surface,
-                                        t.text_muted,
-                                    )
-                                };
-                                IntListRow::new(format!("agent-preset-{idx}"), p)
-                                    .height(24)
-                                    .label(preset.display_name())
-                                    .trailing(trailing)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if available {
-                                            this.launch_terminal_tab(preset, window, cx);
-                                        }
-                                    }))
-                            }))
-                            .overflow_scrollbar(),
                     ),
             )
             .when(speed_active, |el| {

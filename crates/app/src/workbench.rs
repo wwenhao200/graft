@@ -568,7 +568,8 @@ pub(crate) struct CenterDiffTab {
     pub title: String,
     pub source: DiffSource,
     pub content: DiffContent,
-    pub syntax_cache: Option<crate::views::diff::DiffSyntaxCache>,
+    pub syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
+    pub render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
 }
 
 /// Active tab in the main center island: pinned `GitLog` (non-closable) or an open Diff tab.
@@ -641,7 +642,11 @@ pub struct GraftWindow {
     pub(crate) diff_options: DiffOptions,
     pub(crate) diff_source: DiffSource,
     pub(crate) diff_content: DiffContent,
-    pub(crate) diff_syntax_cache: Option<crate::views::diff::DiffSyntaxCache>,
+    pub(crate) diff_syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
+    pub(crate) diff_render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
+    pub(crate) commit_log_render_cache:
+        std::cell::RefCell<Option<crate::views::commit_log::CommitLogRenderCache>>,
+    pub(crate) file_viewer_scroll_handle: UniformListScrollHandle,
     pub(crate) diff_collapse_unchanged: bool,
     pub(crate) diff_show_blame: bool,
     pub(crate) diff_blame_lines: HashMap<usize, ops::BlameLine>,
@@ -1028,7 +1033,8 @@ impl GraftWindow {
         })
         .detach();
 
-        // Event-driven agent process output consumer (parks at 0% CPU when no agent emits events).
+        // Event-driven agent/terminal stream consumer: drains immediately for zero typing latency,
+        // then coalesces sustained bursts at ~60fps (16ms) to prevent CPU/GPU redraw storms.
         let (agent_wake_tx, mut agent_wake_rx) = mpsc::unbounded_channel::<String>();
         cx.spawn(async move |this, cx| {
             while let Some(first_id) = agent_wake_rx.recv().await {
@@ -1044,6 +1050,9 @@ impl GraftWindow {
                 if alive.is_err() {
                     break;
                 }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
             }
         })
         .detach();
@@ -1116,6 +1125,9 @@ impl GraftWindow {
             diff_source: DiffSource::None,
             diff_content: DiffContent::Empty,
             diff_syntax_cache: None,
+            diff_render_cache: None,
+            commit_log_render_cache: std::cell::RefCell::new(None),
+            file_viewer_scroll_handle: UniformListScrollHandle::new(),
             diff_collapse_unchanged: false,
             diff_show_blame: false,
             diff_blame_lines: HashMap::new(),
@@ -1175,7 +1187,7 @@ impl GraftWindow {
             terminal_launcher_open: false,
             terminal_launcher_pos: (0.0, 0.0),
             detected_agent_presets: graft_agent_manager::presets::detect_installed_presets(),
-            herdr_runtime: Arc::from(graft_agent_manager::herdr::select_default_runtime()),
+            herdr_runtime: Arc::new(graft_agent_manager::runtime::LocalProcessRuntime::new()),
             active_center_tab: CenterTab::GitLog,
             project_root_expanded: true,
             project_expanded_dirs: HashSet::new(),
@@ -1286,6 +1298,39 @@ impl GraftWindow {
         if has_valid_repo {
             view.reload_repo(cx);
         }
+        // Probe bundled/installed `herdr-core` asynchronously so startup stays instant even when
+        // `hc.exe` is present but its daemon is not running yet.
+        let probe_rt = view.bg_rt.clone();
+        cx.spawn(async move |this, cx| {
+            let probed = run_bg(&probe_rt, async move {
+                tokio::task::spawn_blocking(|| {
+                    use graft_agent_manager::runtime::AgentRuntime as _;
+                    let herdr = graft_agent_manager::herdr::HerdrCoreRuntime::discover();
+                    if matches!(
+                        herdr.health(),
+                        graft_agent_manager::runtime::RuntimeHealth::Available {
+                            daemon_running: true,
+                            ..
+                        }
+                    ) {
+                        Some(Arc::new(herdr) as Arc<dyn graft_agent_manager::runtime::AgentRuntime>)
+                    } else {
+                        None
+                    }
+                })
+                .await
+                .ok()
+                .flatten()
+            })
+            .await;
+            if let Ok(Some(runtime)) = probed {
+                let _ = this.update(cx, |this, cx| {
+                    this.herdr_runtime = runtime;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         view
     }
 
@@ -1617,6 +1662,7 @@ impl GraftWindow {
                                 view.diff_source = DiffSource::None;
                                 view.diff_content = DiffContent::Empty;
                                 view.diff_syntax_cache = None;
+                                view.diff_render_cache = None;
                                 view.diff_blame_lines.clear();
                                 view.diff_blame_loaded_for = None;
                             }
@@ -1741,29 +1787,37 @@ impl GraftWindow {
         .detach();
     }
 
+    #[allow(clippy::type_complexity)]
     fn compute_diff_payload(
         path: &str,
         old_bytes: &[u8],
         new_bytes: &[u8],
         options: DiffOptions,
-    ) -> (DiffContent, Option<crate::views::diff::DiffSyntaxCache>) {
+    ) -> (
+        DiffContent,
+        Option<Arc<crate::views::diff::DiffSyntaxCache>>,
+        Option<Arc<crate::views::diff::DiffRenderCache>>,
+    ) {
         if is_binary_or_non_utf8(old_bytes) || is_binary_or_non_utf8(new_bytes) {
-            return (DiffContent::Binary, None);
+            return (DiffContent::Binary, None, None);
         }
         let old_text = String::from_utf8_lossy(old_bytes);
         let new_text = String::from_utf8_lossy(new_bytes);
         if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
-            return (DiffContent::LfsPointer, None);
+            return (DiffContent::LfsPointer, None, None);
         }
         let hunks = build_unified_hunks(&old_text, &new_text, options);
         if hunks.is_empty() {
-            (DiffContent::Empty, None)
+            (DiffContent::Empty, None, None)
         } else {
             let lang = detect_language(Path::new(path), new_text.lines().next());
-            let syntax = Some(crate::views::diff::build_diff_syntax_cache(
+            let syntax = Some(Arc::new(crate::views::diff::build_diff_syntax_cache(
                 &old_text, &new_text, lang,
-            ));
-            (DiffContent::Hunks(hunks), syntax)
+            )));
+            let render_cache = Some(Arc::new(crate::views::diff::DiffRenderCache::from_hunks(
+                &hunks,
+            )));
+            (DiffContent::Hunks(hunks), syntax, render_cache)
         }
     }
 
@@ -1782,8 +1836,11 @@ impl GraftWindow {
     }
 
     fn cache_commit_file_pair(&mut self, key: (String, String), pair: (Vec<u8>, Vec<u8>)) {
+        const MAX_ENTRY_BYTES: usize = 512 * 1024;
+        const MAX_COMMIT_FILE_PAIR_CACHE_BYTES: usize = 4 * 1024 * 1024;
+        let incoming_bytes = pair.0.len() + pair.1.len();
         // Respect the <100 MB RSS budget by skipping oversized blobs from the LRU cache.
-        if pair.0.len() + pair.1.len() > 512 * 1024 {
+        if incoming_bytes > MAX_ENTRY_BYTES {
             return;
         }
         if let Some(pos) = self
@@ -1793,8 +1850,18 @@ impl GraftWindow {
         {
             self.commit_file_pair_cache.remove(pos);
         }
-        if self.commit_file_pair_cache.len() >= 16 {
-            self.commit_file_pair_cache.pop_front();
+        let mut total_bytes: usize = self
+            .commit_file_pair_cache
+            .iter()
+            .map(|(_, (a, b))| a.len() + b.len())
+            .sum();
+        while self.commit_file_pair_cache.len() >= 16
+            || (total_bytes + incoming_bytes > MAX_COMMIT_FILE_PAIR_CACHE_BYTES
+                && !self.commit_file_pair_cache.is_empty())
+        {
+            if let Some((_, (a, b))) = self.commit_file_pair_cache.pop_front() {
+                total_bytes = total_bytes.saturating_sub(a.len() + b.len());
+            }
         }
         self.commit_file_pair_cache.push_back((key, pair));
     }
@@ -1830,9 +1897,9 @@ impl GraftWindow {
                         false,
                     ),
                 };
-                let (content, syntax) =
+                let (content, syntax, render_cache) =
                     Self::compute_diff_payload(&path_bg, &pair.0, &pair.1, diff_options);
-                (pair, was_cached, content, syntax)
+                (pair, was_cached, content, syntax, render_cache)
             })
             .await
             .ok();
@@ -1841,7 +1908,7 @@ impl GraftWindow {
                 if view.diff_request_seq != req_seq {
                     return;
                 }
-                if let Some((pair, was_cached, content, syntax)) = result {
+                if let Some((pair, was_cached, content, syntax, render_cache)) = result {
                     if !was_cached {
                         view.cache_commit_file_pair((oid.clone(), path.clone()), pair.clone());
                     }
@@ -1852,6 +1919,7 @@ impl GraftWindow {
                     };
                     view.diff_content = content;
                     view.diff_syntax_cache = syntax;
+                    view.diff_render_cache = render_cache;
                     if view.diff_show_blame {
                         view.load_diff_blame_if_needed(cx);
                     }
@@ -1898,6 +1966,7 @@ impl GraftWindow {
                 self.diff_source = DiffSource::None;
                 self.diff_content = DiffContent::Empty;
                 self.diff_syntax_cache = None;
+                self.diff_render_cache = None;
                 self.diff_blame_lines.clear();
                 self.diff_blame_loaded_for = None;
             }
@@ -1949,6 +2018,7 @@ impl GraftWindow {
                         view.diff_source = DiffSource::None;
                         view.diff_content = DiffContent::Empty;
                         view.diff_syntax_cache = None;
+                        view.diff_render_cache = None;
                         view.diff_blame_lines.clear();
                         view.diff_blame_loaded_for = None;
                     }
@@ -2129,6 +2199,7 @@ impl GraftWindow {
                 self.diff_source = existing.source.clone();
                 self.diff_content = existing.content.clone();
                 self.diff_syntax_cache = existing.syntax_cache.clone();
+                self.diff_render_cache = existing.render_cache.clone();
                 self.load_diff_blame_if_needed(cx);
             }
         } else {
@@ -2139,6 +2210,7 @@ impl GraftWindow {
                 source: DiffSource::None,
                 content: DiffContent::Empty,
                 syntax_cache: None,
+                render_cache: None,
             });
         }
         self.active_center_tab = CenterTab::Diff(key);
@@ -2163,6 +2235,7 @@ impl GraftWindow {
                 self.diff_source = tab.source;
                 self.diff_content = tab.content;
                 self.diff_syntax_cache = tab.syntax_cache;
+                self.diff_render_cache = tab.render_cache;
                 self.load_diff_blame_if_needed(cx);
             }
             cx.notify();
@@ -2405,6 +2478,11 @@ impl GraftWindow {
             CenterTab::Terminal(keep_id) => {
                 self.open_diff_tabs.clear();
                 self.open_file_tabs.clear();
+                for tab in &self.open_terminal_tabs {
+                    if &tab.id != keep_id {
+                        tab.detach(cx);
+                    }
+                }
                 self.open_terminal_tabs.retain(|t| &t.id == keep_id);
                 self.active_center_tab = CenterTab::Terminal(keep_id.clone());
                 self.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -2419,8 +2497,8 @@ impl GraftWindow {
     /// Close all closable center Diff and File tabs, returning focus to pinned `Git Log`.
     pub(crate) fn close_all_center_tabs(&mut self, cx: &mut Context<Self>) {
         self.open_diff_tabs.clear();
-        for tab in &mut self.open_terminal_tabs {
-            let _ = tab.attach.detach();
+        for tab in &self.open_terminal_tabs {
+            tab.detach(cx);
         }
         self.open_terminal_tabs.clear();
         let dirty_path = if self.file_editor_dirty {
@@ -2497,6 +2575,7 @@ impl GraftWindow {
             tab.source = self.diff_source.clone();
             tab.content = self.diff_content.clone();
             tab.syntax_cache = self.diff_syntax_cache.clone();
+            tab.render_cache = self.diff_render_cache.clone();
         }
     }
 
@@ -2545,8 +2624,9 @@ impl GraftWindow {
     }
 
     pub(crate) fn recompute_diff(&mut self) {
-        // Immediately drop previous syntax cache to obey memory budget.
+        // Immediately drop previous syntax & render caches to obey memory budget.
         self.diff_syntax_cache = None;
+        self.diff_render_cache = None;
         let (path, old_bytes, new_bytes) = match &self.diff_source {
             DiffSource::None => {
                 self.diff_content = DiffContent::Empty;
@@ -2581,8 +2661,11 @@ impl GraftWindow {
             self.diff_content = DiffContent::Empty;
         } else {
             let lang = detect_language(Path::new(path), new_text.lines().next());
-            self.diff_syntax_cache = Some(crate::views::diff::build_diff_syntax_cache(
+            self.diff_syntax_cache = Some(Arc::new(crate::views::diff::build_diff_syntax_cache(
                 &old_text, &new_text, lang,
+            )));
+            self.diff_render_cache = Some(Arc::new(
+                crate::views::diff::DiffRenderCache::from_hunks(&hunks),
             ));
             self.diff_content = DiffContent::Hunks(hunks);
         }
@@ -2612,10 +2695,17 @@ impl GraftWindow {
         let mut changed = false;
         let mut exited_ids = Vec::new();
         for id in ids {
-            if let Some(tab) = self.open_terminal_tabs.iter_mut().find(|t| t.id == *id)
-                && tab.drain_stream()
-            {
-                changed = true;
+            if let Some(tab) = self.open_terminal_tabs.iter_mut().find(|t| t.id == *id) {
+                let outcome = tab
+                    .view
+                    .update(cx, |pane, pane_cx| pane.drain_stream(pane_cx));
+                // Only notify GraftWindow when tab-level metadata (state/alive) changes;
+                // normal PTY grid output repaints only the isolated TerminalPaneView entity.
+                if outcome.metadata_changed {
+                    tab.state = outcome.state;
+                    tab.alive = outcome.alive;
+                    changed = true;
+                }
             }
             if let Some(handle) = self.agent_handles.get_mut(id) {
                 let events = handle.poll_events();
@@ -3128,6 +3218,8 @@ impl GraftWindow {
         self.diff_source = DiffSource::None;
         self.diff_content = DiffContent::Empty;
         self.diff_syntax_cache = None;
+        self.diff_render_cache = None;
+        *self.commit_log_render_cache.borrow_mut() = None;
         self.diff_active_hunk_idx = 0;
         self.diff_blame_lines.clear();
         self.diff_blame_loaded_for = None;
@@ -6957,7 +7049,7 @@ impl GraftWindow {
                             .iter()
                             .find(|t| t.id == tab_id_activate)
                         {
-                            t.focus_handle.focus(window, cx);
+                            t.focus(window, cx);
                         }
                         cx.notify();
                     }))
@@ -7023,39 +7115,6 @@ impl GraftWindow {
                     )
             });
 
-        let launcher_plus_btn = div()
-            .id("center-tab-terminal-plus")
-            .w(p.s(26.0))
-            .h(p.s(26.0))
-            .rounded(p.s(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .cursor_pointer()
-            .text_size(p.font(16.0))
-            .text_color(rgb(if self.terminal_launcher_open {
-                t.text_bright
-            } else {
-                t.text_secondary
-            }))
-            .when(self.terminal_launcher_open, |el| {
-                el.bg(rgb(t.hover_surface))
-            })
-            .hover(move |s| s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_terminal_launcher(
-                        f32::from(ev.position.x),
-                        f32::from(ev.position.y),
-                        cx,
-                    );
-                }),
-            )
-            .child("+");
-
         div()
             .id("center-editor-tab-bar")
             .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
@@ -7074,7 +7133,6 @@ impl GraftWindow {
             .children(diff_tabs)
             .children(file_tabs)
             .children(terminal_tabs)
-            .child(launcher_plus_btn)
             .into_any_element()
     }
 
@@ -7099,7 +7157,7 @@ impl GraftWindow {
                     CenterTab::GitLog => self.render_commit_log(p, window, cx),
                     CenterTab::Diff(_) => self.render_diff_only_pane(p, cx),
                     CenterTab::File(path) => self.render_file_viewer_pane(path, p, window, cx),
-                    CenterTab::Terminal(id) => self.render_terminal_tab_pane(id, p, window, cx),
+                    CenterTab::Terminal(id) => self.render_terminal_tab_pane(id),
                 };
                 let tabbed = div()
                     .size_full()
@@ -7111,10 +7169,30 @@ impl GraftWindow {
                     .into_any_element();
                 (focused, tabbed)
             }
-            GitLogPlacement::BottomDock => (
-                self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement),
-                self.render_diff_pane(p, cx),
-            ),
+            GitLogPlacement::BottomDock => {
+                if let CenterTab::Terminal(id) = &self.active_center_tab {
+                    let tabbed = div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(self.render_center_tab_bar(p, window.is_window_active(), cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .child(self.render_terminal_tab_pane(id)),
+                        )
+                        .into_any_element();
+                    (self.shell.active_pane == ActivePane::DiffOrMerge, tabbed)
+                } else {
+                    (
+                        self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement),
+                        self.render_diff_pane(p, cx),
+                    )
+                }
+            }
         };
         Self::wrap_island(inner, focused, window.is_window_active(), p)
     }

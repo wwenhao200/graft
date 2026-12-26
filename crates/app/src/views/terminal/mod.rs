@@ -4,9 +4,10 @@
 pub mod emulator;
 pub mod input;
 
-use crate::views::terminal::emulator::TerminalEmulator;
+use crate::views::terminal::emulator::{TerminalEmulator, TerminalSnapshot};
 use crate::views::terminal::input::encode_keystroke;
 use crate::workbench::{CenterTab, GraftWindow};
+use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_agent_manager::presets::{AgentPreset, detect_installed_presets};
@@ -18,14 +19,26 @@ use graft_ui_shell::ActivePane;
 use graft_ui_shell::components::IntUiPalette;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::mpsc;
 
-/// Live interactive terminal/agent tab hosted in Graft's center workspace.
-pub struct OpenTerminalTab {
+/// Outcome of draining a terminal's PTY/herdr-core stream.
+/// `grid_changed` only re-renders the isolated `TerminalPaneView` entity;
+/// `metadata_changed` additionally notifies `GraftWindow` so tab dots and Agents badges update.
+#[derive(Debug, Clone, Copy)]
+pub struct TerminalDrainOutcome {
+    pub metadata_changed: bool,
+    pub state: AgentState,
+    pub alive: bool,
+}
+
+/// Independent GPUI `Entity` owning the interactive terminal emulator, PTY attach handle,
+/// focus handle, snapshot cache, and input/scroll listeners.
+///
+/// Isolating terminal rendering into its own entity ensures high-frequency PTY output,
+/// typing, and scrollback only repaint this terminal subtree instead of rebuilding the
+/// entire `GraftWindow` tree (toolbar, sidebar, commit log, diff, tab bar, status bar).
+pub struct TerminalPaneView {
     pub id: String,
-    pub title: String,
-    #[allow(dead_code)]
-    pub preset: AgentPreset,
-    pub worktree_path: PathBuf,
     pub state: AgentState,
     pub alive: bool,
     pub emulator: TerminalEmulator,
@@ -33,14 +46,48 @@ pub struct OpenTerminalTab {
     pub focus_handle: FocusHandle,
     /// Latest viewport-measured `(cols, rows)` written by the paint-time bounds observer.
     pub measured_dims: std::rc::Rc<std::cell::Cell<(u16, u16)>>,
+    /// Cached grid snapshot `(dark_mode, snapshot)` invalidated on PTY output/resize/scroll.
+    pub cached_snapshot: std::cell::RefCell<Option<(bool, std::rc::Rc<TerminalSnapshot>)>>,
+    /// Wakeup sender used by the paint-time resize observer to trigger an async PTY resize.
+    pub wake_tx: mpsc::UnboundedSender<String>,
+    detached: bool,
 }
 
-impl OpenTerminalTab {
+impl Drop for TerminalPaneView {
+    fn drop(&mut self) {
+        self.detach();
+    }
+}
+
+impl TerminalPaneView {
+    pub fn invalidate_snapshot(&self) {
+        self.cached_snapshot.borrow_mut().take();
+    }
+
+    pub fn snapshot_cached(&self, dark_mode: bool) -> std::rc::Rc<TerminalSnapshot> {
+        if let Some((cached_dark, snap)) = self.cached_snapshot.borrow().as_ref()
+            && *cached_dark == dark_mode
+        {
+            return std::rc::Rc::clone(snap);
+        }
+        let snap = std::rc::Rc::new(self.emulator.snapshot(dark_mode));
+        *self.cached_snapshot.borrow_mut() = Some((dark_mode, std::rc::Rc::clone(&snap)));
+        snap
+    }
+
+    pub fn detach(&mut self) {
+        if !self.detached {
+            self.detached = true;
+            let _ = self.attach.detach();
+        }
+    }
+
     /// Drain all pending chunks from the underlying `herdr-core` or local PTY stream into the
-    /// `alacritty_terminal` grid, and apply any pending viewport resize.
-    /// Returns `true` if any visual or state change occurred.
-    pub fn drain_stream(&mut self) -> bool {
-        let mut changed = false;
+    /// `alacritty_terminal` grid, apply any pending viewport resize, and notify ONLY this
+    /// terminal entity if anything changed.
+    pub fn drain_stream(&mut self, cx: &mut Context<Self>) -> TerminalDrainOutcome {
+        let mut grid_changed = false;
+        let mut metadata_changed = false;
         let (target_cols, target_rows) = self.measured_dims.get();
         if target_cols >= 20
             && target_rows >= 4
@@ -48,38 +95,58 @@ impl OpenTerminalTab {
                 || self.emulator.rows() != target_rows as usize)
         {
             self.resize_pty(target_cols, target_rows);
-            changed = true;
+            grid_changed = true;
         }
         let chunks = self.attach.poll_chunks();
-        if chunks.is_empty() {
-            return changed;
-        }
-        for chunk in chunks {
-            match chunk {
-                TerminalAttachChunk::Output(bytes) => {
-                    self.emulator.feed(&bytes);
-                }
-                TerminalAttachChunk::Resized { cols, rows } => {
-                    self.emulator.resize(cols as usize, rows as usize);
-                }
-                TerminalAttachChunk::StateChanged(next) => {
-                    self.state = next;
-                }
-                TerminalAttachChunk::Closed(_) => {
-                    self.alive = false;
-                    if self.state == AgentState::Working {
-                        self.state = AgentState::Done;
+        if !chunks.is_empty() {
+            for chunk in chunks {
+                match chunk {
+                    TerminalAttachChunk::Output(bytes) => {
+                        self.emulator.feed(&bytes);
+                        grid_changed = true;
+                    }
+                    TerminalAttachChunk::Resized { cols, rows } => {
+                        self.emulator.resize(cols as usize, rows as usize);
+                        grid_changed = true;
+                    }
+                    TerminalAttachChunk::StateChanged(next) => {
+                        if self.state != next {
+                            self.state = next;
+                            metadata_changed = true;
+                        }
+                    }
+                    TerminalAttachChunk::Closed(_) => {
+                        if self.alive {
+                            self.alive = false;
+                            metadata_changed = true;
+                        }
+                        if self.state == AgentState::Working {
+                            self.state = AgentState::Done;
+                            metadata_changed = true;
+                        }
                     }
                 }
             }
+            if grid_changed {
+                self.invalidate_snapshot();
+            }
         }
-        true
+        if grid_changed || metadata_changed {
+            cx.notify();
+        }
+        TerminalDrainOutcome {
+            metadata_changed,
+            state: self.state,
+            alive: self.alive,
+        }
     }
 
-    pub fn write_bytes(&mut self, bytes: &[u8]) {
+    pub fn write_bytes(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         if self.alive {
             self.emulator.scroll_to_bottom();
+            self.invalidate_snapshot();
             let _ = self.attach.write_raw(bytes);
+            cx.notify();
         }
     }
 
@@ -90,7 +157,162 @@ impl OpenTerminalTab {
             return;
         }
         self.emulator.resize(cols as usize, rows as usize);
+        self.invalidate_snapshot();
         let _ = self.attach.resize(cols, rows);
+    }
+}
+
+impl Render for TerminalPaneView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        let dark_mode = p.mode == IntUiMode::Dark;
+        let term_bg = if dark_mode { 0x16171A } else { 0xFFFFFF };
+        let cursor_bg = if dark_mode { 0xDFE1E5 } else { 0x1E1F22 };
+        let snap = self.snapshot_cached(dark_mode);
+        let focused = self.focus_handle.is_focused(window);
+        let code_font_size = p.code_font(13.0);
+        let line_h = p.s(19.0);
+        let char_w = px((f32::from(code_font_size) * 0.6).max(5.0));
+        let line_h_px = f32::from(line_h).max(12.0);
+        let char_w_px = f32::from(char_w).max(5.0);
+        let pad_x_px = f32::from(p.s(28.0));
+        let pad_y_px = f32::from(p.s(20.0));
+        let dims_cell = self.measured_dims.clone();
+        let wake_tx_resize = self.wake_tx.clone();
+        let wake_id_resize = self.id.clone();
+
+        let resize_observer = canvas(
+            move |bounds, _, _| bounds,
+            move |bounds, _, _, _| {
+                let inner_w = (f32::from(bounds.size.width) - pad_x_px).max(char_w_px * 20.0);
+                let inner_h = (f32::from(bounds.size.height) - pad_y_px).max(line_h_px * 4.0);
+                let next_cols = (inner_w / char_w_px).floor().clamp(20.0, 400.0) as u16;
+                let next_rows = (inner_h / line_h_px).floor().clamp(4.0, 200.0) as u16;
+                let prev = dims_cell.get();
+                if prev != (next_cols, next_rows) {
+                    dims_cell.set((next_cols, next_rows));
+                    let _ = wake_tx_resize.send(wake_id_resize.clone());
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        div()
+            .id(SharedString::from(format!("term-surface-{}", self.id)))
+            .relative()
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .rounded_b(p.s(graft_ui_shell::ISLAND_RADIUS_PX as f32))
+            .bg(rgb(term_bg))
+            .px(p.s(14.0))
+            .py(p.s(10.0))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .font_family(p.mono_font.clone())
+            .text_size(code_font_size)
+            .child(resize_observer)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let delta_y: f32 = match ev.delta {
+                    ScrollDelta::Lines(pt) => pt.y,
+                    ScrollDelta::Pixels(pt) => f32::from(pt.y) / 24.0,
+                };
+                let lines = (delta_y * 3.0).round() as i32;
+                this.emulator.scroll_lines(lines);
+                this.invalidate_snapshot();
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                let ks = &ev.keystroke;
+                // Paste from clipboard on Ctrl+V / Cmd+V
+                if (ks.modifiers.control || ks.modifiers.platform)
+                    && ks.key.eq_ignore_ascii_case("v")
+                {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                    {
+                        this.write_bytes(text.as_bytes(), cx);
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
+
+                if let Some(bytes) = encode_keystroke(ks) {
+                    this.write_bytes(&bytes, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .children(snap.rows.iter().map(|runs| {
+                div()
+                    .w_full()
+                    .h(line_h)
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .children(runs.iter().map(|run| {
+                        if run.is_cursor {
+                            div()
+                                .min_w(char_w)
+                                .h(line_h - p.s(2.0))
+                                .flex()
+                                .items_center()
+                                .when(focused, |c| c.bg(rgb(cursor_bg)).text_color(rgb(term_bg)))
+                                .when(!focused, |c| {
+                                    c.text_color(rgb(run.fg))
+                                        .border_1()
+                                        .border_color(rgb(cursor_bg))
+                                })
+                                .when(run.bold, |el| el.font_weight(FontWeight::BOLD))
+                                .when(run.italic, |el| el.italic())
+                                .when(run.underline, |el| el.underline())
+                                .child(run.text.clone())
+                        } else {
+                            div()
+                                .text_color(rgb(run.fg))
+                                .when_some(run.bg, |el, bg| el.bg(rgb(bg)))
+                                .when(run.bold, |el| el.font_weight(FontWeight::BOLD))
+                                .when(run.italic, |el| el.italic())
+                                .when(run.underline, |el| el.underline())
+                                .child(run.text.clone())
+                        }
+                    }))
+            }))
+    }
+}
+
+/// Live interactive terminal/agent tab hosted in Graft's center workspace.
+/// Holds lightweight tab metadata alongside its isolated `Entity<TerminalPaneView>`.
+pub struct OpenTerminalTab {
+    pub id: String,
+    pub title: String,
+    #[allow(dead_code)]
+    pub preset: AgentPreset,
+    pub worktree_path: PathBuf,
+    pub state: AgentState,
+    pub alive: bool,
+    pub view: Entity<TerminalPaneView>,
+}
+
+impl OpenTerminalTab {
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let fh = self.view.read(cx).focus_handle.clone();
+        fh.focus(window, cx);
+    }
+
+    pub fn write_bytes(&self, bytes: &[u8], cx: &mut App) {
+        self.view.update(cx, |pane, cx| pane.write_bytes(bytes, cx));
+    }
+
+    pub fn detach(&self, cx: &mut App) {
+        self.view.update(cx, |pane, _| pane.detach());
     }
 }
 
@@ -113,66 +335,105 @@ impl GraftWindow {
         let id = format!("term-{}", self.next_agent_seq);
         self.next_agent_seq += 1;
 
+        let title = if preset.is_shell() {
+            spec.program.clone()
+        } else {
+            preset.display_name().to_string()
+        };
+        self.status_message = format!("Starting {title}...");
+        cx.notify();
+
         let cols: u16 = 110;
         let rows: u16 = 32;
         let wake_tx = self.agent_wake_tx.clone();
-        let wake_id = id.clone();
-        let wakeup: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = wake_tx.send(wake_id.clone());
-        });
+        let runtime = Arc::clone(&self.herdr_runtime);
+        let bg_rt = Arc::clone(&self.bg_rt);
+        let window_handle = window.window_handle();
 
-        let attach_res: std::io::Result<(String, Box<dyn AttachHandle>)> =
-            if self.herdr_runtime.kind() == RuntimeKind::HerdrCore {
-                match self.herdr_runtime.launch(&spec).and_then(|info| {
-                    self.herdr_runtime
-                        .attach(&info.id, cols, rows, Some(wakeup.clone()))
-                        .map(|h| (info.id, h))
-                }) {
-                    Ok(pair) => Ok(pair),
-                    Err(_) => LocalPtyHandle::spawn(&spec, cols, rows, Some(wakeup))
-                        .map(|h| (id.clone(), Box::new(h) as Box<dyn AttachHandle>)),
+        cx.spawn(async move |this, cx| {
+            let attach_res: std::io::Result<(String, Box<dyn AttachHandle>)> =
+                crate::workbench::run_bg(&bg_rt, async move {
+                    tokio::task::spawn_blocking(move || {
+                        let make_wakeup = |target_id: String| -> Arc<dyn Fn() + Send + Sync> {
+                            let wake_tx = wake_tx.clone();
+                            Arc::new(move || {
+                                let _ = wake_tx.send(target_id.clone());
+                            })
+                        };
+                        if runtime.kind() == RuntimeKind::HerdrCore {
+                            match runtime.launch(&spec).and_then(|info| {
+                                let wake = make_wakeup(info.id.clone());
+                                runtime
+                                    .attach(&info.id, cols, rows, Some(wake))
+                                    .map(|h| (info.id, h))
+                            }) {
+                                Ok(pair) => Ok(pair),
+                                Err(_) => {
+                                    let wake = make_wakeup(id.clone());
+                                    LocalPtyHandle::spawn(&spec, cols, rows, Some(wake))
+                                        .map(|h| (id.clone(), Box::new(h) as Box<dyn AttachHandle>))
+                                }
+                            }
+                        } else {
+                            let wake = make_wakeup(id.clone());
+                            LocalPtyHandle::spawn(&spec, cols, rows, Some(wake))
+                                .map(|h| (id.clone(), Box::new(h) as Box<dyn AttachHandle>))
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
+                })
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+
+            let _ = this.update(cx, |this, cx| {
+                match attach_res {
+                    Ok((tab_id, attach)) => {
+                        let wake_tx_pane = this.agent_wake_tx.clone();
+                        let tab_id_pane = tab_id.clone();
+                        let view = cx.new(|cx| TerminalPaneView {
+                            id: tab_id_pane,
+                            state: AgentState::Working,
+                            alive: true,
+                            emulator: TerminalEmulator::new(cols as usize, rows as usize),
+                            attach,
+                            focus_handle: cx.focus_handle(),
+                            measured_dims: std::rc::Rc::new(std::cell::Cell::new((cols, rows))),
+                            cached_snapshot: std::cell::RefCell::new(None),
+                            wake_tx: wake_tx_pane,
+                            detached: false,
+                        });
+                        let fh_focus = view.read(cx).focus_handle.clone();
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            fh_focus.focus(window, cx);
+                        });
+                        this.open_terminal_tabs.push(OpenTerminalTab {
+                            id: tab_id.clone(),
+                            title: title.clone(),
+                            preset,
+                            worktree_path: wt_path,
+                            state: AgentState::Working,
+                            alive: true,
+                            view,
+                        });
+                        this.active_center_tab = CenterTab::Terminal(tab_id);
+                        this.shell.set_active_pane(ActivePane::DiffOrMerge);
+                        this.status_message = format!("Started {title}");
+                    }
+                    Err(err) => {
+                        this.status_message = format!("Failed to start {title}: {err}");
+                    }
                 }
-            } else {
-                LocalPtyHandle::spawn(&spec, cols, rows, Some(wakeup))
-                    .map(|h| (id.clone(), Box::new(h) as Box<dyn AttachHandle>))
-            };
-
-        match attach_res {
-            Ok((tab_id, attach)) => {
-                let focus_handle = cx.focus_handle();
-                focus_handle.focus(window, cx);
-                let title = if preset.is_shell() {
-                    spec.program.clone()
-                } else {
-                    preset.display_name().to_string()
-                };
-                self.open_terminal_tabs.push(OpenTerminalTab {
-                    id: tab_id.clone(),
-                    title: title.clone(),
-                    preset,
-                    worktree_path: wt_path,
-                    state: AgentState::Working,
-                    alive: true,
-                    emulator: TerminalEmulator::new(cols as usize, rows as usize),
-                    attach,
-                    focus_handle,
-                    measured_dims: std::rc::Rc::new(std::cell::Cell::new((cols, rows))),
-                });
-                self.active_center_tab = CenterTab::Terminal(tab_id);
-                self.shell.set_active_pane(ActivePane::DiffOrMerge);
-                self.status_message = format!("Started {title}");
-            }
-            Err(err) => {
-                self.status_message = format!("Failed to start {}: {err}", spec.program);
-            }
-        }
-        cx.notify();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn close_center_terminal_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(pos) = self.open_terminal_tabs.iter().position(|t| t.id == id) {
-            let mut removed = self.open_terminal_tabs.remove(pos);
-            let _ = removed.attach.detach();
+            let removed = self.open_terminal_tabs.remove(pos);
+            removed.detach(cx);
         }
         if self.active_center_tab == CenterTab::Terminal(id.to_string()) {
             if let Some(last) = self.open_terminal_tabs.last() {
@@ -355,159 +616,11 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Render an active interactive GPUI terminal tab (`alacritty_terminal` + direct keystroke forwarding).
-    pub(crate) fn render_terminal_tab_pane(
-        &self,
-        tab_id: &str,
-        p: &IntUiPalette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Embed the isolated GPUI `Entity<TerminalPaneView>` for the active terminal tab.
+    pub(crate) fn render_terminal_tab_pane(&self, tab_id: &str) -> AnyElement {
         let Some(tab) = self.open_terminal_tabs.iter().find(|t| t.id == tab_id) else {
             return div().size_full().into_any_element();
         };
-
-        let dark_mode = p.mode == IntUiMode::Dark;
-        let term_bg = if dark_mode { 0x16171A } else { 0xFFFFFF };
-        let cursor_bg = if dark_mode { 0xDFE1E5 } else { 0x1E1F22 };
-        let snap = tab.emulator.snapshot(dark_mode);
-        let focused = tab.focus_handle.is_focused(window);
-        let tab_id_key = tab.id.clone();
-        let tab_id_scroll = tab.id.clone();
-        let tab_id_click = tab.id.clone();
-        let line_h = p.s(19.0);
-        let char_w = p.s(7.8);
-        let line_h_px = f32::from(line_h).max(12.0);
-        let char_w_px = f32::from(char_w).max(5.0);
-        let pad_x_px = f32::from(p.s(28.0));
-        let pad_y_px = f32::from(p.s(20.0));
-        let dims_cell = tab.measured_dims.clone();
-        let wake_tx_resize = self.agent_wake_tx.clone();
-        let wake_id_resize = tab.id.clone();
-
-        let resize_observer = canvas(
-            move |bounds, _, _| bounds,
-            move |bounds, _, _, _| {
-                let inner_w = (f32::from(bounds.size.width) - pad_x_px).max(char_w_px * 20.0);
-                let inner_h = (f32::from(bounds.size.height) - pad_y_px).max(line_h_px * 4.0);
-                let next_cols = (inner_w / char_w_px).floor().clamp(20.0, 400.0) as u16;
-                let next_rows = (inner_h / line_h_px).floor().clamp(4.0, 200.0) as u16;
-                let prev = dims_cell.get();
-                if prev != (next_cols, next_rows) {
-                    dims_cell.set((next_cols, next_rows));
-                    let _ = wake_tx_resize.send(wake_id_resize.clone());
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
-
-        div()
-            .id(SharedString::from(format!("term-surface-{}", tab.id)))
-            .relative()
-            .track_focus(&tab.focus_handle)
-            .size_full()
-            .bg(rgb(term_bg))
-            .px(p.s(14.0))
-            .py(p.s(10.0))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .font_family(p.mono_font.clone())
-            .text_size(p.code_font(13.0))
-            .child(resize_observer)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    if let Some(t) = this
-                        .open_terminal_tabs
-                        .iter()
-                        .find(|t| t.id == tab_id_click)
-                    {
-                        t.focus_handle.focus(window, cx);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
-                let delta_y: f32 = match ev.delta {
-                    ScrollDelta::Lines(pt) => pt.y,
-                    ScrollDelta::Pixels(pt) => f32::from(pt.y) / 24.0,
-                };
-                let lines = (delta_y * 3.0).round() as i32;
-                if let Some(t) = this
-                    .open_terminal_tabs
-                    .iter_mut()
-                    .find(|t| t.id == tab_id_scroll)
-                {
-                    t.emulator.scroll_lines(lines);
-                    cx.notify();
-                }
-            }))
-            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                let ks = &ev.keystroke;
-                // Paste from clipboard on Ctrl+V / Cmd+V
-                if (ks.modifiers.control || ks.modifiers.platform)
-                    && ks.key.eq_ignore_ascii_case("v")
-                {
-                    if let Some(item) = cx.read_from_clipboard()
-                        && let Some(text) = item.text()
-                        && let Some(t) = this
-                            .open_terminal_tabs
-                            .iter_mut()
-                            .find(|t| t.id == tab_id_key)
-                    {
-                        t.write_bytes(text.as_bytes());
-                        cx.stop_propagation();
-                        cx.notify();
-                    }
-                    return;
-                }
-
-                if let Some(bytes) = encode_keystroke(ks)
-                    && let Some(t) = this
-                        .open_terminal_tabs
-                        .iter_mut()
-                        .find(|t| t.id == tab_id_key)
-                {
-                    t.write_bytes(&bytes);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .children(snap.rows.into_iter().enumerate().map(|(row_idx, runs)| {
-                let show_cursor = snap.cursor_visible && row_idx == snap.cursor_row;
-                let cursor_left = char_w * (snap.cursor_col as f32);
-
-                div()
-                    .relative()
-                    .w_full()
-                    .h(line_h)
-                    .flex()
-                    .items_center()
-                    .whitespace_nowrap()
-                    .children(runs.into_iter().map(|run| {
-                        div()
-                            .text_color(rgb(run.fg))
-                            .when_some(run.bg, |el, bg| el.bg(rgb(bg)))
-                            .when(run.bold, |el| el.font_weight(FontWeight::BOLD))
-                            .when(run.italic, |el| el.italic())
-                            .when(run.underline, |el| el.underline())
-                            .child(run.text)
-                    }))
-                    .when(show_cursor, |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .top(p.s(1.0))
-                                .left(cursor_left)
-                                .w(char_w)
-                                .h(line_h - p.s(2.0))
-                                .when(focused, |c| c.bg(rgb(cursor_bg)).opacity(0.75))
-                                .when(!focused, |c| c.border_1().border_color(rgb(cursor_bg))),
-                        )
-                    })
-            }))
-            .into_any_element()
+        tab.view.clone().into_any_element()
     }
 }

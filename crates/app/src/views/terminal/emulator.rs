@@ -38,14 +38,18 @@ pub struct StyledRun {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub is_cursor: bool,
 }
 
 /// Renderable snapshot of the visible terminal grid.
 #[derive(Debug, Clone)]
 pub struct TerminalSnapshot {
     pub rows: Vec<Vec<StyledRun>>,
+    #[allow(dead_code)]
     pub cursor_row: usize,
+    #[allow(dead_code)]
     pub cursor_col: usize,
+    #[allow(dead_code)]
     pub cursor_visible: bool,
 }
 
@@ -62,7 +66,7 @@ impl TerminalEmulator {
         let cols = cols.max(20);
         let rows = rows.max(4);
         let config = Config {
-            scrolling_history: 4000,
+            scrolling_history: 2000,
             ..Config::default()
         };
         let dims = TermDimensions { cols, rows };
@@ -118,6 +122,10 @@ impl TerminalEmulator {
         let default_bg = if dark_mode { 0x16171A } else { 0xFFFFFF };
         let grid = self.term.grid();
         let display_offset = grid.display_offset() as i32;
+        let cursor = grid.cursor.point;
+        let cursor_row = (cursor.line.0 + display_offset).max(0) as usize;
+        let cursor_col = cursor.column.0;
+        let cursor_visible = display_offset == 0 && cursor_row < self.rows;
 
         let mut out_rows = Vec::with_capacity(self.rows);
         for row_idx in 0..self.rows {
@@ -128,6 +136,7 @@ impl TerminalEmulator {
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                     continue;
                 }
+                let is_cursor = cursor_visible && row_idx == cursor_row && col_idx == cursor_col;
                 let inverse = cell.flags.contains(Flags::INVERSE);
                 let mut fg = resolve_color(cell.fg, dark_mode, default_fg, default_bg);
                 let mut bg_opt = match cell.bg {
@@ -144,7 +153,9 @@ impl TerminalEmulator {
                 let underline = cell.flags.contains(Flags::UNDERLINE);
                 let ch = if cell.c == '\0' { ' ' } else { cell.c };
 
-                if let Some(last) = runs.last_mut()
+                if !is_cursor
+                    && let Some(last) = runs.last_mut()
+                    && !last.is_cursor
                     && last.fg == fg
                     && last.bg == bg_opt
                     && last.bold == bold
@@ -153,7 +164,7 @@ impl TerminalEmulator {
                 {
                     last.text.push(ch);
                 } else {
-                    let mut text = String::with_capacity(16);
+                    let mut text = String::with_capacity(if is_cursor { 4 } else { 16 });
                     text.push(ch);
                     runs.push(StyledRun {
                         text,
@@ -162,12 +173,13 @@ impl TerminalEmulator {
                         bold,
                         italic,
                         underline,
+                        is_cursor,
                     });
                 }
             }
-            // Trim trailing unstyled spaces to keep GPUI text layout fast.
+            // Trim trailing unstyled spaces after the cursor to keep GPUI text layout fast.
             while let Some(last) = runs.last_mut() {
-                if last.bg.is_none() && !last.underline {
+                if !last.is_cursor && last.bg.is_none() && !last.underline {
                     let trimmed_len = last.text.trim_end_matches(' ').len();
                     last.text.truncate(trimmed_len);
                     if last.text.is_empty() {
@@ -179,11 +191,6 @@ impl TerminalEmulator {
             }
             out_rows.push(runs);
         }
-
-        let cursor = grid.cursor.point;
-        let cursor_row = (cursor.line.0 + display_offset).max(0) as usize;
-        let cursor_col = cursor.column.0;
-        let cursor_visible = display_offset == 0 && cursor_row < self.rows;
 
         TerminalSnapshot {
             rows: out_rows,
@@ -265,6 +272,7 @@ mod tests {
         assert_eq!(snap.rows[0][0].fg, 0x6AAB73);
         assert_eq!(snap.rows[0][1].text, " Graft");
         assert_eq!(snap.rows[1][0].text, "Line 2");
+        assert!(snap.rows[1][1].is_cursor);
         assert_eq!(snap.cursor_row, 1);
         assert_eq!(snap.cursor_col, 6);
     }

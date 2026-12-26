@@ -1504,136 +1504,331 @@ impl GraftWindow {
                     let code_font_px = p.code_font(12.0);
                     let gutter_font_px = p.font(11.0);
 
-                    let rows = lines.iter().enumerate().map(|(idx, line)| {
-                        let line_no = idx + 1;
-                        let is_selected = selected_line == Some(line_no);
-                        let is_active_find = active_find_line == Some(line_no);
-                        let is_find_match = find_match_set.contains(&line_no);
-                        let path_for_line = path_select.clone();
-                        let display_line = if line.is_empty() {
-                            " ".to_string()
-                        } else {
-                            line.clone()
-                        };
-                        let highlights = syntax_lines
-                            .get(idx)
-                            .map(|caps| resolve_captures_style(caps, theme))
-                            .unwrap_or_default();
-                        let styled = if highlights.is_empty() {
-                            StyledText::new(display_line)
-                        } else {
-                            StyledText::new(display_line).with_highlights(highlights)
-                        };
+                    let line_count = lines.len();
+                    let total_virtual_rows = line_count + usize::from(*truncated);
+                    let total_lines_copy = *total_lines;
+                    let truncated_copy = *truncated;
+                    let tab_rel_path = tab.rel_path.clone();
 
-                        let row_bg = if is_active_find {
-                            Some(rgb(t.selected_active))
-                        } else if is_find_match {
-                            Some(rgb(t.island_tab_active_bg))
-                        } else if is_selected {
-                            Some(rgb(t.selected_inactive))
-                        } else {
-                            None
-                        };
-
+                    if !soft_wrap {
+                        let p_vlist = p.clone();
+                        let find_match_rc = std::rc::Rc::new(find_match_set);
+                        let scroll_handle = self.file_viewer_scroll_handle.clone();
                         div()
-                            .id(SharedString::from(format!("file-viewer-line-{idx}")))
-                            .when(soft_wrap, |el| el.min_h(line_h).w_full())
-                            .when(!soft_wrap, |el| el.h(line_h).min_w_full())
-                            .flex()
-                            .items_start()
-                            .cursor_pointer()
-                            .when_some(row_bg, |s, bg| s.bg(bg))
-                            .when(row_bg.is_none(), |s| {
-                                s.hover(move |h| h.bg(rgb(t.hover_surface)))
-                            })
-                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                                if ev.click_count() >= 2 {
-                                    this.enter_file_edit_mode(&path_for_line, window, cx);
-                                    return;
-                                }
-                                if let Some(entry) = this
-                                    .open_file_tabs
-                                    .iter_mut()
-                                    .find(|f| f.rel_path == path_for_line)
-                                {
-                                    entry.selected_line = Some(line_no);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .w(gutter_w)
-                                    .h(line_h)
-                                    .pr(p.s(12.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .flex_shrink_0()
-                                    .border_r_1()
-                                    .border_color(rgb(t.hairline_border))
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(gutter_font_px)
-                                    .font_weight(if is_selected {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(rgb(if is_selected {
-                                        t.text_bright
-                                    } else {
-                                        t.text_muted
-                                    }))
-                                    .child(line_no.to_string()),
-                            )
-                            .child(
-                                div()
-                                    .pl(p.s(12.0))
-                                    .pr(p.s(16.0))
-                                    .py(p.s(1.0))
-                                    .when(soft_wrap, |el| el.flex_1().min_w_0())
-                                    .when(!soft_wrap, |el| el.whitespace_nowrap())
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(code_font_px)
-                                    .text_color(rgb(t.text_primary))
-                                    .child(styled),
-                            )
-                    });
-
-                    div()
-                    .flex_1()
-                    .min_h_0()
-                    .size_full()
-                    .bg(rgb(t.editor_bg))
-                    .child(
-                        div()
-                            .id("readonly-file-viewer-scroll")
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
                             .size_full()
+                            .bg(rgb(t.editor_bg))
                             .py(p.s(6.0))
                             .child(
-                                div()
-                                    .when(soft_wrap, |el| el.w_full())
-                                    .when(!soft_wrap, |el| el.min_w_full())
-                                    .flex()
-                                    .flex_col()
-                                    .children(rows)
-                                    .when(*truncated, |el| {
-                                        el.child(
-                                            div()
-                                                .px(p.s(16.0))
-                                                .py(p.s(8.0))
-                                                .text_size(p.font(11.0))
-                                                .text_color(rgb(t.text_muted))
-                                                .child(format!(
-                                                    "Showing first {MAX_VIEWER_LINES} of {total_lines} lines (read-only preview)."
-                                                )),
-                                        )
-                                    }),
+                                uniform_list(
+                                    "readonly-file-viewer-vlist",
+                                    total_virtual_rows,
+                                    cx.processor(
+                                        move |this, range: std::ops::Range<usize>, _window, cx| {
+                                            let theme = Theme::global(cx);
+                                            let t = p_vlist.tokens;
+                                            let Some(cur_tab) = this
+                                                .open_file_tabs
+                                                .iter()
+                                                .find(|f| f.rel_path == tab_rel_path)
+                                            else {
+                                                return Vec::new();
+                                            };
+                                            let FileViewerContent::Text {
+                                                lines,
+                                                syntax_lines,
+                                                ..
+                                            } = &cur_tab.content
+                                            else {
+                                                return Vec::new();
+                                            };
+                                            let cur_selected = cur_tab.selected_line;
+                                            let mut items = Vec::with_capacity(range.len());
+                                            for idx in range {
+                                                if idx >= lines.len() {
+                                                    if truncated_copy {
+                                                        items.push(
+                                                            div()
+                                                                .id("file-viewer-truncated-row")
+                                                                .h(line_h)
+                                                                .px(p_vlist.s(16.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .text_size(p_vlist.font(11.0))
+                                                                .text_color(rgb(t.text_muted))
+                                                                .child(format!(
+                                                                    "Showing first {MAX_VIEWER_LINES} of {total_lines_copy} lines (read-only preview)."
+                                                                ))
+                                                                .into_any_element(),
+                                                        );
+                                                    }
+                                                    continue;
+                                                }
+                                                let line = &lines[idx];
+                                                let line_no = idx + 1;
+                                                let is_selected = cur_selected == Some(line_no);
+                                                let is_active_find =
+                                                    active_find_line == Some(line_no);
+                                                let is_find_match =
+                                                    find_match_rc.contains(&line_no);
+                                                let path_for_line = tab_rel_path.clone();
+                                                let display_line = if line.is_empty() {
+                                                    " ".to_string()
+                                                } else {
+                                                    line.clone()
+                                                };
+                                                let highlights = syntax_lines
+                                                    .get(idx)
+                                                    .map(|caps| resolve_captures_style(caps, theme))
+                                                    .unwrap_or_default();
+                                                let styled = if highlights.is_empty() {
+                                                    StyledText::new(display_line)
+                                                } else {
+                                                    StyledText::new(display_line)
+                                                        .with_highlights(highlights)
+                                                };
+                                                let row_bg = if is_active_find {
+                                                    Some(rgb(t.selected_active))
+                                                } else if is_find_match {
+                                                    Some(rgb(t.island_tab_active_bg))
+                                                } else if is_selected {
+                                                    Some(rgb(t.selected_inactive))
+                                                } else {
+                                                    None
+                                                };
+                                                items.push(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "file-viewer-line-{idx}"
+                                                        )))
+                                                        .h(line_h)
+                                                        .w_full()
+                                                        .flex()
+                                                        .items_start()
+                                                        .cursor_pointer()
+                                                        .when_some(row_bg, |s, bg| s.bg(bg))
+                                                        .when(row_bg.is_none(), |s| {
+                                                            s.hover(move |h| {
+                                                                h.bg(rgb(t.hover_surface))
+                                                            })
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            move |this,
+                                                                  ev: &ClickEvent,
+                                                                  window,
+                                                                  cx| {
+                                                                cx.stop_propagation();
+                                                                this.shell.set_active_pane(
+                                                                    ActivePane::DiffOrMerge,
+                                                                );
+                                                                if ev.click_count() >= 2 {
+                                                                    this.enter_file_edit_mode(
+                                                                        &path_for_line,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                    return;
+                                                                }
+                                                                if let Some(entry) = this
+                                                                    .open_file_tabs
+                                                                    .iter_mut()
+                                                                    .find(|f| {
+                                                                        f.rel_path == path_for_line
+                                                                    })
+                                                                {
+                                                                    entry.selected_line =
+                                                                        Some(line_no);
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .w(gutter_w)
+                                                                .h(line_h)
+                                                                .pr(p_vlist.s(12.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_end()
+                                                                .flex_shrink_0()
+                                                                .border_r_1()
+                                                                .border_color(rgb(
+                                                                    t.hairline_border,
+                                                                ))
+                                                                .font_family(
+                                                                    p_vlist.mono_font.clone(),
+                                                                )
+                                                                .text_size(gutter_font_px)
+                                                                .font_weight(if is_selected {
+                                                                    FontWeight::MEDIUM
+                                                                } else {
+                                                                    FontWeight::NORMAL
+                                                                })
+                                                                .text_color(rgb(if is_selected {
+                                                                    t.text_bright
+                                                                } else {
+                                                                    t.text_muted
+                                                                }))
+                                                                .child(line_no.to_string()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .pl(p_vlist.s(12.0))
+                                                                .pr(p_vlist.s(16.0))
+                                                                .py(p_vlist.s(1.0))
+                                                                .whitespace_nowrap()
+                                                                .font_family(
+                                                                    p_vlist.mono_font.clone(),
+                                                                )
+                                                                .text_size(code_font_px)
+                                                                .text_color(rgb(t.text_primary))
+                                                                .child(styled),
+                                                        )
+                                                        .into_any_element(),
+                                                );
+                                            }
+                                            items
+                                        },
+                                    ),
+                                )
+                                .size_full()
+                                .track_scroll(&scroll_handle),
                             )
-                            .overflow_scrollbar(),
-                    )
-                    .into_any_element()
+                            .child(IntScrollbar::vertical(&scroll_handle))
+                            .into_any_element()
+                    } else {
+                        let rows = lines.iter().enumerate().map(|(idx, line)| {
+                            let line_no = idx + 1;
+                            let is_selected = selected_line == Some(line_no);
+                            let is_active_find = active_find_line == Some(line_no);
+                            let is_find_match = find_match_set.contains(&line_no);
+                            let path_for_line = path_select.clone();
+                            let display_line = if line.is_empty() {
+                                " ".to_string()
+                            } else {
+                                line.clone()
+                            };
+                            let highlights = syntax_lines
+                                .get(idx)
+                                .map(|caps| resolve_captures_style(caps, theme))
+                                .unwrap_or_default();
+                            let styled = if highlights.is_empty() {
+                                StyledText::new(display_line)
+                            } else {
+                                StyledText::new(display_line).with_highlights(highlights)
+                            };
+
+                            let row_bg = if is_active_find {
+                                Some(rgb(t.selected_active))
+                            } else if is_find_match {
+                                Some(rgb(t.island_tab_active_bg))
+                            } else if is_selected {
+                                Some(rgb(t.selected_inactive))
+                            } else {
+                                None
+                            };
+
+                            div()
+                                .id(SharedString::from(format!("file-viewer-line-{idx}")))
+                                .min_h(line_h)
+                                .w_full()
+                                .flex()
+                                .items_start()
+                                .cursor_pointer()
+                                .when_some(row_bg, |s, bg| s.bg(bg))
+                                .when(row_bg.is_none(), |s| {
+                                    s.hover(move |h| h.bg(rgb(t.hover_surface)))
+                                })
+                                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.shell.set_active_pane(ActivePane::DiffOrMerge);
+                                    if ev.click_count() >= 2 {
+                                        this.enter_file_edit_mode(&path_for_line, window, cx);
+                                        return;
+                                    }
+                                    if let Some(entry) = this
+                                        .open_file_tabs
+                                        .iter_mut()
+                                        .find(|f| f.rel_path == path_for_line)
+                                    {
+                                        entry.selected_line = Some(line_no);
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .w(gutter_w)
+                                        .h(line_h)
+                                        .pr(p.s(12.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .flex_shrink_0()
+                                        .border_r_1()
+                                        .border_color(rgb(t.hairline_border))
+                                        .font_family(p.mono_font.clone())
+                                        .text_size(gutter_font_px)
+                                        .font_weight(if is_selected {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rgb(if is_selected {
+                                            t.text_bright
+                                        } else {
+                                            t.text_muted
+                                        }))
+                                        .child(line_no.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .pl(p.s(12.0))
+                                        .pr(p.s(16.0))
+                                        .py(p.s(1.0))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_family(p.mono_font.clone())
+                                        .text_size(code_font_px)
+                                        .text_color(rgb(t.text_primary))
+                                        .child(styled),
+                                )
+                        });
+
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .size_full()
+                            .bg(rgb(t.editor_bg))
+                            .child(
+                                div()
+                                    .id("readonly-file-viewer-scroll")
+                                    .size_full()
+                                    .py(p.s(6.0))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_col()
+                                            .children(rows)
+                                            .when(*truncated, |el| {
+                                                el.child(
+                                                    div()
+                                                        .px(p.s(16.0))
+                                                        .py(p.s(8.0))
+                                                        .text_size(p.font(11.0))
+                                                        .text_color(rgb(t.text_muted))
+                                                        .child(format!(
+                                                            "Showing first {MAX_VIEWER_LINES} of {total_lines} lines (read-only preview)."
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .overflow_scrollbar(),
+                            )
+                            .into_any_element()
+                    }
                 }
             }
         };

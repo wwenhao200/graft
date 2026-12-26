@@ -169,10 +169,11 @@ impl GraftWindow {
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
         let cache = if self.diff_show_syntax {
-            self.diff_syntax_cache.as_ref()
+            self.diff_syntax_cache.as_deref()
         } else {
             None
         };
+        let render_cache = self.diff_render_cache.as_deref();
         let working_info = match &self.diff_source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
@@ -183,7 +184,16 @@ impl GraftWindow {
             }
             DiffSource::None => String::new(),
         };
-        let (left_content_w, right_content_w) = compute_sbs_content_widths(hunks, p);
+        let (left_content_w, right_content_w) = if let Some(rc) = render_cache {
+            let char_w = p.code_s_f32(7.5);
+            let pad = p.code_s_f32(28.0);
+            (
+                (rc.max_left_chars as f32) * char_w + pad,
+                (rc.max_right_chars as f32) * char_w + pad,
+            )
+        } else {
+            compute_sbs_content_widths(hunks, p)
+        };
         let approx_pane_w = p.code_s_f32(360.0);
         let max_left_scroll = if self.diff_soft_wrap {
             0.0
@@ -211,13 +221,21 @@ impl GraftWindow {
             }
             prev_old_end = hunk.old_start + hunk.old_count;
 
-            let mut rows = build_side_by_side_rows(hunk);
-            let remaining_budget = MAX_DIFF_LINES.saturating_sub(total_rows_emitted);
-            rows.truncate(remaining_budget);
+            let precomputed = render_cache.and_then(|c| c.hunks.get(hunk_idx));
+            let fallback_rows;
+            let rows: &[SideBySideRow] = if let Some(pre) = precomputed {
+                &pre.sbs_rows
+            } else {
+                let mut r = build_side_by_side_rows(hunk);
+                let remaining_budget = MAX_DIFF_LINES.saturating_sub(total_rows_emitted);
+                r.truncate(remaining_budget);
+                fallback_rows = r;
+                &fallback_rows
+            };
             let hunk_row_base = total_rows_emitted;
             total_rows_emitted += rows.len();
 
-            let bands = compute_sbs_divider_bands(&rows, p);
+            let bands = compute_sbs_divider_bands(rows, p);
             let hunk_height = (rows.len() as f32) * line_h;
             let first_change_y = bands.first().map(|b| b.left_y0).unwrap_or(0.0);
 
@@ -237,7 +255,13 @@ impl GraftWindow {
                 let (l_words, r_words) = if hl_mode == DiffHighlightMode::Words
                     && change_kind == Some(SbsChangeKind::Modified)
                 {
-                    compute_inline_diff_spans(&row.left_text, &row.right_text)
+                    if let Some(cached_pair) =
+                        precomputed.and_then(|pre| pre.sbs_word_spans.get(row_idx))
+                    {
+                        cached_pair.clone()
+                    } else {
+                        compute_inline_diff_spans(&row.left_text, &row.right_text)
+                    }
                 } else {
                     (Vec::new(), Vec::new())
                 };

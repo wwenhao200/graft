@@ -946,22 +946,40 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 Ok::<usize, anyhow::Error>(count)
                             })
                         })??;
-                        settle(450, cx).await;
-
-                        handle.update(cx, |_, _, cx| {
-                            view_task.read_with(cx, |v, _| {
-                                let hunks_after = match &v.diff_content {
-                                    DiffContent::Hunks(h) => h.len(),
-                                    _ => 0,
-                                };
-                                if hunks_after >= hunks_before {
-                                    return Err(anyhow!(
-                                        "Diff did not refresh after action_stage_hunk (before={hunks_before}, after={hunks_after})"
-                                    ));
-                                }
-                                Ok(())
-                            })
-                        })??;
+                        let mut refreshed_after_stage = false;
+                        let mut hunks_after = hunks_before;
+                        let mut stage_status = String::new();
+                        for _ in 0..20 {
+                            settle(100, cx).await;
+                            let (cur, transitioned_to_staged, st) = handle.update(cx, |_, _, cx| {
+                                view_task.read_with(cx, |v, _| {
+                                    let count = match &v.diff_content {
+                                        DiffContent::Hunks(h) => h.len(),
+                                        _ => 0,
+                                    };
+                                    let to_staged = matches!(
+                                        &v.diff_source,
+                                        crate::workbench::DiffSource::WorkingFile {
+                                            scope: DiffStagedScope::Staged,
+                                            has_both_staged_and_unstaged: false,
+                                            ..
+                                        }
+                                    );
+                                    (count, to_staged, v.status_message.clone())
+                                })
+                            })?;
+                            hunks_after = cur;
+                            stage_status = st;
+                            if hunks_after < hunks_before || transitioned_to_staged {
+                                refreshed_after_stage = true;
+                                break;
+                            }
+                        }
+                        if !refreshed_after_stage {
+                            return Err(anyhow!(
+                                "Diff did not refresh after action_stage_hunk (before={hunks_before}, after={hunks_after}, status={stage_status:?})"
+                            ));
+                        }
 
                         // Switch back to MainCenter and open Agents + Agent Logs + Git Console for Capture 08
                         handle.update(cx, |_, _, cx| {
@@ -987,6 +1005,112 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 &dir.join("08-dark-en-agents-console.png"),
                             )?;
                         }
+
+                        // === Agents + Interactive Terminal UI Automation (Crash-Prevention) ===
+                        // 1. Open and dismiss the `+` agent launcher popover via Escape
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.toggle_terminal_launcher(120.0, 80.0, cx);
+                                if !v.terminal_launcher_open {
+                                    return Err(anyhow!(
+                                        "expected terminal launcher popover to open"
+                                    ));
+                                }
+                                v.focus_handle.focus(window, cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(120, cx).await;
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(
+                                    &synth_key("escape", None, false, false),
+                                    window,
+                                    cx,
+                                );
+                                if v.terminal_launcher_open {
+                                    return Err(anyhow!(
+                                        "Escape must dismiss terminal launcher popover"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+
+                        // 2. Launch a real interactive Terminal tab from Agents (async off-UI spawn),
+                        //    stream PTY output, render paint-time resize observer, test BottomDock switch,
+                        //    and close cleanly without blocking or re-entering GPUI App borrow.
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.launch_terminal_tab(
+                                    graft_agent_manager::presets::AgentPreset::Terminal,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })?;
+                        let mut launched_tab_id: Option<String> = None;
+                        for _ in 0..30 {
+                            settle(100, cx).await;
+                            let found = handle.update(cx, |_, _, cx| {
+                                view_task.read_with(cx, |v, _| {
+                                    v.open_terminal_tabs.last().map(|t| {
+                                        (t.id.clone(), v.active_center_tab.clone())
+                                    })
+                                })
+                            })?;
+                            if let Some((id, active)) = found {
+                                if active != crate::workbench::CenterTab::Terminal(id.clone()) {
+                                    return Err(anyhow!(
+                                        "expected active_center_tab to switch to Terminal({id}), got {active:?}"
+                                    ));
+                                }
+                                launched_tab_id = Some(id);
+                                break;
+                            }
+                        }
+                        let launched_tab_id = launched_tab_id.ok_or_else(|| {
+                            anyhow!("expected launched terminal tab in open_terminal_tabs")
+                        })?;
+                        settle(300, cx).await;
+
+                        // Send input to live PTY and verify BottomDock layout renders Terminal without crash
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                if let Some(tab) = v
+                                    .open_terminal_tabs
+                                    .iter()
+                                    .find(|t| t.id == launched_tab_id)
+                                {
+                                    tab.write_bytes(b"echo graft-ui-verify\r", cx);
+                                }
+                                v.set_git_log_placement(GitLogPlacement::BottomDock, cx);
+                                cx.notify();
+                                Ok::<(), anyhow::Error>(())
+                            })
+                        })??;
+                        settle(250, cx).await;
+
+                        // Restore MainCenter and close the terminal tab cleanly
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_git_log_placement(GitLogPlacement::MainCenter, cx);
+                                v.close_center_terminal_tab(&launched_tab_id, cx);
+                                if !v.open_terminal_tabs.is_empty() {
+                                    return Err(anyhow!(
+                                        "expected open_terminal_tabs to be empty after close"
+                                    ));
+                                }
+                                if v.active_center_tab != crate::workbench::CenterTab::GitLog {
+                                    return Err(anyhow!(
+                                        "expected active_center_tab to return to GitLog after closing last terminal"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(150, cx).await;
 
                         // Restore standard MainCenter workspace for Scenarios 3-5
                         handle.update(cx, |_, _, cx| {
@@ -1572,23 +1696,23 @@ pub fn max_workers() -> usize {
                                         v.diff_split_ratio
                                     ));
                                 }
+                                if v.diff_options.context_lines != 100_000 {
+                                    return Err(anyhow!(
+                                        "expected default diff context_lines=100_000, got {}",
+                                        v.diff_options.context_lines
+                                    ));
+                                }
+                                v.toggle_diff_collapse_unchanged(cx);
                                 if v.diff_options.context_lines != 3 {
                                     return Err(anyhow!(
-                                        "expected default diff context_lines=3, got {}",
+                                        "expected collapsed diff context_lines=3, got {}",
                                         v.diff_options.context_lines
                                     ));
                                 }
                                 v.toggle_diff_collapse_unchanged(cx);
                                 if v.diff_options.context_lines != 100_000 {
                                     return Err(anyhow!(
-                                        "expected expanded diff context_lines=100_000, got {}",
-                                        v.diff_options.context_lines
-                                    ));
-                                }
-                                v.toggle_diff_collapse_unchanged(cx);
-                                if v.diff_options.context_lines != 3 {
-                                    return Err(anyhow!(
-                                        "expected re-collapsed diff context_lines=3, got {}",
+                                        "expected re-expanded diff context_lines=100_000, got {}",
                                         v.diff_options.context_lines
                                     ));
                                 }

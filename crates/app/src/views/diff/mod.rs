@@ -49,6 +49,81 @@ pub(crate) struct DiffStats {
     pub deleted: usize,
 }
 
+/// Precomputed per-hunk Side-by-Side rows and word-level inline diff spans so `render()`
+/// never re-runs alignment or word diffing on hover/scroll/selection frames.
+#[derive(Debug, Clone)]
+pub(crate) struct DiffPrecomputedHunk {
+    pub sbs_rows: Vec<graft_diff_engine::SideBySideRow>,
+    pub sbs_word_spans: Vec<(
+        Vec<graft_diff_engine::InlineSpan>,
+        Vec<graft_diff_engine::InlineSpan>,
+    )>,
+    pub old_word_map: std::collections::HashMap<usize, Vec<graft_diff_engine::InlineSpan>>,
+    pub new_word_map: std::collections::HashMap<usize, Vec<graft_diff_engine::InlineSpan>>,
+}
+
+/// Shared immutable render cache built once per diff update (off the UI thread when async).
+#[derive(Debug, Clone)]
+pub(crate) struct DiffRenderCache {
+    pub hunks: Vec<DiffPrecomputedHunk>,
+    pub max_left_chars: usize,
+    pub max_right_chars: usize,
+}
+
+impl DiffRenderCache {
+    pub(crate) fn from_hunks(hunks: &[DiffHunk]) -> Self {
+        let mut out_hunks = Vec::with_capacity(hunks.len());
+        let mut max_left_chars = 0usize;
+        let mut max_right_chars = 0usize;
+        let mut total_rows = 0usize;
+
+        for hunk in hunks {
+            if total_rows >= MAX_DIFF_LINES {
+                break;
+            }
+            let mut sbs_rows = build_side_by_side_rows(hunk);
+            let remaining = MAX_DIFF_LINES.saturating_sub(total_rows);
+            sbs_rows.truncate(remaining);
+            total_rows += sbs_rows.len();
+
+            let mut sbs_word_spans = Vec::with_capacity(sbs_rows.len());
+            let mut old_word_map = std::collections::HashMap::new();
+            let mut new_word_map = std::collections::HashMap::new();
+
+            for r in &sbs_rows {
+                max_left_chars = max_left_chars.max(r.left_text.chars().count());
+                max_right_chars = max_right_chars.max(r.right_text.chars().count());
+                if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
+                    let (ow, nw) =
+                        graft_diff_engine::compute_inline_diff_spans(&r.left_text, &r.right_text);
+                    if let Some(lno) = r.left_line_no {
+                        old_word_map.insert(lno, ow.clone());
+                    }
+                    if let Some(rno) = r.right_line_no {
+                        new_word_map.insert(rno, nw.clone());
+                    }
+                    sbs_word_spans.push((ow, nw));
+                } else {
+                    sbs_word_spans.push((Vec::new(), Vec::new()));
+                }
+            }
+
+            out_hunks.push(DiffPrecomputedHunk {
+                sbs_rows,
+                sbs_word_spans,
+                old_word_map,
+                new_word_map,
+            });
+        }
+
+        Self {
+            hunks: out_hunks,
+            max_left_chars,
+            max_right_chars,
+        }
+    }
+}
+
 /// Clamp the Side-by-Side Diff left pane ratio to a safe `[0.18, 0.82]` range.
 pub(crate) fn clamp_diff_split_ratio(ratio: f32) -> f32 {
     ratio.clamp(0.18, 0.82)

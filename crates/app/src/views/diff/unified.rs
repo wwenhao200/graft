@@ -30,10 +30,11 @@ impl GraftWindow {
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
         let cache = if self.diff_show_syntax {
-            self.diff_syntax_cache.as_ref()
+            self.diff_syntax_cache.as_deref()
         } else {
             None
         };
+        let render_cache = self.diff_render_cache.as_deref();
         let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
         let mut rendered: Vec<AnyElement> = Vec::new();
         let mut prev_old_end = 1usize;
@@ -48,21 +49,28 @@ impl GraftWindow {
             }
             prev_old_end = hunk.old_start + hunk.old_count;
 
-            // Compute word-level inline diffs for paired Removed/Added lines.
-            let sbs_rows = build_side_by_side_rows(hunk);
-            let mut old_word_map: HashMap<usize, Vec<InlineSpan>> = HashMap::new();
-            let mut new_word_map: HashMap<usize, Vec<InlineSpan>> = HashMap::new();
-            for r in &sbs_rows {
-                if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
-                    let (ow, nw) = compute_inline_diff_spans(&r.left_text, &r.right_text);
-                    if let Some(lno) = r.left_line_no {
-                        old_word_map.insert(lno, ow);
-                    }
-                    if let Some(rno) = r.right_line_no {
-                        new_word_map.insert(rno, nw);
+            // Reuse precomputed word-level inline diffs when available.
+            let mut fallback_old: HashMap<usize, Vec<InlineSpan>> = HashMap::new();
+            let mut fallback_new: HashMap<usize, Vec<InlineSpan>> = HashMap::new();
+            let (old_word_map, new_word_map) = if let Some(pre) =
+                render_cache.and_then(|c| c.hunks.get(hunk_idx))
+            {
+                (&pre.old_word_map, &pre.new_word_map)
+            } else {
+                let sbs_rows = build_side_by_side_rows(hunk);
+                for r in &sbs_rows {
+                    if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
+                        let (ow, nw) = compute_inline_diff_spans(&r.left_text, &r.right_text);
+                        if let Some(lno) = r.left_line_no {
+                            fallback_old.insert(lno, ow);
+                        }
+                        if let Some(rno) = r.right_line_no {
+                            fallback_new.insert(rno, nw);
+                        }
                     }
                 }
-            }
+                (&fallback_old, &fallback_new)
+            };
 
             let mut old_ln = hunk.old_start;
             let mut new_ln = hunk.new_start;

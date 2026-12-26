@@ -81,16 +81,19 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// Query the OS local timezone offset from UTC in seconds (positive east of UTC).
 #[cfg(target_os = "windows")]
 fn local_timezone_offset_secs() -> i64 {
-    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
-    let mut tzi = TIME_ZONE_INFORMATION::default();
-    let mode = unsafe { GetTimeZoneInformation(&mut tzi) };
-    // Windows Bias satisfies `UTC = local + bias` in minutes, so `local = UTC - bias`.
-    let bias_mins = match mode {
-        1 => tzi.Bias + tzi.StandardBias,
-        2 => tzi.Bias + tzi.DaylightBias,
-        _ => tzi.Bias,
-    };
-    -(bias_mins as i64) * 60
+    static CACHED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let mut tzi = TIME_ZONE_INFORMATION::default();
+        let mode = unsafe { GetTimeZoneInformation(&mut tzi) };
+        // Windows Bias satisfies `UTC = local + bias` in minutes, so `local = UTC - bias`.
+        let bias_mins = match mode {
+            1 => tzi.Bias + tzi.StandardBias,
+            2 => tzi.Bias + tzi.DaylightBias,
+            _ => tzi.Bias,
+        };
+        -(bias_mins as i64) * 60
+    })
 }
 
 #[cfg(all(not(target_os = "windows"), unix))]
@@ -187,6 +190,39 @@ pub(crate) struct RefTag {
     pub worktree_folder: Option<String>,
 }
 
+/// Cache key for `render_commit_log` so scrolling, hovering, or selecting a commit
+/// never rebuilds `refs_by_oid`, graph reachability, or filtered commit indices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CommitLogCacheKey {
+    pub repo_generation: u64,
+    pub commits_len: usize,
+    pub first_oid: String,
+    pub last_oid: String,
+    pub branches_len: usize,
+    pub worktrees_len: usize,
+    pub active_branch: Option<String>,
+    pub current_only: bool,
+    pub branch_filter: Option<String>,
+    pub multi_branches: Vec<String>,
+    pub author_filter: Option<String>,
+    pub date_filter: crate::workbench::CommitDateFilter,
+    pub path_filter: Option<String>,
+    pub path_filter_oids_len: usize,
+    pub filter_query: String,
+    pub filter_regex: bool,
+    pub filter_case: bool,
+    pub speed_active: bool,
+    pub speed_query: String,
+    pub date_bucket: i64,
+}
+
+pub(crate) struct CommitLogRenderCache {
+    pub key: CommitLogCacheKey,
+    pub refs_by_oid: std::rc::Rc<HashMap<String, Vec<RefTag>>>,
+    pub filtered_indices: std::rc::Rc<Vec<usize>>,
+    pub regex_invalid: bool,
+}
+
 fn ref_priority(kind: BranchPillKind) -> u8 {
     match kind {
         BranchPillKind::Head => 0,
@@ -246,62 +282,7 @@ impl GraftWindow {
         let date_col_px = p.s_f32(self.state.log_col_date_px as f32);
         let hash_col_px = p.s_f32(self.state.log_col_hash_px as f32);
 
-        let mut refs_by_oid: HashMap<String, Vec<RefTag>> = HashMap::new();
         let active_branch = self.shell.status.active_branch.as_deref();
-        let mut wt_by_branch: HashMap<&str, String> = HashMap::new();
-        for wt in &self.workbench.worktrees {
-            if let Some(br) = wt.branch.as_deref()
-                && !wt.is_main
-                && let Some(folder) = wt.path.file_name().and_then(|n| n.to_str())
-            {
-                wt_by_branch.insert(br, folder.to_string());
-            }
-        }
-        for b in &self.workbench.branches {
-            if !b.short_oid.is_empty() {
-                let kind = if active_branch == Some(b.name.as_str()) {
-                    BranchPillKind::Head
-                } else if b.is_remote {
-                    BranchPillKind::Remote
-                } else {
-                    BranchPillKind::Local
-                };
-                let short: String = b.short_oid.chars().take(7).collect();
-                refs_by_oid.entry(short).or_default().push(RefTag {
-                    name: b.name.clone(),
-                    kind,
-                    worktree_folder: wt_by_branch.get(b.name.as_str()).cloned(),
-                });
-            }
-        }
-        for wt in &self.workbench.worktrees {
-            if let Some(branch) = wt.branch.as_ref()
-                && !wt.head_oid.is_empty()
-            {
-                let short: String = wt.head_oid.chars().take(7).collect();
-                let entry = refs_by_oid.entry(short).or_default();
-                if !entry.iter().any(|r| r.name == *branch) {
-                    let folder = (!wt.is_main)
-                        .then(|| {
-                            wt.path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .map(ToOwned::to_owned)
-                        })
-                        .flatten();
-                    entry.push(RefTag {
-                        name: branch.clone(),
-                        kind: if active_branch == Some(branch.as_str()) {
-                            BranchPillKind::Head
-                        } else {
-                            BranchPillKind::Local
-                        },
-                        worktree_folder: folder,
-                    });
-                }
-            }
-        }
-
         let total_commits = self.workbench.commits.len();
         let now_ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -311,39 +292,9 @@ impl GraftWindow {
         let current_only = self.commit_log_current_branch_only;
         let branch_filter = self.commit_log_branch_filter.as_deref();
         let multi_branches = &self.commit_log_multi_branch_filter;
-        let branch_reachable_oids: Option<HashSet<String>> = if !multi_branches.is_empty() {
-            let mut union = HashSet::new();
-            for ref_name in multi_branches {
-                if let Some(b) = self.workbench.branches.iter().find(|b| b.name == *ref_name) {
-                    union.extend(reachable_commit_oids(&self.workbench.commits, &b.short_oid));
-                }
-            }
-            Some(union)
-        } else {
-            branch_filter.map(|ref_name| {
-                self.workbench
-                    .branches
-                    .iter()
-                    .find(|b| b.name == ref_name)
-                    .map(|b| reachable_commit_oids(&self.workbench.commits, &b.short_oid))
-                    .unwrap_or_default()
-            })
-        };
         let path_filter_oids = self.commit_log_path_filter_oids.as_ref();
         let author_filter = self.commit_log_author_filter.as_deref();
         let date_filter = self.commit_log_date_filter;
-        let date_cutoff = date_filter.cutoff_timestamp(now_ts);
-        let compiled_regex = if self.commit_log_filter_regex && !filter_q.is_empty() {
-            Some(
-                regex::RegexBuilder::new(filter_q)
-                    .case_insensitive(!self.commit_log_filter_case)
-                    .build(),
-            )
-        } else {
-            None
-        };
-        let regex_invalid = matches!(compiled_regex, Some(Err(_)));
-        let valid_regex = compiled_regex.as_ref().and_then(|r| r.as_ref().ok());
         let has_active_filters = !filter_q.is_empty()
             || current_only
             || branch_filter.is_some()
@@ -352,61 +303,214 @@ impl GraftWindow {
             || date_filter != crate::workbench::CommitDateFilter::All
             || self.commit_log_path_filter.is_some();
 
-        let filtered_indices: Vec<usize> = (0..total_commits)
-            .filter(|&i| {
-                let c = &self.workbench.commits[i];
-                if let Some(ref reachable) = branch_reachable_oids {
-                    if !reachable.contains(&c.oid) {
+        let cache_key = CommitLogCacheKey {
+            repo_generation: self.repo_generation,
+            commits_len: total_commits,
+            first_oid: self
+                .workbench
+                .commits
+                .first()
+                .map(|c| c.oid.clone())
+                .unwrap_or_default(),
+            last_oid: self
+                .workbench
+                .commits
+                .last()
+                .map(|c| c.oid.clone())
+                .unwrap_or_default(),
+            branches_len: self.workbench.branches.len(),
+            worktrees_len: self.workbench.worktrees.len(),
+            active_branch: active_branch.map(ToOwned::to_owned),
+            current_only,
+            branch_filter: branch_filter.map(ToOwned::to_owned),
+            multi_branches: multi_branches.clone(),
+            author_filter: author_filter.map(ToOwned::to_owned),
+            date_filter,
+            path_filter: self.commit_log_path_filter.clone(),
+            path_filter_oids_len: path_filter_oids.map(|s| s.len()).unwrap_or(0),
+            filter_query: filter_q.to_string(),
+            filter_regex: self.commit_log_filter_regex,
+            filter_case: self.commit_log_filter_case,
+            speed_active,
+            speed_query: if speed_active {
+                speed_query.clone()
+            } else {
+                String::new()
+            },
+            // Invalidate date-filtered cache once per minute so relative cutoffs stay fresh.
+            date_bucket: if date_filter != crate::workbench::CommitDateFilter::All {
+                now_ts / 60
+            } else {
+                0
+            },
+        };
+
+        let cached_hit = self
+            .commit_log_render_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.key == cache_key)
+            .map(|c| {
+                (
+                    std::rc::Rc::clone(&c.refs_by_oid),
+                    std::rc::Rc::clone(&c.filtered_indices),
+                    c.regex_invalid,
+                )
+            });
+
+        let (refs_map, filtered_rc, regex_invalid) = if let Some(hit) = cached_hit {
+            hit
+        } else {
+            let mut refs_by_oid: HashMap<String, Vec<RefTag>> = HashMap::new();
+            let mut wt_by_branch: HashMap<&str, String> = HashMap::new();
+            for wt in &self.workbench.worktrees {
+                if let Some(br) = wt.branch.as_deref()
+                    && !wt.is_main
+                    && let Some(folder) = wt.path.file_name().and_then(|n| n.to_str())
+                {
+                    wt_by_branch.insert(br, folder.to_string());
+                }
+            }
+            for b in &self.workbench.branches {
+                if !b.short_oid.is_empty() {
+                    let kind = if active_branch == Some(b.name.as_str()) {
+                        BranchPillKind::Head
+                    } else if b.is_remote {
+                        BranchPillKind::Remote
+                    } else {
+                        BranchPillKind::Local
+                    };
+                    let short: String = b.short_oid.chars().take(7).collect();
+                    refs_by_oid.entry(short).or_default().push(RefTag {
+                        name: b.name.clone(),
+                        kind,
+                        worktree_folder: wt_by_branch.get(b.name.as_str()).cloned(),
+                    });
+                }
+            }
+            for wt in &self.workbench.worktrees {
+                if let Some(branch) = wt.branch.as_ref()
+                    && !wt.head_oid.is_empty()
+                {
+                    let short: String = wt.head_oid.chars().take(7).collect();
+                    let entry = refs_by_oid.entry(short).or_default();
+                    if !entry.iter().any(|r| r.name == *branch) {
+                        let folder = (!wt.is_main)
+                            .then(|| {
+                                wt.path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .map(ToOwned::to_owned)
+                            })
+                            .flatten();
+                        entry.push(RefTag {
+                            name: branch.clone(),
+                            kind: if active_branch == Some(branch.as_str()) {
+                                BranchPillKind::Head
+                            } else {
+                                BranchPillKind::Local
+                            },
+                            worktree_folder: folder,
+                        });
+                    }
+                }
+            }
+
+            let branch_reachable_oids: Option<HashSet<String>> = if !multi_branches.is_empty() {
+                let mut union = HashSet::new();
+                for ref_name in multi_branches {
+                    if let Some(b) = self.workbench.branches.iter().find(|b| b.name == *ref_name) {
+                        union.extend(reachable_commit_oids(&self.workbench.commits, &b.short_oid));
+                    }
+                }
+                Some(union)
+            } else {
+                branch_filter.map(|ref_name| {
+                    self.workbench
+                        .branches
+                        .iter()
+                        .find(|b| b.name == ref_name)
+                        .map(|b| reachable_commit_oids(&self.workbench.commits, &b.short_oid))
+                        .unwrap_or_default()
+                })
+            };
+            let date_cutoff = date_filter.cutoff_timestamp(now_ts);
+            let compiled_regex = if self.commit_log_filter_regex && !filter_q.is_empty() {
+                Some(
+                    regex::RegexBuilder::new(filter_q)
+                        .case_insensitive(!self.commit_log_filter_case)
+                        .build(),
+                )
+            } else {
+                None
+            };
+            let regex_invalid = matches!(compiled_regex, Some(Err(_)));
+            let valid_regex = compiled_regex.as_ref().and_then(|r| r.as_ref().ok());
+
+            let filtered_indices: Vec<usize> = (0..total_commits)
+                .filter(|&i| {
+                    let c = &self.workbench.commits[i];
+                    if let Some(ref reachable) = branch_reachable_oids {
+                        if !reachable.contains(&c.oid) {
+                            return false;
+                        }
+                    } else if current_only
+                        && let Some(lay) = self.workbench.dag_layout.get(i)
+                        && lay.lane != 0
+                    {
                         return false;
                     }
-                } else if current_only
-                    && let Some(lay) = self.workbench.dag_layout.get(i)
-                    && lay.lane != 0
-                {
-                    return false;
-                }
-                if let Some(path_oids) = path_filter_oids
-                    && !path_oids.contains(&c.oid)
-                {
-                    return false;
-                }
-                if let Some(author) = author_filter
-                    && !c.author.eq_ignore_ascii_case(author)
-                {
-                    return false;
-                }
-                if let Some(cutoff) = date_cutoff
-                    && c.timestamp < cutoff
-                {
-                    return false;
-                }
-                if !filter_q.is_empty() {
-                    let matched = commit_matches_query(
-                        filter_q,
-                        self.commit_log_filter_regex,
-                        self.commit_log_filter_case,
-                        valid_regex,
-                        &c.summary,
-                        &c.author,
-                        &c.oid,
-                    );
-                    if !matched {
+                    if let Some(path_oids) = path_filter_oids
+                        && !path_oids.contains(&c.oid)
+                    {
                         return false;
                     }
-                }
-                if !speed_active {
-                    return true;
-                }
-                self.shell.speed_search.matches(&c.summary)
-                    || self.shell.speed_search.matches(&c.author)
-                    || self.shell.speed_search.matches(&c.oid)
-            })
-            .collect();
-        let matched_count = filtered_indices.len();
+                    if let Some(author) = author_filter
+                        && !c.author.eq_ignore_ascii_case(author)
+                    {
+                        return false;
+                    }
+                    if let Some(cutoff) = date_cutoff
+                        && c.timestamp < cutoff
+                    {
+                        return false;
+                    }
+                    if !filter_q.is_empty() {
+                        let matched = commit_matches_query(
+                            filter_q,
+                            self.commit_log_filter_regex,
+                            self.commit_log_filter_case,
+                            valid_regex,
+                            &c.summary,
+                            &c.author,
+                            &c.oid,
+                        );
+                        if !matched {
+                            return false;
+                        }
+                    }
+                    if !speed_active {
+                        return true;
+                    }
+                    self.shell.speed_search.matches(&c.summary)
+                        || self.shell.speed_search.matches(&c.author)
+                        || self.shell.speed_search.matches(&c.oid)
+                })
+                .collect();
+
+            let refs_rc = std::rc::Rc::new(refs_by_oid);
+            let idx_rc = std::rc::Rc::new(filtered_indices);
+            *self.commit_log_render_cache.borrow_mut() = Some(CommitLogRenderCache {
+                key: cache_key,
+                refs_by_oid: std::rc::Rc::clone(&refs_rc),
+                filtered_indices: std::rc::Rc::clone(&idx_rc),
+                regex_invalid,
+            });
+            (refs_rc, idx_rc, regex_invalid)
+        };
+        let matched_count = filtered_rc.len();
         let row_h = p.s_f32(self.shell.row_height_px as f32);
         let p_cloned = p.clone();
-        let refs_map = std::rc::Rc::new(refs_by_oid);
-        let filtered_rc = std::rc::Rc::new(filtered_indices);
 
         let list_el = if matched_count == 0 {
             div()
