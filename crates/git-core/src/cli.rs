@@ -2,10 +2,46 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use anyhow::{Context, Result};
+use graft_observability::schema::OpCategory;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Instant;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+
+struct ActiveGitOpGuard;
+
+impl ActiveGitOpGuard {
+    fn enter() -> Self {
+        graft_observability::inc_active_git_ops();
+        Self
+    }
+}
+
+impl Drop for ActiveGitOpGuard {
+    fn drop(&mut self) {
+        graft_observability::dec_active_git_ops();
+    }
+}
+
+/// Extract the Git subcommand name (never arguments or file paths) for privacy-safe metrics.
+fn extract_git_subcommand<'a>(args: &[&'a str]) -> &'a str {
+    let mut skip_next = false;
+    for &arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if matches!(arg, "-C" | "-c" | "--git-dir" | "--work-tree") {
+            skip_next = true;
+            continue;
+        }
+        if !arg.starts_with('-') && !arg.is_empty() {
+            return arg;
+        }
+    }
+    "unknown"
+}
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -114,6 +150,9 @@ pub fn spawn_git_stdout(cwd: &Path, args: &[&str]) -> Result<tokio::process::Chi
 /// Execute system `git` CLI returning raw `stdout` bytes without UTF-8 lossy conversion
 /// so binary / non-UTF-8 blobs remain intact for accurate detection.
 pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
+    let _guard = ActiveGitOpGuard::enter();
+    let started = Instant::now();
+    let subcmd = extract_git_subcommand(args);
     let mut cmd = Command::new("git");
     configure_git_command(&mut cmd, cwd);
     cmd.args(args);
@@ -122,8 +161,17 @@ pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
         .await
         .with_context(|| format!("Failed to spawn git with args {:?}", args))?;
 
+    let status_code = output.status.code().unwrap_or(-1);
+    graft_observability::record_op(
+        OpCategory::Git,
+        subcmd,
+        started.elapsed().as_millis() as u64,
+        status_code == 0,
+        None,
+    );
+
     Ok(GitRawOutput {
-        status_code: output.status.code().unwrap_or(-1),
+        status_code,
         stdout: output.stdout,
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
@@ -131,6 +179,9 @@ pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
 
 /// Execute system `git` CLI with `LC_ALL=C` enforced so parsing is independent of OS locale.
 pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
+    let _guard = ActiveGitOpGuard::enter();
+    let started = Instant::now();
+    let subcmd = extract_git_subcommand(args);
     let mut cmd = Command::new("git");
     configure_git_command(&mut cmd, cwd);
     cmd.args(args);
@@ -139,8 +190,17 @@ pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
         .await
         .with_context(|| format!("Failed to spawn git with args {:?}", args))?;
 
+    let status_code = output.status.code().unwrap_or(-1);
+    graft_observability::record_op(
+        OpCategory::Git,
+        subcmd,
+        started.elapsed().as_millis() as u64,
+        status_code == 0,
+        None,
+    );
+
     Ok(GitOutput {
-        status_code: output.status.code().unwrap_or(-1),
+        status_code,
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
@@ -148,6 +208,9 @@ pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
 
 /// Execute system `git` CLI while piping `stdin_data` into its standard input (e.g., `git apply --cached -`).
 pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> Result<GitOutput> {
+    let _guard = ActiveGitOpGuard::enter();
+    let started = Instant::now();
+    let subcmd = extract_git_subcommand(args);
     let mut cmd = Command::new("git");
     configure_git_command(&mut cmd, cwd);
     cmd.stdin(Stdio::piped())
@@ -164,8 +227,17 @@ pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> 
     }
 
     let output = child.wait_with_output().await?;
+    let status_code = output.status.code().unwrap_or(-1);
+    graft_observability::record_op(
+        OpCategory::Git,
+        subcmd,
+        started.elapsed().as_millis() as u64,
+        status_code == 0,
+        None,
+    );
+
     Ok(GitOutput {
-        status_code: output.status.code().unwrap_or(-1),
+        status_code,
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })

@@ -9230,6 +9230,33 @@ impl GraftWindow {
 
 impl Render for GraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_started = std::time::Instant::now();
+        graft_observability::ack_ui_thread();
+        let active_view_label = if !self.has_valid_repo {
+            "welcome"
+        } else if self.settings_open {
+            "settings"
+        } else if self.diff_window_handle.is_some() {
+            "diff_detached"
+        } else {
+            match self.active_center_tab {
+                CenterTab::GitLog => "git_log",
+                CenterTab::Diff(_) => "diff",
+                CenterTab::File(_) => "file_editor",
+                CenterTab::Terminal(_) => "terminal",
+            }
+        };
+        graft_observability::set_active_view(active_view_label);
+        struct RenderFrameTimer(std::time::Instant);
+        impl Drop for RenderFrameTimer {
+            fn drop(&mut self) {
+                let elapsed = self.0.elapsed();
+                graft_observability::record_frame_ms(elapsed.as_secs_f64() * 1000.0);
+                graft_observability::mark_first_frame_now();
+            }
+        }
+        let _frame_timer = RenderFrameTimer(render_started);
+
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let t = p.tokens;
         let has_repo = self.has_valid_repo;
@@ -9560,6 +9587,16 @@ pub fn run_gui(
         .run(move |cx| {
             gpui_kit::init(cx);
             init_intui_theme_and_fonts(initial_theme_mode, initial_locale, cx);
+            // Periodic foreground heartbeat keeps FreezeWatchdog accurate even when GPUI is idle.
+            cx.spawn(async move |cx| {
+                loop {
+                    graft_observability::ack_ui_thread();
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(150))
+                        .await;
+                }
+            })
+            .detach();
             let mut options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

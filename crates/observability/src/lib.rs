@@ -477,6 +477,24 @@ pub fn mark_init_ms(ms: u64) {
     }
 }
 
+pub fn mark_first_frame_now() {
+    if let Some(rt) = RUNTIME.get() {
+        let ms = rt.session.uptime_ms();
+        if let Some(evt) = rt.ops.mark_first_frame_ms(ms) {
+            rt.emit(evt);
+        }
+    }
+}
+
+pub fn mark_first_repo_ready_now() {
+    if let Some(rt) = RUNTIME.get() {
+        let ms = rt.session.uptime_ms();
+        if let Some(evt) = rt.ops.mark_first_repo_ready_ms(ms) {
+            rt.emit(evt);
+        }
+    }
+}
+
 pub fn mark_first_frame_ms(ms: u64) {
     if let Some(rt) = RUNTIME.get() {
         if let Some(evt) = rt.ops.mark_first_frame_ms(ms) {

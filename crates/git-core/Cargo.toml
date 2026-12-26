@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+graft-observability.workspace = true
 serde.workspace = true
 tokio.workspace = true
 

@@ -108,6 +108,28 @@ fn main() -> anyhow::Result<()> {
     let settings = config::load_or_default_settings(&settings_path);
     let state = config::load_or_default_state(&state_path);
     if !smoke_test {
+        graft_observability::init(graft_observability::ObservabilityConfig {
+            logs_dir: data_dir.join("logs"),
+            outbox_dir: data_dir.join("telemetry").join("outbox"),
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            local_diagnostics_enabled: settings.telemetry.local_diagnostics_enabled,
+            remote_upload_enabled: settings.telemetry.remote_upload_enabled,
+            remote_endpoint: settings.telemetry.remote_endpoint.clone(),
+            upload_crashes: settings.telemetry.upload_crashes,
+            upload_performance: settings.telemetry.upload_performance,
+        });
+        graft_observability::mark_init_ms(started.elapsed().as_millis() as u64);
+    }
+    struct ObservabilityShutdownGuard(bool);
+    impl Drop for ObservabilityShutdownGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                graft_observability::shutdown();
+            }
+        }
+    }
+    let _obs_guard = ObservabilityShutdownGuard(!smoke_test);
+    if !smoke_test {
         if !settings_path.exists() {
             let _ = config::save_json_atomic(&settings_path, &settings);
         }

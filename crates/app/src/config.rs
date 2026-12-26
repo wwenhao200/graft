@@ -103,6 +103,37 @@ fn default_editor_font_family() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelemetryConfig {
+    #[serde(default = "default_true")]
+    pub local_diagnostics_enabled: bool,
+    /// Reserved opt-in remote telemetry upload (disabled by default).
+    #[serde(default)]
+    pub remote_upload_enabled: bool,
+    /// Reserved ingestion server base URL (e.g. `https://telemetry.example.com`).
+    #[serde(default)]
+    pub remote_endpoint: Option<String>,
+    #[serde(default = "default_true")]
+    pub upload_crashes: bool,
+    #[serde(default = "default_true")]
+    pub upload_performance: bool,
+    #[serde(default = "default_true")]
+    pub show_health_indicator: bool,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self {
+            local_diagnostics_enabled: true,
+            remote_upload_enabled: false,
+            remote_endpoint: None,
+            upload_crashes: true,
+            upload_performance: true,
+            show_health_indicator: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     pub schema_version: u32,
     pub theme_mode: IntUiMode,
@@ -132,6 +163,8 @@ pub struct AppSettings {
     pub commit_gpg_sign: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
 }
 
 impl AppSettings {
@@ -173,6 +206,7 @@ impl Default for AppSettings {
             enable_system_notifications: false,
             commit_gpg_sign: false,
             auto_check_updates: true,
+            telemetry: TelemetryConfig::default(),
         }
     }
 }
@@ -686,5 +720,20 @@ mod tests {
         assert!(state.delete_project_group("Product Center"));
         assert_eq!(state.group_for_repo(p2), None);
         assert!(state.recent_repos.iter().any(|p| p == p2));
+    }
+
+    #[test]
+    fn legacy_settings_json_defaults_telemetry_with_upload_disabled() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "theme_mode": "Dark",
+            "locale": "En",
+            "worktree_path_template": "../<repo>-worktrees/<branch>"
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy).expect("parse legacy settings");
+        assert!(parsed.telemetry.local_diagnostics_enabled);
+        assert!(!parsed.telemetry.remote_upload_enabled);
+        assert!(parsed.telemetry.remote_endpoint.is_none());
+        assert!(parsed.telemetry.show_health_indicator);
     }
 }

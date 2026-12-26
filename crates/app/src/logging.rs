@@ -27,6 +27,7 @@ fn process_uptime_ms() -> u128 {
 
 /// Record a lightweight redacted diagnostic breadcrumb for crash reports.
 pub fn record_breadcrumb(event: impl AsRef<str>) {
+    graft_observability::record_breadcrumb(event.as_ref());
     let ring = BREADCRUMBS.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_BREADCRUMBS)));
     if let Ok(mut guard) = ring.lock() {
         if guard.len() >= MAX_BREADCRUMBS {
@@ -49,48 +50,7 @@ pub fn recent_breadcrumbs() -> Vec<String> {
 /// Redact common secret patterns (GitHub tokens, Bearer tokens) and local user home paths
 /// (`C:\Users\<user>\`, `/Users/<user>/`, `/home/<user>/`) before writing logs or crash reports.
 pub fn redact_secrets(input: &str) -> String {
-    let mut out = input.to_string();
-    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "Bearer "] {
-        let mut search_from = 0;
-        while let Some(rel_idx) = out[search_from..].find(prefix) {
-            let idx = search_from + rel_idx;
-            let start = idx + prefix.len();
-            let end = out[start..]
-                .find(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '&')
-                .map(|rel| start + rel)
-                .unwrap_or(out.len());
-            if &out[start..end] != "[REDACTED]" {
-                out.replace_range(start..end, "[REDACTED]");
-            }
-            search_from = start + "[REDACTED]".len();
-            if search_from >= out.len() {
-                break;
-            }
-        }
-    }
-    for (prefix, sep) in [
-        ("C:\\Users\\", '\\'),
-        ("c:\\users\\", '\\'),
-        ("/Users/", '/'),
-        ("/home/", '/'),
-    ] {
-        let mut search_from = 0;
-        while let Some(rel_idx) = out[search_from..].find(prefix) {
-            let start = search_from + rel_idx + prefix.len();
-            let end = out[start..]
-                .find(|c: char| c == sep || c == '/' || c == '\\' || c.is_whitespace() || c == ':')
-                .map(|rel| start + rel)
-                .unwrap_or(out.len());
-            if end > start && &out[start..end] != "<user>" {
-                out.replace_range(start..end, "<user>");
-            }
-            search_from = start + "<user>".len();
-            if search_from >= out.len() {
-                break;
-            }
-        }
-    }
-    out
+    graft_observability::privacy::redact(input)
 }
 
 /// Remove log files older than 7 days to bound local disk usage.
@@ -287,6 +247,7 @@ pub fn install_panic_hook(logs_dir: PathBuf) {
         };
         let bt = Backtrace::force_capture().to_string();
         let crumbs = recent_breadcrumbs();
+        graft_observability::record_panic(&location, &payload, &thread_desc);
         let report = format_crash_report(
             ts,
             uptime_ms,

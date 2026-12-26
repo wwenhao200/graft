@@ -42,6 +42,7 @@ graft-theme-intui.workspace = true
 graft-updater.workspace = true
 graft-ui-shell.workspace = true
 graft-views.workspace = true
+graft-observability.workspace = true
 graft-git-core = { workspace = true, optional = true }
 graft-diff-engine = { workspace = true, optional = true }
 graft-agent-manager = { workspace = true, optional = true }
