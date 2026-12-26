@@ -5,6 +5,7 @@ use crate::views::changes::split_file_dir_name;
 use crate::workbench::{
     DiffContent, DiffSource, DiffStagedScope, DiffViewMode, GraftWindow, diff_pane_id_for,
 };
+use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_diff_engine::{DiffHunk, DiffLineKind, build_side_by_side_rows};
@@ -303,20 +304,46 @@ fn revision_labels(
     }
 }
 
-impl GraftWindow {
-    pub(crate) fn render_diff_pane(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
-        self.render_diff_pane_inner(p, true, cx)
-    }
+/// Independent GPUI entity isolating Diff Viewer rendering from the rest of `GraftWindow`.
+///
+/// Pane-local interactions (view options, whitespace/wrap/syntax/blame toggles, scope dropdown,
+/// inline right-pane editing) notify only this entity via `GraftWindow::notify_diff_viewer`,
+/// leaving unrelated panels and chrome untouched.
+pub(crate) struct DiffViewerPane {
+    host: WeakEntity<GraftWindow>,
+    show_commit_details: bool,
+    _host_sub: Subscription,
+}
 
-    /// Pure Diff viewer (without the Commit Details header) for center editor tabs and detached windows.
-    pub(crate) fn render_diff_only_pane(
-        &self,
-        p: &IntUiPalette,
+impl DiffViewerPane {
+    pub(crate) fn new(
+        host: Entity<GraftWindow>,
+        show_commit_details: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.render_diff_pane_inner(p, false, cx)
+    ) -> Self {
+        let host_sub = cx.observe(&host, |_, _, cx| cx.notify());
+        Self {
+            host: host.downgrade(),
+            show_commit_details,
+            _host_sub: host_sub,
+        }
     }
+}
 
+impl Render for DiffViewerPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(host) = self.host.upgrade() else {
+            return div().size_full().into_any_element();
+        };
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        let show_commit_details = self.show_commit_details;
+        host.update(cx, |host, host_cx| {
+            host.render_diff_pane_inner(&p, show_commit_details, host_cx)
+        })
+    }
+}
+
+impl GraftWindow {
     /// IntelliJ IDEA right-dock Commit Inspector: toolbar + Changed Files tree (top)
     /// + draggable horizontal splitter + scrollable Commit Description without avatar (bottom).
     pub(crate) fn render_commit_details_only_pane(
@@ -1329,7 +1356,7 @@ impl GraftWindow {
                                     this.diff_scope_menu_open = !this.diff_scope_menu_open;
                                     this.diff_highlight_menu_open = false;
                                     this.diff_settings_menu_open = false;
-                                    cx.notify();
+                                    this.notify_diff_viewer(cx);
                                 })),
                         )
                         .when(scope_open, |el| {
@@ -1472,7 +1499,7 @@ impl GraftWindow {
                         this.diff_show_blame = !this.diff_show_blame;
                         this.diff_settings_menu_open = false;
                         this.load_diff_blame_if_needed(cx);
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1521,7 +1548,7 @@ impl GraftWindow {
                         this.recompute_diff();
                         this.sync_continuous_diff_state(cx);
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1542,7 +1569,7 @@ impl GraftWindow {
                             _ => crate::workbench::DiffHighlightMode::Words,
                         };
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1563,7 +1590,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_show_whitespaces = !this.diff_show_whitespaces;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1577,7 +1604,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_show_line_numbers = !this.diff_show_line_numbers;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1591,7 +1618,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_show_indent_guides = !this.diff_show_indent_guides;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1605,7 +1632,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_soft_wrap = !this.diff_soft_wrap;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1619,7 +1646,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_show_syntax = !this.diff_show_syntax;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1633,7 +1660,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
                 .child(
@@ -1647,7 +1674,7 @@ impl GraftWindow {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.diff_align_changes = !this.diff_align_changes;
                         this.diff_settings_menu_open = false;
-                        cx.notify();
+                        this.notify_diff_viewer(cx);
                     })),
                 )
         });

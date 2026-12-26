@@ -978,6 +978,12 @@ pub struct GraftWindow {
     pub(crate) file_viewer_goto_input: Entity<InputState>,
     pub(crate) prompt_input: Entity<InputState>,
 
+    // Isolated GPUI child view entities (pane-local repaints never invalidate GraftWindow)
+    pub(crate) commit_log_view: Entity<crate::views::commit_log::CommitLogView>,
+    pub(crate) diff_viewer_pane: Entity<crate::views::diff::DiffViewerPane>,
+    pub(crate) diff_only_viewer_pane: Entity<crate::views::diff::DiffViewerPane>,
+    pub(crate) file_editor_pane: Entity<crate::views::project_files::FileEditorPane>,
+
     // Event-driven filesystem watcher (zero idle polling)
     pub(crate) auto_refresh_flag: Arc<AtomicBool>,
     pub(crate) fs_tx: UnboundedSender<()>,
@@ -1100,14 +1106,14 @@ impl GraftWindow {
             |this: &mut Self, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
                     this.commit_log_filter_query = input.read(cx).value().to_string();
-                    cx.notify();
+                    this.notify_commit_log(cx);
                 }
                 InputEvent::PressEnter { .. } => {
                     let q = input.read(cx).value().to_string();
                     this.commit_log_filter_query = q.clone();
                     this.record_log_search_query(&q);
                     this.log_search_history_open = false;
-                    cx.notify();
+                    this.notify_commit_log(cx);
                 }
                 _ => {}
             },
@@ -1128,11 +1134,11 @@ impl GraftWindow {
                     this.file_viewer_find_query = input.read(cx).value().to_string();
                     this.file_viewer_find_match_idx = 0;
                     this.sync_file_viewer_find_selection();
-                    cx.notify();
+                    this.notify_file_editor(cx);
                 }
                 InputEvent::PressEnter { .. } => {
                     this.step_file_viewer_find(1);
-                    cx.notify();
+                    this.notify_file_editor(cx);
                 }
                 _ => {}
             },
@@ -1143,7 +1149,7 @@ impl GraftWindow {
             |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.file_viewer_replace_query = input.read(cx).value().to_string();
-                    cx.notify();
+                    this.notify_file_editor(cx);
                 }
                 InputEvent::PressEnter { .. } => {
                     this.replace_in_active_file(false, window, cx);
@@ -1204,7 +1210,7 @@ impl GraftWindow {
                     && !this.diff_right_edit_dirty
                 {
                     this.diff_right_edit_dirty = true;
-                    cx.notify();
+                    this.notify_diff_viewer(cx);
                 }
             },
         );
@@ -1274,6 +1280,16 @@ impl GraftWindow {
             }
         })
         .detach();
+
+        let host_entity = cx.entity();
+        let commit_log_view =
+            cx.new(|cx| crate::views::commit_log::CommitLogView::new(host_entity.clone(), cx));
+        let diff_viewer_pane =
+            cx.new(|cx| crate::views::diff::DiffViewerPane::new(host_entity.clone(), true, cx));
+        let diff_only_viewer_pane =
+            cx.new(|cx| crate::views::diff::DiffViewerPane::new(host_entity.clone(), false, cx));
+        let file_editor_pane =
+            cx.new(|cx| crate::views::project_files::FileEditorPane::new(host_entity, cx));
 
         let initial_log_search_history = state.log_search_history.clone();
         let initial_diff_split_ratio = state.diff_split_ratio();
@@ -1515,6 +1531,10 @@ impl GraftWindow {
             file_viewer_replace_input,
             file_viewer_goto_input,
             prompt_input,
+            commit_log_view,
+            diff_viewer_pane,
+            diff_only_viewer_pane,
+            file_editor_pane,
             auto_refresh_flag,
             fs_tx,
             _fs_watcher: fs_watcher,
@@ -8045,7 +8065,7 @@ impl GraftWindow {
             RightPanel::Diff if center_showing_diff || !self.commit_details_show_diff_preview => {
                 self.render_commit_details_only_pane(p, cx)
             }
-            RightPanel::Diff => self.render_diff_pane(p, cx),
+            RightPanel::Diff => self.diff_viewer_pane.clone().into_any_element(),
             RightPanel::AgentLogs => self.render_agent_log_pane(p, window, cx),
         };
         Self::wrap_island(inner, focused, window.is_window_active(), p)
@@ -8111,7 +8131,7 @@ impl GraftWindow {
             );
 
         let body = match panel {
-            BottomPanel::GitLog => self.render_commit_log(p, window, cx),
+            BottomPanel::GitLog => self.commit_log_view.clone().into_any_element(),
             BottomPanel::Console => self.render_git_console(p, cx),
             BottomPanel::Reflog => self.render_reflog_panel(p, cx),
         };
@@ -8739,9 +8759,9 @@ impl GraftWindow {
                     }
                 };
                 let body = match &self.active_center_tab {
-                    CenterTab::GitLog => self.render_commit_log(p, window, cx),
-                    CenterTab::Diff(_) => self.render_diff_only_pane(p, cx),
-                    CenterTab::File(path) => self.render_file_viewer_pane(path, p, window, cx),
+                    CenterTab::GitLog => self.commit_log_view.clone().into_any_element(),
+                    CenterTab::Diff(_) => self.diff_only_viewer_pane.clone().into_any_element(),
+                    CenterTab::File(_) => self.file_editor_pane.clone().into_any_element(),
                     CenterTab::Terminal(id) => self.render_terminal_tab_pane(id),
                 };
                 let tabbed = div()
@@ -8774,12 +8794,28 @@ impl GraftWindow {
                 } else {
                     (
                         self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement),
-                        self.render_diff_pane(p, cx),
+                        self.diff_viewer_pane.clone().into_any_element(),
                     )
                 }
             }
         };
         Self::wrap_island(inner, focused, window.is_window_active(), p)
+    }
+
+    /// Repaint only the isolated `CommitLogView` entity without invalidating `GraftWindow`.
+    pub(crate) fn notify_commit_log(&self, cx: &mut Context<Self>) {
+        self.commit_log_view.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Repaint only the isolated `DiffViewerPane` entities without invalidating `GraftWindow`.
+    pub(crate) fn notify_diff_viewer(&self, cx: &mut Context<Self>) {
+        self.diff_viewer_pane.update(cx, |_, cx| cx.notify());
+        self.diff_only_viewer_pane.update(cx, |_, cx| cx.notify());
+    }
+
+    /// Repaint only the isolated `FileEditorPane` entity without invalidating `GraftWindow`.
+    pub(crate) fn notify_file_editor(&self, cx: &mut Context<Self>) {
+        self.file_editor_pane.update(cx, |_, cx| cx.notify());
     }
 }
 
@@ -9132,14 +9168,18 @@ pub fn run_gui(
 /// Dedicated IntelliJ-style separate OS window hosting the live Diff Viewer.
 pub(crate) struct DetachedDiffWindow {
     main: Entity<GraftWindow>,
+    diff_pane: Entity<crate::views::diff::DiffViewerPane>,
     _subscription: Subscription,
 }
 
 impl DetachedDiffWindow {
     pub(crate) fn new(main: Entity<GraftWindow>, cx: &mut Context<Self>) -> Self {
+        let diff_pane =
+            cx.new(|cx| crate::views::diff::DiffViewerPane::new(main.clone(), false, cx));
         let subscription = cx.observe(&main, |_, _, cx| cx.notify());
         Self {
             main,
+            diff_pane,
             _subscription: subscription,
         }
     }
@@ -9165,9 +9205,7 @@ impl Render for DetachedDiffWindow {
                 _ => translate("diff.title"),
             }
         };
-        let diff_body = self
-            .main
-            .update(cx, |view, cx| view.render_diff_only_pane(&p, cx));
+        let diff_body = self.diff_pane.clone();
 
         div()
             .id("detached-diff-window-root")

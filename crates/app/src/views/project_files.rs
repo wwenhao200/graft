@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::views::diff::{LineCaptures, highlight_text_lines, resolve_captures_style};
-use crate::workbench::{GraftWindow, run_bg};
+use crate::workbench::{CenterTab, GraftWindow, run_bg};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -51,6 +51,42 @@ pub(crate) enum GitGutterMark {
     Added,
     Modified,
     DeletedAbove,
+}
+
+/// Independent GPUI entity isolating the center File Viewer / Editor pane from `GraftWindow`.
+///
+/// Pane-local interactions (in-file find/replace typing, soft-wrap toggles, line selection,
+/// go-to-line bar) notify only this entity via `GraftWindow::notify_file_editor`, preventing
+/// unrelated panels and chrome from repainting on every keystroke or scroll tick.
+pub(crate) struct FileEditorPane {
+    host: WeakEntity<GraftWindow>,
+    _host_sub: Subscription,
+}
+
+impl FileEditorPane {
+    pub(crate) fn new(host: Entity<GraftWindow>, cx: &mut Context<Self>) -> Self {
+        let host_sub = cx.observe(&host, |_, _, cx| cx.notify());
+        Self {
+            host: host.downgrade(),
+            _host_sub: host_sub,
+        }
+    }
+}
+
+impl Render for FileEditorPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(host) = self.host.upgrade() else {
+            return div().size_full().into_any_element();
+        };
+        let active_path = match &host.read(cx).active_center_tab {
+            CenterTab::File(path) => path.clone(),
+            _ => return div().size_full().into_any_element(),
+        };
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        host.update(cx, |host, host_cx| {
+            host.render_file_viewer_pane(&active_path, &p, window, host_cx)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1759,7 +1795,7 @@ impl GraftWindow {
                                     if this.file_viewer_find_open {
                                         this.file_viewer_find_open = false;
                                         this.file_viewer_replace_open = false;
-                                        cx.notify();
+                                        this.notify_file_editor(cx);
                                     } else {
                                         this.open_file_viewer_find(false, window, cx);
                                     }
@@ -1797,7 +1833,7 @@ impl GraftWindow {
                                         .find(|f| f.rel_path == path_wrap)
                                     {
                                         entry.soft_wrap = !entry.soft_wrap;
-                                        cx.notify();
+                                        this.notify_file_editor(cx);
                                     }
                                 },
                             )),
@@ -2404,7 +2440,7 @@ impl GraftWindow {
                                             .focus_handle(cx)
                                             .focus(window, cx);
                                     }
-                                    cx.notify();
+                                    this.notify_file_editor(cx);
                                 },
                             )),
                         )
@@ -2422,7 +2458,7 @@ impl GraftWindow {
                                             this.file_viewer_find_input.update(cx, |inp, cx| {
                                                 inp.set_value("", window, cx);
                                             });
-                                            cx.notify();
+                                            this.notify_file_editor(cx);
                                         }),
                                     )
                                     .input(&self.file_viewer_find_input),

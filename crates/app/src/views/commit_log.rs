@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::workbench::{GraftWindow, LogColumn, commit_log_pane_id_for};
+use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_git_core::dag::DagRowLayout;
@@ -259,6 +260,38 @@ pub(crate) fn partition_ref_pills(
     } else {
         let overflow = tags.split_off(max_inline);
         (tags, overflow)
+    }
+}
+
+/// Independent GPUI entity isolating Commit Log rendering from the rest of `GraftWindow`.
+///
+/// Pane-local interactions (filter typing, author/date/branch dropdowns, search clear,
+/// column drags) notify only this entity via `GraftWindow::notify_commit_log`, avoiding
+/// full-window repaints of the toolbar, sidebars, Diff Viewer, and File Editor.
+pub(crate) struct CommitLogView {
+    host: WeakEntity<GraftWindow>,
+    _host_sub: Subscription,
+}
+
+impl CommitLogView {
+    pub(crate) fn new(host: Entity<GraftWindow>, cx: &mut Context<Self>) -> Self {
+        let host_sub = cx.observe(&host, |_, _, cx| cx.notify());
+        Self {
+            host: host.downgrade(),
+            _host_sub: host_sub,
+        }
+    }
+}
+
+impl Render for CommitLogView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(host) = self.host.upgrade() else {
+            return div().size_full().into_any_element();
+        };
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        host.update(cx, |host, host_cx| {
+            host.render_commit_log(&p, window, host_cx)
+        })
     }
 }
 
@@ -1553,7 +1586,7 @@ impl GraftWindow {
                                         this.log_presentation_menu_open = false;
                                         this.log_search_history_open = false;
                                         this.log_ref_overflow_oid = None;
-                                        cx.notify();
+                                        this.notify_commit_log(cx);
                                     })),
                                 )
                                 .when(self.log_author_menu_open, |wrap| {
@@ -1586,7 +1619,7 @@ impl GraftWindow {
                                                     cx.stop_propagation();
                                                     this.commit_log_author_filter = None;
                                                     this.log_author_menu_open = false;
-                                                    cx.notify();
+                                                    this.notify_commit_log(cx);
                                                 }),
                                             ))
                                             .children(
@@ -1612,7 +1645,7 @@ impl GraftWindow {
                                                                 this.commit_log_author_filter =
                                                                     Some(chosen.clone());
                                                                 this.log_author_menu_open = false;
-                                                                cx.notify();
+                                                                this.notify_commit_log(cx);
                                                             }),
                                                         )
                                                     },
@@ -1665,7 +1698,7 @@ impl GraftWindow {
                                         this.log_presentation_menu_open = false;
                                         this.log_search_history_open = false;
                                         this.log_ref_overflow_oid = None;
-                                        cx.notify();
+                                        this.notify_commit_log(cx);
                                     })),
                                 )
                                 .when(self.log_date_menu_open, |wrap| {
@@ -1693,7 +1726,7 @@ impl GraftWindow {
                                                         cx.stop_propagation();
                                                         this.commit_log_date_filter = preset;
                                                         this.log_date_menu_open = false;
-                                                        cx.notify();
+                                                        this.notify_commit_log(cx);
                                                     }),
                                                 )
                                             }),
@@ -1822,7 +1855,7 @@ impl GraftWindow {
                                     this.commit_log_filter_input.update(cx, |inp, cx| {
                                         inp.set_value("", window, cx);
                                     });
-                                    cx.notify();
+                                    this.notify_commit_log(cx);
                                 },
                             )),
                         )
@@ -1864,7 +1897,7 @@ impl GraftWindow {
                                         this.log_presentation_menu_open = false;
                                         this.log_search_history_open = false;
                                         this.log_ref_overflow_oid = None;
-                                        cx.notify();
+                                        this.notify_commit_log(cx);
                                     })),
                                 )
                                 .when(self.log_filter_overflow_open, |wrap| {
@@ -1888,7 +1921,7 @@ impl GraftWindow {
                                                 cx.stop_propagation();
                                                 this.log_filter_overflow_open = false;
                                                 this.log_author_menu_open = true;
-                                                cx.notify();
+                                                this.notify_commit_log(cx);
                                             }),
                                         ));
                                     }
@@ -1905,7 +1938,7 @@ impl GraftWindow {
                                                 cx.stop_propagation();
                                                 this.log_filter_overflow_open = false;
                                                 this.log_date_menu_open = true;
-                                                cx.notify();
+                                                this.notify_commit_log(cx);
                                             }),
                                         ));
                                     }
@@ -1971,7 +2004,7 @@ impl GraftWindow {
                                                     cx.stop_propagation();
                                                     this.commit_log_author_filter = None;
                                                     this.log_author_menu_open = false;
-                                                    cx.notify();
+                                                    this.notify_commit_log(cx);
                                                 }),
                                             ))
                                             .children(
@@ -1997,7 +2030,7 @@ impl GraftWindow {
                                                                 this.commit_log_author_filter =
                                                                     Some(chosen.clone());
                                                                 this.log_author_menu_open = false;
-                                                                cx.notify();
+                                                                this.notify_commit_log(cx);
                                                             }),
                                                         )
                                                     },
@@ -2042,7 +2075,7 @@ impl GraftWindow {
                                                         cx.stop_propagation();
                                                         this.commit_log_date_filter = preset;
                                                         this.log_date_menu_open = false;
-                                                        cx.notify();
+                                                        this.notify_commit_log(cx);
                                                     }),
                                                 )
                                             }),
