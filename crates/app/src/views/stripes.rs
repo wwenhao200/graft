@@ -102,7 +102,7 @@ impl GraftWindow {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.shell.toggle_left_panel(panel);
                     if this.shell.active_left_panel == Some(ToolPanel::Project) {
-                        this.ensure_project_dir_loaded("");
+                        this.ensure_project_dir_loaded_async(String::new(), cx);
                     }
                     cx.notify();
                 }));

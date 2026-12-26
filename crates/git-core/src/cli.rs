@@ -99,6 +99,18 @@ pub async fn resolve_git_toplevel(dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Spawn system `git` CLI with piped stdout/stderr and `LC_ALL=C` for incremental streaming reads.
+pub fn spawn_git_stdout(cwd: &Path, args: &[&str]) -> Result<tokio::process::Child> {
+    let mut cmd = Command::new("git");
+    configure_git_command(&mut cmd, cwd);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd.spawn()
+        .with_context(|| format!("Failed to spawn streaming git with args {:?}", args))
+}
+
 /// Execute system `git` CLI returning raw `stdout` bytes without UTF-8 lossy conversion
 /// so binary / non-UTF-8 blobs remain intact for accurate detection.
 pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {

@@ -407,6 +407,7 @@ pub(crate) struct FlattenedProjectRow {
     pub(crate) name: String,
     pub(crate) rel_path: String,
     pub(crate) is_dir: bool,
+    pub(crate) is_loading: bool,
     pub(crate) depth: usize,
     pub(crate) expanded: bool,
 }
@@ -414,12 +415,23 @@ pub(crate) struct FlattenedProjectRow {
 pub(crate) fn flatten_project_tree(
     dir_cache: &HashMap<String, Vec<ProjectFsEntry>>,
     expanded_dirs: &HashSet<String>,
+    loading_dirs: &HashSet<String>,
     rel_dir: &str,
     depth: usize,
     filter_query: Option<&str>,
     out: &mut Vec<FlattenedProjectRow>,
 ) {
     let Some(entries) = dir_cache.get(rel_dir) else {
+        if loading_dirs.contains(rel_dir) {
+            out.push(FlattenedProjectRow {
+                name: String::new(),
+                rel_path: format!("{rel_dir}/__loading__"),
+                is_dir: false,
+                is_loading: true,
+                depth,
+                expanded: false,
+            });
+        }
         return;
     };
     for entry in entries {
@@ -434,6 +446,7 @@ pub(crate) fn flatten_project_tree(
                 flatten_project_tree(
                     dir_cache,
                     expanded_dirs,
+                    loading_dirs,
                     &entry.rel_path,
                     depth + 1,
                     filter_query,
@@ -445,6 +458,7 @@ pub(crate) fn flatten_project_tree(
                     name: entry.name.clone(),
                     rel_path: entry.rel_path.clone(),
                     is_dir: true,
+                    is_loading: false,
                     depth,
                     expanded,
                 });
@@ -455,6 +469,7 @@ pub(crate) fn flatten_project_tree(
                 name: entry.name.clone(),
                 rel_path: entry.rel_path.clone(),
                 is_dir: false,
+                is_loading: false,
                 depth,
                 expanded: false,
             });
@@ -999,12 +1014,14 @@ impl GraftWindow {
             flatten_project_tree(
                 &self.project_dir_cache,
                 &self.project_expanded_dirs,
+                &self.project_loading_dirs,
                 "",
                 1,
                 query_lower.as_deref(),
                 &mut rows,
             );
         }
+        rows.retain(|r| !r.is_loading);
         if rows.is_empty() {
             return false;
         }
@@ -1098,6 +1115,7 @@ impl GraftWindow {
                 flatten_project_tree(
                     &self.project_dir_cache,
                     &self.project_expanded_dirs,
+                    &self.project_loading_dirs,
                     "",
                     1,
                     Some(q.as_str()),
@@ -1291,6 +1309,24 @@ impl GraftWindow {
                                         let Some(row) = rows_for_list.get(idx) else {
                                             return div().h(row_h).into_any_element();
                                         };
+                                        if row.is_loading {
+                                            let indent =
+                                                p_list.s(6.0 + row.depth as f32 * 14.0 + 16.0);
+                                            return div()
+                                                .id(SharedString::from(format!(
+                                                    "project-loading-{idx}"
+                                                )))
+                                                .w_full()
+                                                .h(row_h)
+                                                .pl(indent)
+                                                .pr(p_list.s(8.0))
+                                                .flex()
+                                                .items_center()
+                                                .text_size(p_list.font(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(translate("project.loading_dir"))
+                                                .into_any_element();
+                                        }
                                         if row.is_dir {
                                             let indent = p_list.s(6.0 + row.depth as f32 * 14.0);
                                             let muted_dir = is_muted_project_dir(&row.name);
@@ -2814,5 +2850,45 @@ mod tests {
         assert!(!tmp.join("notes").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[core::prelude::v1::test]
+    fn flattens_lazy_loading_placeholder_until_dir_is_cached() {
+        let mut cache = HashMap::new();
+        cache.insert(
+            String::new(),
+            vec![ProjectFsEntry {
+                name: "packages".to_string(),
+                rel_path: "packages".to_string(),
+                is_dir: true,
+            }],
+        );
+        let mut expanded = HashSet::new();
+        expanded.insert("packages".to_string());
+        let mut loading = HashSet::new();
+        loading.insert("packages".to_string());
+
+        let mut rows = Vec::new();
+        flatten_project_tree(&cache, &expanded, &loading, "", 1, None, &mut rows);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].rel_path, "packages");
+        assert!(rows[0].is_dir);
+        assert!(rows[1].is_loading);
+        assert_eq!(rows[1].depth, 2);
+
+        loading.remove("packages");
+        cache.insert(
+            "packages".to_string(),
+            vec![ProjectFsEntry {
+                name: "core".to_string(),
+                rel_path: "packages/core".to_string(),
+                is_dir: true,
+            }],
+        );
+        rows.clear();
+        flatten_project_tree(&cache, &expanded, &loading, "", 1, None, &mut rows);
+        assert_eq!(rows.len(), 2);
+        assert!(!rows[1].is_loading);
+        assert_eq!(rows[1].rel_path, "packages/core");
     }
 }

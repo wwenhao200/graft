@@ -84,6 +84,29 @@ impl WorkbenchState {
         self.dag_generation = self.dag_generation.wrapping_add(1);
     }
 
+    /// Append a page/chunk of commits in place without cloning `self.commits`,
+    /// deduplicating any overlapping OIDs before recomputing DAG lanes.
+    pub fn append_shared_commits(&mut self, more: Vec<CommitNode>) -> usize {
+        if more.is_empty() {
+            return 0;
+        }
+        let existing: std::collections::HashSet<String> =
+            self.commits.iter().map(|c| c.oid.clone()).collect();
+        let before = self.commits.len();
+        self.commits.reserve(more.len());
+        for commit in more {
+            if !existing.contains(&commit.oid) {
+                self.commits.push(commit);
+            }
+        }
+        let added = self.commits.len() - before;
+        if added > 0 {
+            self.dag_layout = compute_dag_lanes(&self.commits);
+            self.dag_generation = self.dag_generation.wrapping_add(1);
+        }
+        added
+    }
+
     pub fn active_worktree(&self) -> Option<&WorktreeInfo> {
         self.worktrees.get(self.active_worktree_idx)
     }
@@ -200,5 +223,40 @@ mod tests {
         assert!(started.elapsed().as_millis() < 50);
         assert_eq!(wb.dag_generation, gen_before);
         assert_eq!(wb.active_context().unwrap().status_entries.len(), 1);
+    }
+
+    #[test]
+    fn appends_shared_commits_in_place_and_deduplicates() {
+        let mut wb = WorkbenchState::default();
+        wb.load_shared_commits(vec![CommitNode {
+            oid: "aaa".into(),
+            parents: vec!["bbb".into()],
+            summary: "tip".into(),
+            author: "dev".into(),
+            timestamp: 20,
+        }]);
+        let gen1 = wb.dag_generation;
+
+        let added = wb.append_shared_commits(vec![
+            CommitNode {
+                oid: "aaa".into(),
+                parents: vec!["bbb".into()],
+                summary: "tip-dup".into(),
+                author: "dev".into(),
+                timestamp: 20,
+            },
+            CommitNode {
+                oid: "bbb".into(),
+                parents: vec![],
+                summary: "root".into(),
+                author: "dev".into(),
+                timestamp: 10,
+            },
+        ]);
+        assert_eq!(added, 1);
+        assert_eq!(wb.commits.len(), 2);
+        assert_eq!(wb.dag_layout.len(), 2);
+        assert_eq!(wb.dag_generation, gen1.wrapping_add(1));
+        assert_eq!(wb.append_shared_commits(Vec::new()), 0);
     }
 }

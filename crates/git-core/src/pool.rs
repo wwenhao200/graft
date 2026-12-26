@@ -1,17 +1,21 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::cli::{run_git, run_git_bytes};
+use crate::cli::{run_git, run_git_bytes, spawn_git_stdout};
 use crate::dag::CommitNode;
 use crate::worktree::{WorktreeInfo, parse_porcelain_worktrees};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::sync::{Semaphore, mpsc};
 
 /// Hard upper bound on concurrent read-only Git worker tasks to cap CPU/RSS usage.
 pub const MAX_GIT_READ_WORKERS: usize = 4;
+
+/// Default chunk size for streaming incremental `git log` reads.
+pub const COMMIT_LOG_STREAM_CHUNK_SIZE: usize = 500;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BranchInfo {
@@ -116,6 +120,100 @@ impl GitReadPool {
             bail!("git log failed: {}", out.stderr.trim());
         }
         Ok(parse_commit_log(&out.stdout))
+    }
+
+    /// Stream a paginated slice of commit history incrementally in `chunk_size` batches
+    /// without buffering the entire `git log` stdout in memory.
+    ///
+    /// Returns the total number of commits emitted through `tx`. Stops early and kills
+    /// the child process if the receiver is dropped.
+    pub async fn load_commit_log_streaming(
+        &self,
+        repo: &Path,
+        skip: usize,
+        limit: usize,
+        chunk_size: usize,
+        tx: mpsc::UnboundedSender<Vec<CommitNode>>,
+    ) -> Result<usize> {
+        let _permit = self.semaphore.acquire().await?;
+        let effective_chunk = chunk_size.max(1);
+        let skip_arg = format!("--skip={skip}");
+        let limit_arg = format!("-n{limit}");
+        let mut child = spawn_git_stdout(
+            repo,
+            &[
+                "log",
+                "--all",
+                "--topo-order",
+                "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ct%x1e",
+                &skip_arg,
+                &limit_arg,
+            ],
+        )?;
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill().await;
+            bail!("git log streaming stdout pipe unavailable");
+        };
+        let stderr_task = child.stderr.take().map(|mut stderr| {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let _ = stderr.read_to_end(&mut buf).await;
+                String::from_utf8_lossy(&buf).into_owned()
+            })
+        });
+
+        let mut reader = BufReader::with_capacity(64 * 1024, stdout);
+        let mut record_buf = Vec::with_capacity(512);
+        let mut chunk = Vec::with_capacity(effective_chunk);
+        let mut total_emitted = 0usize;
+        let mut cancelled = false;
+
+        loop {
+            record_buf.clear();
+            let bytes_read = reader.read_until(0x1e, &mut record_buf).await?;
+            if bytes_read == 0 {
+                break;
+            }
+            if record_buf.last() == Some(&0x1e) {
+                record_buf.pop();
+            }
+            let record_str = String::from_utf8_lossy(&record_buf);
+            if let Some(node) = parse_commit_record(&record_str) {
+                chunk.push(node);
+                if chunk.len() >= effective_chunk {
+                    total_emitted += chunk.len();
+                    let batch = std::mem::replace(&mut chunk, Vec::with_capacity(effective_chunk));
+                    if tx.send(batch).is_err() {
+                        cancelled = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if cancelled {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Ok(total_emitted);
+        }
+
+        if !chunk.is_empty() {
+            total_emitted += chunk.len();
+            let _ = tx.send(chunk);
+        }
+
+        let status = child.wait().await?;
+        let stderr_text = match stderr_task {
+            Some(handle) => handle.await.unwrap_or_default(),
+            None => String::new(),
+        };
+        if !status.success() {
+            if stderr_text.contains("does not have any commits yet") {
+                return Ok(0);
+            }
+            bail!("git log failed: {}", stderr_text.trim());
+        }
+        Ok(total_emitted)
     }
 
     /// List local and remote branches with tracking ahead/behind counts.
@@ -312,38 +410,38 @@ impl GitReadPool {
     }
 }
 
+pub(crate) fn parse_commit_record(record: &str) -> Option<CommitNode> {
+    let trimmed = record.trim_matches(['\r', '\n']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut fields = trimmed.split('\x1f');
+    let oid = fields.next()?.trim().to_string();
+    if oid.is_empty() {
+        return None;
+    }
+    let parents_raw = fields.next().unwrap_or("");
+    let parents = parents_raw
+        .split_whitespace()
+        .map(ToOwned::to_owned)
+        .collect();
+    let summary = fields.next().unwrap_or("").to_string();
+    let author = fields.next().unwrap_or("").to_string();
+    let timestamp = fields
+        .next()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    Some(CommitNode {
+        oid,
+        parents,
+        summary,
+        author,
+        timestamp,
+    })
+}
+
 pub fn parse_commit_log(raw: &str) -> Vec<CommitNode> {
-    raw.split('\x1e')
-        .filter_map(|record| {
-            let trimmed = record.trim_matches(['\r', '\n']);
-            if trimmed.is_empty() {
-                return None;
-            }
-            let mut fields = trimmed.split('\x1f');
-            let oid = fields.next()?.trim().to_string();
-            if oid.is_empty() {
-                return None;
-            }
-            let parents_raw = fields.next().unwrap_or("");
-            let parents = parents_raw
-                .split_whitespace()
-                .map(ToOwned::to_owned)
-                .collect();
-            let summary = fields.next().unwrap_or("").to_string();
-            let author = fields.next().unwrap_or("").to_string();
-            let timestamp = fields
-                .next()
-                .and_then(|s| s.trim().parse::<i64>().ok())
-                .unwrap_or(0);
-            Some(CommitNode {
-                oid,
-                parents,
-                summary,
-                author,
-                timestamp,
-            })
-        })
-        .collect()
+    raw.split('\x1e').filter_map(parse_commit_record).collect()
 }
 
 pub fn parse_branches(raw: &str) -> Vec<BranchInfo> {
@@ -762,5 +860,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(commit_b, raw_latin1);
+    }
+
+    #[tokio::test]
+    async fn streams_commit_log_in_chunks_matching_full_log() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        for i in 0..7 {
+            fs::write(dir.path().join("f.txt"), format!("rev {i}\n")).unwrap();
+            run_git(dir.path(), &["add", "f.txt"]).await.unwrap();
+            run_git(dir.path(), &["commit", "-m", &format!("commit {i}")])
+                .await
+                .unwrap();
+        }
+
+        let pool = GitReadPool::default();
+        let expected = pool.load_commit_log(dir.path(), 0, 10).await.unwrap();
+        assert_eq!(expected.len(), 7);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let total = pool
+            .load_commit_log_streaming(dir.path(), 0, 10, 3, tx)
+            .await
+            .unwrap();
+        assert_eq!(total, 7);
+
+        let mut chunk_sizes = Vec::new();
+        let mut streamed = Vec::new();
+        while let Some(batch) = rx.recv().await {
+            chunk_sizes.push(batch.len());
+            streamed.extend(batch);
+        }
+        assert_eq!(chunk_sizes, vec![3, 3, 1]);
+        assert_eq!(streamed.len(), expected.len());
+        for (a, b) in streamed.iter().zip(expected.iter()) {
+            assert_eq!(a.oid, b.oid);
+            assert_eq!(a.summary, b.summary);
+        }
     }
 }

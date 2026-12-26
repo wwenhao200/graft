@@ -49,7 +49,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::sync::oneshot;
 
 pub(crate) const MAX_CONSOLE_ENTRIES: usize = 200;
-const COMMIT_LOG_PAGE_SIZE: usize = 1_000;
+const COMMIT_LOG_PAGE_SIZE: usize = graft_git_core::pool::COMMIT_LOG_STREAM_CHUNK_SIZE;
 
 /// Compute how many commits `reload_repo` should request so background or manual
 /// refreshes never truncate previously loaded pages and snap the scrollbar back.
@@ -870,6 +870,7 @@ pub struct GraftWindow {
     pub(crate) project_root_expanded: bool,
     pub(crate) project_expanded_dirs: HashSet<String>,
     pub(crate) project_dir_cache: HashMap<String, Vec<crate::views::project_files::ProjectFsEntry>>,
+    pub(crate) project_loading_dirs: HashSet<String>,
     pub(crate) project_flat_rows: Vec<crate::views::project_files::FlattenedProjectRow>,
     pub(crate) project_git_tint_files: HashMap<String, graft_git_core::pool::ChangeKind>,
     pub(crate) project_git_tint_dirs: HashMap<String, graft_git_core::pool::ChangeKind>,
@@ -1438,6 +1439,7 @@ impl GraftWindow {
             project_root_expanded: true,
             project_expanded_dirs: HashSet::new(),
             project_dir_cache: HashMap::new(),
+            project_loading_dirs: HashSet::new(),
             project_flat_rows: Vec::new(),
             project_git_tint_files: HashMap::new(),
             project_git_tint_dirs: HashMap::new(),
@@ -1825,6 +1827,7 @@ impl GraftWindow {
             crate::views::project_files::flatten_project_tree(
                 &self.project_dir_cache,
                 &self.project_expanded_dirs,
+                &self.project_loading_dirs,
                 "",
                 1,
                 None,
@@ -1865,19 +1868,33 @@ impl GraftWindow {
         let bg_rt = Arc::clone(&self.bg_rt);
         let reload_commit_limit =
             commit_log_reload_limit(self.workbench.commits.len(), COMMIT_LOG_PAGE_SIZE);
+        let stream_progressively = self.workbench.commits.is_empty();
         let active_diff_req = match &self.diff_source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
         };
 
         cx.spawn(async move |this, cx| {
-            let result = run_bg(&bg_rt, async move {
+            let (chunk_tx, mut chunk_rx) =
+                mpsc::unbounded_channel::<Vec<graft_git_core::dag::CommitNode>>();
+            let pool_commits = pool.clone();
+            let repo_commits = repo.clone();
+            let stream_task = bg_rt.spawn(async move {
+                pool_commits
+                    .load_commit_log_streaming(
+                        &repo_commits,
+                        0,
+                        reload_commit_limit,
+                        COMMIT_LOG_PAGE_SIZE,
+                        chunk_tx,
+                    )
+                    .await
+                    .unwrap_or(0)
+            });
+
+            let meta_result = run_bg(&bg_rt, async move {
                 let wts = pool.list_worktrees(&repo).await.unwrap_or_default();
                 let branches = pool.list_branches(&repo).await.unwrap_or_default();
-                let commits = pool
-                    .load_commit_log(&repo, 0, reload_commit_limit)
-                    .await
-                    .unwrap_or_default();
                 let status = pool.read_status(&active_wt).await.unwrap_or_default();
                 let refreshed_diff = if let Some((diff_path, scope)) = active_diff_req {
                     if let Some(entry) = status.iter().find(|e| e.path == diff_path) {
@@ -1906,20 +1923,38 @@ impl GraftWindow {
                 } else {
                     None
                 };
-                (wts, branches, commits, status, refreshed_diff)
+                (wts, branches, status, refreshed_diff)
             })
             .await
-            .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None));
+            .unwrap_or_else(|_| (Vec::new(), Vec::new(), Vec::new(), None));
 
+            let (initial_commits, mut streamed_count) = if stream_progressively {
+                match chunk_rx.recv().await {
+                    Some(first_chunk) => {
+                        let n = first_chunk.len();
+                        (first_chunk, n)
+                    }
+                    None => (Vec::new(), 0),
+                }
+            } else {
+                let mut all = Vec::with_capacity(reload_commit_limit.min(4_096));
+                while let Some(chunk) = chunk_rx.recv().await {
+                    all.extend(chunk);
+                }
+                let n = all.len();
+                (all, n)
+            };
+
+            let mut aborted = false;
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
+                    aborted = true;
                     return;
                 }
-                let (wts, branches, commits, status, refreshed_diff) = result;
-                view.has_more_commits = commits.len() >= reload_commit_limit;
+                let (wts, branches, status, refreshed_diff) = meta_result;
                 view.workbench.worktrees = wts;
                 view.workbench.branches = branches;
-                view.workbench.load_shared_commits(commits);
+                view.workbench.load_shared_commits(initial_commits);
                 if let Some(active) = view.workbench.active_worktree().map(|w| w.path.clone()) {
                     view.workbench.update_worktree_status(active, status);
                 }
@@ -1974,6 +2009,41 @@ impl GraftWindow {
                     view.load_file_tab_git_gutter(active_file, cx);
                 }
                 view.sync_status_bar();
+                cx.notify();
+            });
+
+            if aborted {
+                drop(chunk_rx);
+                stream_task.abort();
+                return;
+            }
+
+            if stream_progressively {
+                while let Some(chunk) = chunk_rx.recv().await {
+                    streamed_count += chunk.len();
+                    let mut still_valid = false;
+                    let _ = this.update(cx, |view, cx| {
+                        if view.repo_generation != req_gen || !view.has_valid_repo {
+                            return;
+                        }
+                        still_valid = true;
+                        view.workbench.append_shared_commits(chunk);
+                        view.notify_commit_log(cx);
+                    });
+                    if !still_valid {
+                        drop(chunk_rx);
+                        stream_task.abort();
+                        return;
+                    }
+                }
+            }
+
+            let total_emitted = stream_task.await.unwrap_or(streamed_count);
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                view.has_more_commits = total_emitted >= reload_commit_limit;
                 view.is_loading = false;
                 view.status_message = format!(
                     "{} {} · {} {}",
@@ -2003,28 +2073,50 @@ impl GraftWindow {
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         let offset = self.workbench.commits.len();
-        cx.notify();
+        self.notify_commit_log(cx);
 
         cx.spawn(async move |this, cx| {
-            let more = run_bg(&bg_rt, async move {
-                pool.load_commit_log(&repo, offset, COMMIT_LOG_PAGE_SIZE)
-                    .await
-                    .unwrap_or_default()
-            })
-            .await
-            .unwrap_or_default();
+            let (chunk_tx, mut chunk_rx) =
+                mpsc::unbounded_channel::<Vec<graft_git_core::dag::CommitNode>>();
+            let stream_task = bg_rt.spawn(async move {
+                pool.load_commit_log_streaming(
+                    &repo,
+                    offset,
+                    COMMIT_LOG_PAGE_SIZE,
+                    COMMIT_LOG_PAGE_SIZE,
+                    chunk_tx,
+                )
+                .await
+                .unwrap_or(0)
+            });
+
+            let mut received = 0usize;
+            while let Some(chunk) = chunk_rx.recv().await {
+                received += chunk.len();
+                let mut still_valid = false;
+                let _ = this.update(cx, |view, cx| {
+                    if view.repo_generation != req_gen || !view.has_valid_repo {
+                        return;
+                    }
+                    still_valid = true;
+                    view.workbench.append_shared_commits(chunk);
+                    view.notify_commit_log(cx);
+                });
+                if !still_valid {
+                    drop(chunk_rx);
+                    stream_task.abort();
+                    return;
+                }
+            }
+
+            let total_emitted = stream_task.await.unwrap_or(received);
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
                 view.is_loading_more_commits = false;
-                view.has_more_commits = more.len() >= COMMIT_LOG_PAGE_SIZE;
-                if !more.is_empty() {
-                    let mut all = view.workbench.commits.clone();
-                    all.extend(more);
-                    view.workbench.load_shared_commits(all);
-                }
-                cx.notify();
+                view.has_more_commits = total_emitted >= COMMIT_LOG_PAGE_SIZE;
+                view.notify_commit_log(cx);
             });
         })
         .detach();
@@ -2634,26 +2726,25 @@ impl GraftWindow {
         cx.notify();
     }
 
-    pub(crate) fn ensure_project_dir_loaded(&mut self, rel_dir: &str) {
-        if !self.has_valid_repo || self.project_dir_cache.contains_key(rel_dir) {
-            return;
-        }
-        let root = self.active_repo_path();
-        let entries = crate::views::project_files::scan_project_dir(&root, rel_dir);
-        self.project_dir_cache.insert(rel_dir.to_string(), entries);
-        self.rebuild_project_flat_rows();
-    }
-
     pub(crate) fn ensure_project_dir_loaded_async(
         &mut self,
         rel_dir: String,
         cx: &mut Context<Self>,
     ) {
-        if !self.has_valid_repo || self.project_dir_cache.contains_key(&rel_dir) {
+        if !self.has_valid_repo {
+            return;
+        }
+        if self.project_dir_cache.contains_key(&rel_dir) {
             self.rebuild_project_flat_rows();
             cx.notify();
             return;
         }
+        if !self.project_loading_dirs.insert(rel_dir.clone()) {
+            return;
+        }
+        self.rebuild_project_flat_rows();
+        cx.notify();
+
         let root = self.active_repo_path();
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
@@ -2668,6 +2759,7 @@ impl GraftWindow {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
+                view.project_loading_dirs.remove(&rel_dir);
                 view.project_dir_cache.insert(rel_dir, entries);
                 view.rebuild_project_flat_rows();
                 cx.notify();
@@ -2701,6 +2793,7 @@ impl GraftWindow {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
+                view.project_loading_dirs.clear();
                 view.project_dir_cache = scanned;
                 view.rebuild_project_flat_rows();
                 cx.notify();
@@ -3667,6 +3760,7 @@ impl GraftWindow {
         self.file_viewer_goto_open = false;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
+        self.project_loading_dirs.clear();
         self.project_flat_rows.clear();
         self.project_git_tint_files.clear();
         self.project_git_tint_dirs.clear();
@@ -3714,7 +3808,7 @@ impl GraftWindow {
         self.repo_root = root.clone();
         self.has_valid_repo = true;
         self.reset_repo_session_state();
-        self.ensure_project_dir_loaded("");
+        self.ensure_project_dir_loaded_async(String::new(), cx);
         self.state.record_recent_repo(&root);
         self.refresh_recent_repo_meta();
         self.sync_status_bar();
