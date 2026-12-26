@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod detector;
+pub mod herdr;
 pub mod osc7501;
 pub mod presets;
+pub mod pty;
 pub mod ring_buffer;
 pub mod runner;
+pub mod runtime;
 pub mod state;
 
 use crate::detector::{DetectionTier, HookEvent, detect_state};

@@ -37,6 +37,8 @@ notify = "9.0.1"
 regex = "1"
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
+alacritty_terminal = "0.25"
+portable-pty = "0.9"
 
 graft-i18n = { path = "crates/i18n" }
 graft-theme-intui = { path = "crates/theme-intui" }

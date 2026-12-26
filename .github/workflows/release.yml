@@ -54,6 +54,7 @@ jobs:
           $stage = "dist/stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/graft.exe" "$stage/graft.exe"
+          pwsh -File scripts/bundle-herdr-core.ps1 -OutDir "$stage" -Optional
           Copy-Item "LICENSE", "NOTICE", "README.md" "$stage/"
           $archive = "dist/graft-$tag-windows-x86_64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
@@ -70,6 +71,7 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/graft" "$APP/Contents/MacOS/graft"
           chmod +x "$APP/Contents/MacOS/graft"
+          bash scripts/bundle-herdr-core.sh "$APP/Contents/MacOS" --optional
           ICONSET="$STAGE/Graft.iconset"
           mkdir -p "$ICONSET"
           for sz in 16 32 128 256 512; do

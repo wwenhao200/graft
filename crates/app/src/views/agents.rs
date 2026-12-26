@@ -1,10 +1,9 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::workbench::GraftWindow;
+use crate::workbench::{CenterTab, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_agent_manager::ManagedAgent;
 use graft_agent_manager::presets::AgentPreset;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
@@ -14,7 +13,7 @@ use graft_ui_shell::components::{
 use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
 
 impl GraftWindow {
-    /// Left-dock `Agents` panel: urgency-sorted 5-state managed agents + CLI launch presets.
+    /// Left-dock `Agents` panel: minimal live terminal/agent session list + quick launch presets.
     pub(crate) fn render_agents_panel(
         &self,
         p: &IntUiPalette,
@@ -24,19 +23,13 @@ impl GraftWindow {
         let pane_id = ActivePane::LeftDock(ToolPanel::Agents);
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
-        let presets = [
-            AgentPreset::ClaudeCode,
-            AgentPreset::Codex,
-            AgentPreset::GeminiCli,
-            AgentPreset::OpenCode,
-        ];
+        let detected = &self.detected_agent_presets;
 
-        let mut sorted: Vec<&ManagedAgent> = self.workbench.agents.iter().collect();
-        sorted.sort_by_key(|a| a.state);
-        let total = sorted.len();
-        let filtered: Vec<&ManagedAgent> = sorted
-            .into_iter()
-            .filter(|a| !speed_active || self.shell.speed_search.matches(&a.spec.name))
+        let total = self.open_terminal_tabs.len();
+        let filtered: Vec<_> = self
+            .open_terminal_tabs
+            .iter()
+            .filter(|tab| !speed_active || self.shell.speed_search.matches(&tab.title))
             .collect();
         let matched = filtered.len();
 
@@ -80,25 +73,28 @@ impl GraftWindow {
                                         .child(translate("agents.no_sessions")),
                                 )
                             })
-                            .children(filtered.into_iter().enumerate().map(|(idx, agent)| {
-                                let id = agent.id.clone();
-                                let selected =
-                                    self.selected_agent_id.as_deref() == Some(agent.id.as_str());
-                                let state_col = Self::agent_state_color(agent.state, p);
-                                let wt_folder = agent
-                                    .spec
+                            .children(filtered.into_iter().enumerate().map(|(idx, tab)| {
+                                let id = tab.id.clone();
+                                let selected = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
+                                let state_col = Self::agent_state_color(tab.state, p);
+                                let hl = if speed_active {
+                                    self.shell.speed_search.match_ranges(&tab.title)
+                                } else {
+                                    Vec::new()
+                                };
+
+                                let wt_name = tab
                                     .worktree_path
                                     .file_name()
                                     .and_then(|n| n.to_str())
                                     .unwrap_or("")
                                     .to_string();
-                                let hl = if speed_active {
-                                    self.shell.speed_search.match_ranges(&agent.spec.name)
+                                let row_label = if wt_name.is_empty() {
+                                    tab.title.clone()
                                 } else {
-                                    Vec::new()
+                                    format!("{} · {wt_name}", tab.title)
                                 };
 
-                                let _ = wt_folder;
                                 IntListRow::new(format!("agent-row-{idx}"), p)
                                     .height(self.shell.row_height_px)
                                     .selected(selected, pane_active)
@@ -110,22 +106,28 @@ impl GraftWindow {
                                             .bg(rgb(state_col))
                                             .flex_shrink_0(),
                                     )
-                                    .label(agent.spec.name.clone())
+                                    .label(row_label)
                                     .highlight_ranges(hl)
                                     .trailing(IntBadge::colored(
-                                        Self::agent_state_label(agent.state),
+                                        Self::agent_state_label(tab.state),
                                         t.hover_surface,
                                         state_col,
                                     ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.selected_agent_id = Some(id.clone());
-                                        this.shell.active_right_panel = Some(RightPanel::AgentLogs);
-                                        this.shell.set_active_pane(pane_id);
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.active_center_tab = CenterTab::Terminal(id.clone());
+                                        this.shell.set_active_pane(ActivePane::DiffOrMerge);
+                                        if let Some(target) = this
+                                            .open_terminal_tabs
+                                            .iter()
+                                            .find(|t| t.id == id)
+                                        {
+                                            target.focus_handle.focus(window, cx);
+                                        }
                                         cx.notify();
                                     }))
                             })),
                     )
-                    // CLI Presets section
+                    // Quick-launch presets section
                     .child(
                         div()
                             .p(p.s(8.0))
@@ -136,22 +138,33 @@ impl GraftWindow {
                             .gap(p.s(4.0))
                             .flex_shrink_0()
                             .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_muted))
-                                    .child(translate("agents.presets")),
+                                IntListRow::new("agent-preset-terminal", p)
+                                    .height(24)
+                                    .label("Terminal")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.launch_terminal_tab(AgentPreset::Terminal, window, cx);
+                                    })),
                             )
-                            .children(presets.into_iter().enumerate().map(|(idx, preset)| {
+                            .children(detected.iter().enumerate().map(|(idx, item)| {
+                                let preset = item.preset;
+                                let available = item.available;
+                                let trailing = if let Some(d) = item.shortcut_digit {
+                                    IntBadge::accent(d.to_string(), p)
+                                } else {
+                                    IntBadge::colored(
+                                        "not installed",
+                                        t.hover_surface,
+                                        t.text_muted,
+                                    )
+                                };
                                 IntListRow::new(format!("agent-preset-{idx}"), p)
                                     .height(24)
                                     .label(preset.display_name())
-                                    .trailing(IntBadge::accent(
-                                        translate("agents.register_preset"),
-                                        p,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.register_agent_preset(preset, cx);
+                                    .trailing(trailing)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if available {
+                                            this.launch_terminal_tab(preset, window, cx);
+                                        }
                                     }))
                             }))
                             .overflow_scrollbar(),

@@ -9,3 +9,6 @@ Third-Party Attributions & References:
 - JetBrains Jewel / IntelliJ Community `platform/diff-impl` & `platform/icons/src/expui` (https://github.com/JetBrains/intellij-community) — Apache License 2.0
 - Inter Font (https://rsms.me/inter/) — SIL Open Font License 1.1
 - JetBrains Mono Font (https://github.com/JetBrains/JetBrainsMono) — SIL Open Font License 1.1
+- herdr-core (`hc`) (https://github.com/herdrdev/herdr-core) — Apache License 2.0
+- alacritty_terminal (https://github.com/alacritty/alacritty) — Apache License 2.0
+- portable-pty (https://github.com/wezterm/wezterm) — MIT License

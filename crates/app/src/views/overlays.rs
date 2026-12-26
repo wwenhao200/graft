@@ -3271,7 +3271,9 @@ impl GraftWindow {
                 ]
             }
             ContextMenuTarget::EditorTab { tab } => {
-                let total_closable = self.open_diff_tabs.len() + self.open_file_tabs.len();
+                let total_closable = self.open_diff_tabs.len()
+                    + self.open_file_tabs.len()
+                    + self.open_terminal_tabs.len();
                 let is_closable = !matches!(tab, crate::workbench::CenterTab::GitLog);
                 let has_other_closable = if is_closable {
                     total_closable > 1
@@ -3293,6 +3295,9 @@ impl GraftWindow {
                                 }
                                 crate::workbench::CenterTab::File(rel_path) => {
                                     this.close_center_file_tab(rel_path, cx);
+                                }
+                                crate::workbench::CenterTab::Terminal(term_id) => {
+                                    this.close_center_terminal_tab(term_id, cx);
                                 }
                                 crate::workbench::CenterTab::GitLog => {}
                             }
@@ -3363,7 +3368,8 @@ impl GraftWindow {
                         }
                     }
                     crate::workbench::CenterTab::File(rel_path) => Some(rel_path.clone()),
-                    crate::workbench::CenterTab::GitLog => None,
+                    crate::workbench::CenterTab::GitLog
+                    | crate::workbench::CenterTab::Terminal(_) => None,
                 };
 
                 if let Some(rel_path) = rel_path_opt {

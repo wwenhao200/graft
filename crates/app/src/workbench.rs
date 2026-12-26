@@ -577,6 +577,7 @@ pub(crate) enum CenterTab {
     GitLog,
     Diff(DiffTabKey),
     File(String),
+    Terminal(String),
 }
 
 pub struct GraftWindow {
@@ -707,6 +708,11 @@ pub struct GraftWindow {
     pub(crate) diff_window_handle: Option<AnyWindowHandle>,
     pub(crate) open_diff_tabs: Vec<CenterDiffTab>,
     pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
+    pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
+    pub(crate) terminal_launcher_open: bool,
+    pub(crate) terminal_launcher_pos: (f32, f32),
+    pub(crate) detected_agent_presets: Vec<graft_agent_manager::presets::DetectedAgentPreset>,
+    pub(crate) herdr_runtime: Arc<dyn graft_agent_manager::runtime::AgentRuntime>,
     pub(crate) active_center_tab: CenterTab,
     pub(crate) project_root_expanded: bool,
     pub(crate) project_expanded_dirs: HashSet<String>,
@@ -1165,6 +1171,11 @@ impl GraftWindow {
             diff_window_handle: None,
             open_diff_tabs: Vec::new(),
             open_file_tabs: Vec::new(),
+            open_terminal_tabs: Vec::new(),
+            terminal_launcher_open: false,
+            terminal_launcher_pos: (0.0, 0.0),
+            detected_agent_presets: graft_agent_manager::presets::detect_installed_presets(),
+            herdr_runtime: Arc::from(graft_agent_manager::herdr::select_default_runtime()),
             active_center_tab: CenterTab::GitLog,
             project_root_expanded: true,
             project_expanded_dirs: HashSet::new(),
@@ -2391,6 +2402,14 @@ impl GraftWindow {
                     self.close_center_file_tab(&dirty, cx);
                 }
             }
+            CenterTab::Terminal(keep_id) => {
+                self.open_diff_tabs.clear();
+                self.open_file_tabs.clear();
+                self.open_terminal_tabs.retain(|t| &t.id == keep_id);
+                self.active_center_tab = CenterTab::Terminal(keep_id.clone());
+                self.shell.set_active_pane(ActivePane::DiffOrMerge);
+                cx.notify();
+            }
             CenterTab::GitLog => {
                 self.close_all_center_tabs(cx);
             }
@@ -2400,6 +2419,10 @@ impl GraftWindow {
     /// Close all closable center Diff and File tabs, returning focus to pinned `Git Log`.
     pub(crate) fn close_all_center_tabs(&mut self, cx: &mut Context<Self>) {
         self.open_diff_tabs.clear();
+        for tab in &mut self.open_terminal_tabs {
+            let _ = tab.attach.detach();
+        }
+        self.open_terminal_tabs.clear();
         let dirty_path = if self.file_editor_dirty {
             self.file_editor_path.clone()
         } else {
@@ -2589,6 +2612,11 @@ impl GraftWindow {
         let mut changed = false;
         let mut exited_ids = Vec::new();
         for id in ids {
+            if let Some(tab) = self.open_terminal_tabs.iter_mut().find(|t| t.id == *id)
+                && tab.drain_stream()
+            {
+                changed = true;
+            }
             if let Some(handle) = self.agent_handles.get_mut(id) {
                 let events = handle.poll_events();
                 if !events.is_empty()
@@ -2621,6 +2649,7 @@ impl GraftWindow {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn register_agent_preset(&mut self, preset: AgentPreset, cx: &mut Context<Self>) {
         if !self.has_valid_repo {
             self.status_message = translate("project.no_repo");
@@ -5981,6 +6010,36 @@ impl GraftWindow {
             mods.control
         };
 
+        // When `+` terminal/agent launcher popup is open, handle Escape and `1..9` quick-launch digits.
+        if self.terminal_launcher_open {
+            if key == "escape" {
+                self.terminal_launcher_open = false;
+                cx.notify();
+                return;
+            }
+            if !primary && !mods.alt && key.len() == 1 {
+                let b = key.as_bytes()[0];
+                if (b'1'..=b'9').contains(&b) {
+                    let digit = b - b'0';
+                    if let Some(found) = self
+                        .detected_agent_presets
+                        .iter()
+                        .find(|item| item.available && item.shortcut_digit == Some(digit))
+                        .map(|item| item.preset)
+                    {
+                        self.launch_terminal_tab(found, window, cx);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Global Ctrl+Shift+T (Windows) / Cmd+Shift+T (macOS) opens a new interactive Terminal tab.
+        if primary && mods.shift && !mods.alt && key.eq_ignore_ascii_case("t") {
+            self.launch_terminal_tab(AgentPreset::Terminal, window, cx);
+            return;
+        }
+
         // Copy selected Diff header text (hash / path) or selected Diff code lines via Ctrl/Cmd+C
         if primary
             && !mods.shift
@@ -6859,6 +6918,140 @@ impl GraftWindow {
                 )
         });
 
+        let terminal_tabs = self.open_terminal_tabs.iter().enumerate().map(|(idx, tab)| {
+            let is_active = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
+            let tab_id_activate = tab.id.clone();
+            let tab_id_close = tab.id.clone();
+            let tab_id_ctx = tab.id.clone();
+            let state_dot = Self::agent_state_color(tab.state, p);
+
+            div()
+                .id(SharedString::from(format!("center-tab-term-{idx}")))
+                .relative()
+                .h(p.s(26.0))
+                .px(p.s(9.0))
+                .rounded(p.s(6.0))
+                .border_1()
+                .flex()
+                .items_center()
+                .gap(p.s(6.0))
+                .flex_shrink_0()
+                .cursor_pointer()
+                .when(is_active, |el| {
+                    el.bg(rgb(active_tab_bg))
+                        .border_color(rgb(active_tab_border))
+                })
+                .when(!is_active, |el| {
+                    el.border_color(transparent_black())
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.active_center_tab = CenterTab::Terminal(tab_id_activate.clone());
+                    this.shell.set_active_pane(ActivePane::DiffOrMerge);
+                    if let Some(t) = this
+                        .open_terminal_tabs
+                        .iter()
+                        .find(|t| t.id == tab_id_activate)
+                    {
+                        t.focus_handle.focus(window, cx);
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.open_context_menu(
+                            f32::from(ev.position.x),
+                            f32::from(ev.position.y),
+                            ContextMenuTarget::EditorTab {
+                                tab: CenterTab::Terminal(tab_id_ctx.clone()),
+                            },
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    div()
+                        .w(p.s(6.0))
+                        .h(p.s(6.0))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .bg(rgb(state_dot)),
+                )
+                .child(
+                    div()
+                        .text_size(p.font(13.0))
+                        .font_weight(if is_active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(if is_active {
+                            t.text_bright
+                        } else {
+                            t.text_secondary
+                        }))
+                        .whitespace_nowrap()
+                        .child(tab.title.clone()),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("center-tab-term-close-{idx}")))
+                        .w(p.s(18.0))
+                        .h(p.s(18.0))
+                        .rounded(p.s(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_center_terminal_tab(&tab_id_close, cx);
+                        }))
+                        .child(p.icon(
+                            "icons/ui/close.svg",
+                            graft_ui_shell::components::IconSize::Xs,
+                            t.text_muted,
+                        )),
+                )
+        });
+
+        let launcher_plus_btn = div()
+            .id("center-tab-terminal-plus")
+            .w(p.s(26.0))
+            .h(p.s(26.0))
+            .rounded(p.s(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .text_size(p.font(16.0))
+            .text_color(rgb(if self.terminal_launcher_open {
+                t.text_bright
+            } else {
+                t.text_secondary
+            }))
+            .when(self.terminal_launcher_open, |el| {
+                el.bg(rgb(t.hover_surface))
+            })
+            .hover(move |s| s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_terminal_launcher(
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                        cx,
+                    );
+                }),
+            )
+            .child("+");
+
         div()
             .id("center-editor-tab-bar")
             .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
@@ -6876,6 +7069,8 @@ impl GraftWindow {
             .child(pinned_git_log_tab)
             .children(diff_tabs)
             .children(file_tabs)
+            .children(terminal_tabs)
+            .child(launcher_plus_btn)
             .into_any_element()
     }
 
@@ -6892,7 +7087,7 @@ impl GraftWindow {
                         self.shell.active_pane
                             == commit_log_pane_id_for(self.shell.git_log_placement)
                     }
-                    CenterTab::Diff(_) | CenterTab::File(_) => {
+                    CenterTab::Diff(_) | CenterTab::File(_) | CenterTab::Terminal(_) => {
                         self.shell.active_pane == ActivePane::DiffOrMerge
                     }
                 };
@@ -6900,6 +7095,7 @@ impl GraftWindow {
                     CenterTab::GitLog => self.render_commit_log(p, window, cx),
                     CenterTab::Diff(_) => self.render_diff_only_pane(p, cx),
                     CenterTab::File(path) => self.render_file_viewer_pane(path, p, window, cx),
+                    CenterTab::Terminal(id) => self.render_terminal_tab_pane(id, p, window, cx),
                 };
                 let tabbed = div()
                     .size_full()
@@ -7188,6 +7384,9 @@ impl Render for GraftWindow {
             })
             .when(self.diff_blame_popover.is_some(), |el| {
                 el.child(self.render_blame_popover(&p, window, cx))
+            })
+            .when(self.terminal_launcher_open, |el| {
+                el.child(self.render_terminal_launcher_popover(&p, cx))
             })
             .when(self.context_menu.is_some(), |el| {
                 el.child(self.render_context_menu(&p, cx))

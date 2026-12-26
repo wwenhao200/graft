@@ -17,7 +17,7 @@ pub enum AgentState {
 impl AgentState {
     pub fn from_protocol_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "blocked" | "needs_approval" | "waiting" => Some(Self::Blocked),
+            "blocked" | "needs_approval" | "waiting" | "error" | "failed" => Some(Self::Blocked),
             "done" | "completed" | "finished" => Some(Self::Done),
             "working" | "running" | "busy" => Some(Self::Working),
             "idle" | "ready" => Some(Self::Idle),

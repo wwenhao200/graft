@@ -27,6 +27,7 @@ gui = [
     "dep:graft-diff-engine",
     "dep:graft-agent-manager",
     "dep:graft-syntax",
+    "dep:alacritty_terminal",
     "graft-ui-shell/gui",
 ]
 
@@ -54,6 +55,7 @@ tempfile = { workspace = true, optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 gpui-kit = { workspace = true, optional = true }
+alacritty_terminal = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", optional = true, features = [

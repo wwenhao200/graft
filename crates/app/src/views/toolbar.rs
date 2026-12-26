@@ -344,6 +344,11 @@ impl GraftWindow {
                             }),
                     )
                     .when(has_repo, |bar| {
+                        let is_hc = self.herdr_runtime.kind()
+                            == graft_agent_manager::runtime::RuntimeKind::HerdrCore;
+                        let hc_dot = if is_hc { t.agent_done } else { t.text_muted };
+                        let hc_label = if is_hc { "hc" } else { "local" };
+
                         bar.child(
                             // Right: Uniform 28×28px IntelliJ Islands utility cluster (workbench only)
                             div()
@@ -352,6 +357,51 @@ impl GraftWindow {
                                 .flex()
                                 .items_center()
                                 .gap(p.s(2.0))
+                                .child(
+                                    div()
+                                        .id("toolbar-hc-pill")
+                                        .h(p.s(24.0))
+                                        .px(p.s(8.0))
+                                        .mr(p.s(4.0))
+                                        .rounded(p.s(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(5.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.herdr_runtime = std::sync::Arc::from(
+                                                graft_agent_manager::herdr::select_default_runtime(),
+                                            );
+                                            if this.herdr_runtime.kind()
+                                                == graft_agent_manager::runtime::RuntimeKind::HerdrCore
+                                            {
+                                                this.status_message =
+                                                    "Connected to herdr-core (hc)".to_string();
+                                            } else {
+                                                let cmd = graft_agent_manager::herdr::discovery::hc_install_command();
+                                                this.copy_to_clipboard_silent(cmd.to_string(), cx);
+                                                this.status_message =
+                                                    "hc not found — install command copied to clipboard"
+                                                        .to_string();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .w(p.s(6.0))
+                                                .h(p.s(6.0))
+                                                .rounded_full()
+                                                .bg(rgb(hc_dot)),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(p.mono_font.clone())
+                                                .text_size(p.font(11.0))
+                                                .text_color(rgb(t.text_secondary))
+                                                .child(hc_label),
+                                        ),
+                                )
                                 .child(
                                     IntIconButton::new("btn-dock", "icons/ui/dock.svg", p)
                                         .main_toolbar()

@@ -11,6 +11,7 @@ pub mod merge;
 pub mod overlays;
 pub mod project_files;
 pub mod stripes;
+pub mod terminal;
 pub mod toolbar;
 pub mod welcome;
 pub mod worktrees;
