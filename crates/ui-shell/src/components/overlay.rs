@@ -790,15 +790,6 @@ mod tests {
         let p = IntUiPalette::from_mode(IntUiMode::Dark);
         let default_alert = IntAlertDialog::new("a1", "Delete branch?", "Cannot undo.", &p);
         assert_eq!(default_alert.resolved_width_px(), 370.0);
-    }
-
-    #[::core::prelude::v1::test]
-    fn popover_step_index_wraps_and_handles_empty() {
-        assert_eq!(popover_step_index(0, 1, 0), 0);
-        assert_eq!(popover_step_index(0, 1, 4), 1);
-        assert_eq!(popover_step_index(3, 1, 4), 0);
-        assert_eq!(popover_step_index(0, -1, 4), 3);
-        assert_eq!(popover_step_index(10, 1, 4), 3);
 
         let wide_alert =
             IntAlertDialog::new("a2", "Force push?", "History will be overwritten.", &p)
@@ -809,5 +800,14 @@ mod tests {
         assert_eq!(IntAlertKind::Warning.icon_path(), "icons/ui/warning.svg");
         assert_eq!(IntAlertKind::Error.icon_path(), "icons/ui/error.svg");
         assert_eq!(IntAlertKind::Info.icon_path(), "icons/ui/info.svg");
+    }
+
+    #[::core::prelude::v1::test]
+    fn popover_step_index_wraps_and_handles_empty() {
+        assert_eq!(popover_step_index(0, 1, 0), 0);
+        assert_eq!(popover_step_index(0, 1, 4), 1);
+        assert_eq!(popover_step_index(3, 1, 4), 0);
+        assert_eq!(popover_step_index(0, -1, 4), 3);
+        assert_eq!(popover_step_index(10, 1, 4), 3);
     }
 }
