@@ -6,12 +6,13 @@ use crate::assets::GraftAssets;
 use crate::config::{AppSettings, AppState, load_or_default_settings, load_or_default_state};
 use crate::workbench::{
     ContextMenuTarget, DiffContent, DiffStagedScope, DiffViewMode, GraftWindow, LogColumn,
-    PendingConfirm, PendingResetModal,
+    PendingConfirm, PendingResetModal, PendingTextPrompt,
 };
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::*;
+use graft_agent_manager::presets::AgentPreset;
 use graft_agent_manager::state::AgentState;
 use graft_agent_manager::{AgentLaunchSpec, ManagedAgent};
 use graft_i18n::AppLocale;
@@ -713,7 +714,7 @@ fn synth_key(key: &str, key_char: Option<&str>, shift: bool, ctrl: bool) -> KeyD
     }
 }
 
-/// Runs all 11 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
+/// Runs all 16 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
 /// and optionally captures 8 pixel-accurate 1440x900 PNGs into `capture_dir`.
 pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
     let fixture = build_capture_fixture_repo()?;
@@ -2100,6 +2101,301 @@ pub fn max_workers() -> usize {
                             })
                         })??;
                         settle(60, cx).await;
+
+                        // === L3 Scenario 13: Push Commits Modal (Preview Loading, Commit Selection, File Tree & Tag Dropdown) ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_push_modal(cx);
+                            });
+                        })?;
+                        for _ in 0..30 {
+                            let loaded = view_task.read_with(cx, |v, _| {
+                                v.pending_push.as_ref().is_some_and(|m| !m.is_loading)
+                            });
+                            if loaded {
+                                break;
+                            }
+                            settle(100, cx).await;
+                        }
+                        let push_dir_key = handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                let m = v
+                                    .pending_push
+                                    .as_mut()
+                                    .ok_or_else(|| anyhow!("Push modal closed unexpectedly"))?;
+                                if m.is_loading {
+                                    return Err(anyhow!(
+                                        "Push modal preview did not finish loading within 3s"
+                                    ));
+                                }
+                                if m.commits.is_empty() {
+                                    return Err(anyhow!(
+                                        "Push modal preview returned zero outgoing commits"
+                                    ));
+                                }
+                                let first_oid = m.commits[0].oid.clone();
+                                m.selected_commit_oid = Some(first_oid.clone());
+                                let dir_key = m.commits[0]
+                                    .files
+                                    .iter()
+                                    .find_map(|f| f.path.rsplit_once('/').map(|(d, _)| d.to_string()))
+                                    .unwrap_or_else(|| "src".to_string());
+                                m.collapsed_dirs.insert(dir_key.clone());
+                                m.push_tags = true;
+                                m.push_tags_menu_open = true;
+                                m.push_tags_all = true;
+                                cx.notify();
+                                Ok(dir_key)
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                let m = v
+                                    .pending_push
+                                    .as_mut()
+                                    .ok_or_else(|| anyhow!("Push modal missing during toggle"))?;
+                                if !m.collapsed_dirs.remove(&push_dir_key) {
+                                    return Err(anyhow!(
+                                        "Push modal file tree dir '{push_dir_key}' was not collapsed"
+                                    ));
+                                }
+                                m.push_tags_all = false;
+                                m.push_tags_menu_open = false;
+                                cx.notify();
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.pending_push.is_some() {
+                                    return Err(anyhow!(
+                                        "Escape failed to dismiss Push modal after preview interaction"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(60, cx).await;
+
+                        // === L3 Scenario 14: Create Branch Modal Checkbox Toggles ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_text_prompt(
+                                    PendingTextPrompt::NewBranch { start_point: None },
+                                    window,
+                                    cx,
+                                );
+                                if !v.prompt_branch_checkout || v.prompt_branch_overwrite {
+                                    return Err(anyhow!(
+                                        "Create Branch defaults must be checkout=true, overwrite=false"
+                                    ));
+                                }
+                                v.prompt_branch_checkout = false;
+                                v.prompt_branch_overwrite = true;
+                                cx.notify();
+                                Ok(())
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                if v.prompt_branch_checkout || !v.prompt_branch_overwrite {
+                                    return Err(anyhow!(
+                                        "Create Branch checkbox toggles did not persist across render"
+                                    ));
+                                }
+                                // Re-opening NewBranch must reset checkbox defaults cleanly
+                                v.open_text_prompt(
+                                    PendingTextPrompt::NewBranch {
+                                        start_point: Some("main".to_string()),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                if !v.prompt_branch_checkout || v.prompt_branch_overwrite {
+                                    return Err(anyhow!(
+                                        "Re-opening Create Branch did not reset checkbox defaults"
+                                    ));
+                                }
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.pending_prompt.is_some() {
+                                    return Err(anyhow!(
+                                        "Escape failed to dismiss Create Branch modal"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(60, cx).await;
+
+                        // === L3 Scenario 15: Terminal Canvas Dimension Sync & Text Extraction ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.launch_terminal_tab(AgentPreset::Terminal, window, cx);
+                            });
+                        })?;
+                        for _ in 0..30 {
+                            let ready =
+                                view_task.read_with(cx, |v, _| !v.open_terminal_tabs.is_empty());
+                            if ready {
+                                break;
+                            }
+                            settle(100, cx).await;
+                        }
+                        settle(220, cx).await;
+                        let term_id = handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                let tab = v
+                                    .open_terminal_tabs
+                                    .first()
+                                    .ok_or_else(|| anyhow!("Terminal tab failed to launch"))?;
+                                let id = tab.id.clone();
+                                let pane_entity = tab.view.clone();
+                                pane_entity.update(cx, |pane, cx| {
+                                    let (m_cols, m_rows) = pane.measured_dims.get();
+                                    if m_cols < 20 || m_rows < 4 {
+                                        return Err(anyhow!(
+                                            "Terminal canvas measured_dims out of bounds: ({m_cols}, {m_rows})"
+                                        ));
+                                    }
+                                    let _ = pane.drain_stream(cx);
+                                    if pane.emulator.cols() != m_cols as usize
+                                        || pane.emulator.rows() != m_rows as usize
+                                    {
+                                        return Err(anyhow!(
+                                            "Terminal emulator dims ({}, {}) did not sync with measured ({m_cols}, {m_rows})",
+                                            pane.emulator.cols(),
+                                            pane.emulator.rows()
+                                        ));
+                                    }
+
+                                    // Verify explicit dimension sync on resize
+                                    pane.measured_dims.set((96, 28));
+                                    let _ = pane.drain_stream(cx);
+                                    if pane.emulator.cols() != 96 || pane.emulator.rows() != 28 {
+                                        return Err(anyhow!(
+                                            "Terminal resize sync failed: got ({}, {})",
+                                            pane.emulator.cols(),
+                                            pane.emulator.rows()
+                                        ));
+                                    }
+
+                                    // Feed deterministic ANSI text and verify multi-line extraction
+                                    pane.emulator.feed(
+                                        b"\x1b[2J\x1b[H\x1b[32mGRAFT_VERIFY_LINE_1\x1b[0m\r\nSECOND_ROW_TOKEN_42\r\n",
+                                    );
+                                    pane.invalidate_snapshot();
+                                    let row0 = pane.emulator.extract_text_range((0, 0), (0, 18));
+                                    if row0 != "GRAFT_VERIFY_LINE_1" {
+                                        return Err(anyhow!(
+                                            "Terminal single-row extraction mismatch: {row0:?}"
+                                        ));
+                                    }
+                                    let multi = pane.emulator.extract_text_range((0, 6), (1, 18));
+                                    if multi != "VERIFY_LINE_1\nSECOND_ROW_TOKEN_42" {
+                                        return Err(anyhow!(
+                                            "Terminal multi-row extraction mismatch: {multi:?}"
+                                        ));
+                                    }
+                                    cx.notify();
+                                    Ok::<(), anyhow::Error>(())
+                                })?;
+                                Ok::<String, anyhow::Error>(id)
+                            })
+                        })??;
+                        settle(100, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.close_center_terminal_tab(&term_id, cx);
+                                if !v.open_terminal_tabs.is_empty() {
+                                    return Err(anyhow!(
+                                        "close_center_terminal_tab did not remove terminal tab"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(60, cx).await;
+
+                        // === L3 Scenario 16: Context Menu Dismissal on Scroll & Outside Click ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_context_menu(
+                                    360.0,
+                                    220.0,
+                                    ContextMenuTarget::Branch {
+                                        name: "main".to_string(),
+                                        is_remote: false,
+                                    },
+                                    cx,
+                                );
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            let open = view_task.read(cx).context_menu.is_some();
+                            if !open {
+                                return Err(anyhow!(
+                                    "Context menu not open before scroll dismissal check"
+                                ));
+                            }
+                            dispatch_scroll(window, cx, 80.0, 80.0, 0.0, -60.0);
+                            Ok(())
+                        })??;
+                        settle(60, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            if view_task.read(cx).context_menu.is_some() {
+                                return Err(anyhow!(
+                                    "Context menu was not dismissed by wheel scroll on backdrop"
+                                ));
+                            }
+                            view_task.update(cx, |v, cx| {
+                                v.open_context_menu(
+                                    360.0,
+                                    220.0,
+                                    ContextMenuTarget::Branch {
+                                        name: "main".to_string(),
+                                        is_remote: false,
+                                    },
+                                    cx,
+                                );
+                            });
+                            Ok(())
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_click(window, cx, 80.0, 80.0, MouseButton::Left);
+                        })?;
+                        settle(60, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            if view_task.read(cx).context_menu.is_some() {
+                                return Err(anyhow!(
+                                    "Context menu was not dismissed by outside left click"
+                                ));
+                            }
+                            view_task.update(cx, |v, cx| {
+                                v.open_context_menu(
+                                    360.0,
+                                    220.0,
+                                    ContextMenuTarget::Branch {
+                                        name: "main".to_string(),
+                                        is_remote: false,
+                                    },
+                                    cx,
+                                );
+                            });
+                            Ok(())
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_click(window, cx, 80.0, 80.0, MouseButton::Right);
+                        })?;
+                        settle(60, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            if view_task.read(cx).context_menu.is_some() {
+                                return Err(anyhow!(
+                                    "Context menu was not dismissed by outside right click"
+                                ));
+                            }
+                            Ok(())
+                        })??;
 
                         Ok(())
                     }
