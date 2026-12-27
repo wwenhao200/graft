@@ -115,13 +115,17 @@ pub fn asset_filename_from_url(url: &str) -> String {
 }
 
 fn build_curl_command() -> Command {
-    let mut cmd = Command::new("curl");
     #[cfg(target_os = "windows")]
     {
+        let mut cmd = Command::new("curl");
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    cmd
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new("curl")
+    }
 }
 
 /// Validate that an updater URL uses HTTPS and contains no whitespace or control characters.
