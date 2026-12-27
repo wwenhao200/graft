@@ -237,6 +237,8 @@ pub struct TodoMatch {
 pub enum RollbackKind {
     /// Tracked file with staged and/or unstaged edits: restore index and working tree to `HEAD`.
     TrackedToHead,
+    /// Staged rename (`R `): unstage/remove destination path and restore `original_path` from `HEAD`.
+    RevertRename,
     /// Newly added staged file (`A `, absent from `HEAD`): unstage back to untracked without deleting from disk.
     UnstageAdded,
     /// Explicitly confirmed untracked file/directory: remove from disk within the repo root.
@@ -247,6 +249,7 @@ pub enum RollbackKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RollbackTarget {
     pub path: String,
+    pub original_path: Option<String>,
     pub kind: RollbackKind,
 }
 
@@ -412,10 +415,7 @@ pub async fn scan_staged_todos(repo: &Path) -> Result<Vec<TodoMatch>> {
         if let Some(hunk) = line.strip_prefix("@@ ") {
             // Parse `@@ -a,b +start,count @@`
             if let Some(plus_part) = hunk.split(" +").nth(1) {
-                let start_str = plus_part
-                    .split([',', ' '])
-                    .next()
-                    .unwrap_or("1");
+                let start_str = plus_part.split([',', ' ']).next().unwrap_or("1");
                 current_line = start_str.parse::<usize>().unwrap_or(1);
             }
             continue;
@@ -440,18 +440,79 @@ pub async fn scan_staged_todos(repo: &Path) -> Result<Vec<TodoMatch>> {
     Ok(matches)
 }
 
+/// Validate that `rel` is a non-empty relative path consisting solely of normal path segments
+/// (blocking `..`, root dirs, and Windows drive prefixes) and that its canonicalized parent stays within `repo`.
+fn validate_repo_relative_path(repo: &Path, rel: &str) -> Result<std::path::PathBuf> {
+    if rel.trim().is_empty() {
+        bail!("Refusing to modify empty path");
+    }
+    let rel_path = Path::new(rel);
+    let mut saw_normal = false;
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::Normal(_) => saw_normal = true,
+            _ => bail!("Refusing to access path outside repository: {rel}"),
+        }
+    }
+    if !saw_normal {
+        bail!("Refusing to access invalid relative path: {rel}");
+    }
+    let canon_repo = std::fs::canonicalize(repo)?;
+    let target = repo.join(rel_path);
+    if let Some(parent) = target.parent()
+        && parent.exists()
+    {
+        let canon_parent = std::fs::canonicalize(parent)?;
+        if !canon_parent.starts_with(&canon_repo) {
+            bail!("Refusing to traverse symlink outside repository: {rel}");
+        }
+    }
+    Ok(target)
+}
+
+fn remove_untracked_safely(target: &Path) -> Result<bool> {
+    let meta = match std::fs::symlink_metadata(target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    if meta.file_type().is_symlink() {
+        // Unlink the symlink itself; never recurse into its target via `remove_dir_all`.
+        if std::fs::remove_file(target).is_err() {
+            std::fs::remove_dir(target)?;
+        }
+        return Ok(true);
+    }
+    if meta.file_type().is_dir() {
+        std::fs::remove_dir_all(target)?;
+        Ok(true)
+    } else {
+        std::fs::remove_file(target)?;
+        Ok(true)
+    }
+}
+
 /// Safely rollback mixed working-tree targets:
 /// - `TrackedToHead`: restores both index and working tree to `HEAD`.
+/// - `RevertRename`: unstages/removes the renamed destination and restores `original_path` from `HEAD`.
 /// - `UnstageAdded`: removes from index (`git restore --staged`) without deleting from disk.
-/// - `DeleteUntracked`: deletes untracked path strictly inside `repo` (rejects `..` / absolute paths).
+/// - `DeleteUntracked`: deletes untracked path strictly inside `repo` (rejects traversal/symlinks/prefixes).
 pub async fn rollback_entries(repo: &Path, targets: &[RollbackTarget]) -> Result<RollbackSummary> {
     let mut tracked = Vec::new();
+    let mut renames: Vec<(&str, &str)> = Vec::new();
     let mut unstage_added = Vec::new();
     let mut delete_untracked = Vec::new();
 
     for t in targets {
         match t.kind {
             RollbackKind::TrackedToHead => tracked.push(t.path.as_str()),
+            RollbackKind::RevertRename => {
+                if let Some(orig) = t.original_path.as_deref() {
+                    renames.push((t.path.as_str(), orig));
+                } else {
+                    tracked.push(t.path.as_str());
+                }
+            }
             RollbackKind::UnstageAdded => unstage_added.push(t.path.as_str()),
             RollbackKind::DeleteUntracked => delete_untracked.push(t.path.as_str()),
         }
@@ -466,7 +527,41 @@ pub async fn rollback_entries(repo: &Path, targets: &[RollbackTarget]) -> Result
         if !out.success() {
             bail!("git restore tracked failed: {}", out.stderr.trim());
         }
-        summary.reverted = tracked.len();
+        summary.reverted += tracked.len();
+    }
+
+    for (dest, orig) in renames {
+        let dest_path = validate_repo_relative_path(repo, dest)?;
+        let out_unstage = run_git(repo, &["restore", "--staged", "--", dest]).await?;
+        if !out_unstage.success() {
+            let rm_out = run_git(repo, &["rm", "--cached", "-f", "--", dest]).await?;
+            if !rm_out.success() {
+                bail!(
+                    "unstage renamed destination failed: {}",
+                    rm_out.stderr.trim()
+                );
+            }
+        }
+        let _ = remove_untracked_safely(&dest_path)?;
+        let out_restore = run_git(
+            repo,
+            &[
+                "restore",
+                "--source=HEAD",
+                "--staged",
+                "--worktree",
+                "--",
+                orig,
+            ],
+        )
+        .await?;
+        if !out_restore.success() {
+            bail!(
+                "restore original renamed path failed: {}",
+                out_restore.stderr.trim()
+            );
+        }
+        summary.reverted += 1;
     }
 
     if !unstage_added.is_empty() {
@@ -479,30 +574,15 @@ pub async fn rollback_entries(repo: &Path, targets: &[RollbackTarget]) -> Result
             rm_args.extend(unstage_added.iter().copied());
             let rm_out = run_git(repo, &rm_args).await?;
             if !rm_out.success() {
-                bail!(
-                    "unstage added files failed: {}",
-                    rm_out.stderr.trim()
-                );
+                bail!("unstage added files failed: {}", rm_out.stderr.trim());
             }
         }
-        summary.unstaged = unstage_added.len();
+        summary.unstaged += unstage_added.len();
     }
 
     for rel in delete_untracked {
-        let rel_path = Path::new(rel);
-        if rel_path.is_absolute()
-            || rel_path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
-            bail!("Refusing to delete path outside repository: {rel}");
-        }
-        let target = repo.join(rel_path);
-        if target.is_dir() {
-            std::fs::remove_dir_all(&target)?;
-            summary.deleted += 1;
-        } else if target.exists() {
-            std::fs::remove_file(&target)?;
+        let target = validate_repo_relative_path(repo, rel)?;
+        if remove_untracked_safely(&target)? {
             summary.deleted += 1;
         }
     }
@@ -3310,6 +3390,7 @@ filename main.rs
             unborn.path(),
             &[RollbackTarget {
                 path: "fresh.txt".to_string(),
+                original_path: None,
                 kind: RollbackKind::UnstageAdded,
             }],
         )
@@ -3352,14 +3433,17 @@ filename main.rs
             &[
                 RollbackTarget {
                     path: "tracked.txt".to_string(),
+                    original_path: None,
                     kind: RollbackKind::TrackedToHead,
                 },
                 RollbackTarget {
                     path: "added.txt".to_string(),
+                    original_path: None,
                     kind: RollbackKind::UnstageAdded,
                 },
                 RollbackTarget {
                     path: "trash.txt".to_string(),
+                    original_path: None,
                     kind: RollbackKind::DeleteUntracked,
                 },
             ],
@@ -3388,10 +3472,59 @@ filename main.rs
             dir.path(),
             &[RollbackTarget {
                 path: "../escape.txt".to_string(),
+                original_path: None,
                 kind: RollbackKind::DeleteUntracked,
             }],
         )
         .await;
         assert!(err.is_err());
+    }
+
+    #[tokio::test]
+    async fn rollback_entries_rejects_rooted_prefix_and_reverts_staged_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("old.rs"), "fn old() {}\n").unwrap();
+        stage_files(dir.path(), &["old.rs"]).await.unwrap();
+        commit(dir.path(), "init").await.unwrap();
+
+        // Staged rename: old.rs -> new.rs
+        run_git(dir.path(), &["mv", "old.rs", "new.rs"])
+            .await
+            .unwrap();
+        let rename_sum = rollback_entries(
+            dir.path(),
+            &[RollbackTarget {
+                path: "new.rs".to_string(),
+                original_path: Some("old.rs".to_string()),
+                kind: RollbackKind::RevertRename,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(rename_sum.reverted, 1);
+        assert!(dir.path().join("old.rs").exists());
+        assert!(!dir.path().join("new.rs").exists());
+
+        // Reject rooted and Windows drive-prefix paths in DeleteUntracked
+        for bad in ["/escape.txt", "\\escape.txt", "C:escape.txt", ""] {
+            let err = rollback_entries(
+                dir.path(),
+                &[RollbackTarget {
+                    path: bad.to_string(),
+                    original_path: None,
+                    kind: RollbackKind::DeleteUntracked,
+                }],
+            )
+            .await;
+            assert!(err.is_err(), "expected error for unsafe path: {bad:?}");
+        }
     }
 }

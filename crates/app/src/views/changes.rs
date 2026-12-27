@@ -324,10 +324,25 @@ fn classify_rollback_kind(entry: &FileStatusEntry) -> Option<RollbackKind> {
     if entry.staged.is_none() && entry.unstaged == Some(ChangeKind::Untracked) {
         return Some(RollbackKind::DeleteUntracked);
     }
+    if entry.staged == Some(ChangeKind::Renamed) && entry.original_path.is_some() {
+        return Some(RollbackKind::RevertRename);
+    }
     if entry.staged == Some(ChangeKind::Added) {
         return Some(RollbackKind::UnstageAdded);
     }
     Some(RollbackKind::TrackedToHead)
+}
+
+fn entry_to_rollback_target(entry: &FileStatusEntry) -> Option<RollbackTarget> {
+    classify_rollback_kind(entry).map(|kind| RollbackTarget {
+        path: entry.path.clone(),
+        original_path: if kind == RollbackKind::RevertRename {
+            entry.original_path.clone()
+        } else {
+            None
+        },
+        kind,
+    })
 }
 
 /// Resolve rollback targets from the active Commit tree selection, strictly excluding ignored and conflicted entries.
@@ -353,18 +368,14 @@ pub(crate) fn resolve_rollback_targets(
                         Some(ChangeKind::Untracked | ChangeKind::Ignored)
                     ))
             })
-            .filter_map(|e| {
-                classify_rollback_kind(e).map(|kind| RollbackTarget {
-                    path: e.path.clone(),
-                    kind,
-                })
-            })
+            .filter_map(entry_to_rollback_target)
             .collect(),
         ChangesSelection::Group(ChangesGroupKind::Unversioned) => entries
             .iter()
             .filter(|e| e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked))
             .map(|e| RollbackTarget {
                 path: e.path.clone(),
+                original_path: None,
                 kind: RollbackKind::DeleteUntracked,
             })
             .collect(),
@@ -390,23 +401,13 @@ pub(crate) fn resolve_rollback_targets(
                     };
                     in_dir && in_group
                 })
-                .filter_map(|e| {
-                    classify_rollback_kind(e).map(|kind| RollbackTarget {
-                        path: e.path.clone(),
-                        kind,
-                    })
-                })
+                .filter_map(entry_to_rollback_target)
                 .collect()
         }
         ChangesSelection::File(path) => entries
             .iter()
             .find(|e| &e.path == path)
-            .and_then(|e| {
-                classify_rollback_kind(e).map(|kind| RollbackTarget {
-                    path: e.path.clone(),
-                    kind,
-                })
-            })
+            .and_then(entry_to_rollback_target)
             .into_iter()
             .collect(),
     }
@@ -559,8 +560,12 @@ impl GraftWindow {
             })
             .map(|e| e.path.clone())
             .collect();
-        let rollback_targets =
-            resolve_rollback_targets(self.changes_selected_node.as_ref(), entries);
+        let has_stageable_tracked = !crate::workbench::stageable_paths(entries).is_empty();
+        let effective_sel = self
+            .changes_selected_node
+            .clone()
+            .or_else(|| self.selected_file_path.clone().map(ChangesSelection::File));
+        let rollback_targets = resolve_rollback_targets(effective_sel.as_ref(), entries);
         let rollback_enabled = !rollback_targets.is_empty();
         let diff_target_path: Option<String> = match &self.changes_selected_node {
             Some(ChangesSelection::File(p)) => Some(p.clone()),
@@ -579,9 +584,17 @@ impl GraftWindow {
             CheckState::Unchecked
         };
         let vp_h = f32::from(window.viewport_size().height);
-        let avail_panel_h = (vp_h - p.s_f32(140.0)).max(220.0);
-        let effective_composer_h =
-            clamp_commit_composer_height(self.state.commit_composer_height_px, Some(avail_panel_h));
+        let bottom_dock_h = if self.shell.active_bottom_panel.is_some() {
+            self.shell.docks.bottom_height_px as f32
+        } else {
+            0.0
+        };
+        let avail_panel_h_window = (vp_h - bottom_dock_h - p.s_f32(140.0)).max(p.s_f32(220.0));
+        let avail_panel_h_logical = avail_panel_h_window / p.s_f32(1.0).max(0.5);
+        let effective_composer_h = clamp_commit_composer_height(
+            self.state.commit_composer_height_px,
+            Some(avail_panel_h_logical),
+        );
         let recent_commits_for_amend: Vec<(String, String)> = if self.commit_amend_target_open {
             self.workbench
                 .commits
@@ -808,17 +821,21 @@ impl GraftWindow {
         let shelf_count = self.shelves.len();
         let stash_count = self.stashes.len();
         let more_menu_btn = IntDropdown::anchored_popover(
-            IntIconButton::new("btn-commit-more", "icons/ui/more-vertical.svg", p)
-                .toolbar()
-                .active(self.commit_more_menu_open)
-                .tooltip(translate("changes.more_options"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    let next = !this.commit_more_menu_open;
-                    this.close_transient_popovers();
-                    this.commit_more_menu_open = next;
-                    cx.notify();
-                })),
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    IntIconButton::new("btn-commit-more", "icons/ui/more-vertical.svg", p)
+                        .toolbar()
+                        .active(self.commit_more_menu_open)
+                        .tooltip(translate("changes.more_options"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = !this.commit_more_menu_open;
+                            this.close_transient_popovers();
+                            this.commit_more_menu_open = next;
+                            cx.notify();
+                        })),
+                ),
             self.commit_more_menu_open,
             true,
             30.0,
@@ -983,18 +1000,22 @@ impl GraftWindow {
         };
         let shelve_toolbar_paths = staged_paths_for_shelve.clone();
         let view_options_btn = IntDropdown::anchored_popover(
-            IntIconButton::new("btn-changes-view-options", "icons/ui/eye.svg", p)
-                .toolbar()
-                .has_dropdown()
-                .active(self.changes_view_options_open)
-                .tooltip(translate("changes.view_options"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    let next = !this.changes_view_options_open;
-                    this.close_transient_popovers();
-                    this.changes_view_options_open = next;
-                    cx.notify();
-                })),
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    IntIconButton::new("btn-changes-view-options", "icons/ui/eye.svg", p)
+                        .toolbar()
+                        .has_dropdown()
+                        .active(self.changes_view_options_open)
+                        .tooltip(translate("changes.view_options"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            let next = !this.changes_view_options_open;
+                            this.close_transient_popovers();
+                            this.changes_view_options_open = next;
+                            cx.notify();
+                        })),
+                ),
             self.changes_view_options_open,
             false,
             30.0,
@@ -1708,7 +1729,7 @@ impl GraftWindow {
                                                     header_check,
                                                     p,
                                                 )
-                                                .disabled(tracked_total == 0)
+                                                .disabled(!has_stageable_tracked)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
                                                     if header_check == CheckState::Checked {
@@ -1917,6 +1938,8 @@ impl GraftWindow {
                 } else {
                     IntButtonVariant::Secondary
                 };
+                let drag_scale = p.s_f32(1.0);
+                let drag_start_h = effective_composer_h.round() as u32;
                 el.child(
                     div()
                         .id("commit-composer-splitter")
@@ -1928,9 +1951,14 @@ impl GraftWindow {
                         .cursor_row_resize()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.start_commit_composer_drag(f32::from(ev.position.y), cx);
+                                this.start_commit_composer_drag(
+                                    f32::from(ev.position.y),
+                                    drag_start_h,
+                                    drag_scale,
+                                    cx,
+                                );
                             }),
                         )
                         .child(
@@ -1984,6 +2012,9 @@ impl GraftWindow {
                                             .gap(p.s(2.0))
                                             .cursor_pointer()
                                             .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
                                                 let next = !this.commit_amend_target_open;
@@ -2066,21 +2097,9 @@ impl GraftWindow {
                                                                 this.commit_amend_target_open =
                                                                     false;
                                                                 if i == 0 {
-                                                                    if !this.amend_commit {
-                                                                        this.toggle_amend_commit(
-                                                                            window, cx,
-                                                                        );
-                                                                    } else {
-                                                                        let val = fill_msg.clone();
-                                                                        this.commit_input.update(
-                                                                            cx,
-                                                                            |input, cx| {
-                                                                                input.set_value(
-                                                                                    val, window, cx,
-                                                                                );
-                                                                            },
-                                                                        );
-                                                                    }
+                                                                    this.load_head_commit_message_into_composer(
+                                                                        true, cx,
+                                                                    );
                                                                 } else {
                                                                     let val = fill_msg.clone();
                                                                     this.commit_input.update(
@@ -2091,8 +2110,8 @@ impl GraftWindow {
                                                                             );
                                                                         },
                                                                     );
+                                                                    cx.notify();
                                                                 }
-                                                                cx.notify();
                                                             },
                                                         ))
                                                     }),
@@ -2126,21 +2145,27 @@ impl GraftWindow {
                                     .relative()
                                     .flex_shrink_0()
                                     .child(
-                                        IntIconButton::new(
-                                            "btn-commit-history",
-                                            "icons/ui/history.svg",
-                                            p,
-                                        )
-                                        .compact()
-                                        .active(self.commit_history_open)
-                                        .tooltip(translate("changes.commit_history"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            let next = !this.commit_history_open;
-                                            this.close_transient_popovers();
-                                            this.commit_history_open = next;
-                                            cx.notify();
-                                        })),
+                                        div()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .child(
+                                                IntIconButton::new(
+                                                    "btn-commit-history",
+                                                    "icons/ui/history.svg",
+                                                    p,
+                                                )
+                                                .compact()
+                                                .active(self.commit_history_open)
+                                                .tooltip(translate("changes.commit_history"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let next = !this.commit_history_open;
+                                                    this.close_transient_popovers();
+                                                    this.commit_history_open = next;
+                                                    cx.notify();
+                                                })),
+                                            ),
                                     )
                                     .when(self.commit_history_open, |el| {
                                         let list = div()
@@ -2220,22 +2245,28 @@ impl GraftWindow {
                                     .relative()
                                     .flex_shrink_0()
                                     .child(
-                                        IntIconButton::new(
-                                            "btn-commit-msg-actions",
-                                            "icons/ui/edit.svg",
-                                            p,
-                                        )
-                                        .compact()
-                                        .has_dropdown()
-                                        .active(self.commit_msg_actions_open)
-                                        .tooltip(translate("changes.message_actions"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            let next = !this.commit_msg_actions_open;
-                                            this.close_transient_popovers();
-                                            this.commit_msg_actions_open = next;
-                                            cx.notify();
-                                        })),
+                                        div()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .child(
+                                                IntIconButton::new(
+                                                    "btn-commit-msg-actions",
+                                                    "icons/ui/edit.svg",
+                                                    p,
+                                                )
+                                                .compact()
+                                                .has_dropdown()
+                                                .active(self.commit_msg_actions_open)
+                                                .tooltip(translate("changes.message_actions"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let next = !this.commit_msg_actions_open;
+                                                    this.close_transient_popovers();
+                                                    this.commit_msg_actions_open = next;
+                                                    cx.notify();
+                                                })),
+                                            ),
                                     )
                                     .when(self.commit_msg_actions_open, |el| {
                                         let tpl_opt = commit_tpl_for_actions.clone();
@@ -2276,22 +2307,12 @@ impl GraftWindow {
                                                     "changes.load_last_commit_message",
                                                 ))
                                                 .disabled(!has_last)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.commit_msg_actions_open = false;
-                                                        if let Some(msg) = last_opt.clone() {
-                                                            this.commit_input.update(
-                                                                cx,
-                                                                |input, cx| {
-                                                                    input.set_value(
-                                                                        msg, window, cx,
-                                                                    );
-                                                                },
-                                                            );
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )),
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.commit_msg_actions_open = false;
+                                                    this.load_head_commit_message_into_composer(
+                                                        false, cx,
+                                                    );
+                                                })),
                                         )
                                         .child(
                                             IntListRow::new("commit-msg-act-clear", p)
@@ -2807,10 +2828,12 @@ mod tests {
             vec![
                 RollbackTarget {
                     path: "src/mod.rs".into(),
+                    original_path: None,
                     kind: RollbackKind::TrackedToHead,
                 },
                 RollbackTarget {
                     path: "src/new_staged.rs".into(),
+                    original_path: None,
                     kind: RollbackKind::UnstageAdded,
                 },
             ]
@@ -2824,6 +2847,7 @@ mod tests {
             unversioned_targets,
             vec![RollbackTarget {
                 path: "untracked.md".into(),
+                original_path: None,
                 kind: RollbackKind::DeleteUntracked,
             }]
         );
@@ -2853,5 +2877,27 @@ mod tests {
         // On a short 300px viewport, clamp <= 55% (165px) so the tree keeps >= 100px.
         let clamped_short = clamp_commit_composer_height(380, Some(300.0));
         assert!((116.0..=165.0).contains(&clamped_short));
+    }
+
+    #[core::prelude::v1::test]
+    fn resolve_rollback_targets_classifies_staged_rename_with_original_path() {
+        let entries = vec![FileStatusEntry {
+            path: "src/new_name.rs".into(),
+            original_path: Some("src/old_name.rs".into()),
+            staged: Some(ChangeKind::Renamed),
+            unstaged: None,
+        }];
+        let targets = resolve_rollback_targets(
+            Some(&ChangesSelection::File("src/new_name.rs".into())),
+            &entries,
+        );
+        assert_eq!(
+            targets,
+            vec![RollbackTarget {
+                path: "src/new_name.rs".into(),
+                original_path: Some("src/old_name.rs".into()),
+                kind: RollbackKind::RevertRename,
+            }]
+        );
     }
 }

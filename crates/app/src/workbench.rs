@@ -85,12 +85,19 @@ where
         .map_err(|_| anyhow::anyhow!("background worker task canceled"))
 }
 
-/// Filter working-tree status entries down to paths safe to stage (never silently stage `UU` conflicts).
+/// Filter tracked working-tree status entries down to paths safe to stage under `Changes`
+/// (never silently stage `UU` conflicts, `!!` ignored entries, or `??` unversioned files).
 pub(crate) fn stageable_paths(entries: &[FileStatusEntry]) -> Vec<String> {
     entries
         .iter()
         .filter(|e| {
-            e.staged != Some(ChangeKind::Conflicted) && e.unstaged != Some(ChangeKind::Conflicted)
+            e.staged != Some(ChangeKind::Conflicted)
+                && e.unstaged != Some(ChangeKind::Conflicted)
+                && !(e.staged.is_none()
+                    && matches!(
+                        e.unstaged,
+                        Some(ChangeKind::Untracked | ChangeKind::Ignored)
+                    ))
         })
         .map(|e| e.path.clone())
         .collect()
@@ -205,7 +212,10 @@ pub(crate) enum ChangesGroupKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChangesSelection {
     Group(ChangesGroupKind),
-    Dir { group: ChangesGroupKind, key: String },
+    Dir {
+        group: ChangesGroupKind,
+        key: String,
+    },
     File(String),
 }
 
@@ -223,7 +233,11 @@ pub(crate) fn count_dirty_status_entries(
 
 /// Return the subject-line character length if the first line of `message` exceeds 72 characters.
 pub(crate) fn check_subject_line_length(message: &str) -> Option<usize> {
-    let first_len = message.lines().next().map(|l| l.chars().count()).unwrap_or(0);
+    let first_len = message
+        .lines()
+        .next()
+        .map(|l| l.chars().count())
+        .unwrap_or(0);
     (first_len > 72).then_some(first_len)
 }
 
@@ -985,8 +999,9 @@ pub struct GraftWindow {
     pub(crate) commit_split_menu_open: bool,
     pub(crate) commit_author_input: Entity<InputState>,
     pub(crate) pending_commit_input_clear: bool,
+    pub(crate) pending_commit_input_replace: Option<String>,
     pub(crate) pending_commit_author_clear: bool,
-    pub(crate) commit_composer_drag_start: Option<(f32, u32)>,
+    pub(crate) commit_composer_drag_start: Option<(f32, u32, f32)>,
 
     // Commit / Agents / Console / Reflog state
     pub(crate) amend_commit: bool,
@@ -1155,6 +1170,14 @@ impl GraftWindow {
             |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.submit_pending_prompt(cx);
+                }
+            },
+        );
+        let commit_author_sub = cx.subscribe(
+            &commit_author_input,
+            |_this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
                 }
             },
         );
@@ -1572,6 +1595,7 @@ impl GraftWindow {
             commit_split_menu_open: false,
             commit_author_input,
             pending_commit_input_clear: false,
+            pending_commit_input_replace: None,
             pending_commit_author_clear: false,
             commit_composer_drag_start: None,
             amend_commit: false,
@@ -1662,6 +1686,7 @@ impl GraftWindow {
                 file_viewer_replace_sub,
                 file_viewer_goto_sub,
                 prompt_sub,
+                commit_author_sub,
                 merge_sub,
                 file_editor_sub,
                 diff_right_editor_sub,
@@ -3691,6 +3716,9 @@ impl GraftWindow {
         self.commit_input.update(cx, |input, cx| {
             input.set_placeholder(translate("changes.commit_placeholder"), window, cx);
         });
+        self.commit_author_input.update(cx, |input, cx| {
+            input.set_placeholder(translate("changes.opt_author_placeholder"), window, cx);
+        });
         self.palette_input.update(cx, |input, cx| {
             input.set_placeholder(translate("palette.search_placeholder"), window, cx);
         });
@@ -4075,6 +4103,7 @@ impl GraftWindow {
         self.commit_msg_actions_open = false;
         self.commit_options_open = false;
         self.pending_commit_input_clear = false;
+        self.pending_commit_input_replace = None;
         self.pending_commit_author_clear = true;
         self.commit_composer_drag_start = None;
         self.amend_commit = false;
@@ -4504,17 +4533,73 @@ impl GraftWindow {
         }
     }
 
-    pub(crate) fn start_commit_composer_drag(&mut self, start_y: f32, cx: &mut Context<Self>) {
-        self.commit_composer_drag_start = Some((start_y, self.state.commit_composer_height_px));
+    pub(crate) fn close_commit_anchored_popovers(&mut self) -> bool {
+        let had = self.commit_more_menu_open
+            || self.changes_view_options_open
+            || self.commit_amend_target_open
+            || self.commit_history_open
+            || self.commit_msg_actions_open;
+        self.commit_more_menu_open = false;
+        self.changes_view_options_open = false;
+        self.commit_amend_target_open = false;
+        self.commit_history_open = false;
+        self.commit_msg_actions_open = false;
+        had
+    }
+
+    pub(crate) fn load_head_commit_message_into_composer(
+        &mut self,
+        enable_amend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if enable_amend {
+            self.amend_commit = true;
+        }
+        if !self.has_valid_repo {
+            cx.notify();
+            return;
+        }
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let msg = run_bg(&bg_rt, async move {
+                ops::read_head_commit_message(&repo).await.ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(full_msg) = msg {
+                let _ = this.update(cx, |view, cx| {
+                    if view.repo_generation != req_gen || !view.has_valid_repo {
+                        return;
+                    }
+                    view.pending_commit_input_replace = Some(full_msg);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn start_commit_composer_drag(
+        &mut self,
+        start_y: f32,
+        effective_start_h: u32,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_composer_drag_start = Some((start_y, effective_start_h, scale.max(0.5)));
         cx.notify();
     }
 
     pub(crate) fn update_commit_composer_drag(&mut self, current_y: f32, cx: &mut Context<Self>) {
-        let Some((start_y, start_h)) = self.commit_composer_drag_start else {
+        let Some((start_y, start_h, scale)) = self.commit_composer_drag_start else {
             return;
         };
-        // Dragging upward (smaller Y) expands the Commit Message composer height.
-        let delta = (start_y - current_y).round() as i32;
+        // Dragging upward (smaller Y) expands the Commit Message composer height (1:1 in logical pixels).
+        let delta = ((start_y - current_y) / scale).round() as i32;
         let next = (start_h as i32 + delta).clamp(
             crate::config::COMMIT_COMPOSER_HEIGHT_MIN_PX as i32,
             crate::config::COMMIT_COMPOSER_HEIGHT_MAX_PX as i32,
@@ -4752,6 +4837,9 @@ impl GraftWindow {
             });
             self.welcome_search_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("welcome.search_recent"), window, cx);
+            });
+            self.commit_author_input.update(cx, |input, cx| {
+                input.set_placeholder(translate("changes.opt_author_placeholder"), window, cx);
             });
         }
     }
@@ -7608,7 +7696,7 @@ impl GraftWindow {
             .map(|c| {
                 c.status_entries
                     .iter()
-                    .filter(|e| e.staged.is_some())
+                    .filter(|e| e.staged.is_some() && e.staged != Some(ChangeKind::Conflicted))
                     .map(|e| e.path.clone())
                     .collect()
             })
@@ -9621,6 +9709,11 @@ impl Render for GraftWindow {
                 input.set_value("", window, cx);
             });
         }
+        if let Some(replace_text) = self.pending_commit_input_replace.take() {
+            self.commit_input.update(cx, |input, cx| {
+                input.set_value(replace_text, window, cx);
+            });
+        }
         if self.pending_commit_author_clear {
             self.pending_commit_author_clear = false;
             self.commit_author_input.update(cx, |input, cx| {
@@ -9807,12 +9900,18 @@ impl Render for GraftWindow {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.dismiss_blame_popover(cx);
+                    if this.close_commit_anchored_popovers() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _, _, cx| {
                     this.dismiss_blame_popover(cx);
+                    if this.close_commit_anchored_popovers() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this, _, _, cx| {
@@ -10375,5 +10474,36 @@ mod review_fix_tests {
         assert!(check_subject_line_length(&ok_72).is_none());
         assert!(check_subject_line_length(&ok_multiline).is_none());
         assert_eq!(check_subject_line_length(&too_long), Some(73));
+    }
+
+    #[core::prelude::v1::test]
+    fn stageable_paths_excludes_conflicted_and_ignored_files() {
+        let entries = vec![
+            graft_git_core::pool::FileStatusEntry {
+                path: "src/ok.rs".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(graft_git_core::pool::ChangeKind::Modified),
+            },
+            graft_git_core::pool::FileStatusEntry {
+                path: "src/conflict.rs".into(),
+                original_path: None,
+                staged: Some(graft_git_core::pool::ChangeKind::Conflicted),
+                unstaged: Some(graft_git_core::pool::ChangeKind::Conflicted),
+            },
+            graft_git_core::pool::FileStatusEntry {
+                path: "target/".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(graft_git_core::pool::ChangeKind::Ignored),
+            },
+            graft_git_core::pool::FileStatusEntry {
+                path: "untracked.md".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(graft_git_core::pool::ChangeKind::Untracked),
+            },
+        ];
+        assert_eq!(stageable_paths(&entries), vec!["src/ok.rs".to_string()]);
     }
 }

@@ -184,7 +184,12 @@ impl IntDropdown {
             .flex_shrink_0()
             .child(trigger)
             .when(open, |el| {
-                let mut host = div().absolute().top(palette.s(offset_y_px)).occlude();
+                let mut host = div()
+                    .absolute()
+                    .top(palette.s(offset_y_px))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
                 host = if align_right {
                     host.right_0()
                 } else {

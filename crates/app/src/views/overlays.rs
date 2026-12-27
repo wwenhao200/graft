@@ -17,8 +17,8 @@ use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntAlertDialog, IntAlertKind, IntBadge, IntButton, IntButtonVariant,
     IntCheckbox, IntContextMenu, IntDropdown, IntDropdownOption, IntIconButton, IntLink,
-    IntListRow, IntMenuItem, IntModalDialog, IntPopoverCard, IntTextField, IntToast, IntUiPalette,
-    ScrollableElement,
+    IntListRow, IntMenuItem, IntModalDialog, IntPopoverBackdrop, IntPopoverCard, IntTextField,
+    IntToast, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_search_matches};
 use graft_ui_shell::{RightPanel, ToolPanel};
@@ -2011,7 +2011,8 @@ impl GraftWindow {
                 let mut deleted = 0usize;
                 for tgt in targets {
                     match tgt.kind {
-                        graft_git_core::ops::RollbackKind::TrackedToHead => reverted += 1,
+                        graft_git_core::ops::RollbackKind::TrackedToHead
+                        | graft_git_core::ops::RollbackKind::RevertRename => reverted += 1,
                         graft_git_core::ops::RollbackKind::UnstageAdded => unstaged += 1,
                         graft_git_core::ops::RollbackKind::DeleteUntracked => deleted += 1,
                     }
@@ -2151,24 +2152,24 @@ impl GraftWindow {
             }))
             .secondary_action(
                 IntButton::new("btn-confirm-cancel", cancel_label, p)
-                .variant(IntButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.pending_confirm = None;
-                    cx.notify();
-                })),
-        )
-        .primary_action(
-            IntButton::new("btn-confirm-danger", confirm_label, p)
-                .variant(if is_apply_patch {
-                    IntButtonVariant::Primary
-                } else {
-                    IntButtonVariant::Danger
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.action_confirm_pending(cx);
-                })),
-        )
-        .into_any_element()
+                    .variant(IntButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pending_confirm = None;
+                        cx.notify();
+                    })),
+            )
+            .primary_action(
+                IntButton::new("btn-confirm-danger", confirm_label, p)
+                    .variant(if is_apply_patch {
+                        IntButtonVariant::Primary
+                    } else {
+                        IntButtonVariant::Danger
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.action_confirm_pending(cx);
+                    })),
+            )
+            .into_any_element()
     }
 
     /// Top warning banner when a Merge / Rebase / Cherry-Pick / Revert is in progress.
@@ -5618,17 +5619,16 @@ impl GraftWindow {
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
         let card_w = p.s_f32(328.0);
-        let est_h = p.s_f32(340.0);
         let margin = p.s_f32(12.0);
-        let desired_left = p.s_f32(
-            (graft_ui_shell::STRIPE_WIDTH_PX + self.state.left_dock_width_px) as f32 + 10.0,
-        );
+        // `self.shell.docks.left_width_px` is already in unscaled window pixels; only scale stripe & gap.
+        let desired_left = p.s_f32(graft_ui_shell::STRIPE_WIDTH_PX as f32)
+            + self.shell.docks.left_width_px as f32
+            + p.s_f32(10.0);
         let left = desired_left
             .min((vp_w - card_w - margin).max(margin))
             .max(margin);
         let desired_bottom = p.s_f32(graft_ui_shell::STATUS_BAR_HEIGHT_PX as f32 + 12.0);
         let max_h = (vp_h - desired_bottom - margin).clamp(p.s_f32(220.0), p.s_f32(460.0));
-        let _ = est_h;
 
         let signoff_state = if self.commit_signoff {
             CheckState::Checked
@@ -5686,6 +5686,7 @@ impl GraftWindow {
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
@@ -5807,34 +5808,23 @@ impl GraftWindow {
                                     translate("changes.open_in_settings"),
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.commit_options_open = false;
-                                    this.open_settings_at(SettingsCategory::Git, cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.commit_options_open = false;
+                                        this.open_settings_at(SettingsCategory::Git, cx);
+                                    },
+                                )),
                             ),
                     )
                     .overflow_scrollbar(),
             );
 
         deferred(
-            div()
-                .id("commit-options-popover-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.commit_options_open = false;
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, _, cx| {
-                        this.commit_options_open = false;
-                        cx.notify();
-                    }),
-                )
+            IntPopoverBackdrop::new("commit-options-popover-backdrop")
+                .on_dismiss(cx.listener(|this, _, _, cx| {
+                    this.commit_options_open = false;
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .absolute()

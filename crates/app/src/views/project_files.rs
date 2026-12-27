@@ -697,6 +697,16 @@ pub(crate) fn build_git_status_kind_maps(
             continue;
         };
         let normalized = entry.path.replace('\\', "/");
+        if kind == ChangeKind::Ignored {
+            let trimmed = normalized.trim_end_matches('/');
+            if normalized.ends_with('/') {
+                dir_kinds.entry(trimmed.to_string()).or_insert(kind);
+            } else {
+                file_kinds.entry(trimmed.to_string()).or_insert(kind);
+            }
+            // Do not propagate Ignored status upward to tracked parent directories.
+            continue;
+        }
         file_kinds
             .entry(normalized.clone())
             .and_modify(|existing| {
@@ -2906,5 +2916,31 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(!rows[1].is_loading);
         assert_eq!(rows[1].rel_path, "packages/core");
+    }
+
+    #[core::prelude::v1::test]
+    fn git_status_kind_maps_do_not_propagate_ignored_to_parent_dirs() {
+        let entries = vec![
+            FileStatusEntry {
+                path: "src/debug.log".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Ignored),
+            },
+            FileStatusEntry {
+                path: "target/".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Ignored),
+            },
+        ];
+        let (files, dirs) = build_git_status_kind_maps(&entries);
+        assert_eq!(files.get("src/debug.log"), Some(&ChangeKind::Ignored));
+        assert_eq!(dirs.get("target"), Some(&ChangeKind::Ignored));
+        assert_eq!(
+            dirs.get("src"),
+            None,
+            "Ignored child files must not tint tracked parent directories"
+        );
     }
 }

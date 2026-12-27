@@ -2465,7 +2465,7 @@ pub fn max_workers() -> usize {
                                 );
                                 // Drag composer splitter upward and verify clamped height update
                                 let prev_h = v.state.commit_composer_height_px;
-                                v.start_commit_composer_drag(600.0, cx);
+                                v.start_commit_composer_drag(600.0, prev_h, 1.0, cx);
                                 v.update_commit_composer_drag(540.0, cx);
                                 v.finish_commit_composer_drag(cx);
                                 if v.state.commit_composer_height_px <= prev_h {
