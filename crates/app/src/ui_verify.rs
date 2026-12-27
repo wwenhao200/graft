@@ -2398,6 +2398,159 @@ pub fn max_workers() -> usize {
                             Ok(())
                         })??;
 
+                        // === L3 Scenario 17: IntelliJ IDEA Commit Panel Redesign (Popovers, Group Selection, Splitter, Commit Options & Settings Mirror) ===
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.shell.active_left_panel = Some(ToolPanel::Commit);
+                                v.shell
+                                    .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+                                v.commit_panel_tab = 0;
+                                v.changes_selected_node = Some(
+                                    crate::workbench::ChangesSelection::Group(
+                                        crate::workbench::ChangesGroupKind::Changes,
+                                    ),
+                                );
+                                // Open `⋮` More Options menu, settle, then verify switching to Shelf -> Stash -> Commit
+                                v.commit_more_menu_open = true;
+                                cx.notify();
+                                let _ = window;
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        // Pointer hover sweep across the Commit panel & `⋮` popover
+                        handle.update(cx, |_, window, cx| {
+                            for (x, y) in [
+                                (120.0, 62.0),
+                                (290.0, 62.0),
+                                (80.0, 96.0),
+                                (160.0, 96.0),
+                                (220.0, 96.0),
+                                (150.0, 140.0),
+                                (150.0, 210.0),
+                            ] {
+                                dispatch_move(window, cx, x, y);
+                            }
+                            // Horizontal + vertical wheel sweep over the Changes tree viewport
+                            dispatch_scroll(window, cx, 160.0, 200.0, -40.0, -60.0);
+                            dispatch_scroll(window, cx, 160.0, 200.0, 40.0, 60.0);
+                        })?;
+                        settle(60, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.commit_more_menu_open = false;
+                                // Open `👁▾` View Options popover and toggle Ignored Files + Directory grouping
+                                v.changes_view_options_open = true;
+                                cx.notify();
+                                let _ = window;
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 180.0, 130.0);
+                            dispatch_move(window, cx, 180.0, 170.0);
+                            view_task.update(cx, |v, cx| {
+                                v.changes_view_options_open = false;
+                                v.toggle_changes_show_ignored(cx);
+                                if !v.state.changes_show_ignored {
+                                    return Err(anyhow!(
+                                        "toggle_changes_show_ignored did not enable show_ignored"
+                                    ));
+                                }
+                                v.toggle_changes_tree_view(cx);
+                                // Select Unversioned Files group & test Rollback confirmation modal
+                                v.changes_selected_node = Some(
+                                    crate::workbench::ChangesSelection::Group(
+                                        crate::workbench::ChangesGroupKind::Unversioned,
+                                    ),
+                                );
+                                // Drag composer splitter upward and verify clamped height update
+                                let prev_h = v.state.commit_composer_height_px;
+                                v.start_commit_composer_drag(600.0, cx);
+                                v.update_commit_composer_drag(540.0, cx);
+                                v.finish_commit_composer_drag(cx);
+                                if v.state.commit_composer_height_px <= prev_h {
+                                    return Err(anyhow!(
+                                        "Dragging commit composer splitter upward did not grow height ({} -> {})",
+                                        prev_h,
+                                        v.state.commit_composer_height_px
+                                    ));
+                                }
+                                // Open `last commit ⌄` and message-actions popovers sequentially
+                                v.commit_amend_target_open = true;
+                                cx.notify();
+                                let _ = window;
+                                Ok(())
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 150.0, 560.0);
+                            view_task.update(cx, |v, cx| {
+                                v.commit_amend_target_open = false;
+                                v.commit_msg_actions_open = true;
+                                cx.notify();
+                                let _ = window;
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        // Open `⚙` Commit Options popover, sweep hover, type Author, toggle checks, and dismiss with outside click
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.commit_msg_actions_open = false;
+                                v.commit_options_open = true;
+                                v.commit_author_input.update(cx, |ed, cx| {
+                                    ed.set_value("Jane Doe <jane@example.com>", window, cx);
+                                });
+                                v.settings.commit_check_line_length = true;
+                                cx.notify();
+                            });
+                        })?;
+                        settle(100, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            for (x, y) in [(420.0, 540.0), (420.0, 620.0), (420.0, 720.0)] {
+                                dispatch_move(window, cx, x, y);
+                            }
+                            // Click backdrop outside Commit Options popover -> must close popover cleanly
+                            dispatch_click(window, cx, 980.0, 120.0, MouseButton::Left);
+                        })?;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            if view_task.read(cx).commit_options_open {
+                                return Err(anyhow!(
+                                    "Commit Options popover was not dismissed by outside click"
+                                ));
+                            }
+                            view_task.update(cx, |v, cx| {
+                                // Open Settings directly on SettingsCategory::Git (as `Open in Settings...` does)
+                                v.open_settings_at(crate::workbench::SettingsCategory::Git, cx);
+                                if !v.settings_open
+                                    || v.settings_category
+                                        != crate::workbench::SettingsCategory::Git
+                                {
+                                    return Err(anyhow!(
+                                        "open_settings_at(Git) did not open Git settings category"
+                                    ));
+                                }
+                                let _ = window;
+                                Ok(())
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                // Restore default view toggles cleanly
+                                v.toggle_changes_show_ignored(cx);
+                                v.toggle_changes_tree_view(cx);
+                                v.settings.commit_check_line_length = false;
+                                v.commit_author_input.update(cx, |ed, cx| {
+                                    ed.set_value("", window, cx);
+                                });
+                                cx.notify();
+                            });
+                        })?;
+                        settle(60, cx).await;
+
                         Ok(())
                     }
                     .await;

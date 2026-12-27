@@ -1,9 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::config::{
-    COMMIT_COMPOSER_HEIGHT_MAX_PX, COMMIT_COMPOSER_HEIGHT_MIN_PX,
-};
+use crate::config::{COMMIT_COMPOSER_HEIGHT_MAX_PX, COMMIT_COMPOSER_HEIGHT_MIN_PX};
 use crate::workbench::{ChangesGroupKind, ChangesSelection, DiffStagedScope, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -246,10 +244,7 @@ pub(crate) fn file_type_icon_path(file_name: &str) -> &'static str {
     {
         return "icons/ui/files/text.svg";
     }
-    let ext = lower
-        .rsplit_once('.')
-        .map(|(_, e)| e)
-        .unwrap_or("");
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
     match ext {
         "md" | "mdx" | "markdown" => "icons/ui/files/markdown.svg",
         "properties" | "toml" | "yml" | "yaml" | "ini" | "cfg" | "conf" | "env" => {
@@ -290,7 +285,11 @@ fn change_kind_label(kind: ChangeKind) -> String {
 fn format_entry_tooltip(entry: &FileStatusEntry) -> String {
     let status = match (entry.staged, entry.unstaged) {
         (Some(s), Some(u)) if s == u => {
-            format!("{} ({})", change_kind_label(s), translate("changes.status_staged"))
+            format!(
+                "{} ({})",
+                change_kind_label(s),
+                translate("changes.status_staged")
+            )
         }
         (Some(s), Some(u)) => format!(
             "{} ({}) / {}",
@@ -298,7 +297,11 @@ fn format_entry_tooltip(entry: &FileStatusEntry) -> String {
             translate("changes.status_staged"),
             change_kind_label(u)
         ),
-        (Some(s), None) => format!("{} ({})", change_kind_label(s), translate("changes.status_staged")),
+        (Some(s), None) => format!(
+            "{} ({})",
+            change_kind_label(s),
+            translate("changes.status_staged")
+        ),
         (None, Some(u)) => change_kind_label(u),
         (None, None) => String::new(),
     };
@@ -373,11 +376,13 @@ pub(crate) fn resolve_rollback_targets(
                     let norm = e.path.replace('\\', "/");
                     let in_dir = norm.starts_with(&prefix);
                     let in_group = match group {
-                        ChangesGroupKind::Changes => !(e.staged.is_none()
-                            && matches!(
-                                e.unstaged,
-                                Some(ChangeKind::Untracked | ChangeKind::Ignored)
-                            )),
+                        ChangesGroupKind::Changes => {
+                            !(e.staged.is_none()
+                                && matches!(
+                                    e.unstaged,
+                                    Some(ChangeKind::Untracked | ChangeKind::Ignored)
+                                ))
+                        }
                         ChangesGroupKind::Unversioned => {
                             e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked)
                         }
@@ -554,7 +559,8 @@ impl GraftWindow {
             })
             .map(|e| e.path.clone())
             .collect();
-        let rollback_targets = resolve_rollback_targets(self.changes_selected_node.as_ref(), entries);
+        let rollback_targets =
+            resolve_rollback_targets(self.changes_selected_node.as_ref(), entries);
         let rollback_enabled = !rollback_targets.is_empty();
         let diff_target_path: Option<String> = match &self.changes_selected_node {
             Some(ChangesSelection::File(p)) => Some(p.clone()),
@@ -1084,11 +1090,8 @@ impl GraftWindow {
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
-                if this.close_transient_popovers() {
-                    cx.notify();
-                } else {
-                    cx.notify();
-                }
+                let _ = this.close_transient_popovers();
+                cx.notify();
             }))
             // IntelliJ Islands Commit Header (Option A: clean `Commit  ⋮ —`, dynamic Shelf/Stash tabs when needed)
             .child(panel_header)
@@ -2773,19 +2776,24 @@ mod tests {
             file_type_icon_path("package.json"),
             "icons/ui/files/json.svg"
         );
-        assert_eq!(
-            file_type_icon_path(".cron-lock"),
-            "icons/ui/files/text.svg"
-        );
+        assert_eq!(file_type_icon_path(".cron-lock"), "icons/ui/files/text.svg");
         assert_eq!(file_type_icon_path("mystery.bin"), "icons/ui/file.svg");
     }
 
     #[core::prelude::v1::test]
     fn resolve_rollback_targets_classifies_tracked_added_untracked_and_excludes_ignored() {
         let entries = vec![
-            make_entry("src/mod.rs", Some(ChangeKind::Modified), Some(ChangeKind::Modified)),
+            make_entry(
+                "src/mod.rs",
+                Some(ChangeKind::Modified),
+                Some(ChangeKind::Modified),
+            ),
             make_entry("src/new_staged.rs", Some(ChangeKind::Added), None),
-            make_entry("src/conflict.rs", Some(ChangeKind::Conflicted), Some(ChangeKind::Conflicted)),
+            make_entry(
+                "src/conflict.rs",
+                Some(ChangeKind::Conflicted),
+                Some(ChangeKind::Conflicted),
+            ),
             make_entry("untracked.md", None, Some(ChangeKind::Untracked)),
             make_entry("target/", None, Some(ChangeKind::Ignored)),
         ];
@@ -2844,6 +2852,6 @@ mod tests {
         assert_eq!(clamp_commit_composer_height(600, None), 380.0);
         // On a short 300px viewport, clamp <= 55% (165px) so the tree keeps >= 100px.
         let clamped_short = clamp_commit_composer_height(380, Some(300.0));
-        assert!(clamped_short <= 165.0 && clamped_short >= 116.0);
+        assert!((116.0..=165.0).contains(&clamped_short));
     }
 }
