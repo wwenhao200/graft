@@ -1,0 +1,3781 @@
+{
+  "capturedAt": "2026-12-25T12:11:51.771Z",
+  "channel": "j6tu7euj",
+  "pageId": "6222:74504",
+  "pageName": "Toggle",
+  "topLevelCount": 3,
+  "children": [
+    {
+      "id": "7906:64882",
+      "name": "Examples",
+      "type": "SECTION",
+      "fills": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#ffffff"
+        }
+      ],
+      "strokes": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#d3d5db"
+        }
+      ],
+      "absoluteBoundingBox": {
+        "x": -137,
+        "y": 23,
+        "width": 823,
+        "height": 525
+      },
+      "children": [
+        {
+          "id": "7906:65236",
+          "name": "Search Everywhere / Actions",
+          "type": "FRAME",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "strokes": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#c9ccd6"
+            }
+          ],
+          "cornerRadius": 8,
+          "absoluteBoundingBox": {
+            "x": -51,
+            "y": 123,
+            "width": 650,
+            "height": 320
+          },
+          "children": [
+            {
+              "id": "7906:65237",
+              "name": "Header",
+              "type": "FRAME",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#f7f8fa"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -51,
+                "y": 123,
+                "width": 650,
+                "height": 41
+              },
+              "children": [
+                {
+                  "id": "7906:65238",
+                  "name": "Border",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#ebecf0"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 163,
+                    "width": 650,
+                    "height": 1
+                  }
+                },
+                {
+                  "id": "7906:65239",
+                  "name": "Right",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": 340,
+                    "y": 127,
+                    "width": 244,
+                    "height": 32
+                  },
+                  "children": [
+                    {
+                      "id": "7906:65240",
+                      "name": "Checkbox",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 340,
+                        "y": 127,
+                        "width": 184,
+                        "height": 32
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65240;8006:74990",
+                          "name": "Checkbox",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 340,
+                            "y": 127,
+                            "width": 184,
+                            "height": 32
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65240;7944:75598",
+                              "name": "_Checkbox",
+                              "type": "INSTANCE",
+                              "cornerRadius": 3,
+                              "absoluteBoundingBox": {
+                                "x": 340,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65240;7944:75598;7937:67873",
+                                  "name": "Checkbox",
+                                  "type": "FRAME",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "visible": false,
+                                      "type": "SOLID",
+                                      "color": "#ffffff"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 340,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65240;7944:75598;7937:67874",
+                                      "name": "Checkbox",
+                                      "type": "RECTANGLE",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#ffffff"
+                                        }
+                                      ],
+                                      "strokes": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#a8adbd"
+                                        }
+                                      ],
+                                      "cornerRadius": 3,
+                                      "absoluteBoundingBox": {
+                                        "x": 340,
+                                        "y": 135,
+                                        "width": 16,
+                                        "height": 16
+                                      }
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65240;6504:83214",
+                              "name": "Content",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 364,
+                                "y": 135,
+                                "width": 160,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65240;3590:81639",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 364,
+                                    "y": 135,
+                                    "width": 160,
+                                    "height": 16
+                                  },
+                                  "characters": "Include non-project items",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65240;8295:74908",
+                                  "name": "Hint",
+                                  "type": "FRAME",
+                                  "absoluteBoundingBox": {
+                                    "x": 397,
+                                    "y": 135,
+                                    "width": 24,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65240;6504:82797",
+                                      "name": "Hint",
+                                      "type": "TEXT",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#6c707e"
+                                        }
+                                      ],
+                                      "absoluteBoundingBox": {
+                                        "x": 397,
+                                        "y": 136,
+                                        "width": 20,
+                                        "height": 16
+                                      },
+                                      "characters": "⌘E",
+                                      "style": {
+                                        "fontFamily": "Inter",
+                                        "fontStyle": "Medium",
+                                        "fontWeight": 500,
+                                        "fontSize": 12,
+                                        "textAlignHorizontal": "LEFT",
+                                        "letterSpacing": 0,
+                                        "lineHeightPx": 16
+                                      }
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I7906:65240;8006:75326",
+                          "name": "Hint",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "visible": false,
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 340,
+                            "y": 160,
+                            "width": 81,
+                            "height": 18
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65240;8006:75326;8006:72905",
+                              "name": "Hint",
+                              "type": "TEXT",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#6c707e"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 340,
+                                "y": 160,
+                                "width": 57,
+                                "height": 16
+                              },
+                              "characters": "Hint",
+                              "style": {
+                                "fontFamily": "Inter",
+                                "fontStyle": "Medium",
+                                "fontWeight": 500,
+                                "fontSize": 12,
+                                "textAlignHorizontal": "LEFT",
+                                "letterSpacing": 0,
+                                "lineHeightPx": 16
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65241",
+                      "name": "Content",
+                      "type": "FRAME",
+                      "absoluteBoundingBox": {
+                        "x": 532,
+                        "y": 130,
+                        "width": 52,
+                        "height": 26
+                      },
+                      "children": [
+                        {
+                          "id": "7906:65242",
+                          "name": "Toolbar / Icon",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 532,
+                            "y": 130,
+                            "width": 26,
+                            "height": 26
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65242;6418:73931",
+                              "name": "State",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 532,
+                                "y": 130,
+                                "width": 26,
+                                "height": 26
+                              },
+                              "children": []
+                            },
+                            {
+                              "id": "I7906:65242;5701:76454",
+                              "name": "general / filter",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 537,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": []
+                            },
+                            {
+                              "id": "I7906:65242;5701:76455",
+                              "name": "Dropdown",
+                              "type": "INSTANCE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "visible": false,
+                                  "type": "SOLID",
+                                  "color": "#ffffff"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 538,
+                                "y": 136,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "id": "7906:65243",
+                          "name": "Toolbar / Icon",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 558,
+                            "y": 130,
+                            "width": 26,
+                            "height": 26
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65243;6418:73931",
+                              "name": "State",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 558,
+                                "y": 130,
+                                "width": 26,
+                                "height": 26
+                              },
+                              "children": []
+                            },
+                            {
+                              "id": "I7906:65243;5701:76454",
+                              "name": "general / openInToolWindow",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 563,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65243;5701:76454;353:2419",
+                                  "name": "Rectangle 1445",
+                                  "type": "RECTANGLE",
+                                  "strokes": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#515463"
+                                    }
+                                  ],
+                                  "cornerRadius": 2,
+                                  "absoluteBoundingBox": {
+                                    "x": 565,
+                                    "y": 137,
+                                    "width": 12,
+                                    "height": 12
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65243;5701:76454;353:2536",
+                                  "name": "Group 12",
+                                  "type": "GROUP",
+                                  "absoluteBoundingBox": {
+                                    "x": 568.5,
+                                    "y": 141.9999996940203,
+                                    "width": 3.500000305979711,
+                                    "height": 3.500000305979711
+                                  },
+                                  "children": []
+                                },
+                                {
+                                  "id": "I7906:65243;5701:76454;353:2602",
+                                  "name": "Rectangle 1446",
+                                  "type": "RECTANGLE",
+                                  "strokes": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#6c707e"
+                                    }
+                                  ],
+                                  "cornerRadius": 2,
+                                  "absoluteBoundingBox": {
+                                    "x": 565,
+                                    "y": 137,
+                                    "width": 12,
+                                    "height": 12
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65243;5701:76455",
+                              "name": "Dropdown",
+                              "type": "INSTANCE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "visible": false,
+                                  "type": "SOLID",
+                                  "color": "#ffffff"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 564,
+                                "y": 136,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "7906:65244",
+                  "name": "Content",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": -31,
+                    "y": 123,
+                    "width": 316,
+                    "height": 41
+                  },
+                  "children": [
+                    {
+                      "id": "7906:65245",
+                      "name": "Tab",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": -31,
+                        "y": 123,
+                        "width": 40,
+                        "height": 41
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65245;6353:72565",
+                          "name": "Background",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "opacity": 0,
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 123,
+                            "width": 40,
+                            "height": 41
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65245;5664:79194",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 123,
+                            "width": 40,
+                            "height": 41
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65245;5664:79195",
+                              "name": "Content",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": -19,
+                                "y": 135,
+                                "width": 22,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65245;5822:89755",
+                                  "name": "Icon",
+                                  "type": "INSTANCE",
+                                  "absoluteBoundingBox": {
+                                    "x": -19,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                },
+                                {
+                                  "id": "I7906:65245;5664:79197",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": -19,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "characters": "All",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65245;5664:79631",
+                              "name": "Close",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 34,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65245;5664:79631;16:123",
+                                  "name": "Union",
+                                  "type": "BOOLEAN_OPERATION",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#a8adbd"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 38.37346649169922,
+                                    "y": 139.32904052734375,
+                                    "width": 7.254664421081543,
+                                    "height": 7.341659069061279
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65246",
+                      "name": "Tab",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 9,
+                        "y": 123,
+                        "width": 73,
+                        "height": 41
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65246;6353:72565",
+                          "name": "Background",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "opacity": 0,
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 9,
+                            "y": 123,
+                            "width": 73,
+                            "height": 41
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65246;5664:79194",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 9,
+                            "y": 123,
+                            "width": 73,
+                            "height": 41
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65246;5664:79195",
+                              "name": "Content",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 21,
+                                "y": 135,
+                                "width": 55,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65246;5822:89755",
+                                  "name": "Icon",
+                                  "type": "INSTANCE",
+                                  "absoluteBoundingBox": {
+                                    "x": 21,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                },
+                                {
+                                  "id": "I7906:65246;5664:79197",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 21,
+                                    "y": 135,
+                                    "width": 49,
+                                    "height": 16
+                                  },
+                                  "characters": "Classes",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65246;5664:79631",
+                              "name": "Close",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 74,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65246;5664:79631;16:123",
+                                  "name": "Union",
+                                  "type": "BOOLEAN_OPERATION",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#a8adbd"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 78.37346649169922,
+                                    "y": 139.32904052734375,
+                                    "width": 7.254664421081543,
+                                    "height": 7.341659069061279
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65247",
+                      "name": "Tab",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 82,
+                        "y": 123,
+                        "width": 53,
+                        "height": 41
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65247;6353:72565",
+                          "name": "Background",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "opacity": 0,
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 82,
+                            "y": 123,
+                            "width": 53,
+                            "height": 41
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65247;5664:79194",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 82,
+                            "y": 123,
+                            "width": 53,
+                            "height": 41
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65247;5664:79195",
+                              "name": "Content",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 94,
+                                "y": 135,
+                                "width": 35,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65247;5822:89755",
+                                  "name": "Icon",
+                                  "type": "INSTANCE",
+                                  "absoluteBoundingBox": {
+                                    "x": 94,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                },
+                                {
+                                  "id": "I7906:65247;5664:79197",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 94,
+                                    "y": 135,
+                                    "width": 29,
+                                    "height": 16
+                                  },
+                                  "characters": "Files",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65247;5664:79631",
+                              "name": "Close",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 147,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65247;5664:79631;16:123",
+                                  "name": "Union",
+                                  "type": "BOOLEAN_OPERATION",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#a8adbd"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 151.37347412109375,
+                                    "y": 139.32904052734375,
+                                    "width": 7.254664421081543,
+                                    "height": 7.341659069061279
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65248",
+                      "name": "Tab",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 135,
+                        "y": 123,
+                        "width": 78,
+                        "height": 41
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65248;6353:72565",
+                          "name": "Background",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "opacity": 0,
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 135,
+                            "y": 123,
+                            "width": 78,
+                            "height": 41
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65248;5664:79194",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 135,
+                            "y": 123,
+                            "width": 78,
+                            "height": 41
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65248;5664:79195",
+                              "name": "Content",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 147,
+                                "y": 135,
+                                "width": 60,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65248;5822:89755",
+                                  "name": "Icon",
+                                  "type": "INSTANCE",
+                                  "absoluteBoundingBox": {
+                                    "x": 147,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                },
+                                {
+                                  "id": "I7906:65248;5664:79197",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 147,
+                                    "y": 135,
+                                    "width": 54,
+                                    "height": 16
+                                  },
+                                  "characters": "Symbols",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65248;5664:79631",
+                              "name": "Close",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 200,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65248;5664:79631;16:123",
+                                  "name": "Union",
+                                  "type": "BOOLEAN_OPERATION",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#a8adbd"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 204.37347412109375,
+                                    "y": 139.32904052734375,
+                                    "width": 7.254664421081543,
+                                    "height": 7.341659069061279
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65249",
+                      "name": "Tab",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 213,
+                        "y": 123,
+                        "width": 72,
+                        "height": 41
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65249;6353:72353",
+                          "name": "Background",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "opacity": 0,
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 213,
+                            "y": 123,
+                            "width": 72,
+                            "height": 41
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65249;5664:79161",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 213,
+                            "y": 123,
+                            "width": 72,
+                            "height": 38
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65249;5664:79162",
+                              "name": "Content",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 225,
+                                "y": 135,
+                                "width": 54,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65249;5664:79163",
+                                  "name": "Icon",
+                                  "type": "INSTANCE",
+                                  "absoluteBoundingBox": {
+                                    "x": 225,
+                                    "y": 135,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                },
+                                {
+                                  "id": "I7906:65249;5664:79164",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 225,
+                                    "y": 135,
+                                    "width": 48,
+                                    "height": 16
+                                  },
+                                  "characters": "Actions",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65249;5664:79566",
+                              "name": "Close",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 278,
+                                "y": 135,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65249;5664:79566;16:123",
+                                  "name": "Union",
+                                  "type": "BOOLEAN_OPERATION",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#a8adbd"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 282.37347412109375,
+                                    "y": 139.32904052734375,
+                                    "width": 7.254664421081543,
+                                    "height": 7.341659069061279
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I7906:65249;5664:79166",
+                          "name": "Underline",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#3574f0"
+                            }
+                          ],
+                          "cornerRadius": 2,
+                          "absoluteBoundingBox": {
+                            "x": 213,
+                            "y": 161,
+                            "width": 72,
+                            "height": 3
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "7906:65250",
+              "name": "Popup / Cell / Advanced",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": -51,
+                "y": 164,
+                "width": 650,
+                "height": 37
+              },
+              "children": [
+                {
+                  "id": "I7906:65250;6504:84792",
+                  "name": "Line",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 196,
+                    "width": 650,
+                    "height": 9
+                  },
+                  "children": [
+                    {
+                      "id": "I7906:65250;6504:84792;3815:80277",
+                      "name": "Separator",
+                      "type": "RECTANGLE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#ebecf0"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": -39,
+                        "y": 200,
+                        "width": 626,
+                        "height": 1
+                      }
+                    },
+                    {
+                      "id": "I7906:65250;6504:84792;5832:72624",
+                      "name": "Text",
+                      "type": "FRAME",
+                      "absoluteBoundingBox": {
+                        "x": -39,
+                        "y": 207,
+                        "width": 268,
+                        "height": 16
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65250;6504:84792;3815:80278",
+                          "name": "Text",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#818594"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 207,
+                            "width": 26,
+                            "height": 16
+                          },
+                          "characters": "Text",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Semi Bold",
+                            "fontWeight": 600,
+                            "fontSize": 12,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "I7906:65250;6504:84793",
+                  "name": "Text",
+                  "type": "TEXT",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#000000"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": -9,
+                    "y": 174,
+                    "width": 59,
+                    "height": 16
+                  },
+                  "characters": "show whi",
+                  "style": {
+                    "fontFamily": "Inter",
+                    "fontStyle": "Medium",
+                    "fontWeight": 500,
+                    "fontSize": 13,
+                    "textAlignHorizontal": "LEFT",
+                    "letterSpacing": 0,
+                    "lineHeightPx": 16
+                  }
+                },
+                {
+                  "id": "I7906:65250;6504:84794",
+                  "name": "Icon",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": -31,
+                    "y": 174,
+                    "width": 16,
+                    "height": 16
+                  },
+                  "children": [
+                    {
+                      "id": "I7906:65250;6504:84794;63:414",
+                      "name": "Ellipse 385",
+                      "type": "ELLIPSE",
+                      "strokes": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": -29,
+                        "y": 176,
+                        "width": 10,
+                        "height": 10
+                      }
+                    }
+                  ]
+                },
+                {
+                  "id": "I7906:65250;6504:84795",
+                  "name": "Options",
+                  "type": "INSTANCE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "visible": false,
+                      "type": "SOLID",
+                      "color": "#ffffff"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 426,
+                    "y": 169,
+                    "width": 158,
+                    "height": 26
+                  },
+                  "children": [
+                    {
+                      "id": "I7906:65250;6504:84795;6504:83614",
+                      "name": "Hint",
+                      "type": "TEXT",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 426,
+                        "y": 174,
+                        "width": 153,
+                        "height": 16
+                      },
+                      "characters": "Type / to see commands",
+                      "style": {
+                        "fontFamily": "Inter",
+                        "fontStyle": "Medium",
+                        "fontWeight": 500,
+                        "fontSize": 13,
+                        "textAlignHorizontal": "LEFT",
+                        "letterSpacing": 0,
+                        "lineHeightPx": 16
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "7906:65251",
+              "name": "Content",
+              "type": "FRAME",
+              "absoluteBoundingBox": {
+                "x": -51,
+                "y": 201,
+                "width": 650,
+                "height": 124
+              },
+              "children": [
+                {
+                  "id": "7906:65252",
+                  "name": "Show whitespaces",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 205,
+                    "width": 650,
+                    "height": 24
+                  },
+                  "children": [
+                    {
+                      "id": "I7906:65252;6515:87007",
+                      "name": "Selection",
+                      "type": "INSTANCE",
+                      "cornerRadius": 4,
+                      "absoluteBoundingBox": {
+                        "x": -39,
+                        "y": 205,
+                        "width": 626,
+                        "height": 24
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I7906:65252;6494:80543",
+                      "name": "Content",
+                      "type": "FRAME",
+                      "absoluteBoundingBox": {
+                        "x": -31,
+                        "y": 209,
+                        "width": 610,
+                        "height": 16
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65252;6494:80512",
+                          "name": "Left",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 209,
+                            "width": 139,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65252;6504:86070",
+                              "name": "Icon Gap",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": -31,
+                                "y": 209,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65252;6494:80513",
+                                  "name": "Icon",
+                                  "type": "INSTANCE",
+                                  "absoluteBoundingBox": {
+                                    "x": -31,
+                                    "y": 209,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65252;6494:80513;874:19164",
+                                      "name": "Rectangle 413",
+                                      "type": "RECTANGLE",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#6c707e"
+                                        }
+                                      ],
+                                      "cornerRadius": 1,
+                                      "absoluteBoundingBox": {
+                                        "x": -29,
+                                        "y": 221,
+                                        "width": 8,
+                                        "height": 1
+                                      }
+                                    },
+                                    {
+                                      "id": "I7906:65252;6494:80513;874:19165",
+                                      "name": "Rectangle 416",
+                                      "type": "RECTANGLE",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#6c707e"
+                                        }
+                                      ],
+                                      "cornerRadius": 1,
+                                      "absoluteBoundingBox": {
+                                        "x": -29,
+                                        "y": 215,
+                                        "width": 8,
+                                        "height": 1
+                                      }
+                                    },
+                                    {
+                                      "id": "I7906:65252;6494:80513;874:19166",
+                                      "name": "Rectangle 414",
+                                      "type": "RECTANGLE",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#6c707e"
+                                        }
+                                      ],
+                                      "cornerRadius": 1,
+                                      "absoluteBoundingBox": {
+                                        "x": -29,
+                                        "y": 218,
+                                        "width": 12,
+                                        "height": 1
+                                      }
+                                    },
+                                    {
+                                      "id": "I7906:65252;6494:80513;874:19167",
+                                      "name": "Rectangle 415",
+                                      "type": "RECTANGLE",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#6c707e"
+                                        }
+                                      ],
+                                      "cornerRadius": 1,
+                                      "absoluteBoundingBox": {
+                                        "x": -29,
+                                        "y": 212,
+                                        "width": 12,
+                                        "height": 1
+                                      }
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65252;6494:80514",
+                              "name": "Text",
+                              "type": "TEXT",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#000000"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": -9,
+                                "y": 209,
+                                "width": 117,
+                                "height": 16
+                              },
+                              "characters": "Show whitespaces",
+                              "style": {
+                                "fontFamily": "Inter",
+                                "fontStyle": "Medium",
+                                "fontWeight": 500,
+                                "fontSize": 13,
+                                "textAlignHorizontal": "LEFT",
+                                "letterSpacing": 0,
+                                "lineHeightPx": 16
+                              }
+                            },
+                            {
+                              "id": "I7906:65252;6494:80515",
+                              "name": "Path",
+                              "type": "TEXT",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#818594"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 24,
+                                "y": 209,
+                                "width": 210,
+                                "height": 16
+                              },
+                              "characters": "src/main/...ons/math/ode/nonstiff",
+                              "style": {
+                                "fontFamily": "Inter",
+                                "fontStyle": "Medium",
+                                "fontWeight": 500,
+                                "fontSize": 13,
+                                "textAlignHorizontal": "LEFT",
+                                "letterSpacing": 0,
+                                "lineHeightPx": 16
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I7906:65252;6494:80516",
+                          "name": "Right",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 413,
+                            "y": 209,
+                            "width": 166,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65252;6494:80517",
+                              "name": "Text",
+                              "type": "TEXT",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#818594"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 413,
+                                "y": 209,
+                                "width": 166,
+                                "height": 16
+                              },
+                              "characters": "Preferences > Appearance",
+                              "style": {
+                                "fontFamily": "Inter",
+                                "fontStyle": "Medium",
+                                "fontWeight": 500,
+                                "fontSize": 13,
+                                "textAlignHorizontal": "RIGHT",
+                                "letterSpacing": 0,
+                                "lineHeightPx": 16
+                              }
+                            },
+                            {
+                              "id": "I7906:65252;6494:80518",
+                              "name": "nodes / folder",
+                              "type": "INSTANCE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "visible": false,
+                                  "type": "SOLID",
+                                  "color": "#ffffff"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 445,
+                                "y": 209,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "7906:65538",
+                  "name": "Show inner whitespaces",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 229,
+                    "width": 650,
+                    "height": 24
+                  },
+                  "children": [
+                    {
+                      "id": "7906:65527",
+                      "name": "Popup / Cell / Advanced",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": -51,
+                        "y": 229,
+                        "width": 650,
+                        "height": 24
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65527;6515:87007",
+                          "name": "Selection",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#d4e2ff"
+                            }
+                          ],
+                          "cornerRadius": 4,
+                          "absoluteBoundingBox": {
+                            "x": -39,
+                            "y": 229,
+                            "width": 626,
+                            "height": 24
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65527;6494:80543",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 233,
+                            "width": 610,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65527;6494:80512",
+                              "name": "Left",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": -31,
+                                "y": 233,
+                                "width": 256,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65527;6504:86070",
+                                  "name": "Icon Gap",
+                                  "type": "FRAME",
+                                  "absoluteBoundingBox": {
+                                    "x": -31,
+                                    "y": 233,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65527;6494:80513",
+                                      "name": "Icon",
+                                      "type": "INSTANCE",
+                                      "absoluteBoundingBox": {
+                                        "x": -31,
+                                        "y": 233,
+                                        "width": 16,
+                                        "height": 16
+                                      },
+                                      "children": [
+                                        {
+                                          "id": "I7906:65527;6494:80513;874:19164",
+                                          "name": "Rectangle 413",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 245,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65527;6494:80513;874:19165",
+                                          "name": "Rectangle 416",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 239,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65527;6494:80513;874:19166",
+                                          "name": "Rectangle 414",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 242,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65527;6494:80513;874:19167",
+                                          "name": "Rectangle 415",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 236,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "id": "I7906:65527;6494:80514",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": -9,
+                                    "y": 233,
+                                    "width": 234,
+                                    "height": 16
+                                  },
+                                  "characters": "Appearance: Show inner whitespaces",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65527;6494:80515",
+                                  "name": "Path",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 24,
+                                    "y": 233,
+                                    "width": 210,
+                                    "height": 16
+                                  },
+                                  "characters": "src/main/...ons/math/ode/nonstiff",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65527;6494:80516",
+                              "name": "Right",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 531,
+                                "y": 233,
+                                "width": 48,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65527;6494:80517",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 391,
+                                    "y": 233,
+                                    "width": 166,
+                                    "height": 16
+                                  },
+                                  "characters": "Preferences > Appearance",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "RIGHT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65527;6494:80518",
+                                  "name": "nodes / folder",
+                                  "type": "INSTANCE",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "visible": false,
+                                      "type": "SOLID",
+                                      "color": "#ffffff"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 563,
+                                    "y": 233,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65539",
+                      "name": "Toggle",
+                      "type": "INSTANCE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "visible": false,
+                          "type": "SOLID",
+                          "color": "#ffffff"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 526,
+                        "y": 231,
+                        "width": 53,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65539;5168:84068",
+                          "name": "Background",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ebecf0"
+                            }
+                          ],
+                          "strokes": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#c9ccd6"
+                            }
+                          ],
+                          "cornerRadius": 3,
+                          "absoluteBoundingBox": {
+                            "x": 526,
+                            "y": 231,
+                            "width": 53,
+                            "height": 20
+                          }
+                        },
+                        {
+                          "id": "I7906:65539;5168:84069",
+                          "name": "Fill",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#208a3c"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 527,
+                            "y": 232,
+                            "width": 34,
+                            "height": 18
+                          }
+                        },
+                        {
+                          "id": "I7906:65539;5168:84070",
+                          "name": "ON",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 534,
+                            "y": 233,
+                            "width": 20,
+                            "height": 16
+                          },
+                          "characters": "ON",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "7906:65641",
+                  "name": "Show leading whitespaces",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 253,
+                    "width": 650,
+                    "height": 24
+                  },
+                  "children": [
+                    {
+                      "id": "7906:65642",
+                      "name": "Popup / Cell / Advanced",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": -51,
+                        "y": 253,
+                        "width": 650,
+                        "height": 24
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65642;6515:87007",
+                          "name": "Selection",
+                          "type": "INSTANCE",
+                          "cornerRadius": 4,
+                          "absoluteBoundingBox": {
+                            "x": -39,
+                            "y": 253,
+                            "width": 626,
+                            "height": 24
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65642;6494:80543",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 257,
+                            "width": 610,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65642;6494:80512",
+                              "name": "Left",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": -31,
+                                "y": 257,
+                                "width": 270,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65642;6504:86070",
+                                  "name": "Icon Gap",
+                                  "type": "FRAME",
+                                  "absoluteBoundingBox": {
+                                    "x": -31,
+                                    "y": 257,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65642;6494:80513",
+                                      "name": "Icon",
+                                      "type": "INSTANCE",
+                                      "absoluteBoundingBox": {
+                                        "x": -31,
+                                        "y": 257,
+                                        "width": 16,
+                                        "height": 16
+                                      },
+                                      "children": [
+                                        {
+                                          "id": "I7906:65642;6494:80513;874:19164",
+                                          "name": "Rectangle 413",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 269,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65642;6494:80513;874:19165",
+                                          "name": "Rectangle 416",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 263,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65642;6494:80513;874:19166",
+                                          "name": "Rectangle 414",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 266,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65642;6494:80513;874:19167",
+                                          "name": "Rectangle 415",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 260,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "id": "I7906:65642;6494:80514",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": -9,
+                                    "y": 257,
+                                    "width": 248,
+                                    "height": 16
+                                  },
+                                  "characters": "Appearance: Show leading whitespaces",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65642;6494:80515",
+                                  "name": "Path",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 24,
+                                    "y": 257,
+                                    "width": 210,
+                                    "height": 16
+                                  },
+                                  "characters": "src/main/...ons/math/ode/nonstiff",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65642;6494:80516",
+                              "name": "Right",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 531,
+                                "y": 257,
+                                "width": 48,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65642;6494:80517",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 391,
+                                    "y": 257,
+                                    "width": 166,
+                                    "height": 16
+                                  },
+                                  "characters": "Preferences > Appearance",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "RIGHT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65642;6494:80518",
+                                  "name": "nodes / folder",
+                                  "type": "INSTANCE",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "visible": false,
+                                      "type": "SOLID",
+                                      "color": "#ffffff"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 563,
+                                    "y": 257,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65643",
+                      "name": "Toggle",
+                      "type": "INSTANCE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "visible": false,
+                          "type": "SOLID",
+                          "color": "#ffffff"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 526,
+                        "y": 255,
+                        "width": 53,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65643;5168:84068",
+                          "name": "Background",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ebecf0"
+                            }
+                          ],
+                          "strokes": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#c9ccd6"
+                            }
+                          ],
+                          "cornerRadius": 3,
+                          "absoluteBoundingBox": {
+                            "x": 526,
+                            "y": 255,
+                            "width": 53,
+                            "height": 20
+                          }
+                        },
+                        {
+                          "id": "I7906:65643;5168:84069",
+                          "name": "Fill",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#208a3c"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 527,
+                            "y": 256,
+                            "width": 34,
+                            "height": 18
+                          }
+                        },
+                        {
+                          "id": "I7906:65643;5168:84070",
+                          "name": "ON",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 534,
+                            "y": 257,
+                            "width": 20,
+                            "height": 16
+                          },
+                          "characters": "ON",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "7906:65657",
+                  "name": "Show trailing whitespaces",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 277,
+                    "width": 650,
+                    "height": 24
+                  },
+                  "children": [
+                    {
+                      "id": "7906:65658",
+                      "name": "Popup / Cell / Advanced",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": -51,
+                        "y": 277,
+                        "width": 650,
+                        "height": 24
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65658;6515:87007",
+                          "name": "Selection",
+                          "type": "INSTANCE",
+                          "cornerRadius": 4,
+                          "absoluteBoundingBox": {
+                            "x": -39,
+                            "y": 277,
+                            "width": 626,
+                            "height": 24
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65658;6494:80543",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 281,
+                            "width": 610,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65658;6494:80512",
+                              "name": "Left",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": -31,
+                                "y": 281,
+                                "width": 268,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65658;6504:86070",
+                                  "name": "Icon Gap",
+                                  "type": "FRAME",
+                                  "absoluteBoundingBox": {
+                                    "x": -31,
+                                    "y": 281,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65658;6494:80513",
+                                      "name": "Icon",
+                                      "type": "INSTANCE",
+                                      "absoluteBoundingBox": {
+                                        "x": -31,
+                                        "y": 281,
+                                        "width": 16,
+                                        "height": 16
+                                      },
+                                      "children": [
+                                        {
+                                          "id": "I7906:65658;6494:80513;874:19164",
+                                          "name": "Rectangle 413",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 293,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65658;6494:80513;874:19165",
+                                          "name": "Rectangle 416",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 287,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65658;6494:80513;874:19166",
+                                          "name": "Rectangle 414",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 290,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65658;6494:80513;874:19167",
+                                          "name": "Rectangle 415",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 284,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "id": "I7906:65658;6494:80514",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": -9,
+                                    "y": 281,
+                                    "width": 246,
+                                    "height": 16
+                                  },
+                                  "characters": "Appearance: Show trailing whitespaces",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65658;6494:80515",
+                                  "name": "Path",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 24,
+                                    "y": 281,
+                                    "width": 210,
+                                    "height": 16
+                                  },
+                                  "characters": "src/main/...ons/math/ode/nonstiff",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65658;6494:80516",
+                              "name": "Right",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 531,
+                                "y": 281,
+                                "width": 48,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65658;6494:80517",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 391,
+                                    "y": 281,
+                                    "width": 166,
+                                    "height": 16
+                                  },
+                                  "characters": "Preferences > Appearance",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "RIGHT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65658;6494:80518",
+                                  "name": "nodes / folder",
+                                  "type": "INSTANCE",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "visible": false,
+                                      "type": "SOLID",
+                                      "color": "#ffffff"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 563,
+                                    "y": 281,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65659",
+                      "name": "Toggle",
+                      "type": "INSTANCE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "visible": false,
+                          "type": "SOLID",
+                          "color": "#ffffff"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 526,
+                        "y": 279,
+                        "width": 53,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65659;5168:84068",
+                          "name": "Background",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ebecf0"
+                            }
+                          ],
+                          "strokes": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#c9ccd6"
+                            }
+                          ],
+                          "cornerRadius": 3,
+                          "absoluteBoundingBox": {
+                            "x": 526,
+                            "y": 279,
+                            "width": 53,
+                            "height": 20
+                          }
+                        },
+                        {
+                          "id": "I7906:65659;5168:84069",
+                          "name": "Fill",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#208a3c"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 527,
+                            "y": 280,
+                            "width": 34,
+                            "height": 18
+                          }
+                        },
+                        {
+                          "id": "I7906:65659;5168:84070",
+                          "name": "ON",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 534,
+                            "y": 281,
+                            "width": 20,
+                            "height": 16
+                          },
+                          "characters": "ON",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "7906:65673",
+                  "name": "Show whitespaces",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 301,
+                    "width": 650,
+                    "height": 24
+                  },
+                  "children": [
+                    {
+                      "id": "7906:65674",
+                      "name": "Popup / Cell / Advanced",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": -51,
+                        "y": 301,
+                        "width": 650,
+                        "height": 24
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65674;6515:87007",
+                          "name": "Selection",
+                          "type": "INSTANCE",
+                          "cornerRadius": 4,
+                          "absoluteBoundingBox": {
+                            "x": -39,
+                            "y": 301,
+                            "width": 626,
+                            "height": 24
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I7906:65674;6494:80543",
+                          "name": "Content",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": -31,
+                            "y": 305,
+                            "width": 610,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I7906:65674;6494:80512",
+                              "name": "Left",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": -31,
+                                "y": 305,
+                                "width": 221,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65674;6504:86070",
+                                  "name": "Icon Gap",
+                                  "type": "FRAME",
+                                  "absoluteBoundingBox": {
+                                    "x": -31,
+                                    "y": 305,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I7906:65674;6494:80513",
+                                      "name": "Icon",
+                                      "type": "INSTANCE",
+                                      "absoluteBoundingBox": {
+                                        "x": -31,
+                                        "y": 305,
+                                        "width": 16,
+                                        "height": 16
+                                      },
+                                      "children": [
+                                        {
+                                          "id": "I7906:65674;6494:80513;874:19164",
+                                          "name": "Rectangle 413",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 317,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65674;6494:80513;874:19165",
+                                          "name": "Rectangle 416",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 311,
+                                            "width": 8,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65674;6494:80513;874:19166",
+                                          "name": "Rectangle 414",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 314,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        },
+                                        {
+                                          "id": "I7906:65674;6494:80513;874:19167",
+                                          "name": "Rectangle 415",
+                                          "type": "RECTANGLE",
+                                          "fills": [
+                                            {
+                                              "blendMode": "NORMAL",
+                                              "type": "SOLID",
+                                              "color": "#6c707e"
+                                            }
+                                          ],
+                                          "cornerRadius": 1,
+                                          "absoluteBoundingBox": {
+                                            "x": -29,
+                                            "y": 308,
+                                            "width": 12,
+                                            "height": 1
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "id": "I7906:65674;6494:80514",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": -9,
+                                    "y": 305,
+                                    "width": 199,
+                                    "height": 16
+                                  },
+                                  "characters": "Appearance: Show whitespaces",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65674;6494:80515",
+                                  "name": "Path",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 24,
+                                    "y": 305,
+                                    "width": 210,
+                                    "height": 16
+                                  },
+                                  "characters": "src/main/...ons/math/ode/nonstiff",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "LEFT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "id": "I7906:65674;6494:80516",
+                              "name": "Right",
+                              "type": "FRAME",
+                              "absoluteBoundingBox": {
+                                "x": 531,
+                                "y": 305,
+                                "width": 48,
+                                "height": 16
+                              },
+                              "children": [
+                                {
+                                  "id": "I7906:65674;6494:80517",
+                                  "name": "Text",
+                                  "type": "TEXT",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#818594"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 391,
+                                    "y": 305,
+                                    "width": 166,
+                                    "height": 16
+                                  },
+                                  "characters": "Preferences > Appearance",
+                                  "style": {
+                                    "fontFamily": "Inter",
+                                    "fontStyle": "Medium",
+                                    "fontWeight": 500,
+                                    "fontSize": 13,
+                                    "textAlignHorizontal": "RIGHT",
+                                    "letterSpacing": 0,
+                                    "lineHeightPx": 16
+                                  }
+                                },
+                                {
+                                  "id": "I7906:65674;6494:80518",
+                                  "name": "nodes / folder",
+                                  "type": "INSTANCE",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "visible": false,
+                                      "type": "SOLID",
+                                      "color": "#ffffff"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 563,
+                                    "y": 305,
+                                    "width": 16,
+                                    "height": 16
+                                  },
+                                  "children": []
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "7906:65675",
+                      "name": "Toggle",
+                      "type": "INSTANCE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "visible": false,
+                          "type": "SOLID",
+                          "color": "#ffffff"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 526,
+                        "y": 303,
+                        "width": 53,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I7906:65675;5168:84072",
+                          "name": "Background",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#c9ccd6"
+                            }
+                          ],
+                          "cornerRadius": 3,
+                          "absoluteBoundingBox": {
+                            "x": 526,
+                            "y": 303,
+                            "width": 53,
+                            "height": 20
+                          }
+                        },
+                        {
+                          "id": "I7906:65675;5168:84073",
+                          "name": "Fill",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#ebecf0"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 544,
+                            "y": 304,
+                            "width": 34,
+                            "height": 18
+                          }
+                        },
+                        {
+                          "id": "I7906:65675;5168:84074",
+                          "name": "OFF",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 548,
+                            "y": 305,
+                            "width": 26,
+                            "height": 16
+                          },
+                          "characters": "OFF",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "7906:65263",
+              "name": "Popup / Cell / Regular",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": -51,
+                "y": 407,
+                "width": 650,
+                "height": 36
+              },
+              "children": [
+                {
+                  "id": "I7906:65263;5767:82531",
+                  "name": "Space",
+                  "type": "RECTANGLE",
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 407,
+                    "width": 650,
+                    "height": 8
+                  }
+                },
+                {
+                  "id": "I7906:65263;5767:82538",
+                  "name": "Content",
+                  "type": "FRAME",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#f7f8fa"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": -51,
+                    "y": 415,
+                    "width": 650,
+                    "height": 28
+                  },
+                  "children": [
+                    {
+                      "id": "I7906:65263;5767:82527",
+                      "name": "text",
+                      "type": "TEXT",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": -31,
+                        "y": 421,
+                        "width": 610,
+                        "height": 16
+                      },
+                      "characters": "Press ⌥↑ or ⌥↓ to navigate search history",
+                      "style": {
+                        "fontFamily": "Inter",
+                        "fontStyle": "Medium",
+                        "fontWeight": 500,
+                        "fontSize": 12,
+                        "textAlignHorizontal": "LEFT",
+                        "letterSpacing": 0,
+                        "lineHeightPx": 16
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7906:64655",
+      "name": "States",
+      "type": "SECTION",
+      "fills": [
+        {
+          "blendMode": "NORMAL",
+          "type": "GRADIENT_LINEAR",
+          "gradientHandlePositions": [
+            {
+              "x": 0.5,
+              "y": -3.0616171314629196e-17
+            },
+            {
+              "x": 0.5,
+              "y": 0.9999999999999999
+            },
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "gradientStops": [
+            {
+              "color": "#ffffff",
+              "position": 0
+            },
+            {
+              "color": "#ffffff",
+              "position": 0.4999949038028717
+            },
+            {
+              "color": "#2b2d30",
+              "position": 0.500127375125885
+            },
+            {
+              "color": "#2b2d30",
+              "position": 1
+            }
+          ]
+        }
+      ],
+      "strokes": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#d3d5db"
+        }
+      ],
+      "absoluteBoundingBox": {
+        "x": -415,
+        "y": 23,
+        "width": 178,
+        "height": 161
+      },
+      "children": [
+        {
+          "id": "7906:64719",
+          "name": "Toggle",
+          "type": "INSTANCE",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "visible": false,
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": -314,
+            "y": 131,
+            "width": 53,
+            "height": 20
+          },
+          "children": [
+            {
+              "id": "I7906:64719;5168:84089",
+              "name": "Background",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6f737a"
+                }
+              ],
+              "cornerRadius": 3,
+              "absoluteBoundingBox": {
+                "x": -314,
+                "y": 131,
+                "width": 53,
+                "height": 20
+              }
+            },
+            {
+              "id": "I7906:64719;5168:84090",
+              "name": "Fill",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#4e5157"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -296,
+                "y": 132,
+                "width": 34,
+                "height": 18
+              }
+            },
+            {
+              "id": "I7906:64719;5168:84091",
+              "name": "OFF",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#9da0a8"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -292,
+                "y": 133,
+                "width": 26,
+                "height": 16
+              },
+              "characters": "OFF",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            }
+          ]
+        },
+        {
+          "id": "7906:64718",
+          "name": "Toggle",
+          "type": "INSTANCE",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "visible": false,
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": -391,
+            "y": 131,
+            "width": 53,
+            "height": 20
+          },
+          "children": [
+            {
+              "id": "I7906:64718;5168:84085",
+              "name": "Background",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#4e5157"
+                }
+              ],
+              "strokes": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6f737a"
+                }
+              ],
+              "cornerRadius": 3,
+              "absoluteBoundingBox": {
+                "x": -391,
+                "y": 131,
+                "width": 53,
+                "height": 20
+              }
+            },
+            {
+              "id": "I7906:64718;5168:84086",
+              "name": "Fill",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#57965c"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -390,
+                "y": 132,
+                "width": 34,
+                "height": 18
+              }
+            },
+            {
+              "id": "I7906:64718;5168:84087",
+              "name": "ON",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#ffffff"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -383,
+                "y": 133,
+                "width": 20,
+                "height": 16
+              },
+              "characters": "ON",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            }
+          ]
+        },
+        {
+          "id": "7906:64638",
+          "name": "Toggle",
+          "type": "INSTANCE",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "visible": false,
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": -314,
+            "y": 55,
+            "width": 53,
+            "height": 20
+          },
+          "children": [
+            {
+              "id": "I7906:64638;5168:84072",
+              "name": "Background",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#c9ccd6"
+                }
+              ],
+              "cornerRadius": 3,
+              "absoluteBoundingBox": {
+                "x": -314,
+                "y": 55,
+                "width": 53,
+                "height": 20
+              }
+            },
+            {
+              "id": "I7906:64638;5168:84073",
+              "name": "Fill",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#ebecf0"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -296,
+                "y": 56,
+                "width": 34,
+                "height": 18
+              }
+            },
+            {
+              "id": "I7906:64638;5168:84074",
+              "name": "OFF",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -292,
+                "y": 57,
+                "width": 26,
+                "height": 16
+              },
+              "characters": "OFF",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            }
+          ]
+        },
+        {
+          "id": "7906:64637",
+          "name": "Toggle",
+          "type": "INSTANCE",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "visible": false,
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": -391,
+            "y": 55,
+            "width": 53,
+            "height": 20
+          },
+          "children": [
+            {
+              "id": "I7906:64637;5168:84068",
+              "name": "Background",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#ebecf0"
+                }
+              ],
+              "strokes": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#c9ccd6"
+                }
+              ],
+              "cornerRadius": 3,
+              "absoluteBoundingBox": {
+                "x": -391,
+                "y": 55,
+                "width": 53,
+                "height": 20
+              }
+            },
+            {
+              "id": "I7906:64637;5168:84069",
+              "name": "Fill",
+              "type": "RECTANGLE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#208a3c"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -390,
+                "y": 56,
+                "width": 34,
+                "height": 18
+              }
+            },
+            {
+              "id": "I7906:64637;5168:84070",
+              "name": "ON",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#ffffff"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -383,
+                "y": 57,
+                "width": 20,
+                "height": 16
+              },
+              "characters": "ON",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7989:90517",
+      "name": "_Header",
+      "type": "INSTANCE",
+      "absoluteBoundingBox": {
+        "x": -415,
+        "y": -390,
+        "width": 600,
+        "height": 163
+      },
+      "children": [
+        {
+          "id": "I7989:90517;7875:49250",
+          "name": "Header",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": -415,
+            "y": -390,
+            "width": 201,
+            "height": 73
+          },
+          "characters": "Toggle",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Bold",
+            "fontWeight": 700,
+            "fontSize": 60,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 72.61363220214844
+          }
+        },
+        {
+          "id": "I7989:90517;7968:72578",
+          "name": "Text and link",
+          "type": "FRAME",
+          "absoluteBoundingBox": {
+            "x": -415,
+            "y": -277,
+            "width": 600,
+            "height": 50
+          },
+          "children": [
+            {
+              "id": "I7989:90517;7875:49251",
+              "name": "Text",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#000000"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -415,
+                "y": -277,
+                "width": 600,
+                "height": 21
+              },
+              "characters": "The toggle button is used to switch between On and Off states.",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Regular",
+                "fontWeight": 400,
+                "fontSize": 15,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 21
+              }
+            },
+            {
+              "id": "I7989:90517;7875:49252",
+              "name": "Link",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#315fbd"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -415,
+                "y": -248,
+                "width": 154,
+                "height": 21
+              },
+              "characters": "When and how to use",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Regular",
+                "fontWeight": 400,
+                "fontSize": 15,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 21
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
