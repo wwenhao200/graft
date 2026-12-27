@@ -10,14 +10,16 @@ use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntButton, IntButtonVariant, IntCheckbox, IntDropdown, IntIconButton,
-    IntListRow, IntPanelHeader, IntPanelTab, IntSpeedSearchBar, IntTextArea, IntUiPalette,
-    ScrollableElement,
+    IntListRow, IntPanelHeader, IntPanelTab, IntScrollbar, IntSpeedSearchBar, IntTextArea,
+    IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
     ActivePane, PANEL_PADDING_X_PX, PANEL_PADDING_Y_PX, PANEL_TOOLBAR_HEIGHT_PX,
     TOOLBAR_ICON_GAP_PX, ToolPanel,
 };
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// Clamp the Commit message composer height while preserving at least ~100px for the Changes tree
 /// on short viewports (`<= 55%` of available panel height when provided).
@@ -61,7 +63,470 @@ pub(crate) fn file_check_state(
     }
 }
 
+/// Flattened virtual row rendered by `uniform_list` in the Commit tool window.
+/// Holds only lightweight indices / shared labels (zero duplicated file path Strings).
+#[derive(Debug, Clone)]
+pub(crate) enum FlattenedChangeRow {
+    Group {
+        kind: ChangesGroupKind,
+        count: usize,
+    },
+    Dir {
+        group: ChangesGroupKind,
+        depth: usize,
+        key: SharedString,
+        label: SharedString,
+        file_count: usize,
+        /// Contiguous slice into `ChangesFlatCache.dir_leaf_entries` holding all non-conflicted
+        /// `status_entries` indices beneath this directory.
+        leaf_range: Range<usize>,
+    },
+    File {
+        depth: usize,
+        entry_idx: usize,
+        show_parent_dir: bool,
+    },
+}
+
+/// Cache invalidation key for `ChangesFlatCache` (`O(1)` comparison per render frame).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChangesCacheKey {
+    pub(crate) status_rev: u64,
+    pub(crate) tree_mode: bool,
+    pub(crate) show_ignored: bool,
+    pub(crate) changes_expanded: bool,
+    pub(crate) unversioned_expanded: bool,
+    pub(crate) ignored_expanded: bool,
+    pub(crate) collapsed_dirs_rev: u64,
+    pub(crate) speed_query: Option<String>,
+}
+
+/// Cached flat representation of the Commit Changes tree.
+/// Rebuilt only when `ChangesCacheKey` changes—never on scroll, hover, focus, checkbox toggle,
+/// or Commit Message typing.
+#[derive(Debug, Default)]
+pub(crate) struct ChangesFlatCache {
+    pub(crate) rows: Vec<FlattenedChangeRow>,
+    pub(crate) dir_leaf_entries: Vec<usize>,
+    pub(crate) all_dir_keys: Vec<String>,
+    pub(crate) tracked_total: usize,
+    pub(crate) untracked_total: usize,
+    pub(crate) tracked_selectable_indices: Vec<usize>,
+    pub(crate) untracked_indices: Vec<usize>,
+    pub(crate) matched_file_count: usize,
+}
+
+#[derive(Default)]
+struct FastRawDirNode {
+    subdirs: BTreeMap<String, FastRawDirNode>,
+    files: Vec<(usize, String)>,
+}
+
+struct FastTreeNode {
+    key: String,
+    label: String,
+    children: Vec<FastTreeChild>,
+    file_count: usize,
+    leaf_range: Range<usize>,
+}
+
+enum FastTreeChild {
+    Dir(FastTreeNode),
+    File(usize),
+}
+
+fn finalize_fast_dir(
+    prefix: &str,
+    name: String,
+    mut raw: FastRawDirNode,
+    all_entries: &[FileStatusEntry],
+    dir_leaf_entries: &mut Vec<usize>,
+) -> FastTreeNode {
+    let mut compacted_label = name;
+    let mut full_key = if prefix.is_empty() {
+        compacted_label.clone()
+    } else {
+        format!("{prefix}/{compacted_label}")
+    };
+
+    while raw.files.is_empty() && raw.subdirs.len() == 1 {
+        let (child_name, child_node) = raw.subdirs.into_iter().next().unwrap();
+        compacted_label.push('/');
+        compacted_label.push_str(&child_name);
+        full_key.push('/');
+        full_key.push_str(&child_name);
+        raw = child_node;
+    }
+
+    let leaf_start = dir_leaf_entries.len();
+    let mut children = Vec::with_capacity(raw.subdirs.len() + raw.files.len());
+    let mut file_count = 0usize;
+
+    for (sub_name, sub_raw) in raw.subdirs {
+        let sub = finalize_fast_dir(&full_key, sub_name, sub_raw, all_entries, dir_leaf_entries);
+        file_count += sub.file_count;
+        children.push(FastTreeChild::Dir(sub));
+    }
+
+    raw.files.sort_by(|a, b| a.1.cmp(&b.1));
+    for (idx, _) in raw.files {
+        file_count += 1;
+        if let Some(entry) = all_entries.get(idx) {
+            let conflicted = entry.staged == Some(ChangeKind::Conflicted)
+                || entry.unstaged == Some(ChangeKind::Conflicted);
+            let ignored = entry.staged.is_none() && entry.unstaged == Some(ChangeKind::Ignored);
+            if !conflicted && !ignored {
+                dir_leaf_entries.push(idx);
+            }
+        }
+        children.push(FastTreeChild::File(idx));
+    }
+
+    let leaf_end = dir_leaf_entries.len();
+    FastTreeNode {
+        key: full_key,
+        label: compacted_label,
+        children,
+        file_count,
+        leaf_range: leaf_start..leaf_end,
+    }
+}
+
+fn flatten_fast_tree(
+    children: &[FastTreeChild],
+    group: ChangesGroupKind,
+    depth: usize,
+    collapsed_dirs: &HashSet<String>,
+    all_dir_keys: &mut Vec<String>,
+    rows: &mut Vec<FlattenedChangeRow>,
+) {
+    for child in children {
+        match child {
+            FastTreeChild::Dir(dir) => {
+                all_dir_keys.push(dir.key.clone());
+                let expanded = !collapsed_dirs.contains(&dir.key);
+                rows.push(FlattenedChangeRow::Dir {
+                    group,
+                    depth,
+                    key: SharedString::from(dir.key.clone()),
+                    label: SharedString::from(dir.label.clone()),
+                    file_count: dir.file_count,
+                    leaf_range: dir.leaf_range.clone(),
+                });
+                if expanded {
+                    flatten_fast_tree(
+                        &dir.children,
+                        group,
+                        depth + 1,
+                        collapsed_dirs,
+                        all_dir_keys,
+                        rows,
+                    );
+                }
+            }
+            FastTreeChild::File(entry_idx) => {
+                rows.push(FlattenedChangeRow::File {
+                    depth,
+                    entry_idx: *entry_idx,
+                    show_parent_dir: false,
+                });
+            }
+        }
+    }
+}
+
+fn append_group_tree(
+    group: ChangesGroupKind,
+    group_entries: &[usize],
+    all_entries: &[FileStatusEntry],
+    collapsed_dirs: &HashSet<String>,
+    dir_leaf_entries: &mut Vec<usize>,
+    all_dir_keys: &mut Vec<String>,
+    rows: &mut Vec<FlattenedChangeRow>,
+) {
+    let mut root = FastRawDirNode::default();
+    for &idx in group_entries {
+        let Some(entry) = all_entries.get(idx) else {
+            continue;
+        };
+        let normalized = entry.path.replace('\\', "/");
+        let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+        if segments.is_empty() {
+            continue;
+        }
+        let mut cursor = &mut root;
+        for &dir in &segments[..segments.len() - 1] {
+            cursor = cursor.subdirs.entry(dir.to_string()).or_default();
+        }
+        let file_name = segments[segments.len() - 1].to_string();
+        cursor.files.push((idx, file_name));
+    }
+
+    let mut top_children = Vec::with_capacity(root.subdirs.len() + root.files.len());
+    for (dir_name, dir_raw) in root.subdirs {
+        top_children.push(FastTreeChild::Dir(finalize_fast_dir(
+            "",
+            dir_name,
+            dir_raw,
+            all_entries,
+            dir_leaf_entries,
+        )));
+    }
+    root.files.sort_by(|a, b| a.1.cmp(&b.1));
+    for (idx, _) in root.files {
+        top_children.push(FastTreeChild::File(idx));
+    }
+    flatten_fast_tree(&top_children, group, 0, collapsed_dirs, all_dir_keys, rows);
+}
+
+/// Compute tri-state checkbox state for a directory's leaf slice with early exit (`O(2)` when mixed).
+pub(crate) fn dir_leaf_check_state(
+    leaf_indices: &[usize],
+    all_entries: &[FileStatusEntry],
+    checked_paths: &HashSet<String>,
+) -> CheckState {
+    if leaf_indices.is_empty() || checked_paths.is_empty() {
+        return CheckState::Unchecked;
+    }
+    let mut saw_checked = false;
+    let mut saw_unchecked = false;
+    for &idx in leaf_indices {
+        let Some(entry) = all_entries.get(idx) else {
+            continue;
+        };
+        if checked_paths.contains(&entry.path) {
+            saw_checked = true;
+        } else {
+            saw_unchecked = true;
+        }
+        if saw_checked && saw_unchecked {
+            return CheckState::Indeterminate;
+        }
+    }
+    if saw_checked {
+        CheckState::Checked
+    } else {
+        CheckState::Unchecked
+    }
+}
+
+/// Build the cached flat virtual row table for the Commit Changes `uniform_list`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_changes_flat_cache(
+    entries: &[FileStatusEntry],
+    tree_mode: bool,
+    show_ignored: bool,
+    changes_expanded: bool,
+    unversioned_expanded: bool,
+    ignored_expanded: bool,
+    collapsed_dirs: &HashSet<String>,
+    speed_query: Option<&str>,
+) -> ChangesFlatCache {
+    let query_lower = speed_query
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_ascii_lowercase);
+
+    let mut tracked_visible = Vec::new();
+    let mut untracked_visible = Vec::new();
+    let mut ignored_visible = Vec::new();
+    let mut tracked_total = 0usize;
+    let mut untracked_total = 0usize;
+    let mut tracked_selectable_indices = Vec::new();
+    let mut untracked_indices = Vec::new();
+
+    for (idx, e) in entries.iter().enumerate() {
+        let is_ignored = e.staged.is_none() && e.unstaged == Some(ChangeKind::Ignored);
+        let is_untracked = e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked);
+        let matches_query = match query_lower.as_deref() {
+            Some(q) => e.path.to_ascii_lowercase().contains(q),
+            None => true,
+        };
+        if is_ignored {
+            if show_ignored && matches_query {
+                ignored_visible.push(idx);
+            }
+        } else if is_untracked {
+            untracked_total += 1;
+            untracked_indices.push(idx);
+            if matches_query {
+                untracked_visible.push(idx);
+            }
+        } else {
+            tracked_total += 1;
+            let conflicted = e.staged == Some(ChangeKind::Conflicted)
+                || e.unstaged == Some(ChangeKind::Conflicted);
+            if !conflicted {
+                tracked_selectable_indices.push(idx);
+            }
+            if matches_query {
+                tracked_visible.push(idx);
+            }
+        }
+    }
+
+    let matched_file_count =
+        tracked_visible.len() + untracked_visible.len() + ignored_visible.len();
+    let mut rows = Vec::with_capacity(matched_file_count + 3);
+    let mut dir_leaf_entries = Vec::new();
+    let mut all_dir_keys = Vec::new();
+
+    let total_dirty = tracked_total + untracked_total;
+    if tracked_total > 0 || (total_dirty > 0 && untracked_visible.is_empty()) {
+        rows.push(FlattenedChangeRow::Group {
+            kind: ChangesGroupKind::Changes,
+            count: tracked_total,
+        });
+        if changes_expanded {
+            if tree_mode {
+                append_group_tree(
+                    ChangesGroupKind::Changes,
+                    &tracked_visible,
+                    entries,
+                    collapsed_dirs,
+                    &mut dir_leaf_entries,
+                    &mut all_dir_keys,
+                    &mut rows,
+                );
+            } else {
+                for idx in tracked_visible {
+                    rows.push(FlattenedChangeRow::File {
+                        depth: 0,
+                        entry_idx: idx,
+                        show_parent_dir: true,
+                    });
+                }
+            }
+        }
+    }
+
+    if !untracked_visible.is_empty() {
+        rows.push(FlattenedChangeRow::Group {
+            kind: ChangesGroupKind::Unversioned,
+            count: untracked_visible.len(),
+        });
+        if unversioned_expanded {
+            if tree_mode {
+                append_group_tree(
+                    ChangesGroupKind::Unversioned,
+                    &untracked_visible,
+                    entries,
+                    collapsed_dirs,
+                    &mut dir_leaf_entries,
+                    &mut all_dir_keys,
+                    &mut rows,
+                );
+            } else {
+                for idx in untracked_visible {
+                    rows.push(FlattenedChangeRow::File {
+                        depth: 0,
+                        entry_idx: idx,
+                        show_parent_dir: true,
+                    });
+                }
+            }
+        }
+    }
+
+    if show_ignored && !ignored_visible.is_empty() {
+        rows.push(FlattenedChangeRow::Group {
+            kind: ChangesGroupKind::Ignored,
+            count: ignored_visible.len(),
+        });
+        if ignored_expanded {
+            if tree_mode {
+                append_group_tree(
+                    ChangesGroupKind::Ignored,
+                    &ignored_visible,
+                    entries,
+                    collapsed_dirs,
+                    &mut dir_leaf_entries,
+                    &mut all_dir_keys,
+                    &mut rows,
+                );
+            } else {
+                for idx in ignored_visible {
+                    rows.push(FlattenedChangeRow::File {
+                        depth: 0,
+                        entry_idx: idx,
+                        show_parent_dir: true,
+                    });
+                }
+            }
+        }
+    }
+
+    ChangesFlatCache {
+        rows,
+        dir_leaf_entries,
+        all_dir_keys,
+        tracked_total,
+        untracked_total,
+        tracked_selectable_indices,
+        untracked_indices,
+        matched_file_count,
+    }
+}
+
+/// Zero-allocation check whether `sel` resolves to at least one rollbackable working-tree entry.
+pub(crate) fn has_rollback_target(
+    sel: Option<&ChangesSelection>,
+    entries: &[FileStatusEntry],
+) -> bool {
+    let Some(sel) = sel else {
+        return false;
+    };
+    match sel {
+        ChangesSelection::Group(ChangesGroupKind::Ignored)
+        | ChangesSelection::Dir {
+            group: ChangesGroupKind::Ignored,
+            ..
+        } => false,
+        ChangesSelection::Group(ChangesGroupKind::Changes) => entries.iter().any(|e| {
+            !(e.staged.is_none()
+                && matches!(
+                    e.unstaged,
+                    Some(ChangeKind::Untracked | ChangeKind::Ignored)
+                ))
+                && classify_rollback_kind(e).is_some()
+        }),
+        ChangesSelection::Group(ChangesGroupKind::Unversioned) => entries
+            .iter()
+            .any(|e| e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked)),
+        ChangesSelection::Dir { group, key } => {
+            let trimmed = key.trim_end_matches('/');
+            entries.iter().any(|e| {
+                let norm = e.path.replace('\\', "/");
+                let in_dir =
+                    norm.starts_with(trimmed) && norm.as_bytes().get(trimmed.len()) == Some(&b'/');
+                if !in_dir {
+                    return false;
+                }
+                let in_group = match group {
+                    ChangesGroupKind::Changes => {
+                        !(e.staged.is_none()
+                            && matches!(
+                                e.unstaged,
+                                Some(ChangeKind::Untracked | ChangeKind::Ignored)
+                            ))
+                    }
+                    ChangesGroupKind::Unversioned => {
+                        e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked)
+                    }
+                    ChangesGroupKind::Ignored => false,
+                };
+                in_group && classify_rollback_kind(e).is_some()
+            })
+        }
+        ChangesSelection::File(path) => entries
+            .iter()
+            .find(|e| &e.path == path)
+            .is_some_and(|e| classify_rollback_kind(e).is_some()),
+    }
+}
+
 /// Node in IntelliJ's compacted Directory Tree for the Commit Tool Window.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ChangeTreeNode {
     Dir {
@@ -80,12 +545,14 @@ pub(crate) enum ChangeTreeNode {
     },
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Default)]
 struct RawDirNode {
     subdirs: BTreeMap<String, RawDirNode>,
     files: Vec<(usize, String, String, CheckState)>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn aggregate_check_states(states: impl Iterator<Item = CheckState>) -> CheckState {
     let mut saw_checked = false;
     let mut saw_unchecked = false;
@@ -107,6 +574,7 @@ fn aggregate_check_states(states: impl Iterator<Item = CheckState>) -> CheckStat
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn finalize_dir_node(prefix: &str, name: String, mut raw: RawDirNode) -> ChangeTreeNode {
     let mut compacted_label = name;
     let mut full_key = if prefix.is_empty() {
@@ -165,6 +633,7 @@ fn finalize_dir_node(prefix: &str, name: String, mut raw: RawDirNode) -> ChangeT
 
 /// Build an IntelliJ-style compacted directory tree from working-tree status entries,
 /// computing folder tri-state checkboxes from the in-memory `checked_paths` set.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_change_tree(
     entries: &[(usize, &FileStatusEntry)],
     checked_paths: &HashSet<String>,
@@ -200,16 +669,8 @@ pub(crate) fn build_change_tree(
     nodes
 }
 
-fn collect_dir_keys(nodes: &[ChangeTreeNode], out: &mut Vec<String>) {
-    for node in nodes {
-        if let ChangeTreeNode::Dir { key, children, .. } = node {
-            out.push(key.clone());
-            collect_dir_keys(children, out);
-        }
-    }
-}
-
 /// Collect `(stageable_paths, staged_paths)` beneath a tree node, strictly excluding `Conflicted` files.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn collect_subtree_paths(
     node: &ChangeTreeNode,
     all_entries: &[FileStatusEntry],
@@ -487,107 +948,19 @@ impl GraftWindow {
             .map(|c| c.status_entries.as_slice())
             .unwrap_or(&[]);
 
-        let tracked_entries: Vec<(usize, &FileStatusEntry)> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                !(e.staged.is_none()
-                    && matches!(
-                        e.unstaged,
-                        Some(ChangeKind::Untracked | ChangeKind::Ignored)
-                    ))
-                    && (!speed_active || self.shell.speed_search.matches(&e.path))
-            })
-            .collect();
-        let untracked_entries: Vec<(usize, &FileStatusEntry)> = entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| {
-                e.staged.is_none()
-                    && e.unstaged == Some(ChangeKind::Untracked)
-                    && (!speed_active || self.shell.speed_search.matches(&e.path))
-            })
-            .collect();
-        let ignored_entries: Vec<(usize, &FileStatusEntry)> = if show_ignored {
-            entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| {
-                    e.staged.is_none()
-                        && e.unstaged == Some(ChangeKind::Ignored)
-                        && (!speed_active || self.shell.speed_search.matches(&e.path))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let tracked_total = entries
-            .iter()
-            .filter(|e| {
-                !(e.staged.is_none()
-                    && matches!(
-                        e.unstaged,
-                        Some(ChangeKind::Untracked | ChangeKind::Ignored)
-                    ))
-            })
-            .count();
-        let untracked_all_paths: Vec<String> = entries
-            .iter()
-            .filter(|e| e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked))
-            .map(|e| e.path.clone())
-            .collect();
-        let total = tracked_total + untracked_all_paths.len();
-        let tracked_selectable_paths = crate::workbench::stageable_paths(entries);
-        let tracked_checked_count = tracked_selectable_paths
-            .iter()
-            .filter(|p| self.commit_checked_paths.contains(*p))
-            .count();
-        let header_check = if tracked_selectable_paths.is_empty() || tracked_checked_count == 0 {
-            CheckState::Unchecked
-        } else if tracked_checked_count == tracked_selectable_paths.len() {
-            CheckState::Checked
-        } else {
-            CheckState::Indeterminate
-        };
-        let untracked_checked_count = untracked_all_paths
-            .iter()
-            .filter(|p| self.commit_checked_paths.contains(*p))
-            .count();
-        let unversioned_check = if untracked_all_paths.is_empty() || untracked_checked_count == 0 {
-            CheckState::Unchecked
-        } else if untracked_checked_count == untracked_all_paths.len() {
-            CheckState::Checked
-        } else {
-            CheckState::Indeterminate
-        };
-        let checked_paths_for_shelve: Vec<String> = entries
-            .iter()
-            .filter(|e| {
-                self.commit_checked_paths.contains(&e.path)
-                    && e.staged != Some(ChangeKind::Conflicted)
-                    && e.unstaged != Some(ChangeKind::Ignored)
-            })
-            .map(|e| e.path.clone())
-            .collect();
-        let has_stageable_tracked = !tracked_selectable_paths.is_empty();
+        // Read pre-computed flat row cache (`O(1)` Arc clone; zero tree rebuilds on scroll/hover/typing).
+        let cache = Arc::clone(&self.changes_flat_cache);
+        let tracked_total = cache.tracked_total;
+        let total = cache.tracked_total + cache.untracked_total;
+        let matched = cache.matched_file_count;
         let effective_sel = self
             .changes_selected_node
             .clone()
             .or_else(|| self.selected_file_path.clone().map(ChangesSelection::File));
-        let rollback_targets = resolve_rollback_targets(effective_sel.as_ref(), entries);
-        let rollback_enabled = !rollback_targets.is_empty();
-        let diff_target_path: Option<String> = match &self.changes_selected_node {
-            Some(ChangesSelection::File(p)) => Some(p.clone()),
-            _ => self
-                .selected_file_path
-                .clone()
-                .or_else(|| tracked_entries.first().map(|(_, e)| e.path.clone()))
-                .or_else(|| untracked_entries.first().map(|(_, e)| e.path.clone())),
-        };
+        let rollback_enabled = has_rollback_target(effective_sel.as_ref(), entries);
+        let has_diff_target = total > 0 || self.selected_file_path.is_some();
         let locate_enabled = self.opened_file_in_changes_path().is_some();
 
-        let matched = tracked_entries.len() + untracked_entries.len() + ignored_entries.len();
         let amend_state = if self.amend_commit {
             CheckState::Checked
         } else {
@@ -621,205 +994,6 @@ impl GraftWindow {
         let composer_has_text = !self.commit_input.read(cx).value().trim().is_empty();
         let is_dragging_composer = self.commit_composer_drag_start.is_some();
 
-        let build_file_row = |(idx, e): (usize, &FileStatusEntry),
-                              show_parent_dir: bool,
-                              depth: usize,
-                              cx: &mut Context<Self>| {
-            let path = e.path.clone();
-            let stage_path = e.path.clone();
-            let is_untracked = e.staged.is_none() && e.unstaged == Some(ChangeKind::Untracked);
-            let is_ignored = e.staged.is_none() && e.unstaged == Some(ChangeKind::Ignored);
-            let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
-                || e.unstaged == Some(ChangeKind::Conflicted);
-            let check = file_check_state(e, &self.commit_checked_paths);
-            let is_staged_in_index = e.staged.is_some() && e.unstaged.is_none();
-            let selected = matches!(
-                self.changes_selected_node.as_ref(),
-                Some(ChangesSelection::File(sel_p)) if sel_p == &e.path
-            ) || (self.changes_selected_node.is_none()
-                && self.selected_file_path.as_deref() == Some(e.path.as_str()));
-            let is_ctx_target = matches!(
-                self.context_menu.as_ref().map(|m| &m.target),
-                Some(crate::workbench::ContextMenuTarget::ChangeFile { path: ctx_p, .. })
-                    if ctx_p == &e.path
-            );
-            let (file_name, parent_dir) = split_file_dir_name(&e.path);
-            let status_col = git_status_color(e, p);
-            let icon_path = file_type_icon_path(file_name);
-            let icon_col = file_icon_color(file_name, is_ignored, p);
-            let tooltip_text = format_entry_tooltip(e);
-            let hl = if speed_active {
-                self.shell.speed_search.match_ranges(file_name)
-            } else {
-                Vec::new()
-            };
-
-            let mut row = IntListRow::new(format!("change-row-{idx}"), p)
-                .height(self.shell.row_height_px)
-                .indent(depth)
-                .no_truncate_secondary()
-                .selected(selected || is_ctx_target, pane_active || is_ctx_target)
-                .tooltip(tooltip_text)
-                .leading(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(p.s(5.0))
-                        .when(!show_parent_dir, |el| {
-                            el.child(div().w(p.s(12.0)).h(p.s(12.0)).flex_shrink_0())
-                        })
-                        .when(!is_ignored, |el| {
-                            el.child(
-                                IntCheckbox::new(format!("chk-file-{idx}"), check, p).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        if is_conflicted {
-                                            this.select_working_file(
-                                                stage_path.clone(),
-                                                DiffStagedScope::Unstaged,
-                                                window,
-                                                cx,
-                                            );
-                                        } else {
-                                            this.toggle_commit_file_checked(stage_path.clone(), cx);
-                                        }
-                                    }),
-                                ),
-                            )
-                        })
-                        .child(p.icon(icon_path, IconSize::Sm, icon_col)),
-                )
-                .label(file_name.to_string())
-                .label_color(status_col)
-                .highlight_ranges(hl)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.shell.set_active_pane(pane_id);
-                    this.changes_selected_node = Some(ChangesSelection::File(path.clone()));
-                    if !is_ignored {
-                        this.select_working_file(
-                            path.clone(),
-                            DiffStagedScope::Unstaged,
-                            window,
-                            cx,
-                        );
-                        this.open_working_diff_tab(path.clone(), cx);
-                    } else {
-                        cx.notify();
-                    }
-                }));
-
-            if show_parent_dir && let Some(dir) = parent_dir {
-                row = row.secondary(dir.to_string());
-            }
-            let ctx_path = e.path.clone();
-            let ctx_staged = is_staged_in_index;
-            div()
-                .min_w_full()
-                .when(!is_ignored, |el| {
-                    el.on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.shell.set_active_pane(pane_id);
-                            this.changes_selected_node =
-                                Some(ChangesSelection::File(ctx_path.clone()));
-                            this.open_context_menu(
-                                f32::from(ev.position.x),
-                                f32::from(ev.position.y),
-                                crate::workbench::ContextMenuTarget::ChangeFile {
-                                    path: ctx_path.clone(),
-                                    is_staged: ctx_staged,
-                                    is_untracked,
-                                },
-                                cx,
-                            );
-                        }),
-                    )
-                })
-                .child(row)
-                .into_any_element()
-        };
-
-        let mut all_tree_dir_keys: Vec<String> = Vec::new();
-        let tracked_rows: Vec<AnyElement> = if tree_mode {
-            let tree = build_change_tree(&tracked_entries, &self.commit_checked_paths);
-            collect_dir_keys(&tree, &mut all_tree_dir_keys);
-            let mut out = Vec::new();
-            self.flatten_change_tree(
-                &tree,
-                entries,
-                ChangesGroupKind::Changes,
-                0,
-                "tr",
-                p,
-                pane_active,
-                &build_file_row,
-                &mut out,
-                cx,
-            );
-            out
-        } else {
-            tracked_entries
-                .into_iter()
-                .map(|item| build_file_row(item, true, 0, cx))
-                .collect()
-        };
-
-        let untracked_count = untracked_entries.len();
-        let untracked_rows: Vec<AnyElement> = if tree_mode {
-            let tree = build_change_tree(&untracked_entries, &self.commit_checked_paths);
-            collect_dir_keys(&tree, &mut all_tree_dir_keys);
-            let mut out = Vec::new();
-            self.flatten_change_tree(
-                &tree,
-                entries,
-                ChangesGroupKind::Unversioned,
-                0,
-                "un",
-                p,
-                pane_active,
-                &build_file_row,
-                &mut out,
-                cx,
-            );
-            out
-        } else {
-            untracked_entries
-                .into_iter()
-                .map(|item| build_file_row(item, true, 0, cx))
-                .collect()
-        };
-
-        let ignored_count = ignored_entries.len();
-        let ignored_rows: Vec<AnyElement> = if show_ignored {
-            if tree_mode {
-                let tree = build_change_tree(&ignored_entries, &self.commit_checked_paths);
-                collect_dir_keys(&tree, &mut all_tree_dir_keys);
-                let mut out = Vec::new();
-                self.flatten_change_tree(
-                    &tree,
-                    entries,
-                    ChangesGroupKind::Ignored,
-                    0,
-                    "ig",
-                    p,
-                    pane_active,
-                    &build_file_row,
-                    &mut out,
-                    cx,
-                );
-                out
-            } else {
-                ignored_entries
-                    .into_iter()
-                    .map(|item| build_file_row(item, true, 0, cx))
-                    .collect()
-            }
-        } else {
-            Vec::new()
-        };
-
-        let collapse_all_keys = all_tree_dir_keys;
         let commit_history_items = if self.commit_history_open {
             self.recent_commit_messages()
         } else {
@@ -852,7 +1026,6 @@ impl GraftWindow {
             p,
             || {
                 let active_tab = self.commit_panel_tab;
-                let shelve_paths = checked_paths_for_shelve.clone();
                 let check_slot = |checked: bool| {
                     div()
                         .w(p.s(14.0))
@@ -923,12 +1096,11 @@ impl GraftWindow {
                             .leading(p.icon("icons/ui/stash.svg", IconSize::Sm, t.icon_default))
                             .label(translate("changes.shelve_or_stash"))
                             .disabled(tracked_total == 0)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.commit_more_menu_open = false;
+                                let paths = this.checked_paths_for_shelve();
                                 this.open_text_prompt(
-                                    crate::workbench::PendingTextPrompt::ShelveChanges {
-                                        paths: shelve_paths.clone(),
-                                    },
+                                    crate::workbench::PendingTextPrompt::ShelveChanges { paths },
                                     window,
                                     cx,
                                 );
@@ -1007,7 +1179,6 @@ impl GraftWindow {
         } else {
             "Ctrl+Alt+P"
         };
-        let shelve_toolbar_paths = checked_paths_for_shelve.clone();
         let view_options_btn = IntDropdown::anchored_popover(
             div()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1098,19 +1269,6 @@ impl GraftWindow {
             },
         );
 
-        let changes_group_selected = matches!(
-            self.changes_selected_node,
-            Some(ChangesSelection::Group(ChangesGroupKind::Changes))
-        );
-        let unversioned_group_selected = matches!(
-            self.changes_selected_node,
-            Some(ChangesSelection::Group(ChangesGroupKind::Unversioned))
-        );
-        let ignored_group_selected = matches!(
-            self.changes_selected_node,
-            Some(ChangesSelection::Group(ChangesGroupKind::Ignored))
-        );
-
         div()
             .id("changes-tool-window")
             .relative()
@@ -1148,11 +1306,22 @@ impl GraftWindow {
                             .toolbar()
                             .disabled(!rollback_enabled)
                             .tooltip(translate("changes.rollback"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !rollback_targets.is_empty() {
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let entries = this
+                                    .workbench
+                                    .active_context()
+                                    .map(|c| c.status_entries.as_slice())
+                                    .unwrap_or(&[]);
+                                let sel = this.changes_selected_node.clone().or_else(|| {
+                                    this.selected_file_path
+                                        .clone()
+                                        .map(ChangesSelection::File)
+                                });
+                                let targets = resolve_rollback_targets(sel.as_ref(), entries);
+                                if !targets.is_empty() {
                                     this.pending_confirm =
                                         Some(crate::workbench::PendingConfirm::DiscardFiles {
-                                            targets: rollback_targets.clone(),
+                                            targets,
                                         });
                                     cx.notify();
                                 }
@@ -1161,10 +1330,24 @@ impl GraftWindow {
                     .child(
                         IntIconButton::new("btn-changes-diff-preview", "icons/ui/diff.svg", p)
                             .toolbar()
-                            .disabled(diff_target_path.is_none())
+                            .disabled(!has_diff_target)
                             .tooltip(translate("diff.title"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(path) = diff_target_path.clone() {
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let target = match &this.changes_selected_node {
+                                    Some(ChangesSelection::File(p)) => Some(p.clone()),
+                                    _ => this.selected_file_path.clone().or_else(|| {
+                                        this.workbench.active_context().and_then(|c| {
+                                            c.status_entries
+                                                .iter()
+                                                .find(|e| {
+                                                    !(e.staged.is_none()
+                                                        && e.unstaged == Some(ChangeKind::Ignored))
+                                                })
+                                                .map(|e| e.path.clone())
+                                        })
+                                    }),
+                                };
+                                if let Some(path) = target {
                                     this.select_working_file(
                                         path.clone(),
                                         DiffStagedScope::Unstaged,
@@ -1180,11 +1363,10 @@ impl GraftWindow {
                             .toolbar()
                             .disabled(tracked_total == 0)
                             .tooltip(translate("changes.shelve_or_stash"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let paths = this.checked_paths_for_shelve();
                                 this.open_text_prompt(
-                                    crate::workbench::PendingTextPrompt::ShelveChanges {
-                                        paths: shelve_toolbar_paths.clone(),
-                                    },
+                                    crate::workbench::PendingTextPrompt::ShelveChanges { paths },
                                     window,
                                     cx,
                                 );
@@ -1217,7 +1399,11 @@ impl GraftWindow {
                                 if this.state.changes_show_ignored {
                                     this.ignored_group_expanded = true;
                                 }
-                                this.collapsed_change_dirs.clear();
+                                if !this.collapsed_change_dirs.is_empty() {
+                                    this.collapsed_change_dirs.clear();
+                                    this.changes_collapsed_dirs_rev =
+                                        this.changes_collapsed_dirs_rev.wrapping_add(1);
+                                }
                                 cx.notify();
                             })),
                     )
@@ -1230,14 +1416,17 @@ impl GraftWindow {
                         .toolbar()
                         .tooltip(translate("changes.collapse_all"))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            let all_keys = &this.changes_flat_cache.all_dir_keys;
                             let had_open_dirs = tree_mode
-                                && collapse_all_keys
+                                && all_keys
                                     .iter()
                                     .any(|k| !this.collapsed_change_dirs.contains(k));
                             if had_open_dirs {
-                                for k in &collapse_all_keys {
-                                    this.collapsed_change_dirs.insert(k.clone());
+                                for k in all_keys.clone() {
+                                    this.collapsed_change_dirs.insert(k);
                                 }
+                                this.changes_collapsed_dirs_rev =
+                                    this.changes_collapsed_dirs_rev.wrapping_add(1);
                             } else {
                                 this.changes_group_expanded = false;
                                 this.unversioned_group_expanded = false;
@@ -1250,8 +1439,7 @@ impl GraftWindow {
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
             .when(self.commit_panel_tab == 1, |el| {
                 let shelves = self.shelves.clone();
-                let checked_paths = checked_paths_for_shelve.clone();
-                let checked_count = checked_paths.len();
+                let checked_count = self.commit_checked_paths.len();
                 el.child(
                     div().flex_1().min_h_0().child(
                         div()
@@ -1286,7 +1474,6 @@ impl GraftWindow {
                                         })),
                                     )
                                     .when(checked_count > 0, |row| {
-                                        let partial_paths = checked_paths.clone();
                                         row.child(
                                             IntButton::new(
                                                 "btn-shelf-save-staged",
@@ -1298,10 +1485,11 @@ impl GraftWindow {
                                             )
                                             .compact()
                                             .variant(IntButtonVariant::Ghost)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let paths = this.checked_paths_for_shelve();
                                                 this.open_text_prompt(
                                                     crate::workbench::PendingTextPrompt::ShelveChanges {
-                                                        paths: partial_paths.clone(),
+                                                        paths,
                                                     },
                                                     window,
                                                     cx,
@@ -1666,270 +1854,76 @@ impl GraftWindow {
                 },
             )
             .when(self.commit_panel_tab == 0, |el| {
+                let total_virtual_rows = cache.rows.len();
+                let cache_for_list = Arc::clone(&cache);
+                let p_list = p.clone();
+                let row_height_px = self.shell.row_height_px;
                 el.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
                     div()
                         .id("changes-list-scroll")
-                        .size_full()
-                        .px(p.s(PANEL_PADDING_X_PX as f32))
-                        .py(p.s(PANEL_PADDING_Y_PX as f32))
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .when(total == 0 && ignored_count == 0, |el| {
-                            el.child(
+                        .relative()
+                        .w_full()
+                        .min_w_0()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(total_virtual_rows == 0, |empty_el| {
+                            empty_el.child(
                                 div()
-                                    .py(p.s(8.0))
-                                    .px(p.s(2.0))
+                                    .px(p.s(PANEL_PADDING_X_PX as f32 + 2.0))
+                                    .py(p.s(12.0))
                                     .text_size(p.font(13.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(translate("changes.empty")),
                             )
                         })
-                        .when(tracked_total > 0 || (total > 0 && untracked_count == 0), |el| {
-                            el.child(
-                                IntListRow::new("hdr-changes-group", p)
-                                    .height(self.shell.row_height_px)
-                                    .no_truncate_secondary()
-                                    .selected(changes_group_selected, pane_active)
-                                    .leading(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(p.s(5.0))
-                                            .child(
-                                                div()
-                                                    .id("btn-toggle-changes-group")
-                                                    .w(p.s(14.0))
-                                                    .h(p.s(14.0))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.changes_group_expanded =
-                                                            !this.changes_group_expanded;
-                                                        cx.notify();
-                                                    }))
-                                                    .child(p.icon(
-                                                        if self.changes_group_expanded {
-                                                            "icons/ui/chevron-down.svg"
-                                                        } else {
-                                                            "icons/ui/chevron-right.svg"
-                                                        },
-                                                        IconSize::Xs,
-                                                        t.text_muted,
-                                                    )),
-                                            )
-                                            .child(
-                                                IntCheckbox::new(
-                                                    "chk-changes-all",
-                                                    header_check,
-                                                    p,
-                                                )
-                                                .disabled(!has_stageable_tracked)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.set_commit_paths_checked(
-                                                        tracked_selectable_paths.clone(),
-                                                        header_check != CheckState::Checked,
+                        .when(total_virtual_rows > 0, |list_el| {
+                            list_el
+                                .child(
+                                    uniform_list(
+                                        "changes-tree-vlist",
+                                        total_virtual_rows,
+                                        cx.processor(
+                                            move |this, range: Range<usize>, _window, cx| {
+                                                let t = p_list.tokens;
+                                                let entries = this
+                                                    .workbench
+                                                    .active_context()
+                                                    .map(|c| c.status_entries.as_slice())
+                                                    .unwrap_or(&[]);
+                                                let mut out = Vec::with_capacity(range.len());
+                                                for row_idx in range {
+                                                    let Some(vrow) =
+                                                        cache_for_list.rows.get(row_idx)
+                                                    else {
+                                                        continue;
+                                                    };
+                                                    out.push(this.render_virtual_change_row(
+                                                        row_idx,
+                                                        vrow,
+                                                        &cache_for_list,
+                                                        entries,
+                                                        row_height_px,
+                                                        pane_id,
+                                                        pane_active,
+                                                        speed_active,
+                                                        &p_list,
+                                                        t,
                                                         cx,
-                                                    );
-                                                })),
-                                            ),
+                                                    ));
+                                                }
+                                                out
+                                            },
+                                        ),
                                     )
-                                    .label(translate("changes.header"))
-                                    .label_weight(FontWeight::SEMIBOLD)
-                                    .label_color(if changes_group_selected && pane_active {
-                                        t.text_bright
-                                    } else {
-                                        t.text_primary
-                                    })
-                                    .secondary(format_file_count(tracked_total))
-                                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                        this.shell.set_active_pane(pane_id);
-                                        this.changes_selected_node =
-                                            Some(ChangesSelection::Group(ChangesGroupKind::Changes));
-                                        if ev.click_count() >= 2 {
-                                            this.changes_group_expanded =
-                                                !this.changes_group_expanded;
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(self.changes_group_expanded, |d| {
-                                d.child(
-                                    div()
-                                        .pl(p.s(14.0))
-                                        .min_w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.0))
-                                        .children(tracked_rows),
+                                    .size_full()
+                                    .px(p.s(PANEL_PADDING_X_PX as f32))
+                                    .py(p.s(PANEL_PADDING_Y_PX as f32))
+                                    .track_scroll(&self.changes_tree_scroll_handle),
                                 )
-                            })
-                        })
-                        .when(untracked_count > 0, |el| {
-                            let stage_untracked_paths = untracked_all_paths.clone();
-                            el.child(
-                                div().mt(p.s(2.0)).min_w_full().child(
-                                    IntListRow::new("hdr-unversioned-group", p)
-                                        .height(self.shell.row_height_px)
-                                        .no_truncate_secondary()
-                                        .selected(unversioned_group_selected, pane_active)
-                                        .leading(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(p.s(5.0))
-                                                .child(
-                                                    div()
-                                                        .id("btn-toggle-unversioned-group")
-                                                        .w(p.s(14.0))
-                                                        .h(p.s(14.0))
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.unversioned_group_expanded =
-                                                                !this.unversioned_group_expanded;
-                                                            cx.notify();
-                                                        }))
-                                                        .child(p.icon(
-                                                            if self.unversioned_group_expanded {
-                                                                "icons/ui/chevron-down.svg"
-                                                            } else {
-                                                                "icons/ui/chevron-right.svg"
-                                                            },
-                                                            IconSize::Xs,
-                                                            t.text_muted,
-                                                        )),
-                                                )
-                                                .child(
-                                                    IntCheckbox::new(
-                                                        "chk-unversioned-all",
-                                                        unversioned_check,
-                                                        p,
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.set_commit_paths_checked(
-                                                                stage_untracked_paths.clone(),
-                                                                unversioned_check
-                                                                    != CheckState::Checked,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    )),
-                                                ),
-                                        )
-                                        .label(translate("changes.unversioned"))
-                                        .label_color(if unversioned_group_selected && pane_active {
-                                            t.text_bright
-                                        } else {
-                                            t.text_primary
-                                        })
-                                        .secondary(format_file_count(untracked_count))
-                                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                            this.shell.set_active_pane(pane_id);
-                                            this.changes_selected_node =
-                                                Some(ChangesSelection::Group(
-                                                    ChangesGroupKind::Unversioned,
-                                                ));
-                                            if ev.click_count() >= 2 {
-                                                this.unversioned_group_expanded =
-                                                    !this.unversioned_group_expanded;
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                            )
-                            .when(self.unversioned_group_expanded, |d| {
-                                d.child(
-                                    div()
-                                        .pl(p.s(14.0))
-                                        .min_w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.0))
-                                        .children(untracked_rows),
-                                )
-                            })
-                        })
-                        .when(show_ignored && ignored_count > 0, |el| {
-                            el.child(
-                                div().mt(p.s(2.0)).min_w_full().child(
-                                    IntListRow::new("hdr-ignored-group", p)
-                                        .height(self.shell.row_height_px)
-                                        .no_truncate_secondary()
-                                        .selected(ignored_group_selected, pane_active)
-                                        .leading(
-                                            div()
-                                                .id("btn-toggle-ignored-group")
-                                                .w(p.s(14.0))
-                                                .h(p.s(14.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.ignored_group_expanded =
-                                                        !this.ignored_group_expanded;
-                                                    cx.notify();
-                                                }))
-                                                .child(p.icon(
-                                                    if self.ignored_group_expanded {
-                                                        "icons/ui/chevron-down.svg"
-                                                    } else {
-                                                        "icons/ui/chevron-right.svg"
-                                                    },
-                                                    IconSize::Xs,
-                                                    t.text_muted,
-                                                )),
-                                        )
-                                        .label(translate("changes.ignored"))
-                                        .label_color(t.text_muted)
-                                        .secondary(format_file_count(ignored_count))
-                                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                                            this.shell.set_active_pane(pane_id);
-                                            this.changes_selected_node =
-                                                Some(ChangesSelection::Group(
-                                                    ChangesGroupKind::Ignored,
-                                                ));
-                                            if ev.click_count() >= 2 {
-                                                this.ignored_group_expanded =
-                                                    !this.ignored_group_expanded;
-                                            }
-                                            cx.notify();
-                                        })),
-                                ),
-                            )
-                            .when(self.ignored_group_expanded, |d| {
-                                d.child(
-                                    div()
-                                        .pl(p.s(14.0))
-                                        .min_w_full()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.0))
-                                        .children(ignored_rows),
-                                )
-                            })
-                        })
-                        .overflow_scrollbar(),
-                ),
-            )
+                                .child(IntScrollbar::vertical(&self.changes_tree_scroll_handle))
+                        }),
+                )
             })
             // Resizable horizontal splitter + IntelliJ IDEA Commit Message Composer
             .when(self.commit_panel_tab == 0, |el| {
@@ -2539,142 +2533,467 @@ impl GraftWindow {
             .into_any_element()
     }
 
+    /// Render a single visible virtual row inside `uniform_list` (`O(1)` per visible row).
     #[allow(clippy::too_many_arguments)]
-    fn flatten_change_tree<F>(
+    fn render_virtual_change_row(
         &self,
-        nodes: &[ChangeTreeNode],
-        all_entries: &[FileStatusEntry],
-        group: ChangesGroupKind,
-        depth: usize,
-        id_prefix: &str,
-        p: &IntUiPalette,
+        row_idx: usize,
+        vrow: &FlattenedChangeRow,
+        cache: &ChangesFlatCache,
+        entries: &[FileStatusEntry],
+        row_height_px: u32,
+        pane_id: ActivePane,
         pane_active: bool,
-        build_file_row: &F,
-        out: &mut Vec<AnyElement>,
+        speed_active: bool,
+        p: &IntUiPalette,
+        t: graft_theme_intui::IntUiTokens,
         cx: &mut Context<Self>,
-    ) where
-        F: Fn((usize, &FileStatusEntry), bool, usize, &mut Context<Self>) -> AnyElement,
-    {
-        let t = p.tokens;
-        let is_ignored_group = group == ChangesGroupKind::Ignored;
-        for (i, node) in nodes.iter().enumerate() {
-            match node {
-                ChangeTreeNode::Dir {
-                    key,
-                    label,
-                    children,
-                    check_state,
-                    file_count,
-                } => {
-                    let expanded = !self.collapsed_change_dirs.contains(key);
-                    let toggle_key = key.clone();
-                    let select_key = key.clone();
-                    let (stageable, _) = collect_subtree_paths(node, all_entries);
-                    let dir_check = *check_state;
-                    let dir_disabled = stageable.is_empty();
-                    let dir_id = format!("dir-{id_prefix}-{depth}-{i}");
-                    let chk_id = format!("chk-dir-{id_prefix}-{depth}-{i}");
-                    let chevron_id = format!("btn-dir-toggle-{id_prefix}-{depth}-{i}");
-                    let dir_selected = matches!(
-                        self.changes_selected_node.as_ref(),
-                        Some(ChangesSelection::Dir { group: g, key: k }) if *g == group && k == key
-                    );
-                    let row = IntListRow::new(dir_id, p)
-                        .height(self.shell.row_height_px)
-                        .indent(depth)
-                        .no_truncate_secondary()
-                        .selected(dir_selected, pane_active)
-                        .leading(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(p.s(4.0))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(chevron_id))
-                                        .w(p.s(12.0))
-                                        .h(p.s(12.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .cursor_pointer()
+    ) -> AnyElement {
+        match vrow {
+            FlattenedChangeRow::Group { kind, count } => {
+                let kind = *kind;
+                let expanded = match kind {
+                    ChangesGroupKind::Changes => self.changes_group_expanded,
+                    ChangesGroupKind::Unversioned => self.unversioned_group_expanded,
+                    ChangesGroupKind::Ignored => self.ignored_group_expanded,
+                };
+                let selected = matches!(
+                    self.changes_selected_node,
+                    Some(ChangesSelection::Group(g)) if g == kind
+                );
+                let (row_id, toggle_id, chk_id, label_text, label_weight, label_col) = match kind {
+                    ChangesGroupKind::Changes => (
+                        "hdr-changes-group",
+                        "btn-toggle-changes-group",
+                        Some("chk-changes-all"),
+                        translate("changes.header"),
+                        Some(FontWeight::SEMIBOLD),
+                        if selected && pane_active {
+                            t.text_bright
+                        } else {
+                            t.text_primary
+                        },
+                    ),
+                    ChangesGroupKind::Unversioned => (
+                        "hdr-unversioned-group",
+                        "btn-toggle-unversioned-group",
+                        Some("chk-unversioned-all"),
+                        translate("changes.unversioned"),
+                        None,
+                        if selected && pane_active {
+                            t.text_bright
+                        } else {
+                            t.text_primary
+                        },
+                    ),
+                    ChangesGroupKind::Ignored => (
+                        "hdr-ignored-group",
+                        "btn-toggle-ignored-group",
+                        None,
+                        translate("changes.ignored"),
+                        None,
+                        t.text_muted,
+                    ),
+                };
+
+                let group_check = match kind {
+                    ChangesGroupKind::Changes => dir_leaf_check_state(
+                        &cache.tracked_selectable_indices,
+                        entries,
+                        &self.commit_checked_paths,
+                    ),
+                    ChangesGroupKind::Unversioned => dir_leaf_check_state(
+                        &cache.untracked_indices,
+                        entries,
+                        &self.commit_checked_paths,
+                    ),
+                    ChangesGroupKind::Ignored => CheckState::Unchecked,
+                };
+                let group_disabled = match kind {
+                    ChangesGroupKind::Changes => cache.tracked_selectable_indices.is_empty(),
+                    ChangesGroupKind::Unversioned => cache.untracked_indices.is_empty(),
+                    ChangesGroupKind::Ignored => true,
+                };
+
+                let mut row = IntListRow::new(row_id, p)
+                    .height(row_height_px)
+                    .selected(selected, pane_active)
+                    .leading(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(5.0))
+                            .child(
+                                div()
+                                    .id(toggle_id)
+                                    .w(p.s(14.0))
+                                    .h(p.s(14.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        match kind {
+                                            ChangesGroupKind::Changes => {
+                                                this.changes_group_expanded =
+                                                    !this.changes_group_expanded;
+                                            }
+                                            ChangesGroupKind::Unversioned => {
+                                                this.unversioned_group_expanded =
+                                                    !this.unversioned_group_expanded;
+                                            }
+                                            ChangesGroupKind::Ignored => {
+                                                this.ignored_group_expanded =
+                                                    !this.ignored_group_expanded;
+                                            }
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if expanded {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    )),
+                            )
+                            .when_some(chk_id, |el, cid| {
+                                el.child(
+                                    IntCheckbox::new(cid, group_check, p)
+                                        .disabled(group_disabled)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            if this.collapsed_change_dirs.contains(&toggle_key) {
-                                                this.collapsed_change_dirs.remove(&toggle_key);
-                                            } else {
-                                                this.collapsed_change_dirs
-                                                    .insert(toggle_key.clone());
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(p.icon(
-                                            if expanded {
-                                                "icons/ui/chevron-down.svg"
-                                            } else {
-                                                "icons/ui/chevron-right.svg"
-                                            },
-                                            IconSize::Xs,
-                                            t.text_muted,
-                                        )),
+                                            let indices = match kind {
+                                                ChangesGroupKind::Changes => {
+                                                    &this
+                                                        .changes_flat_cache
+                                                        .tracked_selectable_indices
+                                                }
+                                                ChangesGroupKind::Unversioned => {
+                                                    &this.changes_flat_cache.untracked_indices
+                                                }
+                                                ChangesGroupKind::Ignored => return,
+                                            };
+                                            let paths: Vec<String> = this
+                                                .workbench
+                                                .active_context()
+                                                .map(|c| {
+                                                    indices
+                                                        .iter()
+                                                        .filter_map(|&idx| {
+                                                            c.status_entries
+                                                                .get(idx)
+                                                                .map(|e| e.path.clone())
+                                                        })
+                                                        .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            this.set_commit_paths_checked(
+                                                paths,
+                                                group_check != CheckState::Checked,
+                                                cx,
+                                            );
+                                        })),
                                 )
-                                .when(!is_ignored_group, |el| {
-                                    el.child(
-                                        IntCheckbox::new(chk_id, dir_check, p)
-                                            .disabled(dir_disabled)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.set_commit_paths_checked(
-                                                    stageable.clone(),
-                                                    dir_check != CheckState::Checked,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                })
-                                .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.icon_default)),
-                        )
-                        .label(label.clone())
-                        .secondary(format_file_count(*file_count))
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                            this.shell
-                                .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
-                            this.changes_selected_node = Some(ChangesSelection::Dir {
-                                group,
-                                key: select_key.clone(),
-                            });
-                            if ev.click_count() >= 2 {
-                                if this.collapsed_change_dirs.contains(&select_key) {
-                                    this.collapsed_change_dirs.remove(&select_key);
-                                } else {
-                                    this.collapsed_change_dirs.insert(select_key.clone());
+                            }),
+                    )
+                    .label(label_text)
+                    .label_color(label_col)
+                    .secondary(format_file_count(*count))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        this.shell.set_active_pane(pane_id);
+                        this.changes_selected_node = Some(ChangesSelection::Group(kind));
+                        if ev.click_count() >= 2 {
+                            match kind {
+                                ChangesGroupKind::Changes => {
+                                    this.changes_group_expanded = !this.changes_group_expanded;
+                                }
+                                ChangesGroupKind::Unversioned => {
+                                    this.unversioned_group_expanded =
+                                        !this.unversioned_group_expanded;
+                                }
+                                ChangesGroupKind::Ignored => {
+                                    this.ignored_group_expanded = !this.ignored_group_expanded;
                                 }
                             }
-                            cx.notify();
-                        }))
-                        .into_any_element();
-                    out.push(row);
+                        }
+                        cx.notify();
+                    }));
+                if let Some(w) = label_weight {
+                    row = row.label_weight(w);
+                }
+                row.into_any_element()
+            }
+            FlattenedChangeRow::Dir {
+                group,
+                depth,
+                key,
+                label,
+                file_count,
+                leaf_range,
+            } => {
+                let group = *group;
+                let is_ignored_group = group == ChangesGroupKind::Ignored;
+                let expanded = !self.collapsed_change_dirs.contains(key.as_ref());
+                let dir_check = dir_leaf_check_state(
+                    &cache.dir_leaf_entries[leaf_range.clone()],
+                    entries,
+                    &self.commit_checked_paths,
+                );
+                let dir_disabled = leaf_range.is_empty();
+                let dir_selected = matches!(
+                    self.changes_selected_node.as_ref(),
+                    Some(ChangesSelection::Dir { group: g, key: k })
+                        if *g == group && k.as_str() == key.as_ref()
+                );
+                let toggle_key = key.clone();
+                let select_key = key.clone();
+                let click_leaf_range = leaf_range.clone();
 
-                    if expanded {
-                        self.flatten_change_tree(
-                            children,
-                            all_entries,
+                IntListRow::new(("change-dir", row_idx), p)
+                    .height(row_height_px)
+                    .indent(depth + 1)
+                    .selected(dir_selected, pane_active)
+                    .leading(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(4.0))
+                            .child(
+                                div()
+                                    .id(("change-dir-toggle", row_idx))
+                                    .w(p.s(12.0))
+                                    .h(p.s(12.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let key_str = toggle_key.to_string();
+                                        if this.collapsed_change_dirs.contains(&key_str) {
+                                            this.collapsed_change_dirs.remove(&key_str);
+                                        } else {
+                                            this.collapsed_change_dirs.insert(key_str);
+                                        }
+                                        this.changes_collapsed_dirs_rev =
+                                            this.changes_collapsed_dirs_rev.wrapping_add(1);
+                                        cx.notify();
+                                    }))
+                                    .child(p.icon(
+                                        if expanded {
+                                            "icons/ui/chevron-down.svg"
+                                        } else {
+                                            "icons/ui/chevron-right.svg"
+                                        },
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    )),
+                            )
+                            .when(!is_ignored_group, |el| {
+                                el.child(
+                                    IntCheckbox::new(("chk-change-dir", row_idx), dir_check, p)
+                                        .disabled(dir_disabled)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let paths: Vec<String> = this
+                                                .workbench
+                                                .active_context()
+                                                .map(|c| {
+                                                    this.changes_flat_cache.dir_leaf_entries
+                                                        [click_leaf_range.clone()]
+                                                    .iter()
+                                                    .filter_map(|&idx| {
+                                                        c.status_entries
+                                                            .get(idx)
+                                                            .map(|e| e.path.clone())
+                                                    })
+                                                    .collect()
+                                                })
+                                                .unwrap_or_default();
+                                            this.set_commit_paths_checked(
+                                                paths,
+                                                dir_check != CheckState::Checked,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
+                            .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.icon_default)),
+                    )
+                    .label(label.clone())
+                    .secondary(format_file_count(*file_count))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        this.shell.set_active_pane(pane_id);
+                        let key_str = select_key.to_string();
+                        this.changes_selected_node = Some(ChangesSelection::Dir {
                             group,
-                            depth + 1,
-                            id_prefix,
-                            p,
-                            pane_active,
-                            build_file_row,
-                            out,
-                            cx,
-                        );
-                    }
+                            key: key_str.clone(),
+                        });
+                        if ev.click_count() >= 2 {
+                            if this.collapsed_change_dirs.contains(&key_str) {
+                                this.collapsed_change_dirs.remove(&key_str);
+                            } else {
+                                this.collapsed_change_dirs.insert(key_str);
+                            }
+                            this.changes_collapsed_dirs_rev =
+                                this.changes_collapsed_dirs_rev.wrapping_add(1);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            FlattenedChangeRow::File {
+                depth,
+                entry_idx,
+                show_parent_dir,
+                ..
+            } => {
+                let entry_idx = *entry_idx;
+                let Some(e) = entries.get(entry_idx) else {
+                    return div().h(p.s(row_height_px as f32)).into_any_element();
+                };
+                let is_ignored = e.staged.is_none() && e.unstaged == Some(ChangeKind::Ignored);
+                let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
+                    || e.unstaged == Some(ChangeKind::Conflicted);
+                let check = file_check_state(e, &self.commit_checked_paths);
+                let selected = matches!(
+                    self.changes_selected_node.as_ref(),
+                    Some(ChangesSelection::File(sel_p)) if sel_p == &e.path
+                ) || (self.changes_selected_node.is_none()
+                    && self.selected_file_path.as_deref() == Some(e.path.as_str()));
+                let is_ctx_target = matches!(
+                    self.context_menu.as_ref().map(|m| &m.target),
+                    Some(crate::workbench::ContextMenuTarget::ChangeFile { path: ctx_p, .. })
+                        if ctx_p == &e.path
+                );
+                let (file_name, parent_dir) = split_file_dir_name(&e.path);
+                let status_col = git_status_color(e, p);
+                let icon_path = file_type_icon_path(file_name);
+                let icon_col = file_icon_color(file_name, is_ignored, p);
+                let tooltip_text = format_entry_tooltip(e);
+                let hl = if speed_active {
+                    self.shell.speed_search.match_ranges(file_name)
+                } else {
+                    Vec::new()
+                };
+
+                let mut row = IntListRow::new(("change-row", entry_idx), p)
+                    .height(row_height_px)
+                    .indent(depth + 1)
+                    .selected(selected || is_ctx_target, pane_active || is_ctx_target)
+                    .tooltip(tooltip_text)
+                    .leading(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(5.0))
+                            .when(!show_parent_dir, |el| {
+                                el.child(div().w(p.s(12.0)).h(p.s(12.0)).flex_shrink_0())
+                            })
+                            .when(!is_ignored, |el| {
+                                el.child(
+                                    IntCheckbox::new(("chk-file", entry_idx), check, p).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            let Some(path) = this
+                                                .workbench
+                                                .active_context()
+                                                .and_then(|c| c.status_entries.get(entry_idx))
+                                                .map(|e| e.path.clone())
+                                            else {
+                                                return;
+                                            };
+                                            if is_conflicted {
+                                                this.select_working_file(
+                                                    path,
+                                                    DiffStagedScope::Unstaged,
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else {
+                                                this.toggle_commit_file_checked(path, cx);
+                                            }
+                                        }),
+                                    ),
+                                )
+                            })
+                            .child(p.icon(icon_path, IconSize::Sm, icon_col)),
+                    )
+                    .label(file_name.to_string())
+                    .label_color(status_col)
+                    .highlight_ranges(hl)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.shell.set_active_pane(pane_id);
+                        let Some(path) = this
+                            .workbench
+                            .active_context()
+                            .and_then(|c| c.status_entries.get(entry_idx))
+                            .map(|e| e.path.clone())
+                        else {
+                            return;
+                        };
+                        this.changes_selected_node = Some(ChangesSelection::File(path.clone()));
+                        if !is_ignored {
+                            this.select_working_file(
+                                path.clone(),
+                                DiffStagedScope::Unstaged,
+                                window,
+                                cx,
+                            );
+                            this.open_working_diff_tab(path, cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }));
+
+                if *show_parent_dir && let Some(dir) = parent_dir {
+                    row = row.secondary(dir.to_string());
                 }
-                ChangeTreeNode::File { idx, .. } => {
-                    if let Some(entry) = all_entries.get(*idx) {
-                        out.push(build_file_row((*idx, entry), false, depth, cx));
-                    }
-                }
+
+                div()
+                    .w_full()
+                    .when(!is_ignored, |el| {
+                        el.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.shell.set_active_pane(pane_id);
+                                let Some((ctx_path, ctx_staged, is_untracked)) = this
+                                    .workbench
+                                    .active_context()
+                                    .and_then(|c| c.status_entries.get(entry_idx))
+                                    .map(|e| {
+                                        (
+                                            e.path.clone(),
+                                            e.staged.is_some() && e.unstaged.is_none(),
+                                            e.staged.is_none()
+                                                && e.unstaged == Some(ChangeKind::Untracked),
+                                        )
+                                    })
+                                else {
+                                    return;
+                                };
+                                this.changes_selected_node =
+                                    Some(ChangesSelection::File(ctx_path.clone()));
+                                this.open_context_menu(
+                                    f32::from(ev.position.x),
+                                    f32::from(ev.position.y),
+                                    crate::workbench::ContextMenuTarget::ChangeFile {
+                                        path: ctx_path,
+                                        is_staged: ctx_staged,
+                                        is_untracked,
+                                    },
+                                    cx,
+                                );
+                            }),
+                        )
+                    })
+                    .child(row)
+                    .into_any_element()
             }
         }
     }
@@ -2683,9 +3002,10 @@ impl GraftWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeTreeNode, build_change_tree, clamp_commit_composer_height, collect_subtree_paths,
-        file_check_state, file_type_icon_path, format_file_count, resolve_rollback_targets,
-        split_file_dir_name,
+        ChangeTreeNode, ChangesFlatCache, FlattenedChangeRow, build_change_tree,
+        build_changes_flat_cache, clamp_commit_composer_height, collect_subtree_paths,
+        dir_leaf_check_state, file_check_state, file_type_icon_path, format_file_count,
+        has_rollback_target, resolve_rollback_targets, split_file_dir_name,
     };
     use crate::workbench::{ChangesGroupKind, ChangesSelection};
     use graft_git_core::ops::{RollbackKind, RollbackTarget};
@@ -2924,5 +3244,126 @@ mod tests {
                 kind: RollbackKind::RevertRename,
             }]
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn changes_flat_cache_virtualizes_10k_files_in_flat_and_tree_modes() {
+        let mut entries = Vec::with_capacity(10_000);
+        for i in 0..5_000 {
+            entries.push(make_entry(
+                &format!("crates/mod_{}/src/file_{i}.rs", i % 50),
+                None,
+                Some(ChangeKind::Modified),
+            ));
+        }
+        for i in 0..5_000 {
+            entries.push(make_entry(
+                &format!("docs/notes_{}/note_{i}.md", i % 25),
+                None,
+                Some(ChangeKind::Untracked),
+            ));
+        }
+
+        // Flat mode: 2 group headers + 10,000 file rows = 10,002 virtual rows
+        let flat: ChangesFlatCache = build_changes_flat_cache(
+            &entries,
+            false,
+            false,
+            true,
+            true,
+            false,
+            &HashSet::new(),
+            None,
+        );
+        assert_eq!(flat.tracked_total, 5_000);
+        assert_eq!(flat.untracked_total, 5_000);
+        assert_eq!(flat.rows.len(), 10_002);
+        assert_eq!(flat.tracked_selectable_indices.len(), 5_000);
+        assert_eq!(flat.untracked_indices.len(), 5_000);
+
+        // Tree mode with all dirs expanded: includes compacted Dir rows + leaf ranges
+        let tree = build_changes_flat_cache(
+            &entries,
+            true,
+            false,
+            true,
+            true,
+            false,
+            &HashSet::new(),
+            None,
+        );
+        assert!(tree.rows.len() > 10_002);
+        assert!(!tree.all_dir_keys.is_empty());
+
+        // Check O(subtree) tri-state calculation via leaf_range without rebuilding the tree
+        let first_dir = tree.rows.iter().find_map(|r| match r {
+            FlattenedChangeRow::Dir { leaf_range, .. } => Some(leaf_range.clone()),
+            _ => None,
+        });
+        let leaf_range = first_dir.expect("expected at least one Dir row");
+        assert!(!leaf_range.is_empty());
+        let empty_checked = HashSet::new();
+        assert_eq!(
+            dir_leaf_check_state(
+                &tree.dir_leaf_entries[leaf_range.clone()],
+                &entries,
+                &empty_checked
+            ),
+            CheckState::Unchecked
+        );
+        let first_entry_idx = tree.dir_leaf_entries[leaf_range.start];
+        let partial_checked = HashSet::from([entries[first_entry_idx].path.clone()]);
+        assert_eq!(
+            dir_leaf_check_state(
+                &tree.dir_leaf_entries[leaf_range.clone()],
+                &entries,
+                &partial_checked
+            ),
+            if leaf_range.len() == 1 {
+                CheckState::Checked
+            } else {
+                CheckState::Indeterminate
+            }
+        );
+
+        // Collapsing both root groups drops virtual row count to just 2 headers
+        let collapsed = build_changes_flat_cache(
+            &entries,
+            true,
+            false,
+            false,
+            false,
+            false,
+            &HashSet::new(),
+            None,
+        );
+        assert_eq!(collapsed.rows.len(), 2);
+    }
+
+    #[core::prelude::v1::test]
+    fn has_rollback_target_matches_resolve_rollback_targets() {
+        let entries = vec![
+            make_entry("src/mod.rs", None, Some(ChangeKind::Modified)),
+            make_entry("new.md", None, Some(ChangeKind::Untracked)),
+            make_entry("target/", None, Some(ChangeKind::Ignored)),
+        ];
+        for sel in [
+            None,
+            Some(ChangesSelection::Group(ChangesGroupKind::Changes)),
+            Some(ChangesSelection::Group(ChangesGroupKind::Unversioned)),
+            Some(ChangesSelection::Group(ChangesGroupKind::Ignored)),
+            Some(ChangesSelection::File("src/mod.rs".into())),
+            Some(ChangesSelection::File("target/".into())),
+            Some(ChangesSelection::Dir {
+                group: ChangesGroupKind::Changes,
+                key: "src".into(),
+            }),
+        ] {
+            assert_eq!(
+                has_rollback_target(sel.as_ref(), &entries),
+                !resolve_rollback_targets(sel.as_ref(), &entries).is_empty(),
+                "mismatch for selection {sel:?}"
+            );
+        }
     }
 }

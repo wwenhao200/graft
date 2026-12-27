@@ -114,6 +114,7 @@ pub(crate) fn sync_commit_checked_set(
 
 /// Filter tracked working-tree status entries down to paths safe to select/stage under `Changes`
 /// (never silently include `UU` conflicts, `!!` ignored entries, or `??` unversioned files).
+#[cfg(test)]
 pub(crate) fn stageable_paths(entries: &[FileStatusEntry]) -> Vec<String> {
     entries
         .iter()
@@ -1019,6 +1020,11 @@ pub struct GraftWindow {
     pub(crate) commit_checked_paths: HashSet<String>,
     pub(crate) commit_known_status_paths: HashSet<String>,
     pub(crate) collapsed_change_dirs: HashSet<String>,
+    pub(crate) changes_status_rev: u64,
+    pub(crate) changes_collapsed_dirs_rev: u64,
+    pub(crate) changes_cache_key: Option<crate::views::changes::ChangesCacheKey>,
+    pub(crate) changes_flat_cache: Arc<crate::views::changes::ChangesFlatCache>,
+    pub(crate) changes_tree_scroll_handle: UniformListScrollHandle,
     pub(crate) commit_more_menu_open: bool,
     pub(crate) changes_view_options_open: bool,
     pub(crate) commit_amend_target_open: bool,
@@ -1617,6 +1623,11 @@ impl GraftWindow {
             commit_checked_paths: HashSet::new(),
             commit_known_status_paths: HashSet::new(),
             collapsed_change_dirs: HashSet::new(),
+            changes_status_rev: 0,
+            changes_collapsed_dirs_rev: 0,
+            changes_cache_key: None,
+            changes_flat_cache: Arc::new(crate::views::changes::ChangesFlatCache::default()),
+            changes_tree_scroll_handle: UniformListScrollHandle::new(),
             commit_more_menu_open: false,
             changes_view_options_open: false,
             commit_amend_target_open: false,
@@ -1982,21 +1993,81 @@ impl GraftWindow {
             .unwrap_or(0);
         self.shell.status.blocked_agents = counts.blocked;
         self.shell.status.done_agents = counts.done;
+        self.changes_status_rev = self.changes_status_rev.wrapping_add(1);
         self.sync_commit_checked_paths();
         self.rebuild_project_git_tint_cache();
     }
 
     pub(crate) fn sync_commit_checked_paths(&mut self) {
-        let entries: Vec<FileStatusEntry> = self
+        let entries = self
             .workbench
             .active_context()
-            .map(|c| c.status_entries.clone())
-            .unwrap_or_default();
+            .map(|c| c.status_entries.as_slice())
+            .unwrap_or(&[]);
         sync_commit_checked_set(
             &mut self.commit_checked_paths,
             &mut self.commit_known_status_paths,
-            &entries,
+            entries,
         );
+    }
+
+    /// Ensure `self.changes_flat_cache` is synchronized with current status, tree/group state,
+    /// and Speed Search query. `O(1)` no-op on scroll, hover, focus, checkbox toggle, or typing.
+    pub(crate) fn ensure_changes_flat_cache(&mut self) {
+        let pane_id = ActivePane::LeftDock(ToolPanel::Commit);
+        let speed_query = if self.shell.speed_search.is_active_for(pane_id) {
+            Some(self.shell.speed_search.query.clone())
+        } else {
+            None
+        };
+        let key = crate::views::changes::ChangesCacheKey {
+            status_rev: self.changes_status_rev,
+            tree_mode: self.state.changes_tree_view,
+            show_ignored: self.state.changes_show_ignored,
+            changes_expanded: self.changes_group_expanded,
+            unversioned_expanded: self.unversioned_group_expanded,
+            ignored_expanded: self.ignored_group_expanded,
+            collapsed_dirs_rev: self.changes_collapsed_dirs_rev,
+            speed_query,
+        };
+        if self.changes_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        let entries = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.as_slice())
+            .unwrap_or(&[]);
+        let cache = crate::views::changes::build_changes_flat_cache(
+            entries,
+            key.tree_mode,
+            key.show_ignored,
+            key.changes_expanded,
+            key.unversioned_expanded,
+            key.ignored_expanded,
+            &self.collapsed_change_dirs,
+            key.speed_query.as_deref(),
+        );
+        self.changes_flat_cache = Arc::new(cache);
+        self.changes_cache_key = Some(key);
+    }
+
+    /// Collect checked paths lazily on user click (zero per-frame allocations).
+    pub(crate) fn checked_paths_for_shelve(&self) -> Vec<String> {
+        let entries = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.as_slice())
+            .unwrap_or(&[]);
+        entries
+            .iter()
+            .filter(|e| {
+                self.commit_checked_paths.contains(&e.path)
+                    && e.staged != Some(ChangeKind::Conflicted)
+                    && e.unstaged != Some(ChangeKind::Ignored)
+            })
+            .map(|e| e.path.clone())
+            .collect()
     }
 
     /// Toggle a single file in the in-memory IDEA Commit selection without invoking `git add`.
@@ -4170,6 +4241,10 @@ impl GraftWindow {
         self.changes_selected_node = None;
         self.commit_checked_paths.clear();
         self.commit_known_status_paths.clear();
+        self.changes_cache_key = None;
+        self.changes_flat_cache = Arc::new(crate::views::changes::ChangesFlatCache::default());
+        self.changes_status_rev = self.changes_status_rev.wrapping_add(1);
+        self.changes_collapsed_dirs_rev = self.changes_collapsed_dirs_rev.wrapping_add(1);
         self.ignored_group_expanded = false;
         self.commit_more_menu_open = false;
         self.changes_view_options_open = false;
@@ -4520,10 +4595,25 @@ impl GraftWindow {
             self.changes_group_expanded = true;
         }
         self.collapsed_change_dirs.clear();
+        self.changes_collapsed_dirs_rev = self.changes_collapsed_dirs_rev.wrapping_add(1);
         self.selected_file_path = Some(found_path.clone());
-        self.changes_selected_node = Some(ChangesSelection::File(found_path));
+        self.changes_selected_node = Some(ChangesSelection::File(found_path.clone()));
         self.shell
             .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+        self.ensure_changes_flat_cache();
+        let target_row_idx = self.workbench.active_context().and_then(|ctx| {
+            self.changes_flat_cache.rows.iter().position(|row| {
+                matches!(
+                    row,
+                    crate::views::changes::FlattenedChangeRow::File { entry_idx, .. }
+                        if ctx.status_entries.get(*entry_idx).is_some_and(|e| e.path == found_path)
+                )
+            })
+        });
+        if let Some(row_idx) = target_row_idx {
+            self.changes_tree_scroll_handle
+                .scroll_to_item(row_idx, ScrollStrategy::Center);
+        }
         cx.notify();
         true
     }
@@ -9791,6 +9881,9 @@ impl Render for GraftWindow {
             self.sync_file_editor_for_view(&active_file_path, window, cx);
         }
 
+        if has_repo && self.shell.active_left_panel == Some(ToolPanel::Commit) {
+            self.ensure_changes_flat_cache();
+        }
         let window_active = window.is_window_active();
         let main_area: AnyElement = if !has_repo {
             Self::wrap_island(
