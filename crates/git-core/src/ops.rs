@@ -378,13 +378,176 @@ pub async fn commit_with_options_detailed(
     })
 }
 
+/// Commit only `selected_paths` (IntelliJ IDEA Changelist checkbox model) without requiring
+/// prior `git add` staging and without pulling in unchecked externally-staged files.
+///
+/// - Normal repo with `HEAD`: registers `untracked_paths` with `git add --intent-to-add` and runs
+///   `git commit --only -- <selected_paths>` (restoring intent-to-add entries on failure).
+/// - Message-only `--amend` (`selected_paths.is_empty()`): runs `git commit --amend --only`.
+/// - Unborn `HEAD` or active merge (`MERGE_HEAD`): stages `selected_paths` and runs `git commit`.
+pub async fn commit_selected_paths_detailed(
+    repo: &Path,
+    message: Option<&str>,
+    selected_paths: &[String],
+    untracked_paths: &[String],
+    opts: CommitOptions,
+) -> Result<CommitRunOutput> {
+    let trimmed = message.map(str::trim).filter(|s| !s.is_empty());
+    if !opts.amend && trimmed.is_none() {
+        bail!("Commit message cannot be empty");
+    }
+    if !opts.amend && selected_paths.is_empty() {
+        bail!("No files selected for commit");
+    }
+
+    let has_head = run_git(repo, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .is_ok_and(|o| o.success());
+    let is_merging = run_git(repo, &["rev-parse", "--verify", "MERGE_HEAD"])
+        .await
+        .is_ok_and(|o| o.success());
+
+    if !has_head || is_merging {
+        if !selected_paths.is_empty() {
+            let mut add_args = vec!["add", "--"];
+            add_args.extend(selected_paths.iter().map(String::as_str));
+            let add_out = run_git(repo, &add_args).await?;
+            if !add_out.success() {
+                bail!("git add selected files failed: {}", add_out.stderr.trim());
+            }
+        }
+        return commit_with_options_detailed(repo, message, opts).await;
+    }
+
+    if !untracked_paths.is_empty() {
+        let mut ita_args = vec!["add", "--intent-to-add", "--"];
+        ita_args.extend(untracked_paths.iter().map(String::as_str));
+        let ita_out = run_git(repo, &ita_args).await?;
+        if !ita_out.success() {
+            bail!("git add --intent-to-add failed: {}", ita_out.stderr.trim());
+        }
+    }
+
+    let mut args = vec!["commit", "--only"];
+    if opts.amend {
+        args.push("--amend");
+    }
+    if opts.signoff {
+        args.push("--signoff");
+    }
+    if opts.no_verify {
+        args.push("--no-verify");
+    }
+    if opts.gpg_sign {
+        args.push("-S");
+    }
+    let author_trimmed = opts
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(author) = author_trimmed {
+        args.push("--author");
+        args.push(author);
+    }
+    if let Some(msg) = trimmed {
+        args.push("-m");
+        args.push(msg);
+    } else {
+        args.push("--no-edit");
+    }
+    if !selected_paths.is_empty() {
+        args.push("--");
+        args.extend(selected_paths.iter().map(String::as_str));
+    }
+
+    let out = run_git(repo, &args).await?;
+    if !out.success() && !untracked_paths.is_empty() {
+        let mut reset_args = vec!["reset", "--"];
+        reset_args.extend(untracked_paths.iter().map(String::as_str));
+        let _ = run_git(repo, &reset_args).await;
+    }
+
+    let stdout_t = out.stdout.trim();
+    let stderr_t = out.stderr.trim();
+    let combined = match (stdout_t.is_empty(), stderr_t.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => stdout_t.to_string(),
+        (true, false) => stderr_t.to_string(),
+        (false, false) => format!("{stdout_t}\n{stderr_t}"),
+    };
+    Ok(CommitRunOutput {
+        success: out.success(),
+        stdout: out.stdout,
+        stderr: out.stderr,
+        combined,
+    })
+}
+
+fn parse_diff_todos(raw: &str, matches: &mut Vec<TodoMatch>, max_matches: usize) {
+    let mut current_path = String::new();
+    let mut current_line: usize = 0;
+    let mut in_hunk = false;
+
+    for line in raw.lines() {
+        if line.starts_with("diff --git ") {
+            in_hunk = false;
+            continue;
+        }
+        if !in_hunk {
+            if let Some(rest) = line.strip_prefix("+++ b/") {
+                current_path = rest.trim().to_string();
+                current_line = 0;
+                continue;
+            }
+            if line.starts_with("+++ ") || line.starts_with("--- ") {
+                continue;
+            }
+        }
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            in_hunk = true;
+            if let Some(plus_part) = hunk.split(" +").nth(1) {
+                let start_str = plus_part.split([',', ' ']).next().unwrap_or("1");
+                current_line = start_str.parse::<usize>().unwrap_or(1);
+            }
+            continue;
+        }
+        if in_hunk && let Some(added) = line.strip_prefix('+') {
+            let upper = added.to_ascii_uppercase();
+            if upper.contains("TODO") || upper.contains("FIXME") {
+                let snippet: String = added.trim().chars().take(100).collect();
+                matches.push(TodoMatch {
+                    path: current_path.clone(),
+                    line: current_line.max(1),
+                    snippet,
+                });
+                if matches.len() >= max_matches {
+                    break;
+                }
+            }
+            current_line = current_line.saturating_add(1);
+        }
+    }
+}
+
 /// Scan staged added lines (`git diff --cached -U0`) for `TODO` or `FIXME` markers.
 /// Output scanning is bounded to 1 MiB and 20 matches so large commits never stall the UI.
 pub async fn scan_staged_todos(repo: &Path) -> Result<Vec<TodoMatch>> {
     const MAX_SCAN_BYTES: usize = 1_048_576;
     const MAX_MATCHES: usize = 20;
 
-    let out = run_git(repo, &["diff", "--cached", "-U0", "--no-color"]).await?;
+    let out = run_git(
+        repo,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--cached",
+            "-U0",
+            "--no-color",
+        ],
+    )
+    .await?;
     if !out.success() {
         return Ok(Vec::new());
     }
@@ -400,40 +563,81 @@ pub async fn scan_staged_todos(repo: &Path) -> Result<Vec<TodoMatch>> {
     };
 
     let mut matches = Vec::new();
-    let mut current_path = String::new();
-    let mut current_line: usize = 0;
+    parse_diff_todos(raw, &mut matches, MAX_MATCHES);
+    Ok(matches)
+}
 
-    for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
-            current_path = rest.trim().to_string();
-            current_line = 0;
+/// Scan checked working-tree paths (`tracked_paths` against `HEAD`, plus `untracked_paths` on disk)
+/// for `TODO` or `FIXME` markers prior to a Changelist-style commit.
+pub async fn scan_paths_todos(
+    repo: &Path,
+    tracked_paths: &[String],
+    untracked_paths: &[String],
+) -> Result<Vec<TodoMatch>> {
+    const MAX_SCAN_BYTES: usize = 1_048_576;
+    const MAX_MATCHES: usize = 20;
+
+    let mut matches = Vec::new();
+
+    if !tracked_paths.is_empty() {
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "HEAD",
+            "-U0",
+            "--no-color",
+            "--",
+        ];
+        args.extend(tracked_paths.iter().map(String::as_str));
+        let out = run_git(repo, &args).await?;
+        if out.success() {
+            let raw = if out.stdout.len() > MAX_SCAN_BYTES {
+                let mut end = MAX_SCAN_BYTES;
+                while end > 0 && !out.stdout.is_char_boundary(end) {
+                    end -= 1;
+                }
+                &out.stdout[..end]
+            } else {
+                out.stdout.as_str()
+            };
+            parse_diff_todos(raw, &mut matches, MAX_MATCHES);
+        }
+    }
+
+    let mut remaining_bytes = MAX_SCAN_BYTES;
+    for rel in untracked_paths {
+        if matches.len() >= MAX_MATCHES || remaining_bytes == 0 {
+            break;
+        }
+        let Ok(target) = validate_repo_relative_path(repo, rel) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(&target) else {
+            continue;
+        };
+        if bytes.contains(&0) {
             continue;
         }
-        if line.starts_with("+++ ") || line.starts_with("--- ") {
-            continue;
-        }
-        if let Some(hunk) = line.strip_prefix("@@ ") {
-            // Parse `@@ -a,b +start,count @@`
-            if let Some(plus_part) = hunk.split(" +").nth(1) {
-                let start_str = plus_part.split([',', ' ']).next().unwrap_or("1");
-                current_line = start_str.parse::<usize>().unwrap_or(1);
-            }
-            continue;
-        }
-        if let Some(added) = line.strip_prefix('+') {
-            let upper = added.to_ascii_uppercase();
+        let slice = if bytes.len() > remaining_bytes {
+            &bytes[..remaining_bytes]
+        } else {
+            &bytes[..]
+        };
+        remaining_bytes = remaining_bytes.saturating_sub(slice.len());
+        let text = String::from_utf8_lossy(slice);
+        for (idx, line) in text.lines().enumerate() {
+            let upper = line.to_ascii_uppercase();
             if upper.contains("TODO") || upper.contains("FIXME") {
-                let snippet: String = added.trim().chars().take(100).collect();
                 matches.push(TodoMatch {
-                    path: current_path.clone(),
-                    line: current_line.max(1),
-                    snippet,
+                    path: rel.clone(),
+                    line: idx + 1,
+                    snippet: line.trim().chars().take(100).collect(),
                 });
                 if matches.len() >= MAX_MATCHES {
                     break;
                 }
             }
-            current_line = current_line.saturating_add(1);
         }
     }
 
@@ -3526,5 +3730,164 @@ filename main.rs
             .await;
             assert!(err.is_err(), "expected error for unsafe path: {bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn commit_selected_paths_commits_only_checked_files_and_supports_unborn_and_amend() {
+        // 1. Unborn HEAD (initial commit): commit only the checked untracked file.
+        let unborn = tempfile::tempdir().unwrap();
+        init_repository(unborn.path()).await.unwrap();
+        run_git(unborn.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(unborn.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(unborn.path().join("init_keep.txt"), "hello\n").unwrap();
+        fs::write(unborn.path().join("init_skip.txt"), "skip\n").unwrap();
+        let res = commit_selected_paths_detailed(
+            unborn.path(),
+            Some("chore: initial selected"),
+            &["init_keep.txt".to_string()],
+            &["init_keep.txt".to_string()],
+            CommitOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(res.success, "unborn commit failed: {}", res.combined);
+        let init_files = run_git(unborn.path(), &["show", "--name-only", "--pretty="])
+            .await
+            .unwrap()
+            .stdout;
+        assert!(init_files.contains("init_keep.txt"));
+        assert!(!init_files.contains("init_skip.txt"));
+
+        // 2. Normal repo: modified checked + modified unchecked + untracked checked + untracked unchecked
+        //    + externally staged unchecked + deleted checked.
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        for (name, body) in [
+            ("mod_chk.rs", "v1\n"),
+            ("mod_skip.rs", "v1\n"),
+            ("ext_staged_skip.rs", "v1\n"),
+            ("del_chk.rs", "gone\n"),
+        ] {
+            fs::write(dir.path().join(name), body).unwrap();
+        }
+        stage_files(
+            dir.path(),
+            &[
+                "mod_chk.rs",
+                "mod_skip.rs",
+                "ext_staged_skip.rs",
+                "del_chk.rs",
+            ],
+        )
+        .await
+        .unwrap();
+        commit(dir.path(), "base").await.unwrap();
+
+        fs::write(dir.path().join("mod_chk.rs"), "v2\n").unwrap();
+        fs::write(dir.path().join("mod_skip.rs"), "v2\n").unwrap();
+        fs::write(dir.path().join("ext_staged_skip.rs"), "v2\n").unwrap();
+        stage_files(dir.path(), &["ext_staged_skip.rs"])
+            .await
+            .unwrap();
+        fs::remove_file(dir.path().join("del_chk.rs")).unwrap();
+        fs::write(dir.path().join("untracked_chk.md"), "# Checked\n").unwrap();
+        fs::write(dir.path().join("untracked_skip.md"), "# Skip\n").unwrap();
+
+        let sel = vec![
+            "mod_chk.rs".to_string(),
+            "del_chk.rs".to_string(),
+            "untracked_chk.md".to_string(),
+        ];
+        let untracked_sel = vec!["untracked_chk.md".to_string()];
+        let out = commit_selected_paths_detailed(
+            dir.path(),
+            Some("feat: partial commit"),
+            &sel,
+            &untracked_sel,
+            CommitOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(out.success, "partial commit failed: {}", out.combined);
+
+        let committed_files = run_git(dir.path(), &["show", "--name-only", "--pretty="])
+            .await
+            .unwrap()
+            .stdout;
+        assert!(committed_files.contains("mod_chk.rs"));
+        assert!(committed_files.contains("del_chk.rs"));
+        assert!(committed_files.contains("untracked_chk.md"));
+        assert!(!committed_files.contains("mod_skip.rs"));
+        assert!(!committed_files.contains("ext_staged_skip.rs"));
+        assert!(!committed_files.contains("untracked_skip.md"));
+
+        // 3. Message-only Amend with 0 checked files must amend message without committing ext_staged_skip.rs.
+        let amend_out = commit_selected_paths_detailed(
+            dir.path(),
+            Some("feat: amended message only"),
+            &[],
+            &[],
+            CommitOptions {
+                amend: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(amend_out.success, "amend failed: {}", amend_out.combined);
+        let head_msg = read_head_commit_message(dir.path()).await.unwrap();
+        assert_eq!(head_msg, "feat: amended message only");
+        let amended_files = run_git(dir.path(), &["show", "--name-only", "--pretty="])
+            .await
+            .unwrap()
+            .stdout;
+        assert!(!amended_files.contains("ext_staged_skip.rs"));
+    }
+
+    #[tokio::test]
+    async fn scan_paths_todos_detects_todos_in_unstaged_modified_and_untracked_files() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("a.rs"), "fn a() {}\n").unwrap();
+        stage_files(dir.path(), &["a.rs"]).await.unwrap();
+        commit(dir.path(), "init").await.unwrap();
+
+        fs::write(
+            dir.path().join("a.rs"),
+            "fn a() {\n    // TODO unstaged\n}\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("new.rs"), "// FIXME brand new\n").unwrap();
+
+        let matches = scan_paths_todos(dir.path(), &["a.rs".to_string()], &["new.rs".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(matches.len(), 2);
+        assert!(
+            matches
+                .iter()
+                .any(|m| m.path == "a.rs" && m.snippet.contains("TODO unstaged"))
+        );
+        assert!(
+            matches
+                .iter()
+                .any(|m| m.path == "new.rs" && m.snippet.contains("FIXME brand new"))
+        );
     }
 }

@@ -2457,12 +2457,38 @@ pub fn max_workers() -> usize {
                                     ));
                                 }
                                 v.toggle_changes_tree_view(cx);
-                                // Select Unversioned Files group & test Rollback confirmation modal
+                                // Select Unversioned Files group & verify IDEA-style in-memory checkbox does not auto-stage
                                 v.changes_selected_node = Some(
                                     crate::workbench::ChangesSelection::Group(
                                         crate::workbench::ChangesGroupKind::Unversioned,
                                     ),
                                 );
+                                if let Some(untracked_path) = v
+                                    .workbench
+                                    .active_context()
+                                    .and_then(|c| {
+                                        c.status_entries.iter().find(|e| {
+                                            e.staged.is_none()
+                                                && e.unstaged
+                                                    == Some(graft_git_core::pool::ChangeKind::Untracked)
+                                        })
+                                    })
+                                    .map(|e| e.path.clone())
+                                {
+                                    v.toggle_commit_file_checked(untracked_path.clone(), cx);
+                                    if !v.commit_checked_paths.contains(&untracked_path) {
+                                        return Err(anyhow!(
+                                            "toggle_commit_file_checked did not record untracked file in commit_checked_paths"
+                                        ));
+                                    }
+                                    // Unchecking removes cleanly without invoking git add
+                                    v.toggle_commit_file_checked(untracked_path.clone(), cx);
+                                    if v.commit_checked_paths.contains(&untracked_path) {
+                                        return Err(anyhow!(
+                                            "second toggle_commit_file_checked did not uncheck file"
+                                        ));
+                                    }
+                                }
                                 // Drag composer splitter upward and verify clamped height update
                                 let prev_h = v.state.commit_composer_height_px;
                                 v.start_commit_composer_drag(600.0, prev_h, 1.0, cx);

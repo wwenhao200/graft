@@ -45,12 +45,19 @@ pub(crate) fn split_file_dir_name(path: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Map a file's Git index/working-tree status directly to IntelliJ's tri-state checkbox.
-pub(crate) fn file_check_state(entry: &FileStatusEntry) -> CheckState {
-    match (entry.staged.is_some(), entry.unstaged.is_some()) {
-        (true, false) => CheckState::Checked,
-        (true, true) => CheckState::Indeterminate,
-        (false, _) => CheckState::Unchecked,
+/// Map a file's in-memory commit selection to its checkbox state (IDEA Changelist model:
+/// checking a file never mutates Git's staging area until Commit is invoked).
+pub(crate) fn file_check_state(
+    entry: &FileStatusEntry,
+    checked_paths: &HashSet<String>,
+) -> CheckState {
+    let is_conflicted = entry.staged == Some(ChangeKind::Conflicted)
+        || entry.unstaged == Some(ChangeKind::Conflicted);
+    let is_ignored = entry.staged.is_none() && entry.unstaged == Some(ChangeKind::Ignored);
+    if !is_conflicted && !is_ignored && checked_paths.contains(&entry.path) {
+        CheckState::Checked
+    } else {
+        CheckState::Unchecked
     }
 }
 
@@ -156,8 +163,12 @@ fn finalize_dir_node(prefix: &str, name: String, mut raw: RawDirNode) -> ChangeT
     }
 }
 
-/// Build an IntelliJ-style compacted directory tree from working-tree status entries.
-pub(crate) fn build_change_tree(entries: &[(usize, &FileStatusEntry)]) -> Vec<ChangeTreeNode> {
+/// Build an IntelliJ-style compacted directory tree from working-tree status entries,
+/// computing folder tri-state checkboxes from the in-memory `checked_paths` set.
+pub(crate) fn build_change_tree(
+    entries: &[(usize, &FileStatusEntry)],
+    checked_paths: &HashSet<String>,
+) -> Vec<ChangeTreeNode> {
     let mut root = RawDirNode::default();
     for &(idx, entry) in entries {
         let normalized = entry.path.replace('\\', "/");
@@ -170,9 +181,12 @@ pub(crate) fn build_change_tree(entries: &[(usize, &FileStatusEntry)]) -> Vec<Ch
             cursor = cursor.subdirs.entry(dir.to_string()).or_default();
         }
         let file_name = segments[segments.len() - 1].to_string();
-        cursor
-            .files
-            .push((idx, file_name, entry.path.clone(), file_check_state(entry)));
+        cursor.files.push((
+            idx,
+            file_name,
+            entry.path.clone(),
+            file_check_state(entry, checked_paths),
+        ));
     }
 
     let mut nodes = Vec::with_capacity(root.subdirs.len() + root.files.len());
@@ -524,43 +538,39 @@ impl GraftWindow {
             .map(|e| e.path.clone())
             .collect();
         let total = tracked_total + untracked_all_paths.len();
-        let tracked_staged_full = entries
+        let tracked_selectable_paths = crate::workbench::stageable_paths(entries);
+        let tracked_checked_count = tracked_selectable_paths
             .iter()
-            .filter(|e| {
-                !(e.staged.is_none()
-                    && matches!(
-                        e.unstaged,
-                        Some(ChangeKind::Untracked | ChangeKind::Ignored)
-                    ))
-                    && e.staged.is_some()
-                    && e.unstaged.is_none()
-            })
+            .filter(|p| self.commit_checked_paths.contains(*p))
             .count();
-        let tracked_any_staged = entries.iter().any(|e| {
-            !(e.staged.is_none()
-                && matches!(
-                    e.unstaged,
-                    Some(ChangeKind::Untracked | ChangeKind::Ignored)
-                ))
-                && e.staged.is_some()
-        });
-        let header_check = if tracked_total == 0 || !tracked_any_staged {
+        let header_check = if tracked_selectable_paths.is_empty() || tracked_checked_count == 0 {
             CheckState::Unchecked
-        } else if tracked_staged_full == tracked_total {
+        } else if tracked_checked_count == tracked_selectable_paths.len() {
             CheckState::Checked
         } else {
             CheckState::Indeterminate
         };
-        let staged_paths_for_shelve: Vec<String> = entries
+        let untracked_checked_count = untracked_all_paths
+            .iter()
+            .filter(|p| self.commit_checked_paths.contains(*p))
+            .count();
+        let unversioned_check = if untracked_all_paths.is_empty() || untracked_checked_count == 0 {
+            CheckState::Unchecked
+        } else if untracked_checked_count == untracked_all_paths.len() {
+            CheckState::Checked
+        } else {
+            CheckState::Indeterminate
+        };
+        let checked_paths_for_shelve: Vec<String> = entries
             .iter()
             .filter(|e| {
-                e.staged.is_some()
+                self.commit_checked_paths.contains(&e.path)
                     && e.staged != Some(ChangeKind::Conflicted)
                     && e.unstaged != Some(ChangeKind::Ignored)
             })
             .map(|e| e.path.clone())
             .collect();
-        let has_stageable_tracked = !crate::workbench::stageable_paths(entries).is_empty();
+        let has_stageable_tracked = !tracked_selectable_paths.is_empty();
         let effective_sel = self
             .changes_selected_node
             .clone()
@@ -621,7 +631,8 @@ impl GraftWindow {
             let is_ignored = e.staged.is_none() && e.unstaged == Some(ChangeKind::Ignored);
             let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
                 || e.unstaged == Some(ChangeKind::Conflicted);
-            let check = file_check_state(e);
+            let check = file_check_state(e, &self.commit_checked_paths);
+            let is_staged_in_index = e.staged.is_some() && e.unstaged.is_none();
             let selected = matches!(
                 self.changes_selected_node.as_ref(),
                 Some(ChangesSelection::File(sel_p)) if sel_p == &e.path
@@ -669,10 +680,8 @@ impl GraftWindow {
                                                 window,
                                                 cx,
                                             );
-                                        } else if check == CheckState::Checked {
-                                            this.action_unstage_file(stage_path.clone(), cx);
                                         } else {
-                                            this.action_stage_file(stage_path.clone(), cx);
+                                            this.toggle_commit_file_checked(stage_path.clone(), cx);
                                         }
                                     }),
                                 ),
@@ -703,7 +712,7 @@ impl GraftWindow {
                 row = row.secondary(dir.to_string());
             }
             let ctx_path = e.path.clone();
-            let ctx_staged = check == CheckState::Checked;
+            let ctx_staged = is_staged_in_index;
             div()
                 .min_w_full()
                 .when(!is_ignored, |el| {
@@ -733,7 +742,7 @@ impl GraftWindow {
 
         let mut all_tree_dir_keys: Vec<String> = Vec::new();
         let tracked_rows: Vec<AnyElement> = if tree_mode {
-            let tree = build_change_tree(&tracked_entries);
+            let tree = build_change_tree(&tracked_entries, &self.commit_checked_paths);
             collect_dir_keys(&tree, &mut all_tree_dir_keys);
             let mut out = Vec::new();
             self.flatten_change_tree(
@@ -758,7 +767,7 @@ impl GraftWindow {
 
         let untracked_count = untracked_entries.len();
         let untracked_rows: Vec<AnyElement> = if tree_mode {
-            let tree = build_change_tree(&untracked_entries);
+            let tree = build_change_tree(&untracked_entries, &self.commit_checked_paths);
             collect_dir_keys(&tree, &mut all_tree_dir_keys);
             let mut out = Vec::new();
             self.flatten_change_tree(
@@ -784,7 +793,7 @@ impl GraftWindow {
         let ignored_count = ignored_entries.len();
         let ignored_rows: Vec<AnyElement> = if show_ignored {
             if tree_mode {
-                let tree = build_change_tree(&ignored_entries);
+                let tree = build_change_tree(&ignored_entries, &self.commit_checked_paths);
                 collect_dir_keys(&tree, &mut all_tree_dir_keys);
                 let mut out = Vec::new();
                 self.flatten_change_tree(
@@ -843,7 +852,7 @@ impl GraftWindow {
             p,
             || {
                 let active_tab = self.commit_panel_tab;
-                let shelve_paths = staged_paths_for_shelve.clone();
+                let shelve_paths = checked_paths_for_shelve.clone();
                 let check_slot = |checked: bool| {
                     div()
                         .w(p.s(14.0))
@@ -998,7 +1007,7 @@ impl GraftWindow {
         } else {
             "Ctrl+Alt+P"
         };
-        let shelve_toolbar_paths = staged_paths_for_shelve.clone();
+        let shelve_toolbar_paths = checked_paths_for_shelve.clone();
         let view_options_btn = IntDropdown::anchored_popover(
             div()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1241,12 +1250,8 @@ impl GraftWindow {
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
             .when(self.commit_panel_tab == 1, |el| {
                 let shelves = self.shelves.clone();
-                let staged_paths: Vec<String> = entries
-                    .iter()
-                    .filter(|e| e.staged.is_some())
-                    .map(|e| e.path.clone())
-                    .collect();
-                let staged_count = staged_paths.len();
+                let checked_paths = checked_paths_for_shelve.clone();
+                let checked_count = checked_paths.len();
                 el.child(
                     div().flex_1().min_h_0().child(
                         div()
@@ -1280,13 +1285,13 @@ impl GraftWindow {
                                             );
                                         })),
                                     )
-                                    .when(staged_count > 0, |row| {
-                                        let partial_paths = staged_paths.clone();
+                                    .when(checked_count > 0, |row| {
+                                        let partial_paths = checked_paths.clone();
                                         row.child(
                                             IntButton::new(
                                                 "btn-shelf-save-staged",
                                                 format!(
-                                                    "{} ({staged_count})",
+                                                    "{} ({checked_count})",
                                                     translate("shelf.shelve_checked")
                                                 ),
                                                 p,
@@ -1732,11 +1737,11 @@ impl GraftWindow {
                                                 .disabled(!has_stageable_tracked)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    if header_check == CheckState::Checked {
-                                                        this.action_unstage_all(cx);
-                                                    } else {
-                                                        this.action_stage_all(cx);
-                                                    }
+                                                    this.set_commit_paths_checked(
+                                                        tracked_selectable_paths.clone(),
+                                                        header_check != CheckState::Checked,
+                                                        cx,
+                                                    );
                                                 })),
                                             ),
                                     )
@@ -1812,14 +1817,16 @@ impl GraftWindow {
                                                 .child(
                                                     IntCheckbox::new(
                                                         "chk-unversioned-all",
-                                                        CheckState::Unchecked,
+                                                        unversioned_check,
                                                         p,
                                                     )
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
                                                             cx.stop_propagation();
-                                                            this.action_stage_paths(
+                                                            this.set_commit_paths_checked(
                                                                 stage_untracked_paths.clone(),
+                                                                unversioned_check
+                                                                    != CheckState::Checked,
                                                                 cx,
                                                             );
                                                         },
@@ -2562,7 +2569,7 @@ impl GraftWindow {
                     let expanded = !self.collapsed_change_dirs.contains(key);
                     let toggle_key = key.clone();
                     let select_key = key.clone();
-                    let (stageable, staged) = collect_subtree_paths(node, all_entries);
+                    let (stageable, _) = collect_subtree_paths(node, all_entries);
                     let dir_check = *check_state;
                     let dir_disabled = stageable.is_empty();
                     let dir_id = format!("dir-{id_prefix}-{depth}-{i}");
@@ -2617,11 +2624,11 @@ impl GraftWindow {
                                             .disabled(dir_disabled)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                if dir_check == CheckState::Checked {
-                                                    this.action_unstage_paths(staged.clone(), cx);
-                                                } else {
-                                                    this.action_stage_paths(stageable.clone(), cx);
-                                                }
+                                                this.set_commit_paths_checked(
+                                                    stageable.clone(),
+                                                    dir_check != CheckState::Checked,
+                                                    cx,
+                                                );
                                             })),
                                     )
                                 })
@@ -2684,6 +2691,7 @@ mod tests {
     use graft_git_core::ops::{RollbackKind, RollbackTarget};
     use graft_git_core::pool::{ChangeKind, FileStatusEntry};
     use graft_ui_shell::components::CheckState;
+    use std::collections::HashSet;
 
     fn make_entry(
         path: &str,
@@ -2708,28 +2716,44 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn computes_tri_state_checkbox_for_staged_unstaged_and_mm_files() {
-        let staged_only = make_entry("a.rs", Some(ChangeKind::Modified), None);
-        let unstaged_only = make_entry("b.rs", None, Some(ChangeKind::Modified));
-        let partial_mm = make_entry(
+    fn computes_checkbox_from_in_memory_commit_selection_without_mutating_stage() {
+        let checked = HashSet::from(["a.rs".to_string(), "u.md".to_string()]);
+        let checked_mod = make_entry("a.rs", None, Some(ChangeKind::Modified));
+        let unchecked_staged = make_entry("b.rs", Some(ChangeKind::Modified), None);
+        let checked_untracked = make_entry("u.md", None, Some(ChangeKind::Untracked));
+        let conflicted = make_entry(
             "c.rs",
-            Some(ChangeKind::Modified),
-            Some(ChangeKind::Modified),
+            Some(ChangeKind::Conflicted),
+            Some(ChangeKind::Conflicted),
         );
-        assert_eq!(file_check_state(&staged_only), CheckState::Checked);
-        assert_eq!(file_check_state(&unstaged_only), CheckState::Unchecked);
-        assert_eq!(file_check_state(&partial_mm), CheckState::Indeterminate);
+        assert_eq!(
+            file_check_state(&checked_mod, &checked),
+            CheckState::Checked
+        );
+        assert_eq!(
+            file_check_state(&unchecked_staged, &checked),
+            CheckState::Unchecked
+        );
+        assert_eq!(
+            file_check_state(&checked_untracked, &checked),
+            CheckState::Checked
+        );
+        assert_eq!(
+            file_check_state(&conflicted, &checked),
+            CheckState::Unchecked
+        );
     }
 
     #[core::prelude::v1::test]
     fn compacts_single_child_directories_and_aggregates_tristate() {
         let entries = [
-            make_entry("crates/app/src/a.rs", Some(ChangeKind::Modified), None),
+            make_entry("crates/app/src/a.rs", None, Some(ChangeKind::Modified)),
             make_entry("crates/app/src/b.rs", None, Some(ChangeKind::Modified)),
-            make_entry("README.md", Some(ChangeKind::Modified), None),
+            make_entry("README.md", None, Some(ChangeKind::Untracked)),
         ];
+        let checked = HashSet::from(["crates/app/src/a.rs".to_string(), "README.md".to_string()]);
         let indexed: Vec<(usize, &FileStatusEntry)> = entries.iter().enumerate().collect();
-        let tree = build_change_tree(&indexed);
+        let tree = build_change_tree(&indexed, &checked);
         assert_eq!(tree.len(), 2);
         match &tree[0] {
             ChangeTreeNode::Dir {
@@ -2763,8 +2787,9 @@ mod tests {
                 Some(ChangeKind::Conflicted),
             ),
         ];
+        let checked = HashSet::new();
         let indexed: Vec<(usize, &FileStatusEntry)> = entries.iter().enumerate().collect();
-        let tree = build_change_tree(&indexed);
+        let tree = build_change_tree(&indexed, &checked);
         let (stageable, staged) = collect_subtree_paths(&tree[0], &entries);
         assert_eq!(stageable, vec!["src/ok.rs".to_string()]);
         assert!(staged.is_empty());

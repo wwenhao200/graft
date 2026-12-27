@@ -85,8 +85,35 @@ where
         .map_err(|_| anyhow::anyhow!("background worker task canceled"))
 }
 
-/// Filter tracked working-tree status entries down to paths safe to stage under `Changes`
-/// (never silently stage `UU` conflicts, `!!` ignored entries, or `??` unversioned files).
+/// Synchronize in-memory IDEA-style commit checkbox selection with fresh `status_entries`:
+/// - Prunes paths no longer present, conflicted, or ignored.
+/// - Auto-checks newly appearing externally-staged files (`git add` from terminal) once,
+///   while preserving the user's explicit check/uncheck choices across subsequent refreshes.
+pub(crate) fn sync_commit_checked_set(
+    checked: &mut HashSet<String>,
+    known: &mut HashSet<String>,
+    entries: &[FileStatusEntry],
+) {
+    let mut valid_paths = HashSet::with_capacity(entries.len());
+    for entry in entries {
+        let is_conflicted = entry.staged == Some(ChangeKind::Conflicted)
+            || entry.unstaged == Some(ChangeKind::Conflicted);
+        let is_ignored = entry.staged.is_none() && entry.unstaged == Some(ChangeKind::Ignored);
+        if is_conflicted || is_ignored {
+            continue;
+        }
+        valid_paths.insert(entry.path.clone());
+        let is_new = known.insert(entry.path.clone());
+        if is_new && entry.staged.is_some() {
+            checked.insert(entry.path.clone());
+        }
+    }
+    checked.retain(|p| valid_paths.contains(p));
+    known.retain(|p| valid_paths.contains(p));
+}
+
+/// Filter tracked working-tree status entries down to paths safe to select/stage under `Changes`
+/// (never silently include `UU` conflicts, `!!` ignored entries, or `??` unversioned files).
 pub(crate) fn stageable_paths(entries: &[FileStatusEntry]) -> Vec<String> {
     entries
         .iter()
@@ -989,6 +1016,8 @@ pub struct GraftWindow {
     pub(crate) unversioned_group_expanded: bool,
     pub(crate) ignored_group_expanded: bool,
     pub(crate) changes_selected_node: Option<ChangesSelection>,
+    pub(crate) commit_checked_paths: HashSet<String>,
+    pub(crate) commit_known_status_paths: HashSet<String>,
     pub(crate) collapsed_change_dirs: HashSet<String>,
     pub(crate) commit_more_menu_open: bool,
     pub(crate) changes_view_options_open: bool,
@@ -1585,6 +1614,8 @@ impl GraftWindow {
             unversioned_group_expanded: true,
             ignored_group_expanded: false,
             changes_selected_node: None,
+            commit_checked_paths: HashSet::new(),
+            commit_known_status_paths: HashSet::new(),
             collapsed_change_dirs: HashSet::new(),
             commit_more_menu_open: false,
             changes_view_options_open: false,
@@ -1951,7 +1982,48 @@ impl GraftWindow {
             .unwrap_or(0);
         self.shell.status.blocked_agents = counts.blocked;
         self.shell.status.done_agents = counts.done;
+        self.sync_commit_checked_paths();
         self.rebuild_project_git_tint_cache();
+    }
+
+    pub(crate) fn sync_commit_checked_paths(&mut self) {
+        let entries: Vec<FileStatusEntry> = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.clone())
+            .unwrap_or_default();
+        sync_commit_checked_set(
+            &mut self.commit_checked_paths,
+            &mut self.commit_known_status_paths,
+            &entries,
+        );
+    }
+
+    /// Toggle a single file in the in-memory IDEA Commit selection without invoking `git add`.
+    pub(crate) fn toggle_commit_file_checked(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.commit_checked_paths.remove(&path) {
+            self.commit_checked_paths.insert(path);
+        }
+        cx.notify();
+    }
+
+    /// Set a batch of files checked or unchecked in the in-memory IDEA Commit selection without invoking `git add`.
+    pub(crate) fn set_commit_paths_checked(
+        &mut self,
+        paths: Vec<String>,
+        checked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if checked {
+            for p in paths {
+                self.commit_checked_paths.insert(p);
+            }
+        } else {
+            for p in paths {
+                self.commit_checked_paths.remove(&p);
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn rebuild_project_git_tint_cache(&mut self) {
@@ -4096,6 +4168,8 @@ impl GraftWindow {
         self.reflog_entries.clear();
         self.pending_confirm = None;
         self.changes_selected_node = None;
+        self.commit_checked_paths.clear();
+        self.commit_known_status_paths.clear();
         self.ignored_group_expanded = false;
         self.commit_more_menu_open = false;
         self.changes_view_options_open = false;
@@ -7607,6 +7681,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_stage_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.commit_checked_paths.insert(path.clone());
         let repo = self.active_repo_path();
         self.run_git_write_action(
             format!("git add -- {path}"),
@@ -7620,6 +7695,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_unstage_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.commit_checked_paths.remove(&path);
         let repo = self.active_repo_path();
         self.run_git_write_action(
             format!("git restore --staged -- {path}"),
@@ -7627,90 +7703,6 @@ impl GraftWindow {
             async move {
                 ops::unstage_files(&repo, &[path.as_str()]).await?;
                 Ok(format!("Unstaged {path}"))
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn action_stage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        if paths.is_empty() {
-            return;
-        }
-        let repo = self.active_repo_path();
-        self.run_git_write_action(
-            format!("git add ({} files)", paths.len()),
-            format!("Staging {} file(s)...", paths.len()),
-            async move {
-                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                ops::stage_files(&repo, &refs).await?;
-                Ok(format!("Staged {} file(s)", refs.len()))
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn action_unstage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        if paths.is_empty() {
-            return;
-        }
-        let repo = self.active_repo_path();
-        self.run_git_write_action(
-            format!("git restore --staged ({} files)", paths.len()),
-            format!("Unstaging {} file(s)...", paths.len()),
-            async move {
-                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                ops::unstage_files(&repo, &refs).await?;
-                Ok(format!("Unstaged {} file(s)", refs.len()))
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn action_stage_all(&mut self, cx: &mut Context<Self>) {
-        let repo = self.active_repo_path();
-        let paths: Vec<String> = self
-            .workbench
-            .active_context()
-            .map(|c| stageable_paths(&c.status_entries))
-            .unwrap_or_default();
-        if paths.is_empty() {
-            return;
-        }
-        self.run_git_write_action(
-            format!("git add ({} files)", paths.len()),
-            "Staging all changes...".to_string(),
-            async move {
-                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                ops::stage_files(&repo, &refs).await?;
-                Ok(format!("Staged {} file(s)", refs.len()))
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn action_unstage_all(&mut self, cx: &mut Context<Self>) {
-        let repo = self.active_repo_path();
-        let paths: Vec<String> = self
-            .workbench
-            .active_context()
-            .map(|c| {
-                c.status_entries
-                    .iter()
-                    .filter(|e| e.staged.is_some() && e.staged != Some(ChangeKind::Conflicted))
-                    .map(|e| e.path.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if paths.is_empty() {
-            return;
-        }
-        self.run_git_write_action(
-            format!("git restore --staged ({} files)", paths.len()),
-            "Unstaging all changes...".to_string(),
-            async move {
-                let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                ops::unstage_files(&repo, &refs).await?;
-                Ok(format!("Unstaged {} file(s)", refs.len()))
             },
             cx,
         );
@@ -7876,7 +7868,36 @@ impl GraftWindow {
         );
     }
 
-    /// Run configured pre-commit checks (72-char subject length and staged TODO/FIXME scan),
+    fn collect_checked_commit_paths(&self) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let entries = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.as_slice())
+            .unwrap_or(&[]);
+        let mut all_selected = Vec::new();
+        let mut tracked_selected = Vec::new();
+        let mut untracked_selected = Vec::new();
+        for entry in entries {
+            if !self.commit_checked_paths.contains(&entry.path) {
+                continue;
+            }
+            let is_conflicted = entry.staged == Some(ChangeKind::Conflicted)
+                || entry.unstaged == Some(ChangeKind::Conflicted);
+            let is_ignored = entry.staged.is_none() && entry.unstaged == Some(ChangeKind::Ignored);
+            if is_conflicted || is_ignored {
+                continue;
+            }
+            all_selected.push(entry.path.clone());
+            if entry.staged.is_none() && entry.unstaged == Some(ChangeKind::Untracked) {
+                untracked_selected.push(entry.path.clone());
+            } else {
+                tracked_selected.push(entry.path.clone());
+            }
+        }
+        (all_selected, tracked_selected, untracked_selected)
+    }
+
+    /// Run configured pre-commit checks (72-char subject length and checked-paths TODO/FIXME scan),
     /// surfacing a confirmation dialog on warnings before executing `action_commit`.
     pub(crate) fn action_commit_with_checks(
         &mut self,
@@ -7886,6 +7907,19 @@ impl GraftWindow {
     ) {
         if !self.has_valid_repo {
             self.status_message = translate("project.no_repo");
+            cx.notify();
+            return;
+        }
+        let (selected_paths, tracked_selected, untracked_selected) =
+            self.collect_checked_commit_paths();
+        if !self.amend_commit && selected_paths.is_empty() {
+            self.status_message = translate("changes.select_files_to_commit");
+            self.show_toast(
+                graft_ui_shell::components::IntBannerKind::Warning,
+                translate("changes.tab_commit"),
+                Some(translate("changes.select_files_to_commit")),
+                cx,
+            );
             cx.notify();
             return;
         }
@@ -7905,7 +7939,7 @@ impl GraftWindow {
             );
         }
 
-        if !self.settings.commit_check_todo {
+        if !self.settings.commit_check_todo || selected_paths.is_empty() {
             if !sync_warnings.is_empty() {
                 self.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
                     open_push_after,
@@ -7923,7 +7957,9 @@ impl GraftWindow {
         let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
             let todo_matches = run_bg(&bg_rt, async move {
-                ops::scan_staged_todos(&repo).await.unwrap_or_default()
+                ops::scan_paths_todos(&repo, &tracked_selected, &untracked_selected)
+                    .await
+                    .unwrap_or_default()
             })
             .await
             .unwrap_or_default();
@@ -7981,6 +8017,12 @@ impl GraftWindow {
         let signoff = self.commit_signoff;
         let no_verify = self.commit_no_verify;
         let gpg_sign = self.settings.commit_gpg_sign;
+        let (selected_paths, _, untracked_selected) = self.collect_checked_commit_paths();
+        if !amend && selected_paths.is_empty() {
+            self.status_message = translate("changes.select_files_to_commit");
+            cx.notify();
+            return;
+        }
         let author = {
             let raw = self.commit_author_input.read(cx).value().to_string();
             let trimmed = raw.trim().to_string();
@@ -8022,7 +8064,11 @@ impl GraftWindow {
         } else {
             format!(" {}", flags.join(" "))
         };
-        let cmd_label = format!("git commit{flag_str}");
+        let cmd_label = if selected_paths.is_empty() {
+            format!("git commit{flag_str}")
+        } else {
+            format!("git commit{flag_str} -- ({} files)", selected_paths.len())
+        };
         let progress = if amend {
             "Amending last commit...".to_string()
         } else {
@@ -8037,12 +8083,15 @@ impl GraftWindow {
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         let saved_msg = msg.clone();
+        let committed_paths = selected_paths.clone();
         cx.spawn(async move |this, cx| {
             let outcome = run_bg(&bg_rt, async move {
                 let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
-                let res = ops::commit_with_options_detailed(
+                let res = ops::commit_selected_paths_detailed(
                     &repo,
                     msg_opt,
+                    &selected_paths,
+                    &untracked_selected,
                     ops::CommitOptions {
                         amend,
                         signoff,
@@ -8089,7 +8138,11 @@ impl GraftWindow {
                             return;
                         }
 
-                        // Clear one-shot custom author after a successful commit.
+                        // Clear committed paths and one-shot custom author after a successful commit.
+                        for p in &committed_paths {
+                            view.commit_checked_paths.remove(p);
+                        }
+                        view.amend_commit = false;
                         view.pending_commit_author_clear = true;
 
                         // Surface hook output drawer if hooks printed stderr or multi-line logs.
@@ -10505,5 +10558,55 @@ mod review_fix_tests {
             },
         ];
         assert_eq!(stageable_paths(&entries), vec!["src/ok.rs".to_string()]);
+    }
+
+    #[core::prelude::v1::test]
+    fn sync_commit_checked_set_prechecks_new_staged_preserves_uncheck_and_prunes_removed() {
+        let mut checked = HashSet::new();
+        let mut known = HashSet::new();
+        let entries = vec![
+            FileStatusEntry {
+                path: "src/staged.rs".into(),
+                original_path: None,
+                staged: Some(ChangeKind::Modified),
+                unstaged: None,
+            },
+            FileStatusEntry {
+                path: "src/unstaged.rs".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Modified),
+            },
+            FileStatusEntry {
+                path: "notes.md".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Untracked),
+            },
+            FileStatusEntry {
+                path: "target/".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(ChangeKind::Ignored),
+            },
+        ];
+
+        // Initial load: externally staged file is pre-checked; unstaged/untracked start unchecked; ignored excluded.
+        sync_commit_checked_set(&mut checked, &mut known, &entries);
+        assert!(checked.contains("src/staged.rs"));
+        assert!(!checked.contains("src/unstaged.rs"));
+        assert!(!checked.contains("notes.md"));
+        assert!(!checked.contains("target/"));
+
+        // User unchecks src/staged.rs and checks notes.md -> subsequent status refresh must preserve both!
+        checked.remove("src/staged.rs");
+        checked.insert("notes.md".to_string());
+        sync_commit_checked_set(&mut checked, &mut known, &entries);
+        assert!(!checked.contains("src/staged.rs"));
+        assert!(checked.contains("notes.md"));
+
+        // Removing notes.md from status prunes it from checked.
+        sync_commit_checked_set(&mut checked, &mut known, &entries[..2]);
+        assert!(!checked.contains("notes.md"));
     }
 }
