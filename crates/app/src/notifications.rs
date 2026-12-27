@@ -50,6 +50,7 @@ pub fn build_toast_xml(title: &str, body: Option<&str>) -> String {
 
 /// Escape an AppleScript double-quoted string literal safely.
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 fn escape_applescript(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -66,6 +67,7 @@ fn escape_applescript(input: &str) -> String {
 
 /// Build an `osascript` command expression for macOS Notification Center.
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn build_macos_applescript(title: &str, body: Option<&str>) -> String {
     let title_esc = escape_applescript(title.trim());
     let body_esc = escape_applescript(body.map(str::trim).unwrap_or(""));
