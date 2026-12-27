@@ -221,7 +221,34 @@ pub(crate) struct CommitLogRenderCache {
     pub key: CommitLogCacheKey,
     pub refs_by_oid: std::rc::Rc<HashMap<String, Vec<RefTag>>>,
     pub filtered_indices: std::rc::Rc<Vec<usize>>,
+    pub filtered_dag_layout: Option<std::rc::Rc<Vec<graft_git_core::dag::DagRowLayout>>>,
+    pub head_reachable_oids: std::rc::Rc<HashSet<String>>,
+    pub show_shared_head_tint: bool,
     pub regex_invalid: bool,
+}
+
+/// Whether the Commit Log should tint commits shared with `HEAD` (`current_branch_bg`).
+///
+/// Only tints shared commits when filtering to another branch (or multi-branch selection
+/// containing another branch) AND that filtered list contains at least one differentiated
+/// commit not reachable from `HEAD`. Viewing the current branch never tints rows.
+pub(crate) fn should_show_shared_head_tint(
+    active_branch: Option<&str>,
+    branch_filter: Option<&str>,
+    multi_branches: &[String],
+    commits: &[graft_git_core::dag::CommitNode],
+    filtered_indices: &[usize],
+    head_reachable_oids: &HashSet<String>,
+) -> bool {
+    let viewing_other_branch = branch_filter.is_some_and(|b| Some(b) != active_branch)
+        || (!multi_branches.is_empty()
+            && multi_branches
+                .iter()
+                .any(|b| Some(b.as_str()) != active_branch));
+    viewing_other_branch
+        && filtered_indices
+            .iter()
+            .any(|&i| !head_reachable_oids.contains(&commits[i].oid))
 }
 
 fn ref_priority(kind: BranchPillKind) -> u8 {
@@ -412,11 +439,21 @@ impl GraftWindow {
                 (
                     std::rc::Rc::clone(&c.refs_by_oid),
                     std::rc::Rc::clone(&c.filtered_indices),
+                    c.filtered_dag_layout.as_ref().map(std::rc::Rc::clone),
+                    std::rc::Rc::clone(&c.head_reachable_oids),
+                    c.show_shared_head_tint,
                     c.regex_invalid,
                 )
             });
 
-        let (refs_map, filtered_rc, regex_invalid) = if let Some(hit) = cached_hit {
+        let (
+            refs_map,
+            filtered_rc,
+            filtered_dag_rc,
+            head_reachable_rc,
+            show_shared_head_tint,
+            regex_invalid,
+        ) = if let Some(hit) = cached_hit {
             hit
         } else {
             let mut refs_by_oid: HashMap<String, Vec<RefTag>> = HashMap::new();
@@ -492,6 +529,19 @@ impl GraftWindow {
                         .unwrap_or_default()
                 })
             };
+            let head_tip_short: Option<&str> = active_branch
+                .and_then(|ab| {
+                    self.workbench
+                        .branches
+                        .iter()
+                        .find(|b| !b.is_remote && b.name == ab)
+                })
+                .map(|b| b.short_oid.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| self.workbench.commits.first().map(|c| c.oid.as_str()));
+            let head_reachable_oids: HashSet<String> = head_tip_short
+                .map(|tip| reachable_commit_oids(&self.workbench.commits, tip))
+                .unwrap_or_default();
             let date_cutoff = date_filter.cutoff_timestamp(now_ts);
             let compiled_regex = if self.commit_log_filter_regex && !filter_q.is_empty() {
                 Some(
@@ -512,10 +562,7 @@ impl GraftWindow {
                         if !reachable.contains(&c.oid) {
                             return false;
                         }
-                    } else if current_only
-                        && let Some(lay) = self.workbench.dag_layout.get(i)
-                        && lay.lane != 0
-                    {
+                    } else if current_only && !head_reachable_oids.contains(&c.oid) {
                         return false;
                     }
                     if let Some(path_oids) = path_filter_oids
@@ -556,15 +603,47 @@ impl GraftWindow {
                 })
                 .collect();
 
+            // Recompute DAG lanes strictly over the visible filtered commits so
+            // branch-filtered logs start cleanly on lane 0 with no stray pass-through lines.
+            let filtered_dag_rc = if filtered_indices.len() == total_commits {
+                None
+            } else {
+                let filtered_commits: Vec<graft_git_core::dag::CommitNode> = filtered_indices
+                    .iter()
+                    .map(|&i| self.workbench.commits[i].clone())
+                    .collect();
+                Some(std::rc::Rc::new(graft_git_core::dag::compute_dag_lanes(
+                    &filtered_commits,
+                )))
+            };
+            let show_shared_head_tint = should_show_shared_head_tint(
+                active_branch,
+                branch_filter,
+                multi_branches,
+                &self.workbench.commits,
+                &filtered_indices,
+                &head_reachable_oids,
+            );
             let refs_rc = std::rc::Rc::new(refs_by_oid);
             let idx_rc = std::rc::Rc::new(filtered_indices);
+            let head_rc = std::rc::Rc::new(head_reachable_oids);
             *self.commit_log_render_cache.borrow_mut() = Some(CommitLogRenderCache {
                 key: cache_key,
                 refs_by_oid: std::rc::Rc::clone(&refs_rc),
                 filtered_indices: std::rc::Rc::clone(&idx_rc),
+                filtered_dag_layout: filtered_dag_rc.as_ref().map(std::rc::Rc::clone),
+                head_reachable_oids: std::rc::Rc::clone(&head_rc),
+                show_shared_head_tint,
                 regex_invalid,
             });
-            (refs_rc, idx_rc, regex_invalid)
+            (
+                refs_rc,
+                idx_rc,
+                filtered_dag_rc,
+                head_rc,
+                show_shared_head_tint,
+                regex_invalid,
+            )
         };
         let matched_count = filtered_rc.len();
         let virtual_row_count = commit_log_virtual_row_count(matched_count, self.has_more_commits);
@@ -582,6 +661,8 @@ impl GraftWindow {
         } else {
             let refs_for_list = std::rc::Rc::clone(&refs_map);
             let idx_for_list = std::rc::Rc::clone(&filtered_rc);
+            let filtered_dag_for_list = filtered_dag_rc.as_ref().map(std::rc::Rc::clone);
+            let head_reachable_for_list = std::rc::Rc::clone(&head_reachable_rc);
             div()
                     .relative()
                     .size_full()
@@ -640,8 +721,11 @@ impl GraftWindow {
                                         }
                                         let commit_idx = idx_for_list[vis_idx];
                                         let commit = &this.workbench.commits[commit_idx];
-                                        let layout =
-                                            this.workbench.dag_layout.get(commit_idx).cloned();
+                                        let layout = if let Some(ref fl) = filtered_dag_for_list {
+                                            fl.get(vis_idx).cloned()
+                                        } else {
+                                            this.workbench.dag_layout.get(commit_idx).cloned()
+                                        };
                                         let short_oid: String =
                                             commit.oid.chars().take(7).collect();
                                         let oid = commit.oid.clone();
@@ -655,8 +739,10 @@ impl GraftWindow {
                                         let sel_bg =
                                             selection_background(selected, pane_active, &p_cloned);
                                         let is_head_commit = commit_idx == 0;
+                                        let is_on_head_branch = show_shared_head_tint
+                                            && head_reachable_for_list.contains(&commit.oid);
                                         let row_bg = sel_bg.or_else(|| {
-                                            (is_head_commit && !selected)
+                                            (is_on_head_branch && !selected)
                                                 .then_some(p_cloned.tokens.current_branch_bg)
                                         });
                                         let raw_badges = refs_for_list
@@ -2460,12 +2546,12 @@ impl GraftWindow {
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.commit_log_current_branch_only = false;
-                                        this.commit_log_branch_filter = Some(r_select.clone());
-                                        this.commit_log_multi_branch_filter.clear();
                                         this.log_branch_menu_open = false;
                                         this.log_branch_submenu = None;
-                                        cx.notify();
+                                        this.set_commit_log_branch_filter(
+                                            Some(r_select.clone()),
+                                            cx,
+                                        );
                                     }))
                                     .child(
                                         div()
@@ -2667,13 +2753,12 @@ impl GraftWindow {
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.commit_log_current_branch_only = false;
-                                                this.commit_log_branch_filter =
-                                                    Some(select_name.clone());
-                                                this.commit_log_multi_branch_filter.clear();
                                                 this.log_branch_menu_open = false;
                                                 this.log_branch_submenu = None;
-                                                cx.notify();
+                                                this.set_commit_log_branch_filter(
+                                                    Some(select_name.clone()),
+                                                    cx,
+                                                );
                                             }))
                                             .child(p.icon(
                                                 "icons/ui/branch.svg",

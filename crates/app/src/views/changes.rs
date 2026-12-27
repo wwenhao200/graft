@@ -1956,7 +1956,8 @@ impl GraftWindow {
                     .map(|c| c.summary.trim().to_string())
                     .filter(|s| !s.is_empty());
                 let commit_tpl_for_actions = self.commit_template_text.clone();
-                let commit_btn_variant = if pane_active {
+                let can_commit = self.amend_commit || self.shell.status.dirty_files > 0;
+                let commit_btn_variant = if pane_active && can_commit {
                     IntButtonVariant::Primary
                 } else {
                     IntButtonVariant::Secondary
@@ -2395,6 +2396,7 @@ impl GraftWindow {
                                             p,
                                         )
                                         .variant(commit_btn_variant)
+                                        .disabled(!can_commit)
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
                                                 this.close_transient_popovers();
@@ -2409,6 +2411,7 @@ impl GraftWindow {
                                             p,
                                         )
                                         .variant(IntButtonVariant::Secondary)
+                                        .disabled(!can_commit)
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
                                                 this.close_transient_popovers();
@@ -3230,6 +3233,9 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn format_file_count_uses_singular_and_plural_without_parentheses() {
+        let _guard = crate::app_theme::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         graft_i18n::AppLocale::En.apply();
         assert_eq!(format_file_count(1), "1 file");
         assert_eq!(format_file_count(3), "3 files");

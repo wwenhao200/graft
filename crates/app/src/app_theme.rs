@@ -118,6 +118,9 @@ pub fn apply_intui_locale(locale: AppLocale) {
 }
 
 #[cfg(test)]
+pub(crate) static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::component::theme::ThemeSet;
@@ -157,6 +160,7 @@ mod tests {
 
     #[test]
     fn syncs_graft_i18n_and_gpui_component_locale() {
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         apply_intui_locale(AppLocale::ZhCn);
         assert_eq!(&*gpui_kit::component::locale(), "zh-CN");
         assert_eq!(graft_i18n::translate("toolbar.commit"), "提交");

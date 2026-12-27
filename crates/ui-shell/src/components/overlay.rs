@@ -274,7 +274,7 @@ impl IntModalDialog {
             height_px: None,
             top_offset_px: None,
             card_bg: None,
-            header_bar: true,
+            header_bar: false,
             headless: false,
             flush_body: false,
             flush_footer: false,
@@ -388,18 +388,9 @@ impl RenderOnce for IntModalDialog {
         let scrim = rgba(t.modal_scrim_rgba);
         let close_cb = self.on_close.clone();
 
-        let mut close_btn = IntIconButton::new(
-            SharedString::from(format!("{}-close", self.id)),
-            "icons/ui/close.svg",
-            &self.palette,
-        )
-        .dialog_close();
-        if let Some(cb) = close_cb {
-            close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
-        }
-
         let p = &self.palette;
         let card_bg = self.card_bg.unwrap_or(t.popover_surface);
+        let dialog_radius = (OVERLAY_RADIUS_PX as f32).max(10.0);
         let card_click_cb = self.on_card_click;
         let mut card = div()
             .id(self.id.clone())
@@ -407,7 +398,7 @@ impl RenderOnce for IntModalDialog {
             .w(p.s(self.width_px))
             .max_w_full()
             .when_some(self.height_px, |el, h| el.h(p.s(h)).max_h_full())
-            .rounded(p.s(OVERLAY_RADIUS_PX as f32))
+            .rounded(p.s(dialog_radius))
             .bg(rgb(card_bg))
             .border_1()
             .border_color(rgb(t.popup_border))
@@ -424,44 +415,139 @@ impl RenderOnce for IntModalDialog {
 
         if !self.headless {
             let has_icon = self.title_icon.is_some();
-            let header = div()
-                .h(p.s(36.0))
-                .w_full()
-                .rounded_t(p.s((OVERLAY_RADIUS_PX as f32 - 1.0).max(0.0)))
-                .pl(p.s(if has_icon { 12.0 } else { 16.0 }))
-                .pr_0()
-                .when(self.header_bar, |el| {
-                    el.bg(rgb(card_bg))
-                        .border_b_1()
-                        .border_color(rgb(t.hairline_border))
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(p.s(8.0))
-                        .when_some(self.title_icon, |el, icon| el.child(icon))
-                        .child(
-                            div()
-                                .text_size(p.font(13.0))
-                                .font_weight(if has_icon {
-                                    FontWeight::NORMAL
-                                } else {
-                                    FontWeight::SEMIBOLD
-                                })
-                                .text_color(rgb(if has_icon {
-                                    t.text_primary
-                                } else {
-                                    t.text_bright
-                                }))
-                                .child(self.title),
-                        ),
+            let header = if cfg!(target_os = "macos") {
+                let mut red_dot = div()
+                    .id(SharedString::from(format!("{}-close", self.id)))
+                    .w(p.s(12.0))
+                    .h(p.s(12.0))
+                    .rounded_full()
+                    .bg(rgb(0xFF5F57))
+                    .border_1()
+                    .border_color(rgba(0x00000028))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0xFF3B30)));
+                if let Some(cb) = close_cb {
+                    red_dot = red_dot.on_click(move |ev, window, cx| {
+                        cx.stop_propagation();
+                        cb(ev, window, cx);
+                    });
+                }
+                let mid_dot = div()
+                    .w(p.s(12.0))
+                    .h(p.s(12.0))
+                    .rounded_full()
+                    .bg(rgb(if p.is_dark() { 0x4B4D52 } else { 0xD0D0D0 }))
+                    .border_1()
+                    .border_color(if p.is_dark() {
+                        rgba(0xFFFFFF18)
+                    } else {
+                        rgba(0x00000018)
+                    });
+                let green_dot = div()
+                    .w(p.s(12.0))
+                    .h(p.s(12.0))
+                    .rounded_full()
+                    .bg(rgb(0x28C840))
+                    .border_1()
+                    .border_color(rgba(0x00000028));
+
+                div()
+                    .h(p.s(36.0))
+                    .w_full()
+                    .rounded_t(p.s((dialog_radius - 1.0).max(0.0)))
+                    .px(p.s(14.0))
+                    .when(self.header_bar, |el| {
+                        el.bg(rgb(card_bg))
+                            .border_b_1()
+                            .border_color(rgb(t.hairline_border))
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(p.s(12.0))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .flex_shrink_0()
+                            .child(red_dot)
+                            .child(mid_dot)
+                            .child(green_dot),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(6.0))
+                            .when_some(self.title_icon, |el, icon| el.child(icon))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(p.font(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(t.text_bright))
+                                    .child(self.title),
+                            ),
+                    )
+            } else {
+                let mut close_btn = IntIconButton::new(
+                    SharedString::from(format!("{}-close", self.id)),
+                    "icons/ui/close.svg",
+                    &self.palette,
                 )
-                .child(close_btn);
+                .dialog_close();
+                if let Some(cb) = close_cb {
+                    close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
+                }
+                div()
+                    .h(p.s(36.0))
+                    .w_full()
+                    .rounded_t(p.s((dialog_radius - 1.0).max(0.0)))
+                    .pl(p.s(if has_icon { 12.0 } else { 16.0 }))
+                    .pr_0()
+                    .when(self.header_bar, |el| {
+                        el.bg(rgb(card_bg))
+                            .border_b_1()
+                            .border_color(rgb(t.hairline_border))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .when_some(self.title_icon, |el, icon| el.child(icon))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(p.font(13.0))
+                                    .font_weight(if has_icon {
+                                        FontWeight::NORMAL
+                                    } else {
+                                        FontWeight::SEMIBOLD
+                                    })
+                                    .text_color(rgb(if has_icon {
+                                        t.text_primary
+                                    } else {
+                                        t.text_bright
+                                    }))
+                                    .child(self.title),
+                            ),
+                    )
+                    .child(close_btn)
+            };
             card = card.child(header);
         }
 
@@ -479,11 +565,16 @@ impl RenderOnce for IntModalDialog {
         } else {
             card = card.child(
                 div()
-                    .px(p.s(DIALOG_PADDING_X_PX as f32))
-                    .py(p.s(DIALOG_PADDING_Y_PX as f32))
+                    .px(p.s(16.0))
+                    .pt(p.s(if self.header_bar {
+                        DIALOG_PADDING_Y_PX as f32
+                    } else {
+                        6.0
+                    }))
+                    .pb(p.s(12.0))
                     .flex()
                     .flex_col()
-                    .gap(p.s(12.0))
+                    .gap(p.s(10.0))
                     .children(self.body),
             );
         }
@@ -494,11 +585,14 @@ impl RenderOnce for IntModalDialog {
             } else {
                 card = card.child(
                     div()
-                        .min_h(p.s(DIALOG_FOOTER_HEIGHT_PX as f32))
-                        .px(p.s(DIALOG_PADDING_X_PX as f32))
-                        .py(p.s(10.0))
-                        .border_t_1()
-                        .border_color(rgb(t.hairline_border))
+                        .px(p.s(16.0))
+                        .when(self.header_bar, |el| {
+                            el.min_h(p.s(DIALOG_FOOTER_HEIGHT_PX as f32))
+                                .py(p.s(10.0))
+                                .border_t_1()
+                                .border_color(rgb(t.hairline_border))
+                        })
+                        .when(!self.header_bar, |el| el.pt(p.s(2.0)).pb(p.s(12.0)))
                         .flex()
                         .items_center()
                         .justify_end()

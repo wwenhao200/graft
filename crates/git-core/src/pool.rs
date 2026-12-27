@@ -123,6 +123,36 @@ impl GitReadPool {
         Ok(parse_commit_log(&out.stdout))
     }
 
+    /// Load commit history reachable from a specific ref/branch (e.g. when filtering
+    /// Git Log by a branch whose tip is older than the initial `--all` window).
+    pub async fn load_commit_log_for_rev(
+        &self,
+        repo: &Path,
+        rev: &str,
+        limit: usize,
+    ) -> Result<Vec<CommitNode>> {
+        let _permit = self.semaphore.acquire().await?;
+        let limit_arg = format!("-n{limit}");
+        let out = run_git(
+            repo,
+            &[
+                "log",
+                rev,
+                "--topo-order",
+                "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ct%x1e",
+                &limit_arg,
+            ],
+        )
+        .await?;
+        if !out.success() {
+            if out.stderr.contains("does not have any commits yet") {
+                return Ok(Vec::new());
+            }
+            bail!("git log {rev} failed: {}", out.stderr.trim());
+        }
+        Ok(parse_commit_log(&out.stdout))
+    }
+
     /// Stream a paginated slice of commit history incrementally in `chunk_size` batches
     /// without buffering the entire `git log` stdout in memory.
     ///

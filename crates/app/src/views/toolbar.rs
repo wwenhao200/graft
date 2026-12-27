@@ -1316,11 +1316,13 @@ impl GraftWindow {
             .child(
                 div()
                     .id("branch-picker-scroll")
+                    .w_full()
+                    .min_w_0()
                     .max_h(p.s(460.0))
                     .px(p.s(8.0))
                     .py(p.s(4.0))
                     .pb(p.s(8.0))
-                    .overflow_scrollbar()
+                    .overflow_y_scrollbar()
                     // IDEA Quick VCS Actions Cluster
                     .when(show_actions, |el| {
                         el.child(
@@ -1406,95 +1408,97 @@ impl GraftWindow {
                         )
                         .child(sep_line())
                     })
-                    // Recent Branches section (IDEA gold tag for HEAD + upstream label + folder prefix grouping)
-                    .child(section_header(
-                        "recent",
-                        translate("popup.recent"),
-                        recent_collapsed,
-                        cx,
-                    ))
-                    .when(!recent_collapsed, |el| {
-                        let mut seen_folders: std::collections::HashSet<String> =
-                            std::collections::HashSet::new();
-                        let mut rows: Vec<AnyElement> = Vec::new();
-                        for (idx, b) in recent_branches.iter().enumerate() {
-                            let is_head = active_branch == Some(b.name.as_str());
-                            let branch_name = b.name.clone();
-                            let (folder_prefix, display_name) = match b.name.split_once('/') {
-                                Some((prefix, rest)) => {
-                                    (Some(prefix.to_string()), rest.to_string())
+                    // Recent Branches section (hidden when searching with no matches)
+                    .when(!recent_branches.is_empty(), |sec| {
+                        sec.child(section_header(
+                            "recent",
+                            translate("popup.recent"),
+                            recent_collapsed,
+                            cx,
+                        ))
+                        .when(!recent_collapsed, |el| {
+                            let mut seen_folders: std::collections::HashSet<String> =
+                                std::collections::HashSet::new();
+                            let mut rows: Vec<AnyElement> = Vec::new();
+                            for (idx, b) in recent_branches.iter().enumerate() {
+                                let is_head = active_branch == Some(b.name.as_str());
+                                let branch_name = b.name.clone();
+                                let (folder_prefix, display_name) = match b.name.split_once('/') {
+                                    Some((prefix, rest)) => {
+                                        (Some(prefix.to_string()), rest.to_string())
+                                    }
+                                    None => (None, b.name.clone()),
+                                };
+                                if let Some(folder) = folder_prefix.as_ref()
+                                    && seen_folders.insert(folder.clone())
+                                {
+                                    rows.push(
+                                        div()
+                                            .pl(p.s(14.0))
+                                            .h(p.s(22.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(5.0))
+                                            .child(p.icon(
+                                                "icons/ui/chevron-down.svg",
+                                                IconSize::Xs,
+                                                t.text_muted,
+                                            ))
+                                            .child(p.icon(
+                                                "icons/ui/folder.svg",
+                                                IconSize::Sm,
+                                                t.icon_default,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(p.font(12.0))
+                                                    .text_color(rgb(t.text_primary))
+                                                    .child(folder.clone()),
+                                            )
+                                            .into_any_element(),
+                                    );
                                 }
-                                None => (None, b.name.clone()),
-                            };
-                            if let Some(folder) = folder_prefix.as_ref()
-                                && seen_folders.insert(folder.clone())
-                            {
+                                let mut row = IntListRow::new(format!("picker-recent-{idx}"), p)
+                                    .height(self.shell.row_height_px)
+                                    .indent(if folder_prefix.is_some() { 2 } else { 1 })
+                                    .selected(recent_start + idx == kbd_sel, true)
+                                    .leading(p.icon(
+                                        if is_head {
+                                            "icons/ui/tag.svg"
+                                        } else {
+                                            "icons/ui/branch.svg"
+                                        },
+                                        IconSize::Sm,
+                                        if is_head {
+                                            t.ref_head_icon
+                                        } else {
+                                            t.icon_default
+                                        },
+                                    ))
+                                    .label(display_name)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.branch_picker_open = false;
+                                        this.action_click_branch(branch_name.clone(), cx);
+                                    }));
+                                if let Some(up) = b.upstream.as_ref() {
+                                    row = row.trailing(
+                                        div()
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_secondary))
+                                            .child(up.clone()),
+                                    );
+                                }
                                 rows.push(
-                                    div()
-                                        .pl(p.s(14.0))
-                                        .h(p.s(22.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(p.s(5.0))
-                                        .child(p.icon(
-                                            "icons/ui/chevron-down.svg",
-                                            IconSize::Xs,
-                                            t.text_muted,
-                                        ))
-                                        .child(p.icon(
-                                            "icons/ui/folder.svg",
-                                            IconSize::Sm,
-                                            t.icon_default,
-                                        ))
-                                        .child(
-                                            div()
-                                                .text_size(p.font(12.0))
-                                                .text_color(rgb(t.text_primary))
-                                                .child(folder.clone()),
-                                        )
-                                        .into_any_element(),
+                                    row.trailing(p.icon(
+                                        "icons/ui/chevron-right.svg",
+                                        IconSize::Xs,
+                                        t.text_muted,
+                                    ))
+                                    .into_any_element(),
                                 );
                             }
-                            let mut row = IntListRow::new(format!("picker-recent-{idx}"), p)
-                                .height(self.shell.row_height_px)
-                                .indent(if folder_prefix.is_some() { 2 } else { 1 })
-                                .selected(recent_start + idx == kbd_sel, true)
-                                .leading(p.icon(
-                                    if is_head {
-                                        "icons/ui/tag.svg"
-                                    } else {
-                                        "icons/ui/branch.svg"
-                                    },
-                                    IconSize::Sm,
-                                    if is_head {
-                                        t.ref_head_icon
-                                    } else {
-                                        t.icon_default
-                                    },
-                                ))
-                                .label(display_name)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.branch_picker_open = false;
-                                    this.action_click_branch(branch_name.clone(), cx);
-                                }));
-                            if let Some(up) = b.upstream.as_ref() {
-                                row = row.trailing(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(up.clone()),
-                                );
-                            }
-                            rows.push(
-                                row.trailing(p.icon(
-                                    "icons/ui/chevron-right.svg",
-                                    IconSize::Xs,
-                                    t.text_muted,
-                                ))
-                                .into_any_element(),
-                            );
-                        }
-                        el.children(rows)
+                            el.children(rows)
+                        })
                     })
                     // Worktrees section
                     .when(!filtered_wts.is_empty(), |el| {
@@ -1551,68 +1555,70 @@ impl GraftWindow {
                             ))
                         })
                     })
-                    // Local section
-                    .child(section_header(
-                        "local",
-                        translate("branches.local"),
-                        local_collapsed,
-                        cx,
-                    ))
-                    .when(!local_collapsed, |el| {
-                        el.children(filtered_local.into_iter().enumerate().map(|(idx, b)| {
-                            let is_head = active_branch == Some(b.name.as_str());
-                            let branch_name = b.name.clone();
-                            let occupant = graft_git_core::worktree::find_branch_occupant(
-                                &self.workbench.worktrees,
-                                &b.name,
-                            )
-                            .filter(|wt| {
-                                self.workbench
-                                    .active_worktree()
-                                    .is_none_or(|cur| cur.path != wt.path)
-                            })
-                            .and_then(|wt| wt.path.file_name())
-                            .and_then(|n| n.to_str())
-                            .map(ToOwned::to_owned);
+                    // Local section (hidden when searching with no matches)
+                    .when(!filtered_local.is_empty(), |sec| {
+                        sec.child(section_header(
+                            "local",
+                            translate("branches.local"),
+                            local_collapsed,
+                            cx,
+                        ))
+                        .when(!local_collapsed, |el| {
+                            el.children(filtered_local.into_iter().enumerate().map(|(idx, b)| {
+                                let is_head = active_branch == Some(b.name.as_str());
+                                let branch_name = b.name.clone();
+                                let occupant = graft_git_core::worktree::find_branch_occupant(
+                                    &self.workbench.worktrees,
+                                    &b.name,
+                                )
+                                .filter(|wt| {
+                                    self.workbench
+                                        .active_worktree()
+                                        .is_none_or(|cur| cur.path != wt.path)
+                                })
+                                .and_then(|wt| wt.path.file_name())
+                                .and_then(|n| n.to_str())
+                                .map(ToOwned::to_owned);
 
-                            let mut row = IntListRow::new(format!("picker-local-{idx}"), p)
-                                .height(self.shell.row_height_px)
-                                .indent(1)
-                                .selected(local_start + idx == kbd_sel, true)
-                                .leading(p.icon(
-                                    if is_head {
-                                        "icons/ui/tag.svg"
-                                    } else {
-                                        "icons/ui/branch.svg"
-                                    },
-                                    IconSize::Sm,
-                                    if is_head {
-                                        t.ref_head_icon
-                                    } else {
-                                        t.icon_default
-                                    },
+                                let mut row = IntListRow::new(format!("picker-local-{idx}"), p)
+                                    .height(self.shell.row_height_px)
+                                    .indent(1)
+                                    .selected(local_start + idx == kbd_sel, true)
+                                    .leading(p.icon(
+                                        if is_head {
+                                            "icons/ui/tag.svg"
+                                        } else {
+                                            "icons/ui/branch.svg"
+                                        },
+                                        IconSize::Sm,
+                                        if is_head {
+                                            t.ref_head_icon
+                                        } else {
+                                            t.icon_default
+                                        },
+                                    ))
+                                    .label(b.name.clone())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.branch_picker_open = false;
+                                        this.action_click_branch(branch_name.clone(), cx);
+                                    }));
+                                if let Some(folder) = occupant {
+                                    row = row.trailing(IntWorktreeBadge::new(folder, p));
+                                } else if let Some(up) = b.upstream.as_ref() {
+                                    row = row.trailing(
+                                        div()
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(up.clone()),
+                                    );
+                                }
+                                row.trailing(p.icon(
+                                    "icons/ui/chevron-right.svg",
+                                    IconSize::Xs,
+                                    t.text_muted,
                                 ))
-                                .label(b.name.clone())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.branch_picker_open = false;
-                                    this.action_click_branch(branch_name.clone(), cx);
-                                }));
-                            if let Some(folder) = occupant {
-                                row = row.trailing(IntWorktreeBadge::new(folder, p));
-                            } else if let Some(up) = b.upstream.as_ref() {
-                                row = row.trailing(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(up.clone()),
-                                );
-                            }
-                            row.trailing(p.icon(
-                                "icons/ui/chevron-right.svg",
-                                IconSize::Xs,
-                                t.text_muted,
-                            ))
-                        }))
+                            }))
+                        })
                     })
                     // Remote section
                     .when(!filtered_remote.is_empty(), |el| {
@@ -1648,68 +1654,89 @@ impl GraftWindow {
                             }))
                         })
                     })
-                    // Tags section (populated from `git tag --sort=-creatordate`)
-                    .child(section_header(
-                        "tags",
-                        translate("popup.tags"),
-                        tags_collapsed,
-                        cx,
-                    ))
-                    .when(!tags_collapsed, |el| {
-                        let filtered_tags: Vec<String> = self
-                            .tags
-                            .iter()
-                            .filter(|tag| {
-                                q.is_empty()
-                                    || tag.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
-                            })
-                            .cloned()
-                            .collect();
-                        if filtered_tags.is_empty() {
-                            el.child(
-                                div()
-                                    .pl(p.s(26.0))
-                                    .py(p.s(4.0))
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .child(translate("popup.tags_empty")),
-                            )
-                        } else {
-                            el.children(filtered_tags.into_iter().enumerate().map(|(i, tag)| {
-                                let checkout_tag = tag.clone();
-                                let tag_selected = tags_start + i == kbd_sel;
-                                div()
-                                    .id(SharedString::from(format!("picker-tag-{i}")))
-                                    .h(p.s(26.0))
-                                    .pl(p.s(22.0))
-                                    .pr(p.s(10.0))
-                                    .mx(p.s(6.0))
-                                    .rounded(p.s(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(8.0))
-                                    .cursor_pointer()
-                                    .when(tag_selected, |el| el.bg(rgb(t.selected_active)))
-                                    .when(!tag_selected, |el| {
-                                        el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                    // Tags section (hidden when searching with no matches)
+                    .when(
+                        q.is_empty()
+                            || self.tags.iter().any(|tag| {
+                                tag.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
+                            }),
+                        |sec| {
+                            sec.child(section_header(
+                                "tags",
+                                translate("popup.tags"),
+                                tags_collapsed,
+                                cx,
+                            ))
+                            .when(!tags_collapsed, |el| {
+                                let filtered_tags: Vec<String> = self
+                                    .tags
+                                    .iter()
+                                    .filter(|tag| {
+                                        q.is_empty()
+                                            || tag
+                                                .to_ascii_lowercase()
+                                                .contains(&q.to_ascii_lowercase())
                                     })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.branch_picker_open = false;
-                                        this.action_checkout_revision(checkout_tag.clone(), cx);
-                                    }))
-                                    .child(p.icon("icons/ui/tag.svg", IconSize::Sm, t.text_muted))
-                                    .child(
+                                    .cloned()
+                                    .collect();
+                                if filtered_tags.is_empty() {
+                                    el.child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
+                                            .pl(p.s(26.0))
+                                            .py(p.s(4.0))
                                             .text_size(p.font(12.0))
-                                            .text_color(rgb(t.text_primary))
-                                            .truncate()
-                                            .child(tag),
+                                            .text_color(rgb(t.text_muted))
+                                            .child(translate("popup.tags_empty")),
                                     )
-                            }))
-                        }
-                    }),
+                                } else {
+                                    el.children(filtered_tags.into_iter().enumerate().map(
+                                        |(i, tag)| {
+                                            let checkout_tag = tag.clone();
+                                            let tag_selected = tags_start + i == kbd_sel;
+                                            div()
+                                                .id(SharedString::from(format!("picker-tag-{i}")))
+                                                .h(p.s(26.0))
+                                                .pl(p.s(22.0))
+                                                .pr(p.s(10.0))
+                                                .mx(p.s(6.0))
+                                                .rounded(p.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p.s(8.0))
+                                                .cursor_pointer()
+                                                .when(tag_selected, |el| {
+                                                    el.bg(rgb(t.selected_active))
+                                                })
+                                                .when(!tag_selected, |el| {
+                                                    el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.branch_picker_open = false;
+                                                    this.action_checkout_revision(
+                                                        checkout_tag.clone(),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(p.icon(
+                                                    "icons/ui/tag.svg",
+                                                    IconSize::Sm,
+                                                    t.text_muted,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(p.font(12.0))
+                                                        .text_color(rgb(t.text_primary))
+                                                        .truncate()
+                                                        .child(tag),
+                                                )
+                                        },
+                                    ))
+                                }
+                            })
+                        },
+                    ),
             )
             .into_any_element()
     }

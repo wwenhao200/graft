@@ -1826,6 +1826,7 @@ impl GraftWindow {
             .width(760.0)
             .height(540.0)
             .card_bg(t.island_bg)
+            .header_bar(true)
             .flush_body()
             .flush_footer()
             .on_close(cx.listener(|this, _, window, cx| {
@@ -3182,6 +3183,7 @@ impl GraftWindow {
         IntModalDialog::new("push-options-dialog", dialog_title, p)
             .width(920.0)
             .height(540.0)
+            .header_bar(true)
             .flush_body()
             .flush_footer()
             .dismiss_on_backdrop(true)
@@ -3460,109 +3462,155 @@ impl GraftWindow {
         let t = p.tokens;
         let remotes = modal.remotes.clone();
         let is_loading = modal.is_loading;
+        let selected_name = modal.selected_remote.clone();
+        let selected_entry = selected_name
+            .as_deref()
+            .and_then(|sel| remotes.iter().find(|(n, _)| n == sel).cloned());
+        let form_open = modal.form_open;
+        let fetch_after_save = modal.fetch_after_save;
         let editing_orig = modal.editing_original_name.clone();
         let is_editing = editing_orig.is_some();
         let name_input = modal.name_input.clone();
         let url_input = modal.url_input.clone();
+        let name_col_w = p.s(110.0);
 
-        IntModalDialog::new("manage-remotes-dialog", translate("remotes_modal.title"), p)
-            .width(620.0)
-            .dismiss_on_backdrop(true)
-            .on_close(cx.listener(|this, _, _, cx| {
-                this.pending_remotes = None;
-                cx.notify();
-            }))
-            .body(
-                div()
-                    .id("manage-remotes-list")
-                    .w_full()
-                    .min_h(p.s(84.0))
-                    .max_h(p.s(220.0))
-                    .flex()
-                    .flex_col()
-                    .gap(p.s(4.0))
-                    .overflow_scrollbar()
-                    .when(is_loading && remotes.is_empty(), |el| {
-                        el.child(
+        let selected_for_remove = selected_entry.as_ref().map(|(n, _)| n.clone());
+        let selected_for_edit = selected_entry.clone();
+        let selected_for_fetch = selected_entry.as_ref().map(|(n, _)| n.clone());
+        let selected_for_prune = selected_entry.as_ref().map(|(n, _)| n.clone());
+
+        let dialog =
+            IntModalDialog::new("manage-remotes-dialog", translate("remotes_modal.title"), p)
+                .width(560.0)
+                .dismiss_on_backdrop(true)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.pending_remotes = None;
+                    cx.notify();
+                }))
+                .body(
+                    // IntelliJ IDEA Git Remotes bordered table card: [+ - edit] toolbar + [Name | URL] table
+                    div()
+                        .w_full()
+                        .rounded(p.s(4.0))
+                        .border_1()
+                        .border_color(rgb(t.hairline_border))
+                        .bg(rgb(t.editor_bg))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        // Top mini toolbar: + (Add), - (Remove), Pencil (Edit) + subtle Fetch actions
+                        .child(
                             div()
-                                .py(p.s(12.0))
-                                .text_size(p.font(12.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(translate("remotes_modal.loading")),
-                        )
-                    })
-                    .when(!is_loading && remotes.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .py(p.s(12.0))
-                                .text_size(p.font(12.0))
-                                .text_color(rgb(t.text_muted))
-                                .child(translate("remotes_modal.empty")),
-                        )
-                    })
-                    .children(
-                        remotes
-                            .into_iter()
-                            .enumerate()
-                            .map(|(idx, (r_name, r_url))| {
-                                let name_fetch = r_name.clone();
-                                let name_prune = r_name.clone();
-                                let name_edit = r_name.clone();
-                                let url_edit = r_url.clone();
-                                let name_remove = r_name.clone();
-                                let is_row_editing =
-                                    editing_orig.as_deref() == Some(r_name.as_str());
-                                div()
-                                    .id(SharedString::from(format!("remote-row-{idx}")))
-                                    .w_full()
-                                    .px(p.s(10.0))
-                                    .py(p.s(6.0))
-                                    .rounded(p.s(5.0))
-                                    .border_1()
-                                    .border_color(rgb(if is_row_editing {
-                                        t.accent
-                                    } else {
-                                        t.hairline_border
-                                    }))
-                                    .bg(rgb(t.editor_bg))
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(8.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(p.s(2.0))
-                                            .child(
-                                                div()
-                                                    .text_size(p.font(12.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(t.text_bright))
-                                                    .truncate()
-                                                    .child(r_name),
+                                .w_full()
+                                .h(p.s(30.0))
+                                .px(p.s(6.0))
+                                .border_b_1()
+                                .border_color(rgb(t.hairline_border))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(2.0))
+                                        .child(
+                                            IntIconButton::new(
+                                                "btn-remotes-add",
+                                                "icons/ui/plus.svg",
+                                                p,
                                             )
-                                            .child(
-                                                div()
-                                                    .font_family(p.mono_font.clone())
-                                                    .text_size(p.font(11.0))
-                                                    .text_color(rgb(t.text_muted))
-                                                    .truncate()
-                                                    .child(r_url),
+                                            .compact()
+                                            .tooltip(translate("remotes_modal.add_title"))
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(m) = this.pending_remotes.as_mut() {
+                                                        m.form_open = true;
+                                                        m.fetch_after_save = true;
+                                                        m.editing_original_name = None;
+                                                        let ni = m.name_input.clone();
+                                                        let ui = m.url_input.clone();
+                                                        ni.update(cx, |ed, cx| {
+                                                            ed.set_value("", window, cx);
+                                                        });
+                                                        ui.update(cx, |ed, cx| {
+                                                            ed.set_value("", window, cx);
+                                                        });
+                                                        ni.read(cx)
+                                                            .focus_handle(cx)
+                                                            .focus(window, cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
                                             ),
-                                    )
-                                    .child(
+                                        )
+                                        .child(
+                                            IntIconButton::new(
+                                                "btn-remotes-remove",
+                                                "icons/ui/minus.svg",
+                                                p,
+                                            )
+                                            .compact()
+                                            .disabled(selected_for_remove.is_none())
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(name) = selected_for_remove.clone()
+                                                    {
+                                                        this.action_remove_remote(name, cx);
+                                                    }
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            IntIconButton::new(
+                                                "btn-remotes-edit",
+                                                "icons/ui/edit.svg",
+                                                p,
+                                            )
+                                            .compact()
+                                            .disabled(selected_for_edit.is_none())
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some((r_name, r_url)) =
+                                                        selected_for_edit.clone()
+                                                        && let Some(m) =
+                                                            this.pending_remotes.as_mut()
+                                                    {
+                                                        m.form_open = true;
+                                                        m.fetch_after_save = false;
+                                                        m.editing_original_name =
+                                                            Some(r_name.clone());
+                                                        let ni = m.name_input.clone();
+                                                        let ui = m.url_input.clone();
+                                                        ni.update(cx, |ed, cx| {
+                                                            ed.set_value(r_name, window, cx);
+                                                        });
+                                                        ui.update(cx, |ed, cx| {
+                                                            ed.set_value(r_url, window, cx);
+                                                        });
+                                                        ui.read(cx)
+                                                            .focus_handle(cx)
+                                                            .focus(window, cx);
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        ),
+                                )
+                                .when_some(selected_for_fetch, |el, name_fetch| {
+                                    let name_prune =
+                                        selected_for_prune.unwrap_or_else(|| name_fetch.clone());
+                                    el.child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(p.s(4.0))
-                                            .flex_shrink_0()
+                                            .gap(p.s(2.0))
                                             .child(
                                                 IntButton::new(
-                                                    SharedString::from(format!(
-                                                        "btn-remote-fetch-{idx}"
-                                                    )),
+                                                    "btn-remote-fetch-selected",
                                                     translate("remotes_modal.fetch"),
                                                     p,
                                                 )
@@ -3579,9 +3627,7 @@ impl GraftWindow {
                                             )
                                             .child(
                                                 IntButton::new(
-                                                    SharedString::from(format!(
-                                                        "btn-remote-prune-{idx}"
-                                                    )),
+                                                    "btn-remote-prune-selected",
                                                     translate("remotes_modal.fetch_prune"),
                                                     p,
                                                 )
@@ -3595,186 +3641,294 @@ impl GraftWindow {
                                                         cx,
                                                     );
                                                 })),
-                                            )
-                                            .child(
-                                                IntIconButton::new(
-                                                    SharedString::from(format!(
-                                                        "btn-remote-edit-{idx}"
-                                                    )),
-                                                    "icons/ui/edit.svg",
-                                                    p,
-                                                )
-                                                .compact()
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        cx.stop_propagation();
-                                                        if let Some(m) =
-                                                            this.pending_remotes.as_mut()
-                                                        {
+                                            ),
+                                    )
+                                }),
+                        )
+                        // Table column header: Name | URL
+                        .child(
+                            div()
+                                .w_full()
+                                .h(p.s(26.0))
+                                .border_b_1()
+                                .border_color(rgb(t.hairline_border))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .w(name_col_w)
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .px(p.s(10.0))
+                                        .border_r_1()
+                                        .border_color(rgb(t.hairline_border))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("remotes_modal.name_label")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .px(p.s(10.0))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(translate("remotes_modal.url_label")),
+                                ),
+                        )
+                        // Scrollable selectable remote rows
+                        .child(
+                            div()
+                                .id("manage-remotes-list")
+                                .w_full()
+                                .min_h(p.s(140.0))
+                                .max_h(p.s(220.0))
+                                .flex()
+                                .flex_col()
+                                .overflow_scrollbar()
+                                .when(is_loading && remotes.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .px(p.s(10.0))
+                                            .py(p.s(10.0))
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(translate("remotes_modal.loading")),
+                                    )
+                                })
+                                .when(!is_loading && remotes.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .px(p.s(10.0))
+                                            .py(p.s(10.0))
+                                            .text_size(p.font(12.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(translate("remotes_modal.empty")),
+                                    )
+                                })
+                                .children(remotes.into_iter().enumerate().map(
+                                    |(idx, (r_name, r_url))| {
+                                        let is_selected =
+                                            selected_name.as_deref() == Some(r_name.as_str());
+                                        let name_click = r_name.clone();
+                                        let url_click = r_url.clone();
+                                        div()
+                                            .id(SharedString::from(format!("remote-row-{idx}")))
+                                            .w_full()
+                                            .h(p.s(26.0))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .when(is_selected, |el| el.bg(rgb(t.selected_active)))
+                                            .when(!is_selected, |el| {
+                                                el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            })
+                                            .on_click(cx.listener(
+                                                move |this, ev: &ClickEvent, window, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(m) = this.pending_remotes.as_mut() {
+                                                        m.selected_remote =
+                                                            Some(name_click.clone());
+                                                        if ev.click_count() >= 2 {
+                                                            m.form_open = true;
+                                                            m.fetch_after_save = false;
                                                             m.editing_original_name =
-                                                                Some(name_edit.clone());
+                                                                Some(name_click.clone());
                                                             let ni = m.name_input.clone();
                                                             let ui = m.url_input.clone();
                                                             ni.update(cx, |ed, cx| {
                                                                 ed.set_value(
-                                                                    name_edit.clone(),
+                                                                    name_click.clone(),
                                                                     window,
                                                                     cx,
                                                                 );
                                                             });
                                                             ui.update(cx, |ed, cx| {
                                                                 ed.set_value(
-                                                                    url_edit.clone(),
+                                                                    url_click.clone(),
                                                                     window,
                                                                     cx,
                                                                 );
                                                             });
-                                                            ni.read(cx)
+                                                            ui.read(cx)
                                                                 .focus_handle(cx)
                                                                 .focus(window, cx);
-                                                            cx.notify();
                                                         }
-                                                    },
-                                                )),
+                                                        cx.notify();
+                                                    }
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .w(name_col_w)
+                                                    .flex_shrink_0()
+                                                    .px(p.s(10.0))
+                                                    .truncate()
+                                                    .text_size(p.font(13.0))
+                                                    .text_color(rgb(if is_selected {
+                                                        t.text_bright
+                                                    } else {
+                                                        t.text_primary
+                                                    }))
+                                                    .child(r_name),
                                             )
                                             .child(
-                                                IntIconButton::new(
-                                                    SharedString::from(format!(
-                                                        "btn-remote-remove-{idx}"
-                                                    )),
-                                                    "icons/ui/close.svg",
-                                                    p,
-                                                )
-                                                .compact()
-                                                .icon_color(t.danger)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.action_remove_remote(
-                                                        name_remove.clone(),
-                                                        cx,
-                                                    );
-                                                })),
-                                            ),
-                                    )
-                            }),
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .px(p.s(10.0))
+                                                    .truncate()
+                                                    .text_size(p.font(13.0))
+                                                    .text_color(rgb(if is_selected {
+                                                        t.text_bright
+                                                    } else {
+                                                        t.text_primary
+                                                    }))
+                                                    .child(r_url),
+                                            )
+                                    },
+                                )),
+                        ),
+                );
+
+        let remotes_dialog = dialog.footer(
+            IntButton::new("btn-remotes-close", translate("settings.ok"), p)
+                .variant(IntButtonVariant::Primary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pending_remotes = None;
+                    cx.notify();
+                })),
+        );
+
+        if !form_open {
+            return remotes_dialog.into_any_element();
+        }
+
+        let define_title = match &editing_orig {
+            Some(orig) => translate("remotes_modal.edit_title").replace("{name}", orig),
+            None => translate("remotes_modal.define_title"),
+        };
+        let cancel_btn = IntButton::new("btn-remote-cancel-edit", translate("dialog.cancel"), p)
+            .variant(IntButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if let Some(m) = this.pending_remotes.as_mut() {
+                    m.form_open = false;
+                    m.editing_original_name = None;
+                    let ni = m.name_input.clone();
+                    let ui = m.url_input.clone();
+                    ni.update(cx, |ed, cx| {
+                        ed.set_value("", window, cx);
+                    });
+                    ui.update(cx, |ed, cx| {
+                        ed.set_value("", window, cx);
+                    });
+                    cx.notify();
+                }
+            }));
+        let ok_btn = IntButton::new("btn-remote-save", translate("settings.ok"), p)
+            .variant(IntButtonVariant::Primary)
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.action_save_remote_form(window, cx);
+            }));
+
+        let label_w = p.s(54.0);
+        let mut define_dialog = IntModalDialog::new("define-remote-dialog", define_title, p)
+            .width(440.0)
+            .dismiss_on_backdrop(true)
+            .on_close(cx.listener(|this, _, window, cx| {
+                if let Some(m) = this.pending_remotes.as_mut() {
+                    m.form_open = false;
+                    m.editing_original_name = None;
+                    let ni = m.name_input.clone();
+                    let ui = m.url_input.clone();
+                    ni.update(cx, |ed, cx| ed.set_value("", window, cx));
+                    ui.update(cx, |ed, cx| ed.set_value("", window, cx));
+                    cx.notify();
+                }
+            }))
+            .body(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(p.s(10.0))
+                    .child(
+                        div()
+                            .w(label_w)
+                            .flex_shrink_0()
+                            .text_size(p.font(13.0))
+                            .text_color(rgb(t.text_primary))
+                            .child(translate("remotes_modal.name_label")),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            IntTextField::new("remote-name-input", p)
+                                .focused(!is_editing)
+                                .input(&name_input),
+                        ),
                     ),
             )
             .body(
                 div()
                     .w_full()
-                    .p(p.s(10.0))
-                    .rounded(p.s(6.0))
-                    .border_1()
-                    .border_color(rgb(t.hairline_border))
-                    .bg(rgb(t.editor_bg))
                     .flex()
-                    .flex_col()
-                    .gap(p.s(8.0))
+                    .items_center()
+                    .gap(p.s(10.0))
                     .child(
                         div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
-                                    .child(match &editing_orig {
-                                        Some(orig) => translate("remotes_modal.edit_title")
-                                            .replace("{name}", orig),
-                                        None => translate("remotes_modal.add_title"),
-                                    }),
-                            )
-                            .when(is_editing, |el| {
-                                el.child(
-                                    IntButton::new(
-                                        "btn-remote-cancel-edit",
-                                        translate("remotes_modal.cancel_edit"),
-                                        p,
-                                    )
-                                    .variant(IntButtonVariant::Ghost)
-                                    .compact()
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            if let Some(m) = this.pending_remotes.as_mut() {
-                                                m.editing_original_name = None;
-                                                let ni = m.name_input.clone();
-                                                let ui = m.url_input.clone();
-                                                ni.update(cx, |ed, cx| {
-                                                    ed.set_value("", window, cx);
-                                                });
-                                                ui.update(cx, |ed, cx| {
-                                                    ed.set_value("", window, cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
-                                )
-                            }),
+                            .w(label_w)
+                            .flex_shrink_0()
+                            .text_size(p.font(13.0))
+                            .text_color(rgb(t.text_primary))
+                            .child(translate("remotes_modal.url_label")),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(p.s(8.0))
-                            .child(
-                                div()
-                                    .w(p.s(44.0))
-                                    .flex_shrink_0()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(translate("remotes_modal.name_label")),
-                            )
-                            .child(div().w(p.s(140.0)).flex_shrink_0().child(
-                                IntTextField::new("remote-name-input", p).input(&name_input),
-                            ))
-                            .child(
-                                div()
-                                    .w(p.s(34.0))
-                                    .flex_shrink_0()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_secondary))
-                                    .child(translate("remotes_modal.url_label")),
-                            )
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    IntTextField::new("remote-url-input", p).input(&url_input),
-                                ),
-                            )
-                            .child(
-                                IntButton::new(
-                                    "btn-remote-save",
-                                    if is_editing {
-                                        translate("remotes_modal.save")
-                                    } else {
-                                        translate("remotes_modal.add")
-                                    },
-                                    p,
-                                )
-                                .variant(IntButtonVariant::Primary)
-                                .compact()
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.action_save_remote_form(window, cx);
-                                    },
-                                )),
-                            ),
+                        div().flex_1().min_w_0().child(
+                            IntTextField::new("remote-url-input", p)
+                                .focused(is_editing)
+                                .input(&url_input),
+                        ),
                     ),
             )
-            .footer(
-                IntButton::new("btn-remotes-close", translate("dialog.close"), p)
-                    .variant(IntButtonVariant::Secondary)
+            .body(
+                div().w_full().pt(p.s(2.0)).child(
+                    IntCheckbox::new(
+                        "remote-fetch-checkbox",
+                        if fetch_after_save {
+                            CheckState::Checked
+                        } else {
+                            CheckState::Unchecked
+                        },
+                        p,
+                    )
+                    .label(translate("remotes_modal.fetch_after_save"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pending_remotes = None;
-                        cx.notify();
+                        if let Some(m) = this.pending_remotes.as_mut() {
+                            m.fetch_after_save = !m.fetch_after_save;
+                            cx.notify();
+                        }
                     })),
-            )
+                ),
+            );
+
+        if cfg!(target_os = "macos") {
+            define_dialog = define_dialog.footer(cancel_btn).footer(ok_btn);
+        } else {
+            define_dialog = define_dialog.footer(ok_btn).footer(cancel_btn);
+        }
+
+        div()
+            .absolute()
+            .inset_0()
+            .child(remotes_dialog)
+            .child(define_dialog)
             .into_any_element()
     }
 
@@ -4258,9 +4412,13 @@ impl GraftWindow {
                         .whitespace_nowrap()
                         .child(field_label),
                 )
-                .child(div().flex_1().min_w_0().child(
-                    IntTextField::new("text-prompt-input-wrap", p).input(&self.prompt_input),
-                )),
+                .child(
+                    div().flex_1().min_w_0().child(
+                        IntTextField::new("text-prompt-input-wrap", p)
+                            .focused(true)
+                            .input(&self.prompt_input),
+                    ),
+                ),
         );
 
         if is_new_branch {
@@ -4339,23 +4497,23 @@ impl GraftWindow {
             );
         }
 
-        dialog
-            .footer(
-                IntButton::new("btn-prompt-confirm", confirm_label, p)
-                    .variant(IntButtonVariant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.submit_pending_prompt(cx);
-                    })),
-            )
-            .footer(
-                IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
-                    .variant(IntButtonVariant::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pending_prompt = None;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
+        let confirm_btn = IntButton::new("btn-prompt-confirm", confirm_label, p)
+            .variant(IntButtonVariant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.submit_pending_prompt(cx);
+            }));
+        let cancel_btn = IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
+            .variant(IntButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.pending_prompt = None;
+                cx.notify();
+            }));
+        if cfg!(target_os = "macos") {
+            dialog = dialog.footer(cancel_btn).footer(confirm_btn);
+        } else {
+            dialog = dialog.footer(confirm_btn).footer(cancel_btn);
+        }
+        dialog.into_any_element()
     }
 
     /// Two-pane read-only Repository Tree Browser at a specific commit revision.
@@ -4380,6 +4538,7 @@ impl GraftWindow {
         IntModalDialog::new("revision-browser-dialog", title, p)
             .width(820.0)
             .height(540.0)
+            .header_bar(true)
             .flush_body()
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
@@ -4781,8 +4940,26 @@ impl GraftWindow {
                 let push_name = name.clone();
                 let tag_name = name.clone();
                 let wt_name = name.clone();
+                let fav_name = name.clone();
+                let current_branch = self
+                    .shell
+                    .status
+                    .active_branch
+                    .clone()
+                    .unwrap_or_else(|| "HEAD".to_string());
                 let is_current = self.shell.status.active_branch.as_deref() == Some(name.as_str());
+                let is_favorite = self.is_branch_favorite(name.as_str());
                 let remote = *is_remote;
+                let new_from_label =
+                    translate("context.new_branch_from_named").replace("{branch}", name.as_str());
+                let merge_label = translate("context.merge_branch_into")
+                    .replace("{branch}", name.as_str())
+                    .replace("{current}", &current_branch);
+                let rebase_label = translate("context.rebase_current_onto_branch")
+                    .replace("{current}", &current_branch)
+                    .replace("{branch}", name.as_str());
+                let compare_label =
+                    translate("context.compare_with_named").replace("{current}", &current_branch);
                 let mut items = vec![
                     IntMenuItem::action(
                         "ctx-branch-checkout",
@@ -4802,20 +4979,31 @@ impl GraftWindow {
                             this.action_click_branch(checkout_name.clone(), cx);
                         }
                     })),
+                    IntMenuItem::action("ctx-branch-new-from", new_from_label)
+                        .with_icon("icons/ui/plus.svg")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.context_menu = None;
+                            this.open_text_prompt(
+                                crate::workbench::PendingTextPrompt::NewBranch {
+                                    start_point: Some(new_branch_sp.clone()),
+                                },
+                                window,
+                                cx,
+                            );
+                        })),
                     IntMenuItem::action(
-                        "ctx-branch-new-from",
-                        translate("context.new_branch_from"),
+                        "ctx-branch-favorite",
+                        if is_favorite {
+                            translate("context.remove_favorite")
+                        } else {
+                            translate("context.add_favorite")
+                        },
                     )
-                    .with_icon("icons/ui/plus.svg")
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .with_icon("icons/ui/tag.svg")
+                    .disabled(is_current)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
-                        this.open_text_prompt(
-                            crate::workbench::PendingTextPrompt::NewBranch {
-                                start_point: Some(new_branch_sp.clone()),
-                            },
-                            window,
-                            cx,
-                        );
+                        this.toggle_branch_favorite(fav_name.clone(), cx);
                     })),
                 ];
                 if !remote {
@@ -4843,28 +5031,22 @@ impl GraftWindow {
                 }
                 items.push(IntMenuItem::Separator);
                 items.push(
-                    IntMenuItem::action(
-                        "ctx-branch-merge",
-                        translate("context.merge_into_current"),
-                    )
-                    .with_icon("icons/ui/merge.svg")
-                    .disabled(is_current && !remote)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.action_merge_branch(merge_name.clone(), cx);
-                    })),
+                    IntMenuItem::action("ctx-branch-merge", merge_label)
+                        .with_icon("icons/ui/merge.svg")
+                        .disabled(is_current && !remote)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_merge_branch(merge_name.clone(), cx);
+                        })),
                 );
                 items.push(
-                    IntMenuItem::action(
-                        "ctx-branch-rebase",
-                        translate("context.rebase_current_onto"),
-                    )
-                    .with_icon("icons/ui/branch.svg")
-                    .disabled(is_current && !remote)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.action_rebase_onto(rebase_name.clone(), cx);
-                    })),
+                    IntMenuItem::action("ctx-branch-rebase", rebase_label)
+                        .with_icon("icons/ui/branch.svg")
+                        .disabled(is_current && !remote)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_rebase_onto(rebase_name.clone(), cx);
+                        })),
                 );
                 items.push(IntMenuItem::Separator);
                 items.push(
@@ -4879,16 +5061,13 @@ impl GraftWindow {
                     })),
                 );
                 items.push(
-                    IntMenuItem::action(
-                        "ctx-branch-compare",
-                        translate("context.compare_with_current"),
-                    )
-                    .with_icon("icons/ui/diff.svg")
-                    .disabled(is_current && !remote)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.context_menu = None;
-                        this.action_compare_commit_with_local(compare_name.clone(), cx);
-                    })),
+                    IntMenuItem::action("ctx-branch-compare", compare_label)
+                        .with_icon("icons/ui/diff.svg")
+                        .disabled(is_current && !remote)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.action_compare_commit_with_local(compare_name.clone(), cx);
+                        })),
                 );
                 if !remote {
                     items.push(
@@ -4992,26 +5171,16 @@ impl GraftWindow {
             ContextMenuTarget::BranchFolder { .. } => {
                 vec![
                     IntMenuItem::action("ctx-bfolder-expand", translate("context.expand_all"))
-                        .with_icon("icons/ui/chevron-down.svg")
+                        .with_icon("icons/ui/expand-all.svg")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.context_menu = None;
-                            this.collapsed_branch_dirs.clear();
-                            cx.notify();
+                            this.expand_all_branch_dirs(cx);
                         })),
                     IntMenuItem::action("ctx-bfolder-collapse", translate("context.collapse_all"))
                         .with_icon("icons/ui/collapse-all.svg")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.context_menu = None;
-                            let mut dirs = std::collections::HashSet::new();
-                            for b in &this.workbench.branches {
-                                let scope = if b.is_remote { "rem" } else { "loc" };
-                                let parts: Vec<&str> = b.name.split('/').collect();
-                                for d in 1..parts.len() {
-                                    dirs.insert(format!("{scope}:{}", parts[..d].join("/")));
-                                }
-                            }
-                            this.collapsed_branch_dirs = dirs;
-                            cx.notify();
+                            this.collapse_all_branch_dirs(cx);
                         })),
                 ]
             }

@@ -275,7 +275,11 @@ fn revision_labels(
     source: &DiffSource,
     commit_oid: Option<&str>,
     parent_oid: Option<&str>,
+    override_labels: Option<&(String, String)>,
 ) -> (String, String) {
+    if let Some((left, right)) = override_labels {
+        return (left.clone(), right.clone());
+    }
     match source {
         DiffSource::WorkingFile {
             scope: DiffStagedScope::Unstaged,
@@ -877,6 +881,7 @@ impl GraftWindow {
                     .id("commit-details-desc-scroll")
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .w_full()
                     .px(p.s(12.0))
                     .py(p.s(10.0))
@@ -887,6 +892,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .w_full()
+                            .min_w_0()
                             .text_size(p.font(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text_bright))
@@ -897,6 +903,7 @@ impl GraftWindow {
                         el.child(
                             div()
                                 .w_full()
+                                .min_w_0()
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_primary))
                                 .child(main_body),
@@ -1039,7 +1046,7 @@ impl GraftWindow {
                                     )),
                             ),
                     )
-                    .overflow_scrollbar(),
+                    .overflow_y_scrollbar(),
             );
 
         div()
@@ -1167,6 +1174,7 @@ impl GraftWindow {
             &self.diff_source,
             self.selected_commit_oid.as_deref(),
             parent_oid,
+            self.diff_compare_labels.as_ref(),
         );
         let unified_active = self.diff_view_mode == DiffViewMode::Unified;
         let ws_active = self.diff_options.ignore_whitespace;
@@ -3173,7 +3181,7 @@ mod tests {
             },
         ];
         let dir_keys = collect_commit_file_dir_keys(&files);
-        assert_eq!(dir_keys, vec!["src", "src/main", "docs"]);
+        assert_eq!(dir_keys, vec!["docs", "src/main"]);
 
         let tree = build_commit_file_tree(&files);
         let mut rows = Vec::new();
@@ -3186,6 +3194,24 @@ mod tests {
                 depth: 0,
                 ..
             } if label == "docs"
+        ));
+        assert!(matches!(
+            &rows[2],
+            CommitFileTreeRow::Dir {
+                key,
+                label,
+                file_count: 2,
+                depth: 0,
+                ..
+            } if key == "src/main" && label == "src/main"
+        ));
+        assert!(matches!(
+            &rows[3],
+            CommitFileTreeRow::File {
+                label,
+                depth: 1,
+                ..
+            } if label == "a.rs"
         ));
     }
 

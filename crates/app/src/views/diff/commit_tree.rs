@@ -111,21 +111,33 @@ pub(crate) fn flatten_commit_file_tree<'a>(
     out: &mut Vec<CommitFileTreeRow<'a>>,
 ) {
     for (dir_name, child) in &node.dirs {
-        let key = if prefix.is_empty() {
+        // Compact middle packages (IntelliJ IDEA style): collapse single-child
+        // directory chains with no direct files into one `a/b/c` folder row.
+        let mut compacted_label = dir_name.clone();
+        let mut compacted_key = if prefix.is_empty() {
             dir_name.clone()
         } else {
             format!("{prefix}/{dir_name}")
         };
-        let expanded = !collapsed.contains(&key);
+        let mut cursor = child;
+        while cursor.files.is_empty() && cursor.dirs.len() == 1 {
+            let (next_name, next_child) = cursor.dirs.iter().next().unwrap();
+            compacted_label.push('/');
+            compacted_label.push_str(next_name);
+            compacted_key.push('/');
+            compacted_key.push_str(next_name);
+            cursor = next_child;
+        }
+        let expanded = !collapsed.contains(&compacted_key);
         out.push(CommitFileTreeRow::Dir {
-            key: key.clone(),
-            label: dir_name.clone(),
-            file_count: child.total_files(),
+            key: compacted_key.clone(),
+            label: compacted_label,
+            file_count: cursor.total_files(),
             depth,
             expanded,
         });
         if expanded {
-            flatten_commit_file_tree(child, &key, depth + 1, collapsed, out);
+            flatten_commit_file_tree(cursor, &compacted_key, depth + 1, collapsed, out);
         }
     }
 
@@ -141,21 +153,27 @@ pub(crate) fn flatten_commit_file_tree<'a>(
 }
 
 pub(crate) fn collect_commit_file_dir_keys(files: &[CommitFileChange]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut seen = HashSet::new();
-    for f in files {
-        let parts: Vec<&str> = f.path.split('/').filter(|s| !s.is_empty()).collect();
-        let mut acc = String::new();
-        for dir in parts.iter().take(parts.len().saturating_sub(1)) {
-            if !acc.is_empty() {
-                acc.push('/');
+    fn collect_node(node: &CommitFileTreeNode<'_>, prefix: &str, out: &mut Vec<String>) {
+        for (dir_name, child) in &node.dirs {
+            let mut key = if prefix.is_empty() {
+                dir_name.clone()
+            } else {
+                format!("{prefix}/{dir_name}")
+            };
+            let mut cursor = child;
+            while cursor.files.is_empty() && cursor.dirs.len() == 1 {
+                let (next_name, next_child) = cursor.dirs.iter().next().unwrap();
+                key.push('/');
+                key.push_str(next_name);
+                cursor = next_child;
             }
-            acc.push_str(dir);
-            if seen.insert(acc.clone()) {
-                keys.push(acc.clone());
-            }
+            out.push(key.clone());
+            collect_node(cursor, &key, out);
         }
     }
+    let root = build_commit_file_tree(files);
+    let mut keys = Vec::new();
+    collect_node(&root, "", &mut keys);
     keys
 }
 
