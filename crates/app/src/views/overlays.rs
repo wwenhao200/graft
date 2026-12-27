@@ -5606,6 +5606,247 @@ impl GraftWindow {
             .into_any_element()
     }
 
+    /// IntelliJ IDEA Commit Options floating popover anchored beside the left Commit island (`⚙`).
+    pub(crate) fn render_commit_options_popover(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = p.tokens;
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let vp_h = f32::from(vp.height);
+        let card_w = p.s_f32(328.0);
+        let est_h = p.s_f32(340.0);
+        let margin = p.s_f32(12.0);
+        let desired_left = p.s_f32(
+            (graft_ui_shell::STRIPE_WIDTH_PX + self.state.left_dock_width_px) as f32 + 10.0,
+        );
+        let left = desired_left
+            .min((vp_w - card_w - margin).max(margin))
+            .max(margin);
+        let desired_bottom = p.s_f32(graft_ui_shell::STATUS_BAR_HEIGHT_PX as f32 + 12.0);
+        let max_h = (vp_h - desired_bottom - margin).clamp(p.s_f32(220.0), p.s_f32(460.0));
+        let _ = est_h;
+
+        let signoff_state = if self.commit_signoff {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let gpg_state = if self.settings.commit_gpg_sign {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let run_hooks_state = if !self.commit_no_verify {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let check_todo_state = if self.settings.commit_check_todo {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let check_line_len_state = if self.settings.commit_check_line_length {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let author_has_text = !self.commit_author_input.read(cx).value().trim().is_empty();
+
+        let section_header = |title: String| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(p.s(8.0))
+                .child(
+                    div()
+                        .text_size(p.font(12.0))
+                        .text_color(rgb(t.text_secondary))
+                        .whitespace_nowrap()
+                        .child(title),
+                )
+                .child(div().flex_1().h(px(1.0)).bg(rgb(t.hairline_border)))
+        };
+
+        let card = div()
+            .id("commit-options-popover")
+            .occlude()
+            .w(px(card_w))
+            .max_h(px(max_h))
+            .rounded(p.s(graft_ui_shell::OVERLAY_RADIUS_PX as f32))
+            .bg(rgb(t.popover_surface))
+            .border_1()
+            .border_color(rgb(t.popup_border))
+            .shadow(p.overlay_shadow())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("commit-options-popover-scroll")
+                    .w_full()
+                    .max_h(px(max_h))
+                    .px(p.s(16.0))
+                    .py(p.s(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(10.0))
+                            .child(section_header(translate("changes.opt_section_git")))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(13.0))
+                                            .text_color(rgb(t.text_primary))
+                                            .whitespace_nowrap()
+                                            .child(translate("changes.opt_author")),
+                                    )
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            IntTextField::new("input-commit-author", p)
+                                                .compact()
+                                                .focused(
+                                                    self.commit_author_input
+                                                        .focus_handle(cx)
+                                                        .is_focused(window),
+                                                )
+                                                .clearable(
+                                                    author_has_text,
+                                                    cx.listener(|this, _, window, cx| {
+                                                        this.commit_author_input.update(
+                                                            cx,
+                                                            |input, cx| {
+                                                                input.set_value("", window, cx);
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .input(&self.commit_author_input),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                IntCheckbox::new("chk-opt-signoff", signoff_state, p)
+                                    .label(translate("changes.commit_signoff"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.commit_signoff = !this.commit_signoff;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IntCheckbox::new("chk-opt-gpg-sign", gpg_state, p)
+                                    .label(translate("changes.commit_gpg_sign"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.commit_gpg_sign =
+                                            !this.settings.commit_gpg_sign;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IntCheckbox::new("chk-opt-run-hooks", run_hooks_state, p)
+                                    .label(translate("changes.opt_run_hooks"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.commit_no_verify = !this.commit_no_verify;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(10.0))
+                            .child(section_header(translate("changes.opt_section_checks")))
+                            .child(
+                                IntCheckbox::new("chk-opt-check-todo", check_todo_state, p)
+                                    .label(translate("changes.opt_check_todo"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.commit_check_todo =
+                                            !this.settings.commit_check_todo;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IntCheckbox::new("chk-opt-check-line-len", check_line_len_state, p)
+                                    .label(translate("changes.opt_check_line_length"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.commit_check_line_length =
+                                            !this.settings.commit_check_line_length;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pt(p.s(10.0))
+                            .border_t_1()
+                            .border_color(rgb(t.hairline_border))
+                            .flex()
+                            .items_center()
+                            .child(
+                                IntLink::new(
+                                    "link-commit-open-settings",
+                                    translate("changes.open_in_settings"),
+                                    p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.commit_options_open = false;
+                                    this.open_settings_at(SettingsCategory::Git, cx);
+                                })),
+                            ),
+                    )
+                    .overflow_scrollbar(),
+            );
+
+        deferred(
+            div()
+                .id("commit-options-popover-backdrop")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.commit_options_open = false;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        this.commit_options_open = false;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .bottom(px(desired_bottom))
+                        .child(card),
+                ),
+        )
+        .with_priority(4)
+        .into_any_element()
+    }
+
     /// Interactive IntelliJ-style Git Blame hover popover (selectable, click-to-copy, non-overflowing).
     pub(crate) fn render_blame_popover(
         &self,

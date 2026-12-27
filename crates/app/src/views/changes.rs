@@ -1,6 +1,9 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::config::{
+    COMMIT_COMPOSER_HEIGHT_MAX_PX, COMMIT_COMPOSER_HEIGHT_MIN_PX,
+};
 use crate::workbench::{ChangesGroupKind, ChangesSelection, DiffStagedScope, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -9,14 +12,32 @@ use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntButton, IntButtonVariant, IntCheckbox, IntDropdown, IntIconButton,
-    IntListRow, IntPanelHeader, IntPanelTab, IntSpeedSearchBar, IntSplitButton, IntTextArea,
-    IntUiPalette, ScrollableElement,
+    IntListRow, IntPanelHeader, IntPanelTab, IntSpeedSearchBar, IntTextArea, IntUiPalette,
+    ScrollableElement,
 };
 use graft_ui_shell::{
     ActivePane, PANEL_PADDING_X_PX, PANEL_PADDING_Y_PX, PANEL_TOOLBAR_HEIGHT_PX,
     TOOLBAR_ICON_GAP_PX, ToolPanel,
 };
 use std::collections::{BTreeMap, HashSet};
+
+/// Clamp the Commit message composer height while preserving at least ~100px for the Changes tree
+/// on short viewports (`<= 55%` of available panel height when provided).
+pub(crate) fn clamp_commit_composer_height(
+    stored_px: u32,
+    available_panel_height_px: Option<f32>,
+) -> f32 {
+    let min_h = COMMIT_COMPOSER_HEIGHT_MIN_PX as f32;
+    let max_h = COMMIT_COMPOSER_HEIGHT_MAX_PX as f32;
+    let base = (stored_px as f32).clamp(min_h, max_h);
+    match available_panel_height_px {
+        Some(avail) if avail > 0.0 => {
+            let cap = (avail * 0.55).clamp(min_h, max_h);
+            base.min(cap)
+        }
+        _ => base,
+    }
+}
 
 /// Split `"crates/ui-shell/src/lib.rs"` into `("lib.rs", Some("crates/ui-shell/src"))`.
 pub(crate) fn split_file_dir_name(path: &str) -> (&str, Option<&str>) {
@@ -546,20 +567,30 @@ impl GraftWindow {
         let locate_enabled = self.opened_file_in_changes_path().is_some();
 
         let matched = tracked_entries.len() + untracked_entries.len() + ignored_entries.len();
-        let staged_any_count = staged_paths_for_shelve.len();
         let amend_state = if self.amend_commit {
             CheckState::Checked
         } else {
             CheckState::Unchecked
         };
-        let subject_len = self
-            .commit_input
-            .read(cx)
-            .value()
-            .lines()
-            .next()
-            .map(|l| l.chars().count())
-            .unwrap_or(0);
+        let vp_h = f32::from(window.viewport_size().height);
+        let avail_panel_h = (vp_h - p.s_f32(140.0)).max(220.0);
+        let effective_composer_h =
+            clamp_commit_composer_height(self.state.commit_composer_height_px, Some(avail_panel_h));
+        let recent_commits_for_amend: Vec<(String, String)> = if self.commit_amend_target_open {
+            self.workbench
+                .commits
+                .iter()
+                .take(10)
+                .map(|c| {
+                    let short: String = c.oid.chars().take(7).collect();
+                    (short, c.summary.trim().to_string())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let composer_has_text = !self.commit_input.read(cx).value().trim().is_empty();
+        let is_dragging_composer = self.commit_composer_drag_start.is_some();
 
         let build_file_row = |(idx, e): (usize, &FileStatusEntry),
                               show_parent_dir: bool,
@@ -1869,14 +1900,52 @@ impl GraftWindow {
                 ),
             )
             })
-            // Bottom IntelliJ Islands Commit Message Composer (`IntTextArea` 72-col guide + History + `IntSplitButton`)
+            // Resizable horizontal splitter + IntelliJ IDEA Commit Message Composer
             .when(self.commit_panel_tab == 0, |el| {
+                let head_summary_for_actions = self
+                    .workbench
+                    .commits
+                    .first()
+                    .map(|c| c.summary.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let commit_tpl_for_actions = self.commit_template_text.clone();
+                let commit_btn_variant = if pane_active {
+                    IntButtonVariant::Primary
+                } else {
+                    IntButtonVariant::Secondary
+                };
                 el.child(
+                    div()
+                        .id("commit-composer-splitter")
+                        .w_full()
+                        .h(p.s(6.0))
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .cursor_row_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.start_commit_composer_drag(f32::from(ev.position.y), cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(if is_dragging_composer { 2.0 } else { 1.0 }))
+                                .bg(rgb(if is_dragging_composer {
+                                    t.accent
+                                } else {
+                                    t.island_border
+                                })),
+                        ),
+                )
+                .child(
                 div()
                     .relative()
-                    .border_t_1()
-                    .border_color(rgb(t.island_border))
-                    .pt(p.s(6.0))
+                    .h(p.s(effective_composer_h))
+                    .pt(p.s(4.0))
                     .pb(p.s(10.0))
                     .px(p.s(PANEL_PADDING_X_PX as f32))
                     .flex()
@@ -1885,78 +1954,131 @@ impl GraftWindow {
                     .flex_shrink_0()
                     .child(
                         div()
-                            .h(p.s(graft_ui_shell::ROW_HEIGHT_COMPACT_PX as f32))
+                            .h(p.s(graft_ui_shell::ROW_HEIGHT_DEFAULT_PX as f32))
                             .flex()
                             .items_center()
-                            .justify_between()
                             .gap(p.s(6.0))
+                            .flex_shrink_0()
+                            .child(
+                                IntCheckbox::new("chk-commit-amend", amend_state, p)
+                                    .label(translate("changes.commit_amend"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_amend_commit(window, cx);
+                                    })),
+                            )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(6.0))
+                                    .relative()
+                                    .flex_shrink_0()
                                     .child(
-                                        IntCheckbox::new("chk-commit-amend", amend_state, p)
-                                            .label(translate("changes.commit_amend"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_amend_commit(window, cx);
-                                            })),
+                                        div()
+                                            .id("btn-commit-amend-target")
+                                            .h(p.s(22.0))
+                                            .px(p.s(3.0))
+                                            .rounded(p.s(4.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(2.0))
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                let next = !this.commit_amend_target_open;
+                                                this.close_transient_popovers();
+                                                this.commit_amend_target_open = next;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(p.font(13.0))
+                                                    .text_color(rgb(t.link))
+                                                    .whitespace_nowrap()
+                                                    .child(translate("changes.last_commit")),
+                                            )
+                                            .child(p.icon(
+                                                "icons/ui/chevron-down.svg",
+                                                IconSize::Xs,
+                                                t.text_secondary,
+                                            )),
                                     )
-                                    .child(IntDropdown::anchored_popover(
-                                        IntIconButton::new(
-                                            "btn-commit-history",
-                                            "icons/ui/history.svg",
-                                            p,
-                                        )
-                                        .compact()
-                                        .has_dropdown()
-                                        .active(self.commit_history_open)
-                                        .tooltip(translate("changes.commit_history"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.commit_history_open = !this.commit_history_open;
-                                            this.commit_split_menu_open = false;
-                                            cx.notify();
-                                        })),
-                                        self.commit_history_open,
-                                        false,
-                                        28.0,
-                                        3,
-                                        p,
-                                        || {
-                                            let list = div()
-                                                .id("commit-history-popover-scroll")
-                                                .w(p.s(260.0))
-                                                .max_h(p.s(200.0))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(p.s(2.0))
-                                                .when(commit_history_items.is_empty(), |d| {
-                                                    d.child(
-                                                        div()
-                                                            .px(p.s(8.0))
-                                                            .py(p.s(6.0))
-                                                            .text_size(p.font(12.0))
-                                                            .text_color(rgb(t.text_muted))
-                                                            .child(translate(
-                                                                "changes.commit_history_empty",
-                                                            )),
-                                                    )
-                                                })
-                                                .children(
-                                                    commit_history_items
-                                                        .into_iter()
-                                                        .enumerate()
-                                                        .map(|(i, msg)| {
-                                                            let fill_msg = msg.clone();
-                                                            IntListRow::new(
-                                                                format!("commit-hist-{i}"),
-                                                                p,
-                                                            )
-                                                            .height(24)
-                                                            .label(msg)
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
+                                    .when(self.commit_amend_target_open, |el| {
+                                        let list = div()
+                                            .id("commit-amend-target-scroll")
+                                            .w(p.s(272.0))
+                                            .max_h(p.s(220.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(p.s(2.0))
+                                            .child(
+                                                div()
+                                                    .px(p.s(8.0))
+                                                    .py(p.s(3.0))
+                                                    .text_size(p.font(11.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(t.text_muted))
+                                                    .child(translate("changes.recent_commits")),
+                                            )
+                                            .when(recent_commits_for_amend.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(p.s(8.0))
+                                                        .py(p.s(6.0))
+                                                        .text_size(p.font(12.0))
+                                                        .text_color(rgb(t.text_muted))
+                                                        .child(translate(
+                                                            "changes.commit_history_empty",
+                                                        )),
+                                                )
+                                            })
+                                            .children(
+                                                recent_commits_for_amend
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, (short_oid, summary))| {
+                                                        let fill_msg = summary.clone();
+                                                        let prefix = if i == 0 {
+                                                            format!("HEAD · {short_oid}")
+                                                        } else {
+                                                            short_oid
+                                                        };
+                                                        IntListRow::new(
+                                                            format!("commit-amend-item-{i}"),
+                                                            p,
+                                                        )
+                                                        .height(24)
+                                                        .leading(
+                                                            div()
+                                                                .font_family(p.mono_font.clone())
+                                                                .text_size(p.font(11.0))
+                                                                .text_color(rgb(if i == 0 {
+                                                                    t.accent
+                                                                } else {
+                                                                    t.text_muted
+                                                                }))
+                                                                .child(prefix),
+                                                        )
+                                                        .label(summary)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.commit_amend_target_open =
+                                                                    false;
+                                                                if i == 0 {
+                                                                    if !this.amend_commit {
+                                                                        this.toggle_amend_commit(
+                                                                            window, cx,
+                                                                        );
+                                                                    } else {
+                                                                        let val = fill_msg.clone();
+                                                                        this.commit_input.update(
+                                                                            cx,
+                                                                            |input, cx| {
+                                                                                input.set_value(
+                                                                                    val, window, cx,
+                                                                                );
+                                                                            },
+                                                                        );
+                                                                    }
+                                                                } else {
                                                                     let val = fill_msg.clone();
                                                                     this.commit_input.update(
                                                                         cx,
@@ -1966,65 +2088,243 @@ impl GraftWindow {
                                                                             );
                                                                         },
                                                                     );
-                                                                    this.commit_history_open =
-                                                                        false;
-                                                                    cx.notify();
-                                                                },
-                                                            ))
-                                                        }),
-                                                )
-                                                .overflow_scrollbar();
-                                            IntDropdown::menu_panel(
-                                                "commit-history-popover",
-                                                260.0,
-                                                p,
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                    }),
                                             )
-                                            .child(list)
-                                            .into_any_element()
-                                        },
-                                    )),
+                                            .overflow_scrollbar();
+                                        let menu = IntDropdown::menu_panel(
+                                            "commit-amend-target-popover",
+                                            272.0,
+                                            p,
+                                        )
+                                        .child(list);
+                                        el.child(
+                                            deferred(
+                                                div()
+                                                    .absolute()
+                                                    .bottom(p.s(26.0))
+                                                    .left_0()
+                                                    .occlude()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .child(menu),
+                                            )
+                                            .with_priority(3),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(6.0))
+                                    .relative()
                                     .flex_shrink_0()
-                                    .when(staged_any_count > 0, |el| {
+                                    .child(
+                                        IntIconButton::new(
+                                            "btn-commit-history",
+                                            "icons/ui/history.svg",
+                                            p,
+                                        )
+                                        .compact()
+                                        .active(self.commit_history_open)
+                                        .tooltip(translate("changes.commit_history"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let next = !this.commit_history_open;
+                                            this.close_transient_popovers();
+                                            this.commit_history_open = next;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .when(self.commit_history_open, |el| {
+                                        let list = div()
+                                            .id("commit-history-popover-scroll")
+                                            .w(p.s(260.0))
+                                            .max_h(p.s(200.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(p.s(2.0))
+                                            .when(commit_history_items.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(p.s(8.0))
+                                                        .py(p.s(6.0))
+                                                        .text_size(p.font(12.0))
+                                                        .text_color(rgb(t.text_muted))
+                                                        .child(translate(
+                                                            "changes.commit_history_empty",
+                                                        )),
+                                                )
+                                            })
+                                            .children(
+                                                commit_history_items
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, msg)| {
+                                                        let fill_msg = msg.clone();
+                                                        IntListRow::new(
+                                                            format!("commit-hist-{i}"),
+                                                            p,
+                                                        )
+                                                        .height(24)
+                                                        .label(msg)
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                let val = fill_msg.clone();
+                                                                this.commit_input.update(
+                                                                    cx,
+                                                                    |input, cx| {
+                                                                        input.set_value(
+                                                                            val, window, cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                                this.commit_history_open = false;
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                    }),
+                                            )
+                                            .overflow_scrollbar();
+                                        let menu = IntDropdown::menu_panel(
+                                            "commit-history-popover",
+                                            260.0,
+                                            p,
+                                        )
+                                        .child(list);
                                         el.child(
-                                            div()
-                                                .text_size(p.font(12.0))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(t.git_modified))
-                                                .whitespace_nowrap()
-                                                .child(format!(
-                                                    "{staged_any_count} {}",
-                                                    translate("changes.staged_count")
+                                            deferred(
+                                                div()
+                                                    .absolute()
+                                                    .bottom(p.s(26.0))
+                                                    .left_0()
+                                                    .occlude()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .child(menu),
+                                            )
+                                            .with_priority(3),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(
+                                        IntIconButton::new(
+                                            "btn-commit-msg-actions",
+                                            "icons/ui/edit.svg",
+                                            p,
+                                        )
+                                        .compact()
+                                        .has_dropdown()
+                                        .active(self.commit_msg_actions_open)
+                                        .tooltip(translate("changes.message_actions"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            let next = !this.commit_msg_actions_open;
+                                            this.close_transient_popovers();
+                                            this.commit_msg_actions_open = next;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .when(self.commit_msg_actions_open, |el| {
+                                        let tpl_opt = commit_tpl_for_actions.clone();
+                                        let has_tpl = tpl_opt.is_some();
+                                        let last_opt = head_summary_for_actions.clone();
+                                        let has_last = last_opt.is_some();
+                                        let menu = IntDropdown::menu_panel(
+                                            "commit-msg-actions-popover",
+                                            212.0,
+                                            p,
+                                        )
+                                        .child(
+                                            IntListRow::new("commit-msg-act-template", p)
+                                                .height(24)
+                                                .label(translate("changes.commit_template"))
+                                                .disabled(!has_tpl)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.commit_msg_actions_open = false;
+                                                        if let Some(tpl) = tpl_opt.clone() {
+                                                            this.commit_input.update(
+                                                                cx,
+                                                                |input, cx| {
+                                                                    input.set_value(
+                                                                        tpl, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    },
                                                 )),
                                         )
                                         .child(
-                                            div()
-                                                .text_size(p.font(11.0))
-                                                .text_color(rgb(t.hairline_border))
-                                                .child("·"),
+                                            IntListRow::new("commit-msg-act-last", p)
+                                                .height(24)
+                                                .label(translate(
+                                                    "changes.load_last_commit_message",
+                                                ))
+                                                .disabled(!has_last)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.commit_msg_actions_open = false;
+                                                        if let Some(msg) = last_opt.clone() {
+                                                            this.commit_input.update(
+                                                                cx,
+                                                                |input, cx| {
+                                                                    input.set_value(
+                                                                        msg, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                )),
                                         )
-                                    })
-                                    .child(
-                                        div()
-                                            .font_family(p.mono_font.clone())
-                                            .text_size(p.font(11.0))
-                                            .text_color(rgb(if subject_len > 72 {
-                                                t.warning
-                                            } else {
-                                                t.text_muted
-                                            }))
-                                            .child(format!("{subject_len}/72")),
-                                    ),
+                                        .child(
+                                            IntListRow::new("commit-msg-act-clear", p)
+                                                .height(24)
+                                                .label(translate("changes.clear_commit_message"))
+                                                .disabled(!composer_has_text)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.commit_msg_actions_open = false;
+                                                    this.commit_input.update(cx, |input, cx| {
+                                                        input.set_value("", window, cx);
+                                                    });
+                                                    cx.notify();
+                                                })),
+                                        );
+                                        el.child(
+                                            deferred(
+                                                div()
+                                                    .absolute()
+                                                    .bottom(p.s(26.0))
+                                                    .left_0()
+                                                    .occlude()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    )
+                                                    .child(menu),
+                                            )
+                                            .with_priority(3),
+                                        )
+                                    }),
                             ),
                     )
                     .child(
                         IntTextArea::new("commit-message-area", p)
-                            .height(84.0)
+                            .flex_fill()
+                            .monospace(true)
                             .focused(self.commit_input.focus_handle(cx).is_focused(window))
                             .column_guide(72)
                             .textarea(&self.commit_input),
@@ -2032,96 +2332,10 @@ impl GraftWindow {
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_x(p.s(10.0))
-                            .gap_y(p.s(4.0))
-                            .child(
-                                IntCheckbox::new(
-                                    "chk-commit-signoff",
-                                    if self.commit_signoff {
-                                        CheckState::Checked
-                                    } else {
-                                        CheckState::Unchecked
-                                    },
-                                    p,
-                                )
-                                .label(translate("changes.commit_signoff"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.commit_signoff = !this.commit_signoff;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                IntCheckbox::new(
-                                    "chk-commit-gpg-sign",
-                                    if self.settings.commit_gpg_sign {
-                                        CheckState::Checked
-                                    } else {
-                                        CheckState::Unchecked
-                                    },
-                                    p,
-                                )
-                                .label(translate("changes.commit_gpg_sign"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.settings.commit_gpg_sign = !this.settings.commit_gpg_sign;
-                                    this.persist_settings();
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                IntCheckbox::new(
-                                    "chk-commit-no-verify",
-                                    if self.commit_no_verify {
-                                        CheckState::Checked
-                                    } else {
-                                        CheckState::Unchecked
-                                    },
-                                    p,
-                                )
-                                .label(translate("changes.commit_no_verify"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.commit_no_verify = !this.commit_no_verify;
-                                    cx.notify();
-                                })),
-                            )
-                            .when_some(self.commit_template_text.clone(), |el, tpl| {
-                                el.child(
-                                    div()
-                                        .id("btn-commit-template")
-                                        .cursor_pointer()
-                                        .px(p.s(6.0))
-                                        .py(p.s(1.0))
-                                        .rounded(p.s(4.0))
-                                        .border_1()
-                                        .border_color(rgb(t.hairline_border))
-                                        .bg(rgb(t.editor_bg))
-                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                        .text_size(p.font(11.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .tooltip(move |window, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(translate(
-                                                "changes.commit_template_tooltip",
-                                            ))
-                                            .build(window, cx)
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            let val = tpl.clone();
-                                            this.commit_input.update(cx, |input, cx| {
-                                                input.set_value(val, window, cx);
-                                            });
-                                            cx.notify();
-                                        }))
-                                        .child(translate("changes.commit_template")),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
                             .items_center()
                             .justify_between()
                             .gap(p.s(6.0))
+                            .flex_shrink_0()
                             .child(
                                 div()
                                     .flex()
@@ -2133,94 +2347,27 @@ impl GraftWindow {
                                             translate("changes.commit_now"),
                                             p,
                                         )
-                                        .variant(IntButtonVariant::Primary)
+                                        .variant(commit_btn_variant)
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
-                                                this.commit_split_menu_open = false;
-                                                this.action_commit(false, window, cx);
+                                                this.close_transient_popovers();
+                                                this.action_commit_with_checks(false, window, cx);
                                             }),
                                         ),
                                     )
                                     .child(
-                                        div()
-                                            .relative()
-                                            .flex_shrink_0()
-                                            .child(
-                                                IntSplitButton::new(
-                                                    "btn-commit-push",
-                                                    translate("changes.commit_and_push"),
-                                                    p,
-                                                )
-                                                .variant(IntButtonVariant::Secondary)
-                                                .on_primary_click(cx.listener(
-                                                    |this, _, window, cx| {
-                                                        this.commit_split_menu_open = false;
-                                                        this.action_commit(true, window, cx);
-                                                    },
-                                                ))
-                                                .on_menu_click(cx.listener(|this, _, _, cx| {
-                                                    cx.stop_propagation();
-                                                    this.commit_split_menu_open =
-                                                        !this.commit_split_menu_open;
-                                                    this.commit_history_open = false;
-                                                    cx.notify();
-                                                })),
-                                            )
-                                            .when(self.commit_split_menu_open, |el| {
-                                                let menu = IntDropdown::menu_panel(
-                                                    "commit-split-menu",
-                                                    188.0,
-                                                    p,
-                                                )
-                                                .child(
-                                                    IntListRow::new("commit-menu-push", p)
-                                                        .height(24)
-                                                        .leading(p.icon(
-                                                            "icons/ui/push.svg",
-                                                            IconSize::Sm,
-                                                            t.icon_default,
-                                                        ))
-                                                        .label(translate("changes.commit_and_push"))
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.commit_split_menu_open = false;
-                                                                this.action_commit(
-                                                                    true, window, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                )
-                                                .child(
-                                                    IntListRow::new("commit-menu-amend-push", p)
-                                                        .height(24)
-                                                        .leading(p.icon(
-                                                            "icons/ui/commit.svg",
-                                                            IconSize::Sm,
-                                                            t.icon_default,
-                                                        ))
-                                                        .label(translate("changes.amend_and_push"))
-                                                        .on_click(cx.listener(
-                                                            |this, _, window, cx| {
-                                                                this.commit_split_menu_open = false;
-                                                                this.amend_commit = true;
-                                                                this.action_commit(
-                                                                    true, window, cx,
-                                                                );
-                                                            },
-                                                        )),
-                                                );
-                                                el.child(
-                                                    deferred(
-                                                        div()
-                                                            .absolute()
-                                                            .bottom(p.s(32.0))
-                                                            .left_0()
-                                                            .occlude()
-                                                            .child(menu),
-                                                    )
-                                                    .with_priority(3),
-                                                )
+                                        IntButton::new(
+                                            "btn-commit-push",
+                                            translate("changes.commit_and_push_ellipsis"),
+                                            p,
+                                        )
+                                        .variant(IntButtonVariant::Secondary)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.close_transient_popovers();
+                                                this.action_commit_with_checks(true, window, cx);
                                             }),
+                                        ),
                                     ),
                             )
                             .child(
@@ -2229,13 +2376,16 @@ impl GraftWindow {
                                     "icons/ui/settings.svg",
                                     p,
                                 )
-                                .compact()
-                                .tooltip(translate("settings.title"))
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.toggle_settings(cx);
-                                    },
-                                )),
+                                .toolbar()
+                                .active(self.commit_options_open)
+                                .tooltip(translate("changes.commit_options"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    let next = !this.commit_options_open;
+                                    this.close_transient_popovers();
+                                    this.commit_options_open = next;
+                                    cx.notify();
+                                })),
                             ),
                     )
                     .when_some(self.commit_hook_output.clone(), |el, hook_out| {
@@ -2502,8 +2652,9 @@ impl GraftWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeTreeNode, build_change_tree, collect_subtree_paths, file_check_state,
-        file_type_icon_path, format_file_count, resolve_rollback_targets, split_file_dir_name,
+        ChangeTreeNode, build_change_tree, clamp_commit_composer_height, collect_subtree_paths,
+        file_check_state, file_type_icon_path, format_file_count, resolve_rollback_targets,
+        split_file_dir_name,
     };
     use crate::workbench::{ChangesGroupKind, ChangesSelection};
     use graft_git_core::ops::{RollbackKind, RollbackTarget};
@@ -2684,5 +2835,15 @@ mod tests {
         graft_i18n::AppLocale::ZhCn.apply();
         assert_eq!(format_file_count(3), "3 个文件");
         graft_i18n::AppLocale::En.apply();
+    }
+
+    #[core::prelude::v1::test]
+    fn clamp_commit_composer_height_preserves_tree_budget_on_short_windows() {
+        assert_eq!(clamp_commit_composer_height(180, Some(700.0)), 180.0);
+        assert_eq!(clamp_commit_composer_height(50, None), 116.0);
+        assert_eq!(clamp_commit_composer_height(600, None), 380.0);
+        // On a short 300px viewport, clamp <= 55% (165px) so the tree keeps >= 100px.
+        let clamped_short = clamp_commit_composer_height(380, Some(300.0));
+        assert!(clamped_short <= 165.0 && clamped_short >= 116.0);
     }
 }

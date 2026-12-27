@@ -4504,6 +4504,34 @@ impl GraftWindow {
         }
     }
 
+    pub(crate) fn start_commit_composer_drag(&mut self, start_y: f32, cx: &mut Context<Self>) {
+        self.commit_composer_drag_start = Some((start_y, self.state.commit_composer_height_px));
+        cx.notify();
+    }
+
+    pub(crate) fn update_commit_composer_drag(&mut self, current_y: f32, cx: &mut Context<Self>) {
+        let Some((start_y, start_h)) = self.commit_composer_drag_start else {
+            return;
+        };
+        // Dragging upward (smaller Y) expands the Commit Message composer height.
+        let delta = (start_y - current_y).round() as i32;
+        let next = (start_h as i32 + delta).clamp(
+            crate::config::COMMIT_COMPOSER_HEIGHT_MIN_PX as i32,
+            crate::config::COMMIT_COMPOSER_HEIGHT_MAX_PX as i32,
+        ) as u32;
+        if next != self.state.commit_composer_height_px {
+            self.state.commit_composer_height_px = next;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_commit_composer_drag(&mut self, cx: &mut Context<Self>) {
+        if self.commit_composer_drag_start.take().is_some() {
+            self.persist_state();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn finish_log_column_drag(&mut self, cx: &mut Context<Self>) {
         if self.log_col_drag.take().is_some() {
             self.persist_state();
@@ -4514,6 +4542,7 @@ impl GraftWindow {
     pub(crate) fn is_any_drag_active(&self) -> bool {
         self.log_col_drag.is_some()
             || self.commit_details_drag.is_some()
+            || self.commit_composer_drag_start.is_some()
             || self.diff_split_drag.is_some()
             || self.diff_hscroll_drag.is_some()
             || self.diff_selecting_lines
@@ -9797,6 +9826,9 @@ impl Render for GraftWindow {
                     if this.commit_details_drag.is_some() {
                         this.finish_commit_details_drag(cx);
                     }
+                    if this.commit_composer_drag_start.is_some() {
+                        this.finish_commit_composer_drag(cx);
+                    }
                     if this.diff_split_drag.is_some() {
                         this.finish_diff_split_drag(cx);
                     }
@@ -9814,6 +9846,9 @@ impl Render for GraftWindow {
                 if this.commit_details_drag.is_some() {
                     this.update_commit_details_drag(f32::from(ev.position.y), cx);
                 }
+                if this.commit_composer_drag_start.is_some() {
+                    this.update_commit_composer_drag(f32::from(ev.position.y), cx);
+                }
                 if this.diff_split_drag.is_some() {
                     this.update_diff_split_drag(f32::from(ev.position.x), cx);
                 }
@@ -9826,6 +9861,7 @@ impl Render for GraftWindow {
                 cx.listener(|this, _, _, cx| {
                     this.finish_log_column_drag(cx);
                     this.finish_commit_details_drag(cx);
+                    this.finish_commit_composer_drag(cx);
                     this.finish_diff_split_drag(cx);
                     this.finish_diff_hscroll_drag(cx);
                     this.diff_selecting_lines = false;
@@ -9841,6 +9877,9 @@ impl Render for GraftWindow {
             .child(workbench_shell)
             .when(self.active_toast.is_some(), |el| {
                 el.child(self.render_toast_overlay(&p, cx))
+            })
+            .when(self.commit_options_open, |el| {
+                el.child(self.render_commit_options_popover(&p, window, cx))
             })
             .when(self.project_picker_open, |el| {
                 el.child(self.render_project_picker_popover(&p, cx))
