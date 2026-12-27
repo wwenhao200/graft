@@ -40,12 +40,16 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (GUI feature)
         run: cargo clippy -p graft-app --features gui --all-targets -- -D warnings
+      - name: Commit panel performance & memory regression gate (L1, fail-fast)
+        run: cargo test -p graft-app --features gui commit_panel_10k_perf_and_memory_budget_regression_guard
+      - name: Commit panel virtualization & UI safety guardrails (fail-fast)
+        run: cargo test -p graft-app --features gui ui_and_gpui_safety_guardrails
       - name: Run workspace tests
         run: cargo test --workspace
       - name: Run GUI feature unit tests
         run: cargo test -p graft-app --features gui
       - name: Run headless smoke test
         run: cargo run -p graft-app --features gui -- --smoke-test
-      - name: Run live L3 GPUI verification
+      - name: Run live L3 GPUI verification (includes 5k-file Commit perf gate)
         if: inputs.run_verify_ui == true
         run: cargo run -p graft-app --features gui -- --verify-ui

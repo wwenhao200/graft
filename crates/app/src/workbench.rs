@@ -1837,7 +1837,7 @@ impl GraftWindow {
             return false;
         }
         self.retarget_fs_watcher();
-        self.sync_status_bar();
+        self.sync_status_after_worktree_change();
         self.persist_state();
         self.reload_active_worktree_status(cx);
         true
@@ -1979,6 +1979,7 @@ impl GraftWindow {
         self.persist_state();
     }
 
+    /// Refresh status bar counters without invalidating Commit panel / Project tree Git caches.
     pub(crate) fn sync_status_bar(&mut self) {
         let counts = summarize_agents(&self.workbench.agents);
         self.shell.status.active_branch = self
@@ -1993,9 +1994,14 @@ impl GraftWindow {
             .unwrap_or(0);
         self.shell.status.blocked_agents = counts.blocked;
         self.shell.status.done_agents = counts.done;
+    }
+
+    /// Refresh Commit panel caches, project Git tint cache, and status bar after worktree Git status changes.
+    pub(crate) fn sync_status_after_worktree_change(&mut self) {
         self.changes_status_rev = self.changes_status_rev.wrapping_add(1);
         self.sync_commit_checked_paths();
         self.rebuild_project_git_tint_cache();
+        self.sync_status_bar();
     }
 
     pub(crate) fn sync_commit_checked_paths(&mut self) {
@@ -2458,7 +2464,7 @@ impl GraftWindow {
                 if let CenterTab::File(active_file) = view.active_center_tab.clone() {
                     view.load_file_tab_git_gutter(active_file, cx);
                 }
-                view.sync_status_bar();
+                view.sync_status_after_worktree_change();
                 cx.notify();
             });
 
@@ -2595,7 +2601,7 @@ impl GraftWindow {
                 }
                 let wt = view.active_repo_path();
                 view.workbench.update_worktree_status(wt, status);
-                view.sync_status_bar();
+                view.sync_status_after_worktree_change();
                 cx.notify();
             });
         })
@@ -4294,7 +4300,7 @@ impl GraftWindow {
         self.ensure_project_dir_loaded_async(String::new(), cx);
         self.state.record_recent_repo(&root);
         self.refresh_recent_repo_meta();
-        self.sync_status_bar();
+        self.sync_status_after_worktree_change();
         self.persist_state();
         self.retarget_fs_watcher();
         self.reload_repo(cx);
@@ -4308,7 +4314,7 @@ impl GraftWindow {
         self.reset_repo_session_state();
         self.state.last_repo_path = None;
         self.status_message = translate("project.no_repo");
-        self.sync_status_bar();
+        self.sync_status_after_worktree_change();
         self.persist_state();
         cx.notify();
     }
@@ -4606,7 +4612,10 @@ impl GraftWindow {
                 matches!(
                     row,
                     crate::views::changes::FlattenedChangeRow::File { entry_idx, .. }
-                        if ctx.status_entries.get(*entry_idx).is_some_and(|e| e.path == found_path)
+                        if ctx
+                            .status_entries
+                            .get(*entry_idx as usize)
+                            .is_some_and(|e| e.path == found_path)
                 )
             })
         });

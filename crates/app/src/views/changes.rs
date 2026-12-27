@@ -63,27 +63,34 @@ pub(crate) fn file_check_state(
     }
 }
 
-/// Flattened virtual row rendered by `uniform_list` in the Commit tool window.
-/// Holds only lightweight indices / shared labels (zero duplicated file path Strings).
+/// Side-table metadata for directory rows so `FlattenedChangeRow` stays tiny (`<= 16 bytes`, `Copy`)
+/// and 10,000+ file rows don't pay per-directory string/range overhead.
 #[derive(Debug, Clone)]
+pub(crate) struct FlattenedDirMeta {
+    pub(crate) group: ChangesGroupKind,
+    pub(crate) depth: u16,
+    pub(crate) key: SharedString,
+    pub(crate) label: SharedString,
+    pub(crate) file_count: usize,
+    /// Contiguous slice into `ChangesFlatCache.dir_leaf_entries` holding all non-conflicted
+    /// `status_entries` indices beneath this directory.
+    pub(crate) leaf_range: Range<usize>,
+}
+
+/// Flattened virtual row rendered by `uniform_list` in the Commit tool window.
+/// Holds only compact indices (`Copy`, `<= 16 bytes`, zero owned heap allocations).
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum FlattenedChangeRow {
     Group {
         kind: ChangesGroupKind,
-        count: usize,
+        count: u32,
     },
     Dir {
-        group: ChangesGroupKind,
-        depth: usize,
-        key: SharedString,
-        label: SharedString,
-        file_count: usize,
-        /// Contiguous slice into `ChangesFlatCache.dir_leaf_entries` holding all non-conflicted
-        /// `status_entries` indices beneath this directory.
-        leaf_range: Range<usize>,
+        dir_idx: u32,
     },
     File {
-        depth: usize,
-        entry_idx: usize,
+        depth: u16,
+        entry_idx: u32,
         show_parent_dir: bool,
     },
 }
@@ -107,6 +114,7 @@ pub(crate) struct ChangesCacheKey {
 #[derive(Debug, Default)]
 pub(crate) struct ChangesFlatCache {
     pub(crate) rows: Vec<FlattenedChangeRow>,
+    pub(crate) dir_nodes: Vec<FlattenedDirMeta>,
     pub(crate) dir_leaf_entries: Vec<usize>,
     pub(crate) all_dir_keys: Vec<String>,
     pub(crate) tracked_total: usize,
@@ -114,6 +122,29 @@ pub(crate) struct ChangesFlatCache {
     pub(crate) tracked_selectable_indices: Vec<usize>,
     pub(crate) untracked_indices: Vec<usize>,
     pub(crate) matched_file_count: usize,
+}
+
+impl ChangesFlatCache {
+    /// Estimate heap memory owned directly by this flat cache (bytes) for automated memory-budget
+    /// regression tests.
+    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+        self.rows.capacity() * std::mem::size_of::<FlattenedChangeRow>()
+            + self.dir_nodes.capacity() * std::mem::size_of::<FlattenedDirMeta>()
+            + self
+                .dir_nodes
+                .iter()
+                .map(|d| d.key.len() + d.label.len())
+                .sum::<usize>()
+            + self.dir_leaf_entries.capacity() * std::mem::size_of::<usize>()
+            + self.tracked_selectable_indices.capacity() * std::mem::size_of::<usize>()
+            + self.untracked_indices.capacity() * std::mem::size_of::<usize>()
+            + self.all_dir_keys.capacity() * std::mem::size_of::<String>()
+            + self
+                .all_dir_keys
+                .iter()
+                .map(|s| s.capacity())
+                .sum::<usize>()
+    }
 }
 
 #[derive(Default)]
@@ -195,17 +226,17 @@ fn finalize_fast_dir(
 fn flatten_fast_tree(
     children: &[FastTreeChild],
     group: ChangesGroupKind,
-    depth: usize,
+    depth: u16,
     collapsed_dirs: &HashSet<String>,
-    all_dir_keys: &mut Vec<String>,
-    rows: &mut Vec<FlattenedChangeRow>,
+    out: &mut ChangesFlatCache,
 ) {
     for child in children {
         match child {
             FastTreeChild::Dir(dir) => {
-                all_dir_keys.push(dir.key.clone());
+                out.all_dir_keys.push(dir.key.clone());
                 let expanded = !collapsed_dirs.contains(&dir.key);
-                rows.push(FlattenedChangeRow::Dir {
+                let dir_idx = out.dir_nodes.len() as u32;
+                out.dir_nodes.push(FlattenedDirMeta {
                     group,
                     depth,
                     key: SharedString::from(dir.key.clone()),
@@ -213,21 +244,21 @@ fn flatten_fast_tree(
                     file_count: dir.file_count,
                     leaf_range: dir.leaf_range.clone(),
                 });
+                out.rows.push(FlattenedChangeRow::Dir { dir_idx });
                 if expanded {
                     flatten_fast_tree(
                         &dir.children,
                         group,
-                        depth + 1,
+                        depth.saturating_add(1),
                         collapsed_dirs,
-                        all_dir_keys,
-                        rows,
+                        out,
                     );
                 }
             }
             FastTreeChild::File(entry_idx) => {
-                rows.push(FlattenedChangeRow::File {
+                out.rows.push(FlattenedChangeRow::File {
                     depth,
-                    entry_idx: *entry_idx,
+                    entry_idx: *entry_idx as u32,
                     show_parent_dir: false,
                 });
             }
@@ -240,9 +271,7 @@ fn append_group_tree(
     group_entries: &[usize],
     all_entries: &[FileStatusEntry],
     collapsed_dirs: &HashSet<String>,
-    dir_leaf_entries: &mut Vec<usize>,
-    all_dir_keys: &mut Vec<String>,
-    rows: &mut Vec<FlattenedChangeRow>,
+    out: &mut ChangesFlatCache,
 ) {
     let mut root = FastRawDirNode::default();
     for &idx in group_entries {
@@ -269,14 +298,14 @@ fn append_group_tree(
             dir_name,
             dir_raw,
             all_entries,
-            dir_leaf_entries,
+            &mut out.dir_leaf_entries,
         )));
     }
     root.files.sort_by(|a, b| a.1.cmp(&b.1));
     for (idx, _) in root.files {
         top_children.push(FastTreeChild::File(idx));
     }
-    flatten_fast_tree(&top_children, group, 0, collapsed_dirs, all_dir_keys, rows);
+    flatten_fast_tree(&top_children, group, 0, collapsed_dirs, out);
 }
 
 /// Compute tri-state checkbox state for a directory's leaf slice with early exit (`O(2)` when mixed).
@@ -367,15 +396,23 @@ pub(crate) fn build_changes_flat_cache(
 
     let matched_file_count =
         tracked_visible.len() + untracked_visible.len() + ignored_visible.len();
-    let mut rows = Vec::with_capacity(matched_file_count + 3);
-    let mut dir_leaf_entries = Vec::new();
-    let mut all_dir_keys = Vec::new();
+    let mut out = ChangesFlatCache {
+        rows: Vec::with_capacity(matched_file_count + 3),
+        dir_nodes: Vec::new(),
+        dir_leaf_entries: Vec::new(),
+        all_dir_keys: Vec::new(),
+        tracked_total,
+        untracked_total,
+        tracked_selectable_indices,
+        untracked_indices,
+        matched_file_count,
+    };
 
     let total_dirty = tracked_total + untracked_total;
     if tracked_total > 0 || (total_dirty > 0 && untracked_visible.is_empty()) {
-        rows.push(FlattenedChangeRow::Group {
+        out.rows.push(FlattenedChangeRow::Group {
             kind: ChangesGroupKind::Changes,
-            count: tracked_total,
+            count: tracked_total as u32,
         });
         if changes_expanded {
             if tree_mode {
@@ -384,15 +421,13 @@ pub(crate) fn build_changes_flat_cache(
                     &tracked_visible,
                     entries,
                     collapsed_dirs,
-                    &mut dir_leaf_entries,
-                    &mut all_dir_keys,
-                    &mut rows,
+                    &mut out,
                 );
             } else {
                 for idx in tracked_visible {
-                    rows.push(FlattenedChangeRow::File {
+                    out.rows.push(FlattenedChangeRow::File {
                         depth: 0,
-                        entry_idx: idx,
+                        entry_idx: idx as u32,
                         show_parent_dir: true,
                     });
                 }
@@ -401,9 +436,9 @@ pub(crate) fn build_changes_flat_cache(
     }
 
     if !untracked_visible.is_empty() {
-        rows.push(FlattenedChangeRow::Group {
+        out.rows.push(FlattenedChangeRow::Group {
             kind: ChangesGroupKind::Unversioned,
-            count: untracked_visible.len(),
+            count: untracked_visible.len() as u32,
         });
         if unversioned_expanded {
             if tree_mode {
@@ -412,15 +447,13 @@ pub(crate) fn build_changes_flat_cache(
                     &untracked_visible,
                     entries,
                     collapsed_dirs,
-                    &mut dir_leaf_entries,
-                    &mut all_dir_keys,
-                    &mut rows,
+                    &mut out,
                 );
             } else {
                 for idx in untracked_visible {
-                    rows.push(FlattenedChangeRow::File {
+                    out.rows.push(FlattenedChangeRow::File {
                         depth: 0,
-                        entry_idx: idx,
+                        entry_idx: idx as u32,
                         show_parent_dir: true,
                     });
                 }
@@ -429,9 +462,9 @@ pub(crate) fn build_changes_flat_cache(
     }
 
     if show_ignored && !ignored_visible.is_empty() {
-        rows.push(FlattenedChangeRow::Group {
+        out.rows.push(FlattenedChangeRow::Group {
             kind: ChangesGroupKind::Ignored,
-            count: ignored_visible.len(),
+            count: ignored_visible.len() as u32,
         });
         if ignored_expanded {
             if tree_mode {
@@ -440,15 +473,13 @@ pub(crate) fn build_changes_flat_cache(
                     &ignored_visible,
                     entries,
                     collapsed_dirs,
-                    &mut dir_leaf_entries,
-                    &mut all_dir_keys,
-                    &mut rows,
+                    &mut out,
                 );
             } else {
                 for idx in ignored_visible {
-                    rows.push(FlattenedChangeRow::File {
+                    out.rows.push(FlattenedChangeRow::File {
                         depth: 0,
-                        entry_idx: idx,
+                        entry_idx: idx as u32,
                         show_parent_dir: true,
                     });
                 }
@@ -456,16 +487,7 @@ pub(crate) fn build_changes_flat_cache(
         }
     }
 
-    ChangesFlatCache {
-        rows,
-        dir_leaf_entries,
-        all_dir_keys,
-        tracked_total,
-        untracked_total,
-        tracked_selectable_indices,
-        untracked_indices,
-        matched_file_count,
-    }
+    out
 }
 
 /// Zero-allocation check whether `sel` resolves to at least one rollbackable working-tree entry.
@@ -2702,7 +2724,7 @@ impl GraftWindow {
                     )
                     .label(label_text)
                     .label_color(label_col)
-                    .secondary(format_file_count(*count))
+                    .secondary(format_file_count(*count as usize))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.shell.set_active_pane(pane_id);
                         this.changes_selected_node = Some(ChangesSelection::Group(kind));
@@ -2727,15 +2749,16 @@ impl GraftWindow {
                 }
                 row.into_any_element()
             }
-            FlattenedChangeRow::Dir {
-                group,
-                depth,
-                key,
-                label,
-                file_count,
-                leaf_range,
-            } => {
-                let group = *group;
+            FlattenedChangeRow::Dir { dir_idx } => {
+                let Some(dir_meta) = cache.dir_nodes.get(*dir_idx as usize) else {
+                    return div().h(p.s(row_height_px as f32)).into_any_element();
+                };
+                let group = dir_meta.group;
+                let depth = dir_meta.depth as usize;
+                let key = &dir_meta.key;
+                let label = &dir_meta.label;
+                let file_count = dir_meta.file_count;
+                let leaf_range = &dir_meta.leaf_range;
                 let is_ignored_group = group == ChangesGroupKind::Ignored;
                 let expanded = !self.collapsed_change_dirs.contains(key.as_ref());
                 let dir_check = dir_leaf_check_state(
@@ -2825,7 +2848,7 @@ impl GraftWindow {
                             .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.icon_default)),
                     )
                     .label(label.clone())
-                    .secondary(format_file_count(*file_count))
+                    .secondary(format_file_count(file_count))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.shell.set_active_pane(pane_id);
                         let key_str = select_key.to_string();
@@ -2852,7 +2875,8 @@ impl GraftWindow {
                 show_parent_dir,
                 ..
             } => {
-                let entry_idx = *entry_idx;
+                let depth = *depth as usize;
+                let entry_idx = *entry_idx as usize;
                 let Some(e) = entries.get(entry_idx) else {
                     return div().h(p.s(row_height_px as f32)).into_any_element();
                 };
@@ -3002,7 +3026,7 @@ impl GraftWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChangeTreeNode, ChangesFlatCache, FlattenedChangeRow, build_change_tree,
+        ChangeTreeNode, ChangesCacheKey, ChangesFlatCache, FlattenedChangeRow, build_change_tree,
         build_changes_flat_cache, clamp_commit_composer_height, collect_subtree_paths,
         dir_leaf_check_state, file_check_state, file_type_icon_path, format_file_count,
         has_rollback_target, resolve_rollback_targets, split_file_dir_name,
@@ -3297,7 +3321,10 @@ mod tests {
 
         // Check O(subtree) tri-state calculation via leaf_range without rebuilding the tree
         let first_dir = tree.rows.iter().find_map(|r| match r {
-            FlattenedChangeRow::Dir { leaf_range, .. } => Some(leaf_range.clone()),
+            FlattenedChangeRow::Dir { dir_idx } => tree
+                .dir_nodes
+                .get(*dir_idx as usize)
+                .map(|d| d.leaf_range.clone()),
             _ => None,
         });
         let leaf_range = first_dir.expect("expected at least one Dir row");
@@ -3365,5 +3392,138 @@ mod tests {
                 "mismatch for selection {sel:?}"
             );
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn commit_panel_10k_perf_and_memory_budget_regression_guard() {
+        use std::time::Instant;
+
+        // 1. Struct footprint bound: FlattenedChangeRow must remain tiny & Copy (<= 16 bytes)
+        //    so 10,000+ virtual rows stay cache-line dense without owned Strings/Vecs.
+        let row_size = std::mem::size_of::<FlattenedChangeRow>();
+        assert!(
+            row_size <= 16,
+            "FlattenedChangeRow grew to {row_size} bytes (budget <= 16 bytes); keep dir metadata in ChangesFlatCache.dir_nodes"
+        );
+
+        let mut entries = Vec::with_capacity(10_000);
+        for i in 0..5_000 {
+            entries.push(make_entry(
+                &format!("crates/mod_{}/src/sub_{}/file_{i}.rs", i % 50, i % 5),
+                None,
+                Some(ChangeKind::Modified),
+            ));
+        }
+        for i in 0..5_000 {
+            entries.push(make_entry(
+                &format!("docs/notes_{}/note_{i}.md", i % 25),
+                None,
+                Some(ChangeKind::Untracked),
+            ));
+        }
+        let empty_collapsed = HashSet::new();
+
+        // 2. 10k-file Flat mode build latency + memory budget.
+        let t_flat = Instant::now();
+        let flat = build_changes_flat_cache(
+            &entries,
+            false,
+            false,
+            true,
+            true,
+            false,
+            &empty_collapsed,
+            None,
+        );
+        let flat_ms = t_flat.elapsed().as_millis();
+        let flat_bytes = flat.estimated_heap_bytes();
+        assert_eq!(flat.rows.len(), 10_002);
+        assert!(
+            flat_ms < 250,
+            "10k-file flat ChangesFlatCache build took {flat_ms}ms (budget < 250ms)"
+        );
+        assert!(
+            flat_bytes < 1_500_000,
+            "10k-file flat ChangesFlatCache used {flat_bytes} bytes (budget < 1.5 MB)"
+        );
+
+        // 3. 10k-file Tree mode build latency + memory budget.
+        let t_tree = Instant::now();
+        let tree = build_changes_flat_cache(
+            &entries,
+            true,
+            false,
+            true,
+            true,
+            false,
+            &empty_collapsed,
+            None,
+        );
+        let tree_ms = t_tree.elapsed().as_millis();
+        let tree_bytes = tree.estimated_heap_bytes();
+        assert!(tree.rows.len() > 10_002);
+        assert!(
+            tree_ms < 450,
+            "10k-file tree ChangesFlatCache build took {tree_ms}ms (budget < 450ms)"
+        );
+        assert!(
+            tree_bytes < 3 * 1024 * 1024,
+            "10k-file tree ChangesFlatCache used {tree_bytes} bytes (budget < 3 MiB)"
+        );
+
+        // 4. Hot-path per-frame render helpers: 100 frames of tri-state dir check + rollback probe.
+        let mut mixed_checked = HashSet::with_capacity(2_500);
+        for (i, entry) in entries.iter().enumerate() {
+            if i % 2 == 0 {
+                mixed_checked.insert(entry.path.clone());
+            }
+        }
+        let sel_changes = ChangesSelection::Group(ChangesGroupKind::Changes);
+        let t_hot = Instant::now();
+        for _ in 0..100 {
+            let state =
+                dir_leaf_check_state(&tree.tracked_selectable_indices, &entries, &mixed_checked);
+            assert_eq!(state, CheckState::Indeterminate);
+            assert!(has_rollback_target(Some(&sel_changes), &entries));
+        }
+        let hot_ms = t_hot.elapsed().as_millis();
+        assert!(
+            hot_ms < 50,
+            "100x hot-path Commit render checks took {hot_ms}ms (budget < 50ms)"
+        );
+
+        // 5. Speed Search filter latency on 10k files.
+        let t_search = Instant::now();
+        let filtered = build_changes_flat_cache(
+            &entries,
+            true,
+            false,
+            true,
+            true,
+            false,
+            &empty_collapsed,
+            Some("file_4999"),
+        );
+        let search_ms = t_search.elapsed().as_millis();
+        assert_eq!(filtered.matched_file_count, 1);
+        assert!(filtered.rows.len() <= 6);
+        assert!(
+            search_ms < 250,
+            "10k-file Speed Search filter took {search_ms}ms (budget < 250ms)"
+        );
+
+        // 6. Cache key stability check: identical key values must compare equal in O(1).
+        let key_a = ChangesCacheKey {
+            status_rev: 42,
+            tree_mode: true,
+            show_ignored: false,
+            changes_expanded: true,
+            unversioned_expanded: true,
+            ignored_expanded: false,
+            collapsed_dirs_rev: 7,
+            speed_query: None,
+        };
+        let key_b = key_a.clone();
+        assert_eq!(key_a, key_b);
     }
 }

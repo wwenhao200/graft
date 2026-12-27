@@ -714,6 +714,53 @@ fn synth_key(key: &str, key_char: Option<&str>, shift: bool, ctrl: bool) -> KeyD
     }
 }
 
+fn dispatch_move(window: &mut Window, cx: &mut App, x: f32, y: f32) {
+    let _ = window.dispatch_event(
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        }),
+        cx,
+    );
+}
+
+fn dispatch_click(window: &mut Window, cx: &mut App, x: f32, y: f32, button: MouseButton) {
+    let pos = point(px(x), px(y));
+    let _ = window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: pos,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    let _ = window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: pos,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+fn dispatch_scroll(window: &mut Window, cx: &mut App, x: f32, y: f32, dx: f32, dy: f32) {
+    let _ = window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::default(),
+        }),
+        cx,
+    );
+}
+
 /// Runs all 16 L3 live GPUI interaction checks inside a real `Root` + `GraftWindow` event loop
 /// and optionally captures 8 pixel-accurate 1440x900 PNGs into `capture_dir`.
 pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
@@ -815,6 +862,228 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         // Capture 01: Dark + English + MainCenter (DAG + Commit Inspector + Diff + Changes)
                         if let Some(ref dir) = capture_dir {
                             capture_hwnd_png(native_hwnd, &dir.join("01-dark-en-main.png"))?;
+                        }
+
+                        // === L3 Scenario 0 (Fail-Fast Gate): Commit Panel 5,000-File Scroll, Render & Cache-Stability Performance Gate ===
+                        // Runs FIRST before all other scenarios: if Commit panel virtualization, cache stability,
+                        // memory footprint, or interactive scroll latency regresses, abort immediately.
+                        {
+                            use graft_git_core::pool::{ChangeKind, FileStatusEntry};
+                            use std::time::Instant;
+
+                            let (
+                                saved_wt_path,
+                                saved_entries,
+                                saved_checked,
+                                saved_known,
+                                saved_tree_view,
+                                saved_auto_refresh,
+                                saved_commit_msg,
+                                key_before,
+                                cache_ptr_before,
+                            ) = handle.update(cx, |_, window, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    let wt_path = v
+                                        .workbench
+                                        .active_worktree()
+                                        .map(|w| w.path.clone())
+                                        .ok_or_else(|| anyhow!("no active worktree for Commit perf gate"))?;
+                                    let saved_entries = v
+                                        .workbench
+                                        .active_context()
+                                        .map(|c| c.status_entries.clone())
+                                        .unwrap_or_default();
+                                    let saved_checked = v.commit_checked_paths.clone();
+                                    let saved_known = v.commit_known_status_paths.clone();
+                                    let saved_tree_view = v.state.changes_tree_view;
+                                    let saved_auto_refresh = v.settings.auto_refresh;
+                                    let saved_commit_msg =
+                                        v.commit_input.read(cx).value().to_string();
+
+                                    // Pause FS auto-refresh while synthetic 5,000 entries are mounted.
+                                    v.settings.auto_refresh = false;
+
+                                    // Inject 5,000 synthetic changed/untracked files across 75 directories.
+                                    let mut synth = Vec::with_capacity(5_000);
+                                    for i in 0..2_500 {
+                                        synth.push(FileStatusEntry {
+                                            path: format!(
+                                                "crates/pkg_{}/src/sub_{}/file_{i}.rs",
+                                                i % 50,
+                                                i % 5
+                                            ),
+                                            original_path: None,
+                                            staged: None,
+                                            unstaged: Some(ChangeKind::Modified),
+                                        });
+                                    }
+                                    for i in 0..2_500 {
+                                        synth.push(FileStatusEntry {
+                                            path: format!("docs/dir_{}/note_{i}.md", i % 25),
+                                            original_path: None,
+                                            staged: None,
+                                            unstaged: Some(ChangeKind::Untracked),
+                                        });
+                                    }
+
+                                    v.shell.active_left_panel = Some(ToolPanel::Commit);
+                                    v.commit_panel_tab = 0;
+                                    v.state.changes_tree_view = true;
+                                    v.workbench.update_worktree_status(wt_path.clone(), synth);
+                                    v.changes_status_rev = v.changes_status_rev.wrapping_add(1);
+                                    v.sync_commit_checked_paths();
+
+                                    let t_build = Instant::now();
+                                    v.ensure_changes_flat_cache();
+                                    let build_ms = t_build.elapsed().as_millis();
+                                    let row_count = v.changes_flat_cache.rows.len();
+                                    let heap_bytes = v.changes_flat_cache.estimated_heap_bytes();
+                                    if row_count <= 5_000 {
+                                        return Err(anyhow!(
+                                            "Commit perf gate: expected >5000 virtual rows in tree mode, got {row_count}"
+                                        ));
+                                    }
+                                    if build_ms >= 500 {
+                                        return Err(anyhow!(
+                                            "Commit perf gate: 5k-file tree cache build took {build_ms}ms (budget < 500ms)"
+                                        ));
+                                    }
+                                    if heap_bytes >= 2 * 1024 * 1024 {
+                                        return Err(anyhow!(
+                                            "Commit perf gate: 5k-file ChangesFlatCache heap {heap_bytes} bytes (budget < 2 MiB)"
+                                        ));
+                                    }
+                                    let key_before = v.changes_cache_key.clone();
+                                    let cache_ptr = Arc::as_ptr(&v.changes_flat_cache) as usize;
+                                    cx.notify();
+                                    let _ = window;
+                                    Ok((
+                                        wt_path,
+                                        saved_entries,
+                                        saved_checked,
+                                        saved_known,
+                                        saved_tree_view,
+                                        saved_auto_refresh,
+                                        saved_commit_msg,
+                                        key_before,
+                                        cache_ptr,
+                                    ))
+                                })
+                            })??;
+
+                            // Let GPUI perform initial layout/prepaint/paint of the 5,000-file virtualized list.
+                            settle(120, cx).await;
+
+                            // Drive 20 real scroll events, 10 hover moves, 5 checkbox toggles, and 5 commit message edits.
+                            let mut active_dispatch_ms = 0u128;
+                            for burst in 0..4usize {
+                                let t_burst = Instant::now();
+                                handle.update(cx, |_, window, cx| {
+                                    for step in 0..5usize {
+                                        let dy = if (burst + step) % 2 == 0 {
+                                            -180.0
+                                        } else {
+                                            -90.0
+                                        };
+                                        dispatch_scroll(window, cx, 160.0, 220.0, 0.0, dy);
+                                    }
+                                    for h in 0..3usize {
+                                        dispatch_move(
+                                            window,
+                                            cx,
+                                            155.0,
+                                            140.0 + ((burst * 3 + h) % 8) as f32 * 24.0,
+                                        );
+                                    }
+                                    view_task.update(cx, |v, cx| {
+                                        let target_path = format!(
+                                            "crates/pkg_{}/src/sub_{}/file_{burst}.rs",
+                                            burst % 50,
+                                            burst % 5
+                                        );
+                                        v.toggle_commit_file_checked(target_path, cx);
+                                        v.commit_input.update(cx, |ed, cx| {
+                                            ed.set_value(
+                                                format!("perf check burst {burst}"),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                })?;
+                                active_dispatch_ms += t_burst.elapsed().as_millis();
+                                settle(20, cx).await;
+                            }
+
+                            // Verify ZERO cache rebuilds during scroll/hover/checkbox/typing and latency within budget.
+                            handle.update(cx, |_, window, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    let cache_ptr_after =
+                                        Arc::as_ptr(&v.changes_flat_cache) as usize;
+                                    if cache_ptr_after != cache_ptr_before {
+                                        let entries_len = v
+                                            .workbench
+                                            .active_context()
+                                            .map(|c| c.status_entries.len())
+                                            .unwrap_or(0);
+                                        return Err(anyhow!(
+                                            "Commit perf gate: ChangesFlatCache was rebuilt during scroll/hover/checkbox/typing! before={key_before:?}, after={:?}, entries_len={entries_len}",
+                                            v.changes_cache_key
+                                        ));
+                                    }
+                                    if active_dispatch_ms >= 1_500 {
+                                        return Err(anyhow!(
+                                            "Commit perf gate: 5k-file interactive scroll/hover/checkbox/typing took {active_dispatch_ms}ms (budget < 1500ms)"
+                                        ));
+                                    }
+
+                                    // Verify Tree -> Flat switch invalidates cache cleanly and jumping to row 5000 works.
+                                    v.toggle_changes_tree_view(cx);
+                                    v.ensure_changes_flat_cache();
+                                    let flat_ptr = Arc::as_ptr(&v.changes_flat_cache) as usize;
+                                    if flat_ptr == cache_ptr_before
+                                        || v.changes_flat_cache.rows.len() != 5_002
+                                    {
+                                        return Err(anyhow!(
+                                            "Commit perf gate: toggling tree->flat did not rebuild 5002 flat rows (got {})",
+                                            v.changes_flat_cache.rows.len()
+                                        ));
+                                    }
+                                    v.changes_tree_scroll_handle
+                                        .scroll_to_item(5_000, ScrollStrategy::Center);
+                                    let _ = window;
+                                    Ok(())
+                                })
+                            })??;
+                            settle(40, cx).await;
+
+                            // Restore exact fixture state cleanly before Scenarios 1..17.
+                            handle.update(cx, |_, window, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.state.changes_tree_view = saved_tree_view;
+                                    v.settings.auto_refresh = saved_auto_refresh;
+                                    v.workbench
+                                        .update_worktree_status(saved_wt_path, saved_entries);
+                                    v.commit_checked_paths = saved_checked;
+                                    v.commit_known_status_paths = saved_known;
+                                    v.commit_input.update(cx, |ed, cx| {
+                                        ed.set_value(saved_commit_msg, window, cx);
+                                    });
+                                    v.changes_status_rev = v.changes_status_rev.wrapping_add(1);
+                                    v.ensure_changes_flat_cache();
+                                    v.changes_tree_scroll_handle
+                                        .scroll_to_item(0, ScrollStrategy::Top);
+                                    cx.notify();
+                                    if v.changes_flat_cache.rows.len() >= 100 {
+                                        return Err(anyhow!(
+                                            "Commit perf gate: fixture restore did not shrink cache (rows={})",
+                                            v.changes_flat_cache.rows.len()
+                                        ));
+                                    }
+                                    Ok(())
+                                })
+                            })??;
+                            settle(60, cx).await;
                         }
 
                         // === L3 Scenario 1: Hot-switch Theme (Dark <-> Light) and Locale (en <-> zh-CN) ===
@@ -1913,55 +2182,6 @@ pub fn max_workers() -> usize {
                         // === L3 Scenario 12: Real Pointer Hover, Click, Right-Click & Scroll Interaction Sweep ===
                         // Exercises real GPUI hitboxes, hover/group_hover styles, prepaint/paint invariants,
                         // context menus, and scroll containers across every workbench surface.
-                        let dispatch_move = |window: &mut Window, cx: &mut App, x: f32, y: f32| {
-                            let _ = window.dispatch_event(
-                                PlatformInput::MouseMove(MouseMoveEvent {
-                                    position: point(px(x), px(y)),
-                                    pressed_button: None,
-                                    modifiers: Modifiers::default(),
-                                }),
-                                cx,
-                            );
-                        };
-                        let dispatch_click = |window: &mut Window,
-                                              cx: &mut App,
-                                              x: f32,
-                                              y: f32,
-                                              button: MouseButton| {
-                            let pos = point(px(x), px(y));
-                            let _ = window.dispatch_event(
-                                PlatformInput::MouseDown(MouseDownEvent {
-                                    button,
-                                    position: pos,
-                                    modifiers: Modifiers::default(),
-                                    click_count: 1,
-                                    first_mouse: false,
-                                }),
-                                cx,
-                            );
-                            let _ = window.dispatch_event(
-                                PlatformInput::MouseUp(MouseUpEvent {
-                                    button,
-                                    position: pos,
-                                    modifiers: Modifiers::default(),
-                                    click_count: 1,
-                                }),
-                                cx,
-                            );
-                        };
-                        let dispatch_scroll =
-                            |window: &mut Window, cx: &mut App, x: f32, y: f32, dx: f32, dy: f32| {
-                                let _ = window.dispatch_event(
-                                    PlatformInput::Scroll(ScrollEvent {
-                                        position: point(px(x), px(y)),
-                                        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
-                                        modifiers: Modifiers::default(),
-                                        touch_phase: TouchPhase::Moved,
-                                        source: ScrollSource::default(),
-                                    }),
-                                    cx,
-                                );
-                            };
 
                         // 12a. Top toolbar hover sweep
                         for x in [120.0_f32, 260.0, 420.0, 560.0, 1180.0, 1280.0] {
@@ -2803,6 +3023,39 @@ mod tests {
                     break;
                 }
             }
+        }
+
+        // 4. Commit panel virtualization & allocation regression guardrails.
+        let changes_rs = fs::read_to_string(workspace_root.join("crates/app/src/views/changes.rs"))
+            .expect("read views/changes.rs");
+        let changes_code = changes_rs
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap_or(&changes_rs);
+        assert!(
+            changes_code.contains("uniform_list(")
+                && changes_code.contains("\"changes-tree-vlist\""),
+            "Commit panel regression: changes.rs must virtualize rows with `uniform_list(\"changes-tree-vlist\", ...)`"
+        );
+        assert!(
+            changes_code.contains("IntScrollbar::vertical(&self.changes_tree_scroll_handle)"),
+            "Commit panel regression: changes.rs must attach `IntScrollbar::vertical(&self.changes_tree_scroll_handle)` to the virtualized list"
+        );
+        let workbench_rs = fs::read_to_string(workspace_root.join("crates/app/src/workbench.rs"))
+            .expect("read workbench.rs");
+        assert!(
+            workbench_rs.contains("fn ensure_changes_flat_cache"),
+            "Commit panel regression: workbench.rs must maintain cached flat rows via `ensure_changes_flat_cache`"
+        );
+        if let Some(sync_start) = workbench_rs.find("fn sync_commit_checked_paths") {
+            let sync_body = &workbench_rs[sync_start..];
+            let sync_end = sync_body
+                .find("fn ensure_changes_flat_cache")
+                .unwrap_or(sync_body.len());
+            assert!(
+                !sync_body[..sync_end].contains("status_entries.clone()"),
+                "Commit panel regression: sync_commit_checked_paths must borrow status_entries as a slice instead of cloning the full Vec"
+            );
         }
     }
 }

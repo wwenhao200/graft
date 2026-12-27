@@ -32,40 +32,50 @@ function Run-Step {
 
 Write-Host "Graft Verify & Build (jobs=$Jobs, codegen-units=16, lto=off, incremental=true)" -ForegroundColor Yellow
 
-Run-Step "1/8 cargo fmt --all" {
+Run-Step "1/10 cargo fmt --all" {
     cargo fmt --all
 }
 
-Run-Step "2/8 cargo clippy (workspace)" {
+Run-Step "2/10 cargo clippy (workspace)" {
     cargo clippy -j $Jobs --workspace --all-targets -- -D warnings
 }
 
-Run-Step "3/8 cargo clippy (gui)" {
+Run-Step "3/10 cargo clippy (gui)" {
     cargo clippy -j $Jobs -p graft-app --features gui --all-targets -- -D warnings
 }
 
-Run-Step "4/8 cargo test (workspace)" {
+Run-Step "4/10 Commit panel performance & memory regression gate (L1 + static, fail-fast)" {
+    cargo test -j $Jobs -p graft-app --features gui commit_panel_10k_perf_and_memory_budget_regression_guard
+    if ($LASTEXITCODE -ne 0) { return }
+    cargo test -j $Jobs -p graft-app --features gui ui_and_gpui_safety_guardrails
+}
+
+Run-Step "5/10 Live L3 GPUI Commit perf + UI verification (fail-fast)" {
+    cargo run -j $Jobs -p graft-app --features gui -- --verify-ui
+}
+
+Run-Step "6/10 cargo test (workspace)" {
     cargo test -j $Jobs --workspace
 }
 
-Run-Step "5/8 cargo test (ui-shell + app gui)" {
+Run-Step "7/10 cargo test (ui-shell + app gui)" {
     cargo test -j $Jobs -p graft-ui-shell --features gui
     if ($LASTEXITCODE -ne 0) { return }
     cargo test -j $Jobs -p graft-app --features gui
 }
 
-Run-Step "6/8 cargo build --release (gui, $Jobs threads)" {
+Run-Step "8/10 cargo build --release (gui, $Jobs threads)" {
     cargo build --release -j $Jobs -p graft-app --features gui
 }
 
-Run-Step "7/8 Stage dist\graft.exe + hc.exe sidecar & run --smoke-test" {
+Run-Step "9/10 Stage dist\graft.exe + hc.exe sidecar & run --smoke-test" {
     New-Item -ItemType Directory -Force -Path "dist" | Out-Null
     Copy-Item -Force "target\release\graft.exe" "dist\graft.exe"
     & "$PSScriptRoot\bundle-herdr-core.ps1" -OutDir "dist" -Optional
     & ".\dist\graft.exe" --smoke-test
 }
 
-Run-Step "8/8 Package dist\graft-windows-x86_64.zip" {
+Run-Step "10/10 Package dist\graft-windows-x86_64.zip" {
     $stage = "dist\stage"
     if (Test-Path -LiteralPath $stage) {
         Remove-Item -Recurse -Force $stage

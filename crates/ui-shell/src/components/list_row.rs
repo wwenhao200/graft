@@ -297,10 +297,7 @@ impl RenderOnce for IntListRow {
                         el.child(
                             div()
                                 .when(!no_trunc, |el| {
-                                    el.min_w_0()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
+                                    el.min_w_0().flex_1().overflow_hidden().text_ellipsis()
                                 })
                                 .when(no_trunc, |el| el.flex_shrink_0())
                                 .whitespace_nowrap()
