@@ -195,11 +195,50 @@ pub(crate) struct GitCommandLogEntry {
     pub ok: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangesGroupKind {
+    Changes,
+    Unversioned,
+    Ignored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChangesSelection {
+    Group(ChangesGroupKind),
+    Dir { group: ChangesGroupKind, key: String },
+    File(String),
+}
+
+/// Count dirty working-tree files for status bar display, strictly excluding `ChangeKind::Ignored`.
+pub(crate) fn count_dirty_status_entries(
+    entries: &[graft_git_core::pool::FileStatusEntry],
+) -> usize {
+    entries
+        .iter()
+        .filter(|e| {
+            !(e.staged.is_none() && e.unstaged == Some(graft_git_core::pool::ChangeKind::Ignored))
+        })
+        .count()
+}
+
+/// Return the subject-line character length if the first line of `message` exceeds 72 characters.
+pub(crate) fn check_subject_line_length(message: &str) -> Option<usize> {
+    let first_len = message.lines().next().map(|l| l.chars().count()).unwrap_or(0);
+    (first_len > 72).then_some(first_len)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum PendingConfirm {
     DiscardFile {
         path: String,
         is_untracked: bool,
+    },
+    DiscardFiles {
+        targets: Vec<ops::RollbackTarget>,
+    },
+    CommitCheckWarnings {
+        open_push_after: bool,
+        warnings: Vec<String>,
     },
     ForceRemoveWorktree {
         path: PathBuf,
@@ -934,9 +973,20 @@ pub struct GraftWindow {
     pub(crate) collapsed_branch_dirs: HashSet<String>,
     pub(crate) changes_group_expanded: bool,
     pub(crate) unversioned_group_expanded: bool,
+    pub(crate) ignored_group_expanded: bool,
+    pub(crate) changes_selected_node: Option<ChangesSelection>,
     pub(crate) collapsed_change_dirs: HashSet<String>,
+    pub(crate) commit_more_menu_open: bool,
+    pub(crate) changes_view_options_open: bool,
+    pub(crate) commit_amend_target_open: bool,
+    pub(crate) commit_msg_actions_open: bool,
+    pub(crate) commit_options_open: bool,
     pub(crate) commit_history_open: bool,
     pub(crate) commit_split_menu_open: bool,
+    pub(crate) commit_author_input: Entity<InputState>,
+    pub(crate) pending_commit_input_clear: bool,
+    pub(crate) pending_commit_author_clear: bool,
+    pub(crate) commit_composer_drag_start: Option<(f32, u32)>,
 
     // Commit / Agents / Console / Reflog state
     pub(crate) amend_commit: bool,
@@ -1093,6 +1143,9 @@ impl GraftWindow {
             InputState::new(window, cx).placeholder(translate("file_viewer.goto_placeholder"))
         });
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
+        let commit_author_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(translate("changes.opt_author_placeholder"))
+        });
         let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
         let file_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
         let diff_right_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
@@ -1507,9 +1560,20 @@ impl GraftWindow {
             collapsed_branch_dirs: HashSet::new(),
             changes_group_expanded: true,
             unversioned_group_expanded: true,
+            ignored_group_expanded: false,
+            changes_selected_node: None,
             collapsed_change_dirs: HashSet::new(),
+            commit_more_menu_open: false,
+            changes_view_options_open: false,
+            commit_amend_target_open: false,
+            commit_msg_actions_open: false,
+            commit_options_open: false,
             commit_history_open: false,
             commit_split_menu_open: false,
+            commit_author_input,
+            pending_commit_input_clear: false,
+            pending_commit_author_clear: false,
+            commit_composer_drag_start: None,
             amend_commit: false,
             commit_signoff: false,
             commit_no_verify: false,
@@ -1853,7 +1917,7 @@ impl GraftWindow {
         self.shell.status.dirty_files = self
             .workbench
             .active_context()
-            .map(|c| c.status_entries.len())
+            .map(|c| count_dirty_status_entries(&c.status_entries))
             .unwrap_or(0);
         self.shell.status.blocked_agents = counts.blocked;
         self.shell.status.done_agents = counts.done;
@@ -2073,6 +2137,7 @@ impl GraftWindow {
         let req_gen = self.repo_generation;
         let repo = self.repo_root.clone();
         let active_wt = self.active_repo_path();
+        let include_ignored = self.state.changes_show_ignored;
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         let reload_commit_limit =
@@ -2104,7 +2169,10 @@ impl GraftWindow {
             let meta_result = run_bg(&bg_rt, async move {
                 let wts = pool.list_worktrees(&repo).await.unwrap_or_default();
                 let branches = pool.list_branches(&repo).await.unwrap_or_default();
-                let status = pool.read_status(&active_wt).await.unwrap_or_default();
+                let status = pool
+                    .read_status_with_options(&active_wt, include_ignored)
+                    .await
+                    .unwrap_or_default();
                 let refreshed_diff = if let Some((diff_path, scope)) = active_diff_req {
                     if let Some(entry) = status.iter().find(|e| e.path == diff_path) {
                         let has_both = entry.staged.is_some() && entry.unstaged.is_some();
@@ -2337,11 +2405,14 @@ impl GraftWindow {
         }
         let req_gen = self.repo_generation;
         let active_wt = self.active_repo_path();
+        let include_ignored = self.state.changes_show_ignored;
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
             let status = run_bg(&bg_rt, async move {
-                pool.read_status(&active_wt).await.unwrap_or_default()
+                pool.read_status_with_options(&active_wt, include_ignored)
+                    .await
+                    .unwrap_or_default()
             })
             .await
             .unwrap_or_default();
@@ -3991,6 +4062,16 @@ impl GraftWindow {
         self.console_logs.clear();
         self.reflog_entries.clear();
         self.pending_confirm = None;
+        self.changes_selected_node = None;
+        self.ignored_group_expanded = false;
+        self.commit_more_menu_open = false;
+        self.changes_view_options_open = false;
+        self.commit_amend_target_open = false;
+        self.commit_msg_actions_open = false;
+        self.commit_options_open = false;
+        self.pending_commit_input_clear = false;
+        self.pending_commit_author_clear = true;
+        self.commit_composer_drag_start = None;
         self.amend_commit = false;
         self.commit_signoff = false;
         self.commit_no_verify = false;
@@ -4097,6 +4178,11 @@ impl GraftWindow {
     pub(crate) fn close_transient_popovers(&mut self) -> bool {
         let had_any = self.commit_history_open
             || self.commit_split_menu_open
+            || self.commit_more_menu_open
+            || self.changes_view_options_open
+            || self.commit_amend_target_open
+            || self.commit_msg_actions_open
+            || self.commit_options_open
             || self.log_branch_menu_open
             || self.log_branch_submenu.is_some()
             || self.log_author_menu_open
@@ -4113,6 +4199,11 @@ impl GraftWindow {
             || self.context_menu.is_some();
         self.commit_history_open = false;
         self.commit_split_menu_open = false;
+        self.commit_more_menu_open = false;
+        self.changes_view_options_open = false;
+        self.commit_amend_target_open = false;
+        self.commit_msg_actions_open = false;
+        self.commit_options_open = false;
         self.log_branch_menu_open = false;
         self.log_branch_submenu = None;
         self.log_author_menu_open = false;
@@ -4258,6 +4349,110 @@ impl GraftWindow {
         self.state.changes_tree_view = !self.state.changes_tree_view;
         self.persist_state();
         cx.notify();
+    }
+
+    pub(crate) fn toggle_changes_show_ignored(&mut self, cx: &mut Context<Self>) {
+        self.state.changes_show_ignored = !self.state.changes_show_ignored;
+        self.persist_state();
+        self.reload_active_worktree_status(cx);
+        cx.notify();
+    }
+
+    /// Return the working-tree path of the active center editor/diff tab if it appears in `status_entries`.
+    pub(crate) fn opened_file_in_changes_path(&self) -> Option<String> {
+        let candidate = match &self.active_center_tab {
+            CenterTab::File(path) => path.as_str(),
+            CenterTab::Diff(key) => {
+                if let Some(tab) = self.open_diff_tabs.iter().find(|t| t.key == *key)
+                    && let DiffSource::WorkingFile { path, .. } = &tab.source
+                {
+                    path.as_str()
+                } else {
+                    return None;
+                }
+            }
+            CenterTab::GitLog | CenterTab::Terminal(_) => return None,
+        };
+        let norm = candidate.replace('\\', "/");
+        self.workbench
+            .active_context()
+            .and_then(|ctx| {
+                ctx.status_entries
+                    .iter()
+                    .find(|e| e.path.replace('\\', "/") == norm)
+            })
+            .map(|e| e.path.clone())
+    }
+
+    /// Reveal and select the currently opened center file inside the Commit Changes tree.
+    pub(crate) fn select_opened_file_in_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(found_path) = self.opened_file_in_changes_path() else {
+            return false;
+        };
+        let is_untracked = self
+            .workbench
+            .active_context()
+            .and_then(|ctx| ctx.status_entries.iter().find(|e| e.path == found_path))
+            .is_some_and(|e| {
+                e.staged.is_none()
+                    && e.unstaged == Some(graft_git_core::pool::ChangeKind::Untracked)
+            });
+        let is_ignored = self
+            .workbench
+            .active_context()
+            .and_then(|ctx| ctx.status_entries.iter().find(|e| e.path == found_path))
+            .is_some_and(|e| {
+                e.staged.is_none() && e.unstaged == Some(graft_git_core::pool::ChangeKind::Ignored)
+            });
+        if is_ignored {
+            self.ignored_group_expanded = true;
+        } else if is_untracked {
+            self.unversioned_group_expanded = true;
+        } else {
+            self.changes_group_expanded = true;
+        }
+        self.collapsed_change_dirs.clear();
+        self.selected_file_path = Some(found_path.clone());
+        self.changes_selected_node = Some(ChangesSelection::File(found_path));
+        self.shell
+            .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn action_rollback_targets(
+        &mut self,
+        targets: Vec<ops::RollbackTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.is_empty() || !self.has_valid_repo {
+            return;
+        }
+        let repo = self.active_repo_path();
+        let total = targets.len();
+        self.run_git_write_action(
+            format!("rollback {total} file(s)"),
+            format!("Rolling back {total} file(s)..."),
+            async move {
+                let summary = ops::rollback_entries(&repo, &targets).await?;
+                let mut parts = Vec::new();
+                if summary.reverted > 0 {
+                    parts.push(format!("reverted {}", summary.reverted));
+                }
+                if summary.unstaged > 0 {
+                    parts.push(format!("unstaged {}", summary.unstaged));
+                }
+                if summary.deleted > 0 {
+                    parts.push(format!("deleted {}", summary.deleted));
+                }
+                Ok(if parts.is_empty() {
+                    "Nothing to roll back".to_string()
+                } else {
+                    format!("Rolled back: {}", parts.join(", "))
+                })
+            },
+            cx,
+        );
     }
 
     pub(crate) fn start_log_column_drag(
@@ -5363,6 +5558,14 @@ impl GraftWindow {
                     },
                     cx,
                 );
+            }
+            PendingConfirm::DiscardFiles { targets } => {
+                self.action_rollback_targets(targets, cx);
+            }
+            PendingConfirm::CommitCheckWarnings {
+                open_push_after, ..
+            } => {
+                self.action_commit_core(open_push_after, None, cx);
             }
             PendingConfirm::ResetHard { target_ref } => {
                 let repo = self.active_repo_path();
@@ -7551,10 +7754,99 @@ impl GraftWindow {
         );
     }
 
+    /// Run configured pre-commit checks (72-char subject length and staged TODO/FIXME scan),
+    /// surfacing a confirmation dialog on warnings before executing `action_commit`.
+    pub(crate) fn action_commit_with_checks(
+        &mut self,
+        open_push_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_valid_repo {
+            self.status_message = translate("project.no_repo");
+            cx.notify();
+            return;
+        }
+        let msg = self.commit_input.read(cx).value().to_string();
+        if !self.amend_commit && msg.trim().is_empty() {
+            self.status_message = "Enter a commit message before committing".to_string();
+            cx.notify();
+            return;
+        }
+
+        let mut sync_warnings = Vec::new();
+        if self.settings.commit_check_line_length
+            && let Some(len) = check_subject_line_length(&msg)
+        {
+            sync_warnings.push(
+                translate("changes.check_line_length_warning").replace("{len}", &len.to_string()),
+            );
+        }
+
+        if !self.settings.commit_check_todo {
+            if !sync_warnings.is_empty() {
+                self.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
+                    open_push_after,
+                    warnings: sync_warnings,
+                });
+                cx.notify();
+                return;
+            }
+            self.action_commit(open_push_after, window, cx);
+            return;
+        }
+
+        let repo = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let todo_matches = run_bg(&bg_rt, async move {
+                ops::scan_staged_todos(&repo).await.unwrap_or_default()
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                let mut warnings = sync_warnings;
+                if !todo_matches.is_empty() {
+                    let preview: Vec<String> = todo_matches
+                        .iter()
+                        .take(3)
+                        .map(|m| format!("• {}:{}: {}", m.path, m.line, m.snippet))
+                        .collect();
+                    let header = translate("changes.check_todo_warning")
+                        .replace("{count}", &todo_matches.len().to_string());
+                    warnings.push(format!("{header}\n{}", preview.join("\n")));
+                }
+                if !warnings.is_empty() {
+                    view.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
+                        open_push_after,
+                        warnings,
+                    });
+                    cx.notify();
+                } else {
+                    view.action_commit_core(open_push_after, None, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn action_commit(
         &mut self,
-        also_push: bool,
+        open_push_after: bool,
         window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.action_commit_core(open_push_after, Some(window), cx);
+    }
+
+    fn action_commit_core(
+        &mut self,
+        open_push_after: bool,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         if !self.has_valid_repo {
@@ -7567,22 +7859,25 @@ impl GraftWindow {
         let signoff = self.commit_signoff;
         let no_verify = self.commit_no_verify;
         let gpg_sign = self.settings.commit_gpg_sign;
+        let author = {
+            let raw = self.commit_author_input.read(cx).value().to_string();
+            let trimmed = raw.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
         let msg = self.commit_input.read(cx).value().to_string();
         if !amend && msg.trim().is_empty() {
             self.status_message = "Enter a commit message before committing".to_string();
             cx.notify();
             return;
         }
-        let branch = self
-            .shell
-            .status
-            .active_branch
-            .clone()
-            .unwrap_or_else(|| "main".to_string());
         let commit_input = self.commit_input.clone();
-        commit_input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-        });
+        if let Some(win) = window {
+            commit_input.update(cx, |input, cx| {
+                input.set_value("", win, cx);
+            });
+        } else {
+            self.pending_commit_input_clear = true;
+        }
 
         let mut flags = Vec::new();
         if amend {
@@ -7597,20 +7892,17 @@ impl GraftWindow {
         if no_verify {
             flags.push("--no-verify");
         }
+        if author.is_some() {
+            flags.push("--author");
+        }
         let flag_str = if flags.is_empty() {
             String::new()
         } else {
             format!(" {}", flags.join(" "))
         };
-        let cmd_label = if also_push {
-            format!("git commit{flag_str} && git push origin {branch}")
-        } else {
-            format!("git commit{flag_str}")
-        };
+        let cmd_label = format!("git commit{flag_str}");
         let progress = if amend {
             "Amending last commit...".to_string()
-        } else if also_push {
-            "Committing and pushing...".to_string()
         } else {
             "Creating commit...".to_string()
         };
@@ -7623,7 +7915,6 @@ impl GraftWindow {
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         let saved_msg = msg.clone();
-        let push_branch = branch.clone();
         cx.spawn(async move |this, cx| {
             let outcome = run_bg(&bg_rt, async move {
                 let msg_opt = (!msg.trim().is_empty()).then_some(msg.as_str());
@@ -7635,19 +7926,11 @@ impl GraftWindow {
                         signoff,
                         no_verify,
                         gpg_sign,
-                        author: None,
+                        author,
                     },
                 )
                 .await?;
-                if !res.success {
-                    return Ok((res, None));
-                }
-                let push_res = if also_push {
-                    Some(ops::push(&repo, "origin", &push_branch, false).await)
-                } else {
-                    None
-                };
-                Ok::<_, anyhow::Error>((res, push_res))
+                Ok::<_, anyhow::Error>(res)
             })
             .await
             .unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
@@ -7657,7 +7940,7 @@ impl GraftWindow {
                     return;
                 }
                 match outcome {
-                    Ok((commit_res, push_res)) => {
+                    Ok(commit_res) => {
                         if !commit_res.success {
                             let detail = if commit_res.combined.is_empty() {
                                 "git commit failed".to_string()
@@ -7684,6 +7967,9 @@ impl GraftWindow {
                             return;
                         }
 
+                        // Clear one-shot custom author after a successful commit.
+                        view.pending_commit_author_clear = true;
+
                         // Surface hook output drawer if hooks printed stderr or multi-line logs.
                         let has_stderr = !commit_res.stderr.trim().is_empty();
                         if has_stderr || commit_res.combined.lines().count() > 2 {
@@ -7692,49 +7978,24 @@ impl GraftWindow {
                             view.commit_hook_output_expanded = has_stderr;
                         }
 
-                        match push_res {
-                            Some(Err(push_err)) => {
-                                let err_text = format!("Committed, but push failed: {push_err}");
-                                view.record_console_log(cmd_label, err_text.clone(), false);
-                                view.status_message = format!("Error: {err_text}");
-                                view.show_toast(
-                                    graft_ui_shell::components::IntBannerKind::Error,
-                                    translate("toast.git_error"),
-                                    Some(err_text),
-                                    cx,
-                                );
-                                view.reload_repo(cx);
-                            }
-                            Some(Ok(_)) => {
-                                let ok_msg = format!("Committed & pushed to origin/{branch}");
-                                view.record_console_log(cmd_label, ok_msg.clone(), true);
-                                view.status_message = ok_msg.clone();
-                                view.show_toast(
-                                    graft_ui_shell::components::IntBannerKind::Success,
-                                    translate("toast.git_success"),
-                                    Some(ok_msg),
-                                    cx,
-                                );
-                                view.reload_repo(cx);
-                            }
-                            None => {
-                                let summary = commit_res
-                                    .stdout
-                                    .lines()
-                                    .next()
-                                    .unwrap_or("Commit created")
-                                    .trim();
-                                let ok_msg = format!("Committed: {summary}");
-                                view.record_console_log(cmd_label, ok_msg.clone(), true);
-                                view.status_message = ok_msg.clone();
-                                view.show_toast(
-                                    graft_ui_shell::components::IntBannerKind::Success,
-                                    translate("toast.git_success"),
-                                    Some(ok_msg),
-                                    cx,
-                                );
-                                view.reload_repo(cx);
-                            }
+                        let summary = commit_res
+                            .stdout
+                            .lines()
+                            .next()
+                            .unwrap_or("Commit created")
+                            .trim();
+                        let ok_msg = format!("Committed: {summary}");
+                        view.record_console_log(cmd_label, ok_msg.clone(), true);
+                        view.status_message = ok_msg.clone();
+                        view.show_toast(
+                            graft_ui_shell::components::IntBannerKind::Success,
+                            translate("toast.git_success"),
+                            Some(ok_msg),
+                            cx,
+                        );
+                        view.reload_repo(cx);
+                        if open_push_after {
+                            view.open_push_modal(cx);
                         }
                     }
                     Err(err) => {
@@ -9308,6 +9569,18 @@ impl Render for GraftWindow {
             self.last_window_title = desired_title;
         }
 
+        if self.pending_commit_input_clear {
+            self.pending_commit_input_clear = false;
+            self.commit_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
+        if self.pending_commit_author_clear {
+            self.pending_commit_author_clear = false;
+            self.commit_author_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+            });
+        }
         if has_repo
             && let Some(restore_text) = self.pending_commit_input_restore.take()
             && self.commit_input.read(cx).value().trim().is_empty()
@@ -10011,5 +10284,40 @@ mod review_fix_tests {
         assert_eq!(tabs, vec!["b", "d", "c", "a"]);
         assert!(!reorder_vec_item(&mut tabs, 1, 1));
         assert!(!reorder_vec_item(&mut tabs, 0, 9));
+    }
+
+    #[core::prelude::v1::test]
+    fn dirty_file_count_excludes_ignored_entries() {
+        let entries = vec![
+            graft_git_core::pool::FileStatusEntry {
+                path: "src/a.rs".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(graft_git_core::pool::ChangeKind::Modified),
+            },
+            graft_git_core::pool::FileStatusEntry {
+                path: "notes.txt".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(graft_git_core::pool::ChangeKind::Untracked),
+            },
+            graft_git_core::pool::FileStatusEntry {
+                path: "target/".into(),
+                original_path: None,
+                staged: None,
+                unstaged: Some(graft_git_core::pool::ChangeKind::Ignored),
+            },
+        ];
+        assert_eq!(count_dirty_status_entries(&entries), 2);
+    }
+
+    #[core::prelude::v1::test]
+    fn check_subject_line_length_flags_over_72_chars() {
+        let ok_72 = "a".repeat(72);
+        let ok_multiline = format!("{ok_72}\n\n{}", "b".repeat(120));
+        let too_long = "a".repeat(73);
+        assert!(check_subject_line_length(&ok_72).is_none());
+        assert!(check_subject_line_length(&ok_multiline).is_none());
+        assert_eq!(check_subject_line_length(&too_long), Some(73));
     }
 }

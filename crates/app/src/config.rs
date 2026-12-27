@@ -17,6 +17,14 @@ fn default_bottom_height() -> u32 {
     260
 }
 
+pub const COMMIT_COMPOSER_HEIGHT_DEFAULT_PX: u32 = 180;
+pub const COMMIT_COMPOSER_HEIGHT_MIN_PX: u32 = 116;
+pub const COMMIT_COMPOSER_HEIGHT_MAX_PX: u32 = 380;
+
+fn default_commit_composer_height() -> u32 {
+    COMMIT_COMPOSER_HEIGHT_DEFAULT_PX
+}
+
 pub const LOG_COL_AUTHOR_DEFAULT_PX: u32 = 96;
 pub const LOG_COL_AUTHOR_MIN_PX: u32 = 72;
 pub const LOG_COL_AUTHOR_MAX_PX: u32 = 240;
@@ -161,6 +169,10 @@ pub struct AppSettings {
     pub enable_system_notifications: bool,
     #[serde(default)]
     pub commit_gpg_sign: bool,
+    #[serde(default)]
+    pub commit_check_todo: bool,
+    #[serde(default)]
+    pub commit_check_line_length: bool,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default)]
@@ -205,6 +217,8 @@ impl Default for AppSettings {
             display_balloon_notifications: true,
             enable_system_notifications: false,
             commit_gpg_sign: false,
+            commit_check_todo: false,
+            commit_check_line_length: false,
             auto_check_updates: true,
             telemetry: TelemetryConfig::default(),
         }
@@ -288,6 +302,10 @@ pub struct AppState {
     pub bottom_dock_height_px: u32,
     #[serde(default = "default_true")]
     pub changes_tree_view: bool,
+    #[serde(default)]
+    pub changes_show_ignored: bool,
+    #[serde(default = "default_commit_composer_height")]
+    pub commit_composer_height_px: u32,
     #[serde(default = "default_log_col_author")]
     pub log_col_author_px: u32,
     #[serde(default = "default_log_col_date")]
@@ -499,6 +517,8 @@ impl Default for AppState {
             right_dock_width_px: 480,
             bottom_dock_height_px: default_bottom_height(),
             changes_tree_view: true,
+            changes_show_ignored: false,
+            commit_composer_height_px: default_commit_composer_height(),
             log_col_author_px: LOG_COL_AUTHOR_DEFAULT_PX,
             log_col_date_px: LOG_COL_DATE_DEFAULT_PX,
             log_col_hash_px: LOG_COL_HASH_DEFAULT_PX,
@@ -525,6 +545,9 @@ pub fn load_or_default_state(path: &Path) -> AppState {
         Ok(bytes) => {
             let mut state: AppState = serde_json::from_slice(&bytes).unwrap_or_default();
             state.clamp_log_columns();
+            state.commit_composer_height_px = state
+                .commit_composer_height_px
+                .clamp(COMMIT_COMPOSER_HEIGHT_MIN_PX, COMMIT_COMPOSER_HEIGHT_MAX_PX);
             state
         }
         Err(_) => AppState::default(),
@@ -735,5 +758,32 @@ mod tests {
         assert!(!parsed.telemetry.remote_upload_enabled);
         assert!(parsed.telemetry.remote_endpoint.is_none());
         assert!(parsed.telemetry.show_health_indicator);
+    }
+
+    #[test]
+    fn legacy_app_state_and_settings_deserialize_new_commit_defaults() {
+        let legacy_state = r#"{
+            "schema_version": 1,
+            "window_bounds": { "x": 0, "y": 0, "width": 1280, "height": 800 },
+            "last_repo_path": null,
+            "active_worktree_path": null,
+            "recent_repos": [],
+            "left_dock_width_px": 292,
+            "right_dock_width_px": 480
+        }"#;
+        let st: AppState = serde_json::from_str(legacy_state).expect("parse legacy state");
+        assert_eq!(st.commit_composer_height_px, 180);
+        assert!(!st.changes_show_ignored);
+
+        let legacy_settings = r#"{
+            "schema_version": 1,
+            "theme_mode": "Dark",
+            "locale": "En",
+            "worktree_path_template": "../<repo>-worktrees/<branch>"
+        }"#;
+        let cfg: AppSettings =
+            serde_json::from_str(legacy_settings).expect("parse legacy settings");
+        assert!(!cfg.commit_check_todo);
+        assert!(!cfg.commit_check_line_length);
     }
 }

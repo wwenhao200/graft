@@ -630,6 +630,21 @@ impl GraftWindow {
         } else {
             CheckState::Unchecked
         };
+        let gpg_sign_check = if draft.commit_gpg_sign {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let check_todo_state = if draft.commit_check_todo {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+        let check_line_len_state = if draft.commit_check_line_length {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
         let worktree_preview = resolve_worktree_path(
             &self.repo_root,
             &draft.worktree_path_template,
@@ -1356,6 +1371,49 @@ impl GraftWindow {
                             }))
                             .into_any_element(),
                     ))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(1.0))
+                            .my(p.s(4.0))
+                            .bg(rgb(t.hairline_border)),
+                    )
+                    .child(form_row(
+                        translate("changes.commit_gpg_sign"),
+                        IntCheckbox::new("set-commit-gpg-sign", gpg_sign_check, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| d.commit_gpg_sign = !d.commit_gpg_sign,
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(form_row(
+                        translate("changes.opt_check_todo"),
+                        IntCheckbox::new("set-commit-check-todo", check_todo_state, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| d.commit_check_todo = !d.commit_check_todo,
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                    ))
+                    .child(form_row(
+                        translate("changes.opt_check_line_length"),
+                        IntCheckbox::new("set-commit-check-line-len", check_line_len_state, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| d.commit_check_line_length = !d.commit_check_line_length,
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .into_any_element(),
+                    ))
                     .into_any_element()
             }
             SettingsCategory::Worktrees => div()
@@ -1947,6 +2005,41 @@ impl GraftWindow {
                 },
                 translate("changes.rollback"),
             ),
+            PendingConfirm::DiscardFiles { targets } => {
+                let mut reverted = 0usize;
+                let mut unstaged = 0usize;
+                let mut deleted = 0usize;
+                for tgt in targets {
+                    match tgt.kind {
+                        graft_git_core::ops::RollbackKind::TrackedToHead => reverted += 1,
+                        graft_git_core::ops::RollbackKind::UnstageAdded => unstaged += 1,
+                        graft_git_core::ops::RollbackKind::DeleteUntracked => deleted += 1,
+                    }
+                }
+                let mut lines = Vec::new();
+                if reverted > 0 {
+                    lines.push(
+                        translate("changes.rollback_summary_revert")
+                            .replace("{count}", &reverted.to_string()),
+                    );
+                }
+                if unstaged > 0 {
+                    lines.push(
+                        translate("changes.rollback_summary_unstage")
+                            .replace("{count}", &unstaged.to_string()),
+                    );
+                }
+                if deleted > 0 {
+                    lines.push(
+                        translate("changes.rollback_summary_delete")
+                            .replace("{count}", &deleted.to_string()),
+                    );
+                }
+                (lines.join("\n"), translate("changes.rollback"))
+            }
+            PendingConfirm::CommitCheckWarnings { warnings, .. } => {
+                (warnings.join("\n\n"), translate("changes.commit_anyway"))
+            }
             PendingConfirm::ResetHard { target_ref } => (
                 format!(
                     "{} '{target_ref}'? {}",
@@ -2016,6 +2109,8 @@ impl GraftWindow {
         };
 
         let is_apply_patch = matches!(pending, PendingConfirm::ApplyPatchFile { .. });
+        let is_commit_check = matches!(pending, PendingConfirm::CommitCheckWarnings { .. });
+        let is_rollback_multi = matches!(pending, PendingConfirm::DiscardFiles { .. });
         let (is_wide, alert_kind) = match pending {
             PendingConfirm::DiscardFile { .. }
             | PendingConfirm::DeleteBranch { .. }
@@ -2023,31 +2118,39 @@ impl GraftWindow {
             | PendingConfirm::DeleteTag { .. }
             | PendingConfirm::CloseDirtyFileTab { .. }
             | PendingConfirm::DeleteProjectEntry { .. } => (false, IntAlertKind::Warning),
-            PendingConfirm::ForceRemoveWorktree { .. } => (true, IntAlertKind::Warning),
+            PendingConfirm::DiscardFiles { .. }
+            | PendingConfirm::CommitCheckWarnings { .. }
+            | PendingConfirm::ForceRemoveWorktree { .. } => (true, IntAlertKind::Warning),
             PendingConfirm::ResetHard { .. }
             | PendingConfirm::DropCommit { .. }
             | PendingConfirm::DropCommits { .. } => (true, IntAlertKind::Error),
             PendingConfirm::ApplyPatchFile { .. } => (true, IntAlertKind::Info),
         };
 
-        IntAlertDialog::new(
-            "destructive-confirm-dialog",
-            if is_apply_patch {
-                translate("dnd.apply_patch_title")
-            } else {
-                translate("dialog.destructive_title")
-            },
-            summary,
-            p,
-        )
-        .kind(alert_kind)
-        .wide(is_wide)
-        .on_cancel(cx.listener(|this, _, _, cx| {
-            this.pending_confirm = None;
-            cx.notify();
-        }))
-        .secondary_action(
-            IntButton::new("btn-confirm-cancel", translate("dialog.cancel"), p)
+        let dialog_title = if is_apply_patch {
+            translate("dnd.apply_patch_title")
+        } else if is_commit_check {
+            translate("changes.commit_checks_title")
+        } else if is_rollback_multi {
+            translate("changes.rollback_confirm_title")
+        } else {
+            translate("dialog.destructive_title")
+        };
+        let cancel_label = if is_commit_check {
+            translate("changes.review_changes")
+        } else {
+            translate("dialog.cancel")
+        };
+
+        IntAlertDialog::new("destructive-confirm-dialog", dialog_title, summary, p)
+            .kind(alert_kind)
+            .wide(is_wide)
+            .on_cancel(cx.listener(|this, _, _, cx| {
+                this.pending_confirm = None;
+                cx.notify();
+            }))
+            .secondary_action(
+                IntButton::new("btn-confirm-cancel", cancel_label, p)
                 .variant(IntButtonVariant::Secondary)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.pending_confirm = None;
