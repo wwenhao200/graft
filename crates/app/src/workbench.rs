@@ -1797,6 +1797,11 @@ impl GraftWindow {
             .focus_handle(cx)
             .is_focused(window)
             || self
+                .commit_author_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
                 .palette_input
                 .read(cx)
                 .focus_handle(cx)
@@ -8586,7 +8591,19 @@ impl GraftWindow {
             || self.pending_rebase.is_some()
             || self.pending_remotes.is_some()
             || self.revision_browser.is_some()
-            || self.patch_preview.is_some();
+            || self.patch_preview.is_some()
+            || self.commit_options_open;
+
+        if !input_focused
+            && primary
+            && mods.alt
+            && !mods.shift
+            && key == "p"
+            && self.shell.active_pane == ActivePane::LeftDock(ToolPanel::Commit)
+        {
+            self.toggle_changes_tree_view(cx);
+            return;
+        }
 
         if !input_focused
             && !primary
