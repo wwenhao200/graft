@@ -3,6 +3,7 @@
 
 use crate::ROW_HEIGHT_DEFAULT_PX;
 use crate::components::palette::IntUiPalette;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::ops::Range;
@@ -73,8 +74,11 @@ pub struct IntListRow {
     leading: Option<AnyElement>,
     label: Option<SharedString>,
     label_color: Option<u32>,
+    label_weight: Option<FontWeight>,
     label_highlights: Vec<Range<usize>>,
     secondary: Option<SharedString>,
+    no_truncate_secondary: bool,
+    tooltip: Option<SharedString>,
     trailing: Vec<AnyElement>,
     hover_actions: Vec<AnyElement>,
     on_click: Option<ClickHandler>,
@@ -95,8 +99,11 @@ impl IntListRow {
             leading: None,
             label: None,
             label_color: None,
+            label_weight: None,
             label_highlights: Vec::new(),
             secondary: None,
+            no_truncate_secondary: false,
+            tooltip: None,
             trailing: Vec::new(),
             hover_actions: Vec::new(),
             on_click: None,
@@ -150,6 +157,11 @@ impl IntListRow {
         self
     }
 
+    pub fn label_weight(mut self, weight: FontWeight) -> Self {
+        self.label_weight = Some(weight);
+        self
+    }
+
     pub fn highlight_ranges(mut self, ranges: Vec<Range<usize>>) -> Self {
         self.label_highlights = ranges;
         self
@@ -157,6 +169,17 @@ impl IntListRow {
 
     pub fn secondary(mut self, text: impl Into<SharedString>) -> Self {
         self.secondary = Some(text.into());
+        self
+    }
+
+    /// Allow label and secondary path text to expand naturally for horizontal scroll containers.
+    pub fn no_truncate_secondary(mut self) -> Self {
+        self.no_truncate_secondary = true;
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -194,18 +217,23 @@ impl RenderOnce for IntListRow {
         let hover_overlay_bg = sel_bg.unwrap_or(t.hover_surface);
         let group_name = SharedString::from(format!("int-row-{}", self.id));
 
-        let _has_secondary = self.secondary.is_some();
+        let no_trunc = self.no_truncate_secondary;
+        let label_weight = self.label_weight;
         let label_el = self.label.map(|text| {
             let segments = split_highlight_segments(&text, &self.label_highlights);
             let mut container = div()
                 .flex()
                 .items_center()
-                .min_w_0()
-                .flex_shrink(1.0)
-                .overflow_hidden()
-                .text_ellipsis()
+                .when(!no_trunc, |el| {
+                    el.min_w_0()
+                        .flex_shrink(1.0)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                })
+                .when(no_trunc, |el| el.flex_shrink_0())
                 .whitespace_nowrap()
                 .text_size(self.palette.font(13.0))
+                .when_some(label_weight, |el, w| el.font_weight(w))
                 .text_color(rgb(text_col));
             for (seg, is_match) in segments {
                 container = container.child(
@@ -229,9 +257,8 @@ impl RenderOnce for IntListRow {
             .relative()
             .group(group_name.clone())
             .h(p.s(self.height_px))
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
+            .min_w_full()
+            .when(!no_trunc, |el| el.w_full().min_w_0().overflow_hidden())
             .pl(px(left_pad))
             .pr(p.s(6.0))
             .flex()
@@ -261,19 +288,21 @@ impl RenderOnce for IntListRow {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(p.s(6.0))
-                    .overflow_hidden()
+                    .when(!no_trunc, |el| el.min_w_0().overflow_hidden())
                     .when_some(label_el, |el, lbl| el.child(lbl))
                     .when_some(self.secondary, |el, sec| {
                         el.child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .overflow_hidden()
-                                .text_ellipsis()
+                                .when(!no_trunc, |el| {
+                                    el.min_w_0()
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                })
+                                .when(no_trunc, |el| el.flex_shrink_0())
                                 .whitespace_nowrap()
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
@@ -309,11 +338,35 @@ impl RenderOnce for IntListRow {
                 )
             });
 
+        if let Some(tip) = self.tooltip {
+            row = row.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+        }
+
         if !self.disabled
             && let Some(cb) = self.on_click
         {
             row = row.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graft_theme_intui::IntUiMode;
+
+    #[::core::prelude::v1::test]
+    fn list_row_builder_accepts_no_truncate_weight_and_tooltip() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let row = IntListRow::new("row-test", &p)
+            .label("Changes")
+            .label_weight(FontWeight::SEMIBOLD)
+            .secondary("3 files")
+            .no_truncate_secondary()
+            .tooltip("Changes — 3 files");
+        assert!(row.no_truncate_secondary);
+        assert_eq!(row.label_weight, Some(FontWeight::SEMIBOLD));
+        assert_eq!(row.tooltip.as_deref(), Some("Changes — 3 files"));
     }
 }

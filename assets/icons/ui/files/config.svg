@@ -1,0 +1,6 @@
+<!-- Copyright 2026 Graft Contributors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+<circle cx="8" cy="8" r="2.25" stroke="currentColor" stroke-width="1"/>
+<path d="M8 2.25V3.75M8 12.25V13.75M2.25 8H3.75M12.25 8H13.75M3.9 3.9L5 5M11 11L12.1 12.1M12.1 3.9L11 5M5 11L3.9 12.1" stroke="currentColor" stroke-width="1" stroke-linecap="round"/>
+</svg>

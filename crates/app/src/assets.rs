@@ -313,6 +313,42 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         "icons/ui/stripe/terminal_20x20.svg",
         include_bytes!("../../../assets/icons/ui/stripe/terminal_20x20.svg"),
     ),
+    (
+        "icons/ui/eye.svg",
+        include_bytes!("../../../assets/icons/ui/eye.svg"),
+    ),
+    (
+        "icons/ui/locate.svg",
+        include_bytes!("../../../assets/icons/ui/locate.svg"),
+    ),
+    (
+        "icons/ui/files/code.svg",
+        include_bytes!("../../../assets/icons/ui/files/code.svg"),
+    ),
+    (
+        "icons/ui/files/class.svg",
+        include_bytes!("../../../assets/icons/ui/files/class.svg"),
+    ),
+    (
+        "icons/ui/files/markdown.svg",
+        include_bytes!("../../../assets/icons/ui/files/markdown.svg"),
+    ),
+    (
+        "icons/ui/files/config.svg",
+        include_bytes!("../../../assets/icons/ui/files/config.svg"),
+    ),
+    (
+        "icons/ui/files/shell.svg",
+        include_bytes!("../../../assets/icons/ui/files/shell.svg"),
+    ),
+    (
+        "icons/ui/files/json.svg",
+        include_bytes!("../../../assets/icons/ui/files/json.svg"),
+    ),
+    (
+        "icons/ui/files/text.svg",
+        include_bytes!("../../../assets/icons/ui/files/text.svg"),
+    ),
 ];
 
 impl AssetSource for GraftAssets {
@@ -399,6 +435,33 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing required SVG icon {key}"));
             let text = std::str::from_utf8(&loaded).expect("valid utf-8 svg");
             assert!(text.contains("<svg"), "{key} must contain <svg");
+        }
+    }
+
+    #[test]
+    fn bundled_commit_panel_icons_load_as_valid_svg() {
+        let required = [
+            "icons/ui/eye.svg",
+            "icons/ui/locate.svg",
+            "icons/ui/files/code.svg",
+            "icons/ui/files/class.svg",
+            "icons/ui/files/markdown.svg",
+            "icons/ui/files/config.svg",
+            "icons/ui/files/shell.svg",
+            "icons/ui/files/json.svg",
+            "icons/ui/files/text.svg",
+        ];
+        for key in required {
+            let loaded = GraftAssets
+                .load(key)
+                .expect("asset load should not error")
+                .unwrap_or_else(|| panic!("missing required Commit panel SVG icon {key}"));
+            let text = std::str::from_utf8(&loaded).expect("valid utf-8 svg");
+            assert!(text.contains("<svg"), "{key} must contain <svg");
+            assert!(
+                text.contains(r#"viewBox="0 0 16 16""#),
+                "{key} must use 16x16 viewBox"
+            );
         }
     }
 }

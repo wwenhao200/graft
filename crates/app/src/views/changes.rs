@@ -221,6 +221,7 @@ fn change_code(kind: Option<ChangeKind>) -> char {
         Some(ChangeKind::Copied) => 'C',
         Some(ChangeKind::Untracked) => '?',
         Some(ChangeKind::Conflicted) => 'U',
+        Some(ChangeKind::Ignored) => '!',
         None => ' ',
     }
 }
@@ -234,6 +235,7 @@ fn git_status_color(entry: &FileStatusEntry, p: &IntUiPalette) -> u32 {
         Some(ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::Copied) => t.git_modified,
         Some(ChangeKind::Deleted) => t.git_deleted,
         Some(ChangeKind::Untracked) => t.git_untracked,
+        Some(ChangeKind::Ignored) => t.text_muted,
         None => t.text_primary,
     }
 }

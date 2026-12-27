@@ -670,6 +670,7 @@ fn change_kind_priority(kind: ChangeKind) -> u8 {
         ChangeKind::Added => 3,
         ChangeKind::Deleted => 2,
         ChangeKind::Untracked => 1,
+        ChangeKind::Ignored => 0,
     }
 }
 
@@ -681,6 +682,7 @@ fn change_kind_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
         ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::Copied => t.git_modified,
         ChangeKind::Deleted => t.git_deleted,
         ChangeKind::Untracked => t.git_untracked,
+        ChangeKind::Ignored => t.text_muted,
     }
 }
 

@@ -253,6 +253,7 @@ impl RenderOnce for IntTextField {
 pub struct IntTextArea {
     id: ElementId,
     height_px: f32,
+    flex_fill: bool,
     focused: bool,
     disabled: bool,
     monospace: bool,
@@ -266,6 +267,7 @@ impl IntTextArea {
         Self {
             id: id.into(),
             height_px: 88.0,
+            flex_fill: false,
             focused: false,
             disabled: false,
             monospace: false,
@@ -277,7 +279,18 @@ impl IntTextArea {
 
     pub fn height(mut self, height_px: f32) -> Self {
         self.height_px = height_px;
+        self.flex_fill = false;
         self
+    }
+
+    /// Stretch vertically inside a flex column container instead of using a fixed pixel height.
+    pub fn flex_fill(mut self) -> Self {
+        self.flex_fill = true;
+        self
+    }
+
+    pub fn is_flex_fill(&self) -> bool {
+        self.flex_fill
     }
 
     pub fn focused(mut self, focused: bool) -> Self {
@@ -359,7 +372,8 @@ impl RenderOnce for IntTextArea {
         div()
             .id(self.id)
             .relative()
-            .h(p.s(self.height_px))
+            .when(self.flex_fill, |el| el.flex_1().min_h(p.s(64.0)))
+            .when(!self.flex_fill, |el| el.h(p.s(self.height_px)))
             .w_full()
             .rounded(p.s(CONTROL_RADIUS_PX as f32))
             .bg(rgb(if self.disabled {
@@ -415,5 +429,14 @@ mod tests {
             disabled.resolved_border_and_ring(),
             (p.tokens.disabled_border, None)
         );
+    }
+
+    #[::core::prelude::v1::test]
+    fn text_area_flex_fill_toggles_height_mode() {
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let fixed = IntTextArea::new("ta-fixed", &p).height(120.0);
+        assert!(!fixed.is_flex_fill());
+        let flexible = IntTextArea::new("ta-flex", &p).flex_fill();
+        assert!(flexible.is_flex_fill());
     }
 }

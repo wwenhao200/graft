@@ -15,6 +15,7 @@ pub(crate) fn commit_change_color(kind: ChangeKind, p: &IntUiPalette) -> u32 {
         ChangeKind::Deleted => t.git_deleted,
         ChangeKind::Conflicted => t.git_conflict,
         ChangeKind::Untracked => t.git_untracked,
+        ChangeKind::Ignored => t.text_muted,
     }
 }
 
@@ -27,6 +28,7 @@ pub(super) fn commit_change_code(kind: ChangeKind) -> &'static str {
         ChangeKind::Copied => "C",
         ChangeKind::Conflicted => "U",
         ChangeKind::Untracked => "?",
+        ChangeKind::Ignored => "!",
     }
 }
 

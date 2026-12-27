@@ -7635,6 +7635,7 @@ impl GraftWindow {
                         signoff,
                         no_verify,
                         gpg_sign,
+                        author: None,
                     },
                 )
                 .await?;
