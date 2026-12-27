@@ -55,177 +55,217 @@ pub struct DagRowLayout {
     pub is_merge: bool,
 }
 
-/// Deterministic topological lane allocator for virtualized Commit Log Canvas DAG rendering.
-pub fn compute_dag_lanes(commits: &[CommitNode]) -> Vec<DagRowLayout> {
-    let mut active_lanes: Vec<Option<String>> = Vec::new();
-    let mut rows = Vec::with_capacity(commits.len());
+/// Incremental topological lane allocator for virtualized Commit Log Canvas DAG rendering.
+///
+/// Retaining this state across paginated appends allows new commit pages to be laid out in
+/// O(page_size) instead of recomputing the entire commit history from row 0.
+#[derive(Debug, Default, Clone)]
+pub struct DagLaneState {
+    active_lanes: Vec<Option<String>>,
+}
 
-    for commit in commits {
-        let (lane, has_incoming_top) = if let Some(idx) = active_lanes
-            .iter()
-            .position(|slot| slot.as_deref() == Some(commit.oid.as_str()))
-        {
-            (idx, true)
-        } else if let Some(empty_idx) = active_lanes.iter().position(|s| s.is_none()) {
-            active_lanes[empty_idx] = Some(commit.oid.clone());
-            (empty_idx, false)
-        } else {
-            active_lanes.push(Some(commit.oid.clone()));
-            (active_lanes.len() - 1, false)
-        };
+impl DagLaneState {
+    pub fn clear(&mut self) {
+        self.active_lanes.clear();
+    }
 
-        // Collect pass-through rails (other active lanes) and any duplicate rails converging into
-        // this commit from the right (so the primary trunk stays on the leftmost lane).
-        let mut pass_through_lanes = Vec::new();
-        let mut incoming_edges = Vec::new();
-        for (i, slot) in active_lanes.iter().enumerate() {
-            if i == lane {
-                continue;
-            }
-            if slot.as_deref() == Some(commit.oid.as_str()) {
-                incoming_edges.push(DagEdge {
-                    from_lane: i,
-                    to_lane: lane,
-                    color_index: i % 6,
-                    kind: EdgeKind::BranchOut,
-                });
-            } else if slot.is_some() {
-                pass_through_lanes.push(i);
-            }
+    /// Append layout rows for `new_commits` onto `rows`, updating only the boundary seam
+    /// `(prev_last, first_new)` and the newly appended rows.
+    pub fn append_commits(&mut self, new_commits: &[CommitNode], rows: &mut Vec<DagRowLayout>) {
+        if new_commits.is_empty() {
+            return;
         }
+        let start_idx = rows.len();
+        rows.reserve(new_commits.len());
 
-        // Release this commit's slot and any duplicate slots that just converged into it.
-        for slot in &mut active_lanes {
-            if slot.as_deref() == Some(commit.oid.as_str()) {
-                *slot = None;
-            }
-        }
-
-        let mut parent_lanes = Vec::with_capacity(commit.parents.len());
-        let mut edges = Vec::with_capacity(commit.parents.len());
-
-        for (idx, parent_oid) in commit.parents.iter().enumerate() {
-            let existing = active_lanes
+        for commit in new_commits {
+            let (lane, has_incoming_top) = if let Some(idx) = self
+                .active_lanes
                 .iter()
-                .position(|s| s.as_deref() == Some(parent_oid.as_str()));
+                .position(|slot| slot.as_deref() == Some(commit.oid.as_str()))
+            {
+                (idx, true)
+            } else if let Some(empty_idx) = self.active_lanes.iter().position(|s| s.is_none()) {
+                self.active_lanes[empty_idx] = Some(commit.oid.clone());
+                (empty_idx, false)
+            } else {
+                self.active_lanes.push(Some(commit.oid.clone()));
+                (self.active_lanes.len() - 1, false)
+            };
 
-            if idx == 0 {
-                if let Some(ex) = existing.filter(|&ex| ex < lane) {
-                    // Branch tail rejoining an existing rail to the left: curve directly into it
-                    // and free this branch lane immediately.
+            // Collect pass-through rails (other active lanes) and any duplicate rails converging into
+            // this commit from the right (so the primary trunk stays on the leftmost lane).
+            let mut pass_through_lanes = Vec::new();
+            let mut incoming_edges = Vec::new();
+            for (i, slot) in self.active_lanes.iter().enumerate() {
+                if i == lane {
+                    continue;
+                }
+                if slot.as_deref() == Some(commit.oid.as_str()) {
+                    incoming_edges.push(DagEdge {
+                        from_lane: i,
+                        to_lane: lane,
+                        color_index: i % 6,
+                        kind: EdgeKind::BranchOut,
+                    });
+                } else if slot.is_some() {
+                    pass_through_lanes.push(i);
+                }
+            }
+
+            // Release this commit's slot and any duplicate slots that just converged into it.
+            for slot in &mut self.active_lanes {
+                if slot.as_deref() == Some(commit.oid.as_str()) {
+                    *slot = None;
+                }
+            }
+
+            let mut parent_lanes = Vec::with_capacity(commit.parents.len());
+            let mut edges = Vec::with_capacity(commit.parents.len());
+
+            for (idx, parent_oid) in commit.parents.iter().enumerate() {
+                let existing = self
+                    .active_lanes
+                    .iter()
+                    .position(|s| s.as_deref() == Some(parent_oid.as_str()));
+
+                if idx == 0 {
+                    if let Some(ex) = existing.filter(|&ex| ex < lane) {
+                        // Branch tail rejoining an existing rail to the left: curve directly into it
+                        // and free this branch lane immediately.
+                        parent_lanes.push(ex);
+                        edges.push(DagEdge {
+                            from_lane: lane,
+                            to_lane: ex,
+                            color_index: lane % 6,
+                            kind: EdgeKind::BranchOut,
+                        });
+                    } else {
+                        // Keep primary lineage straight on the current lane (if another right-hand
+                        // rail also targets `parent_oid`, it will converge smoothly on the parent row).
+                        self.active_lanes[lane] = Some(parent_oid.clone());
+                        parent_lanes.push(lane);
+                        edges.push(DagEdge {
+                            from_lane: lane,
+                            to_lane: lane,
+                            color_index: lane % 6,
+                            kind: EdgeKind::Straight,
+                        });
+                    }
+                } else if let Some(ex) = existing {
                     parent_lanes.push(ex);
                     edges.push(DagEdge {
                         from_lane: lane,
                         to_lane: ex,
-                        color_index: lane % 6,
-                        kind: EdgeKind::BranchOut,
+                        color_index: ex % 6,
+                        kind: if ex == lane {
+                            EdgeKind::Straight
+                        } else {
+                            EdgeKind::MergeIn
+                        },
                     });
                 } else {
-                    // Keep primary lineage straight on the current lane (if another right-hand
-                    // rail also targets `parent_oid`, it will converge smoothly on the parent row).
-                    active_lanes[lane] = Some(parent_oid.clone());
-                    parent_lanes.push(lane);
-                    edges.push(DagEdge {
-                        from_lane: lane,
-                        to_lane: lane,
-                        color_index: lane % 6,
-                        kind: EdgeKind::Straight,
-                    });
-                }
-            } else if let Some(ex) = existing {
-                parent_lanes.push(ex);
-                edges.push(DagEdge {
-                    from_lane: lane,
-                    to_lane: ex,
-                    color_index: ex % 6,
-                    kind: if ex == lane {
-                        EdgeKind::Straight
-                    } else {
-                        EdgeKind::MergeIn
-                    },
-                });
-            } else {
-                let target_lane =
-                    if let Some(empty_idx) = active_lanes.iter().position(|s| s.is_none()) {
-                        active_lanes[empty_idx] = Some(parent_oid.clone());
+                    let target_lane = if let Some(empty_idx) =
+                        self.active_lanes.iter().position(|s| s.is_none())
+                    {
+                        self.active_lanes[empty_idx] = Some(parent_oid.clone());
                         empty_idx
                     } else {
-                        active_lanes.push(Some(parent_oid.clone()));
-                        active_lanes.len() - 1
+                        self.active_lanes.push(Some(parent_oid.clone()));
+                        self.active_lanes.len() - 1
                     };
-                parent_lanes.push(target_lane);
-                edges.push(DagEdge {
-                    from_lane: lane,
-                    to_lane: target_lane,
-                    color_index: target_lane % 6,
-                    kind: if target_lane == lane {
-                        EdgeKind::Straight
-                    } else {
-                        EdgeKind::MergeIn
-                    },
-                });
+                    parent_lanes.push(target_lane);
+                    edges.push(DagEdge {
+                        from_lane: lane,
+                        to_lane: target_lane,
+                        color_index: target_lane % 6,
+                        kind: if target_lane == lane {
+                            EdgeKind::Straight
+                        } else {
+                            EdgeKind::MergeIn
+                        },
+                    });
+                }
             }
+
+            while matches!(self.active_lanes.last(), Some(None)) {
+                self.active_lanes.pop();
+            }
+
+            rows.push(DagRowLayout {
+                oid: commit.oid.clone(),
+                lane,
+                color_index: lane % 6,
+                has_incoming_top,
+                incoming_edges,
+                pass_through_lanes,
+                parent_lanes,
+                edges,
+                top_segments: Vec::new(),
+                bottom_segments: Vec::new(),
+                is_merge: commit.parents.len() > 1,
+            });
         }
 
-        while matches!(active_lanes.last(), Some(None)) {
-            active_lanes.pop();
-        }
+        // Recompute half-row segments starting from the seam row immediately preceding the
+        // appended chunk so `rows[start_idx - 1].bottom_segments` and `rows[start_idx].top_segments`
+        // stay collinear across page boundaries.
+        let seam_start = start_idx.saturating_sub(1);
+        for r in seam_start..rows.len() {
+            rows[r].bottom_segments.clear();
+            if r + 1 < rows.len() {
+                rows[r + 1].top_segments.clear();
+            }
 
-        rows.push(DagRowLayout {
-            oid: commit.oid.clone(),
-            lane,
-            color_index: lane % 6,
-            has_incoming_top,
-            incoming_edges,
-            pass_through_lanes,
-            parent_lanes,
-            edges,
-            top_segments: Vec::new(),
-            bottom_segments: Vec::new(),
-            is_merge: commit.parents.len() > 1,
-        });
-    }
+            let mut links: Vec<(usize, usize, usize)> =
+                Vec::with_capacity(rows[r].pass_through_lanes.len() + rows[r].edges.len());
+            for &pt in &rows[r].pass_through_lanes {
+                links.push((pt, pt, pt % 6));
+            }
+            for edge in &rows[r].edges {
+                links.push((edge.from_lane, edge.to_lane, edge.color_index));
+            }
 
-    // Build collinear IntelliJ IDEA-style half-row segments across every adjacent row pair
-    // `(r, r + 1)` so branch splits and merges render as crisp, continuous straight diagonals
-    // meeting at the exact midpoint `from_lane + to_lane` on the row seam.
-    for r in 0..rows.len() {
-        let mut links: Vec<(usize, usize, usize)> = Vec::new();
-        for &pt in &rows[r].pass_through_lanes {
-            links.push((pt, pt, pt % 6));
-        }
-        for edge in &rows[r].edges {
-            links.push((edge.from_lane, edge.to_lane, edge.color_index));
-        }
-
-        if r + 1 < rows.len() {
-            let next_incoming = rows[r + 1].incoming_edges.clone();
-            for inc in &next_incoming {
+            if r + 1 < rows.len() && !rows[r + 1].incoming_edges.is_empty() {
                 for link in &mut links {
-                    if link.1 == inc.from_lane {
+                    if let Some(inc) = rows[r + 1]
+                        .incoming_edges
+                        .iter()
+                        .find(|inc| inc.from_lane == link.1)
+                    {
                         link.1 = inc.to_lane;
                     }
                 }
             }
-        }
 
-        for (from_lane, to_lane, color_index) in links {
-            let mid_x2 = from_lane + to_lane;
-            rows[r].bottom_segments.push(DagSegment {
-                top_lane_x2: from_lane * 2,
-                bottom_lane_x2: mid_x2,
-                color_index,
-            });
+            rows[r].bottom_segments.reserve(links.len());
             if r + 1 < rows.len() {
-                rows[r + 1].top_segments.push(DagSegment {
-                    top_lane_x2: mid_x2,
-                    bottom_lane_x2: to_lane * 2,
+                rows[r + 1].top_segments.reserve(links.len());
+            }
+            for (from_lane, to_lane, color_index) in links {
+                let mid_x2 = from_lane + to_lane;
+                rows[r].bottom_segments.push(DagSegment {
+                    top_lane_x2: from_lane * 2,
+                    bottom_lane_x2: mid_x2,
                     color_index,
                 });
+                if r + 1 < rows.len() {
+                    rows[r + 1].top_segments.push(DagSegment {
+                        top_lane_x2: mid_x2,
+                        bottom_lane_x2: to_lane * 2,
+                        color_index,
+                    });
+                }
             }
         }
     }
+}
 
+/// Deterministic topological lane allocator for virtualized Commit Log Canvas DAG rendering.
+pub fn compute_dag_lanes(commits: &[CommitNode]) -> Vec<DagRowLayout> {
+    let mut state = DagLaneState::default();
+    let mut rows = Vec::with_capacity(commits.len());
+    state.append_commits(commits, &mut rows);
     rows
 }
 
@@ -374,5 +414,48 @@ mod tests {
         let layout = compute_dag_lanes(&commits);
         assert_eq!(layout.len(), 10_000);
         assert!(layout.iter().all(|r| r.lane == 0));
+    }
+
+    #[test]
+    fn incremental_dag_append_matches_full_computation() {
+        let commits = vec![
+            CommitNode {
+                oid: "c4".into(),
+                parents: vec!["c3".into(), "c2b".into()],
+                summary: "Merge".into(),
+                author: "dev".into(),
+                timestamp: 4,
+            },
+            CommitNode {
+                oid: "c2b".into(),
+                parents: vec!["c1".into()],
+                summary: "Side".into(),
+                author: "dev".into(),
+                timestamp: 3,
+            },
+            CommitNode {
+                oid: "c3".into(),
+                parents: vec!["c1".into()],
+                summary: "Main".into(),
+                author: "dev".into(),
+                timestamp: 2,
+            },
+            CommitNode {
+                oid: "c1".into(),
+                parents: vec![],
+                summary: "Root".into(),
+                author: "dev".into(),
+                timestamp: 1,
+            },
+        ];
+
+        let full = compute_dag_lanes(&commits);
+        for split in 1..commits.len() {
+            let mut state = DagLaneState::default();
+            let mut inc = Vec::new();
+            state.append_commits(&commits[..split], &mut inc);
+            state.append_commits(&commits[split..], &mut inc);
+            assert_eq!(inc, full, "mismatch when splitting at {split}");
+        }
     }
 }

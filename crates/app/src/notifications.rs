@@ -165,6 +165,65 @@ fn deliver_os_notification(title: &str, body: Option<&str>) -> anyhow::Result<()
 
 #[cfg(all(feature = "gui", target_os = "macos"))]
 fn deliver_os_notification(title: &str, body: Option<&str>) -> anyhow::Result<()> {
+    if is_macos_app_bundle() {
+        deliver_macos_user_notification(title, body)
+    } else {
+        deliver_macos_osascript(title, body)
+    }
+}
+
+/// Returns true when the current process is launched from a packaged `.app` bundle
+/// with a valid `CFBundleIdentifier`. Calling `UNUserNotificationCenter::currentNotificationCenter()`
+/// from an unbundled `cargo run` binary raises an Objective-C `NSInternalInconsistencyException`,
+/// so we check the bundle identifier first and fall back to `osascript` in dev builds.
+#[cfg(all(feature = "gui", target_os = "macos"))]
+fn is_macos_app_bundle() -> bool {
+    use objc2_foundation::NSBundle;
+    NSBundle::mainBundle().bundleIdentifier().is_some()
+}
+
+#[cfg(all(feature = "gui", target_os = "macos"))]
+fn deliver_macos_user_notification(title: &str, body: Option<&str>) -> anyhow::Result<()> {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
+        UNNotificationSound, UNUserNotificationCenter,
+    };
+
+    static AUTH_REQUESTED: OnceLock<()> = OnceLock::new();
+    static NOTIFY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    AUTH_REQUESTED.get_or_init(|| {
+        let handler = RcBlock::new(|_granted: Bool, _err: *mut NSError| {});
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &handler,
+        );
+    });
+
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(title));
+    if let Some(body_text) = body.map(str::trim).filter(|s| !s.is_empty()) {
+        content.setBody(&NSString::from_str(body_text));
+    }
+    content.setSound(Some(&UNNotificationSound::defaultSound()));
+
+    let seq = NOTIFY_SEQ.fetch_add(1, Ordering::Relaxed);
+    let identifier = NSString::from_str(&format!("dev.graft.app.notify.{seq}"));
+    let request =
+        UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier, &content, None);
+    center.addNotificationRequest_withCompletionHandler(&request, None);
+    Ok(())
+}
+
+#[cfg(all(feature = "gui", target_os = "macos"))]
+fn deliver_macos_osascript(title: &str, body: Option<&str>) -> anyhow::Result<()> {
     use std::process::{Command, Stdio};
 
     let script = build_macos_applescript(title, body);

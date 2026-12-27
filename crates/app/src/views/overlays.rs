@@ -2634,7 +2634,7 @@ impl GraftWindow {
                     .py(p.s(2.0))
                     .flex()
                     .flex_col()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .overflow_x_hidden()
                     .when(is_loading, |el| {
                         el.child(
@@ -5898,8 +5898,11 @@ impl GraftWindow {
                 } else {
                     total_closable > 0
                 };
+                let (left_closable, right_closable) = self.center_tab_side_counts(tab);
                 let tab_close = tab.clone();
                 let tab_close_others = tab.clone();
+                let tab_close_left = tab.clone();
+                let tab_close_right = tab.clone();
 
                 let mut out: Vec<IntMenuItem> = vec![
                     IntMenuItem::action("ctx-tab-close", translate("context.close_tab"))
@@ -5928,6 +5931,21 @@ impl GraftWindow {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.context_menu = None;
                         this.close_other_center_tabs(&tab_close_others, cx);
+                    })),
+                    IntMenuItem::action("ctx-tab-close-left", translate("context.close_tabs_left"))
+                        .disabled(left_closable == 0)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.close_center_tabs_to_left(&tab_close_left, cx);
+                        })),
+                    IntMenuItem::action(
+                        "ctx-tab-close-right",
+                        translate("context.close_tabs_right"),
+                    )
+                    .disabled(right_closable == 0)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.close_center_tabs_to_right(&tab_close_right, cx);
                     })),
                     IntMenuItem::action("ctx-tab-close-all", translate("context.close_all_tabs"))
                         .disabled(total_closable == 0)

@@ -258,16 +258,45 @@ fn ref_priority(kind: BranchPillKind) -> u8 {
     }
 }
 
+/// Prefetch window (in rows) before the end of the loaded commit list.
+/// Triggering the next page while the user is still ~40 rows above the bottom
+/// avoids hitting the footer and eliminates scrollbar thumb bounce.
+pub(crate) const COMMIT_LOG_PREFETCH_ROWS: usize = 40;
+
 /// Total virtual row count for the commit log `uniform_list`, reserving one
-/// fixed-height footer row for explicit "Load more commits..." pagination so
-/// scrolling or dragging the scrollbar thumb never auto-expands `content_size`
-/// mid-scroll and causes the thumb to bounce between the bottom and middle.
+/// fixed-height footer row for loading status / manual fallback when filters
+/// match fewer than one viewport of commits.
 pub(crate) fn commit_log_virtual_row_count(matched_count: usize, has_more_commits: bool) -> usize {
     if matched_count == 0 {
         0
     } else {
         matched_count + usize::from(has_more_commits)
     }
+}
+
+/// Decide whether scrolling near the bottom of the commit log should schedule a
+/// deferred `load_more_commits` call.
+///
+/// Guards:
+/// - `range_start > 0`: user must have scrolled down (prevents runaway auto-fetching
+///   when a strict filter matches only a handful of rows at the top).
+/// - `loaded_commits > last_watermark`: strictly monotonic per loaded page count so
+///   a single scroll position can never re-trigger duplicate loads.
+pub(crate) fn should_prefetch_more_commits(
+    range_start: usize,
+    range_end: usize,
+    matched_count: usize,
+    loaded_commits: usize,
+    has_more_commits: bool,
+    is_loading_more: bool,
+    last_watermark: usize,
+) -> bool {
+    has_more_commits
+        && !is_loading_more
+        && matched_count > 0
+        && range_start > 0
+        && loaded_commits > last_watermark
+        && range_end.saturating_add(COMMIT_LOG_PREFETCH_ROWS) >= matched_count
 }
 
 /// Sort refs by IntelliJ priority (`HEAD -> Local -> Remote`, then name) and partition into
@@ -528,19 +557,28 @@ impl GraftWindow {
                         .unwrap_or_default()
                 })
             };
-            let head_tip_short: Option<&str> = active_branch
-                .and_then(|ab| {
-                    self.workbench
-                        .branches
+            let viewing_other_branch = branch_filter.is_some_and(|b| Some(b) != active_branch)
+                || (!multi_branches.is_empty()
+                    && multi_branches
                         .iter()
-                        .find(|b| !b.is_remote && b.name == ab)
-                })
-                .map(|b| b.short_oid.as_str())
-                .filter(|s| !s.is_empty())
-                .or_else(|| self.workbench.commits.first().map(|c| c.oid.as_str()));
-            let head_reachable_oids: HashSet<String> = head_tip_short
-                .map(|tip| reachable_commit_oids(&self.workbench.commits, tip))
-                .unwrap_or_default();
+                        .any(|b| Some(b.as_str()) != active_branch));
+            let head_reachable_oids: HashSet<String> = if current_only || viewing_other_branch {
+                let head_tip_short: Option<&str> = active_branch
+                    .and_then(|ab| {
+                        self.workbench
+                            .branches
+                            .iter()
+                            .find(|b| !b.is_remote && b.name == ab)
+                    })
+                    .map(|b| b.short_oid.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.workbench.commits.first().map(|c| c.oid.as_str()));
+                head_tip_short
+                    .map(|tip| reachable_commit_oids(&self.workbench.commits, tip))
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
             let date_cutoff = date_filter.cutoff_timestamp(now_ts);
             let compiled_regex = if self.commit_log_filter_regex && !filter_q.is_empty() {
                 Some(
@@ -670,6 +708,27 @@ impl GraftWindow {
                             virtual_row_count,
                             cx.processor(
                                 move |this, range: std::ops::Range<usize>, _window, cx| {
+                                    // Schedule seamless prefetch outside the render pass when
+                                    // scrolling within `COMMIT_LOG_PREFETCH_ROWS` of the end.
+                                    let loaded_commits = this.workbench.commits.len();
+                                    if should_prefetch_more_commits(
+                                        range.start,
+                                        range.end,
+                                        matched_count,
+                                        loaded_commits,
+                                        this.has_more_commits,
+                                        this.is_loading_more_commits,
+                                        this.commit_log_auto_load_watermark,
+                                    ) {
+                                        this.commit_log_auto_load_watermark = loaded_commits;
+                                        cx.spawn(async move |this, cx| {
+                                            let _ = this.update(cx, |view, cx| {
+                                                view.load_more_commits(cx);
+                                            });
+                                        })
+                                        .detach();
+                                    }
+
                                     let mut items = Vec::with_capacity(range.len());
                                     for vis_idx in range {
                                         if vis_idx >= matched_count {
@@ -724,8 +783,9 @@ impl GraftWindow {
                                         } else {
                                             this.workbench.dag_layout.get(commit_idx).cloned()
                                         };
-                                        let short_oid: String =
-                                            commit.oid.chars().take(7).collect();
+                                        let short_oid_str =
+                                            &commit.oid[..commit.oid.len().min(7)];
+                                        let short_oid = short_oid_str.to_string();
                                         let oid = commit.oid.clone();
                                         let overflow_oid = commit.oid.clone();
                                         let selected = this.selected_commit_oid.as_deref()
@@ -743,29 +803,30 @@ impl GraftWindow {
                                             (is_on_head_branch && !selected)
                                                 .then_some(p_cloned.tokens.current_branch_bg)
                                         });
-                                        let raw_badges = refs_for_list
-                                            .get(short_oid.as_str())
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let has_wt_badge =
-                                            raw_badges.iter().any(|b| b.worktree_folder.is_some());
-                                        let max_inline = if this.log_compact_refs
-                                            || (has_wt_badge && raw_badges.len() > 1)
-                                        {
-                                            1
-                                        } else {
-                                            MAX_INLINE_REF_PILLS
-                                        };
                                         let (inline_badges, overflow_badges) =
-                                            partition_ref_pills(raw_badges, max_inline);
+                                            if let Some(raw_badges) =
+                                                refs_for_list.get(short_oid_str)
+                                            {
+                                                let has_wt_badge = raw_badges
+                                                    .iter()
+                                                    .any(|b| b.worktree_folder.is_some());
+                                                let max_inline = if this.log_compact_refs
+                                                    || (has_wt_badge && raw_badges.len() > 1)
+                                                {
+                                                    1
+                                                } else {
+                                                    MAX_INLINE_REF_PILLS
+                                                };
+                                                partition_ref_pills(raw_badges.clone(), max_inline)
+                                            } else {
+                                                (Vec::new(), Vec::new())
+                                            };
                                         let overflow_count = overflow_badges.len();
                                         let ranges = if speed_active {
                                             this.shell.speed_search.match_ranges(&commit.summary)
                                         } else {
                                             Vec::new()
                                         };
-                                        let summary_segs =
-                                            split_highlight_segments(&commit.summary, &ranges);
                                         let rel_date =
                                             format_idea_commit_time(commit.timestamp, now_ts);
                                         let tt = p_cloned.tokens;
@@ -791,6 +852,8 @@ impl GraftWindow {
                                                 .text_color(rgb(summary_fg))
                                                 .child(commit.summary.clone())
                                         } else {
+                                            let summary_segs =
+                                                split_highlight_segments(&commit.summary, &ranges);
                                             let mut s = div()
                                                 .flex_1()
                                                 .min_w_0()
@@ -3291,5 +3354,29 @@ mod tests {
             crate::workbench::commit_log_reload_limit(2_500, 1_000),
             2_500
         );
+
+        // Seamless auto-prefetch triggers when scrolled within PREFETCH_ROWS of the bottom.
+        assert!(super::should_prefetch_more_commits(
+            420, 470, 500, 500, true, false, 0
+        ));
+        // Does NOT trigger when user hasn't scrolled (prevents runaway fetching on strict filters).
+        assert!(!super::should_prefetch_more_commits(
+            0, 3, 3, 500, true, false, 0
+        ));
+        // Does NOT re-trigger at the same watermark (prevents duplicate loads / scroll bounce).
+        assert!(!super::should_prefetch_more_commits(
+            420, 470, 500, 500, true, false, 500
+        ));
+        // Triggers again once the next page arrives and `loaded_commits` advances past watermark.
+        assert!(super::should_prefetch_more_commits(
+            920, 970, 1000, 1000, true, false, 500
+        ));
+        // Does NOT trigger while already loading or when no more commits exist.
+        assert!(!super::should_prefetch_more_commits(
+            420, 470, 500, 500, true, true, 0
+        ));
+        assert!(!super::should_prefetch_more_commits(
+            420, 470, 500, 500, false, false, 0
+        ));
     }
 }

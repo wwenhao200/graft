@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use graft_agent_manager::ManagedAgent;
-use graft_git_core::dag::{CommitNode, DagRowLayout, compute_dag_lanes};
+use graft_git_core::dag::{CommitNode, DagLaneState, DagRowLayout};
 use graft_git_core::pool::{BranchInfo, FileStatusEntry};
 use graft_git_core::worktree::WorktreeInfo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -73,35 +73,45 @@ pub struct WorkbenchState {
     pub commits: Vec<CommitNode>,
     pub dag_layout: Vec<DagRowLayout>,
     pub dag_generation: u64,
+    commit_oids: HashSet<String>,
+    dag_state: DagLaneState,
     pub branches: Vec<BranchInfo>,
     pub agents: Vec<ManagedAgent>,
 }
 
 impl WorkbenchState {
     pub fn load_shared_commits(&mut self, commits: Vec<CommitNode>) {
-        self.dag_layout = compute_dag_lanes(&commits);
+        self.commit_oids.clear();
+        self.commit_oids.reserve(commits.len());
+        for c in &commits {
+            self.commit_oids.insert(c.oid.clone());
+        }
+        self.dag_state.clear();
+        self.dag_layout.clear();
+        self.dag_layout.reserve(commits.len());
+        self.dag_state
+            .append_commits(&commits, &mut self.dag_layout);
         self.commits = commits;
         self.dag_generation = self.dag_generation.wrapping_add(1);
     }
 
     /// Append a page/chunk of commits in place without cloning `self.commits`,
-    /// deduplicating any overlapping OIDs before recomputing DAG lanes.
+    /// deduplicating overlapping OIDs in O(1) and updating DAG lanes incrementally in O(page_size).
     pub fn append_shared_commits(&mut self, more: Vec<CommitNode>) -> usize {
         if more.is_empty() {
             return 0;
         }
-        let existing: std::collections::HashSet<String> =
-            self.commits.iter().map(|c| c.oid.clone()).collect();
         let before = self.commits.len();
         self.commits.reserve(more.len());
         for commit in more {
-            if !existing.contains(&commit.oid) {
+            if self.commit_oids.insert(commit.oid.clone()) {
                 self.commits.push(commit);
             }
         }
         let added = self.commits.len() - before;
         if added > 0 {
-            self.dag_layout = compute_dag_lanes(&self.commits);
+            self.dag_state
+                .append_commits(&self.commits[before..], &mut self.dag_layout);
             self.dag_generation = self.dag_generation.wrapping_add(1);
         }
         added

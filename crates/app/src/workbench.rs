@@ -889,6 +889,7 @@ pub struct GraftWindow {
     pub(crate) diff_request_seq: u64,
     pub(crate) has_more_commits: bool,
     pub(crate) is_loading_more_commits: bool,
+    pub(crate) commit_log_auto_load_watermark: usize,
     pub(crate) commit_log_current_branch_only: bool,
     pub(crate) commit_log_branch_filter: Option<String>,
     pub(crate) diff_compare_labels: Option<(String, String)>,
@@ -1529,6 +1530,7 @@ impl GraftWindow {
             diff_request_seq: 0,
             has_more_commits: false,
             is_loading_more_commits: false,
+            commit_log_auto_load_watermark: 0,
             commit_log_current_branch_only: false,
             commit_log_branch_filter: None,
             diff_compare_labels: None,
@@ -2018,6 +2020,15 @@ impl GraftWindow {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
+            || self
+                .diff_right_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .open_terminal_tabs
+                .iter()
+                .any(|tab| tab.view.read(cx).focus_handle.is_focused(window))
     }
 
     pub(crate) fn record_console_log(&mut self, command: String, output: String, ok: bool) {
@@ -2656,6 +2667,7 @@ impl GraftWindow {
                     return;
                 }
                 view.has_more_commits = total_emitted >= reload_commit_limit;
+                view.commit_log_auto_load_watermark = 0;
                 view.is_loading = false;
                 graft_observability::mark_first_repo_ready_now();
                 let status_count = view
@@ -2705,6 +2717,7 @@ impl GraftWindow {
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         let offset = self.workbench.commits.len();
+        self.commit_log_auto_load_watermark = offset;
         self.notify_commit_log(cx);
 
         cx.spawn(async move |this, cx| {
@@ -3449,11 +3462,24 @@ impl GraftWindow {
                 }
                 view.project_loading_dirs.remove(&rel_dir);
                 view.project_dir_cache.insert(rel_dir, entries);
+                view.evict_collapsed_project_dir_cache();
                 view.rebuild_project_flat_rows();
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Bound `project_dir_cache` memory in large monorepos by evicting collapsed
+    /// directories once cached directory count exceeds 256 (always keeping root and expanded dirs).
+    fn evict_collapsed_project_dir_cache(&mut self) {
+        const MAX_PROJECT_DIR_CACHE_ENTRIES: usize = 256;
+        if self.project_dir_cache.len() <= MAX_PROJECT_DIR_CACHE_ENTRIES {
+            return;
+        }
+        let expanded = &self.project_expanded_dirs;
+        self.project_dir_cache
+            .retain(|dir, _| dir.is_empty() || expanded.contains(dir));
     }
 
     pub(crate) fn refresh_project_tree(&mut self, cx: &mut Context<Self>) {
@@ -3645,6 +3671,157 @@ impl GraftWindow {
                 self.close_all_center_tabs(cx);
             }
         }
+    }
+
+    /// Ordered list of all closable center tabs in exact visual left-to-right order.
+    pub(crate) fn ordered_closable_center_tabs(&self) -> Vec<CenterTab> {
+        let mut tabs = Vec::with_capacity(
+            self.open_diff_tabs.len() + self.open_file_tabs.len() + self.open_terminal_tabs.len(),
+        );
+        tabs.extend(
+            self.open_diff_tabs
+                .iter()
+                .map(|t| CenterTab::Diff(t.key.clone())),
+        );
+        tabs.extend(
+            self.open_file_tabs
+                .iter()
+                .map(|t| CenterTab::File(t.rel_path.clone())),
+        );
+        tabs.extend(
+            self.open_terminal_tabs
+                .iter()
+                .map(|t| CenterTab::Terminal(t.id.clone())),
+        );
+        tabs
+    }
+
+    /// Count how many closable center tabs appear strictly to the left and right of `anchor`.
+    pub(crate) fn center_tab_side_counts(&self, anchor: &CenterTab) -> (usize, usize) {
+        let closable = self.ordered_closable_center_tabs();
+        if matches!(anchor, CenterTab::GitLog) {
+            return (0, closable.len());
+        }
+        let Some(pos) = closable.iter().position(|t| t == anchor) else {
+            return (0, 0);
+        };
+        (pos, closable.len().saturating_sub(pos + 1))
+    }
+
+    fn close_center_tabs_batch(
+        &mut self,
+        to_close: &[CenterTab],
+        fallback_tab: &CenterTab,
+        cx: &mut Context<Self>,
+    ) {
+        if to_close.is_empty() {
+            return;
+        }
+        let mut close_diffs = std::collections::HashSet::new();
+        let mut close_files = std::collections::HashSet::new();
+        let mut close_terms = std::collections::HashSet::new();
+        for tab in to_close {
+            match tab {
+                CenterTab::Diff(k) => {
+                    close_diffs.insert(k.clone());
+                }
+                CenterTab::File(p) => {
+                    close_files.insert(p.clone());
+                }
+                CenterTab::Terminal(id) => {
+                    close_terms.insert(id.clone());
+                }
+                CenterTab::GitLog => {}
+            }
+        }
+
+        self.open_diff_tabs
+            .retain(|t| !close_diffs.contains(&t.key));
+        for tab in &self.open_terminal_tabs {
+            if close_terms.contains(&tab.id) {
+                tab.detach(cx);
+            }
+        }
+        self.open_terminal_tabs
+            .retain(|t| !close_terms.contains(&t.id));
+
+        let dirty_to_prompt = if self.file_editor_dirty
+            && let Some(dirty_path) = self.file_editor_path.as_ref()
+            && close_files.contains(dirty_path)
+        {
+            Some(dirty_path.clone())
+        } else {
+            None
+        };
+        self.open_file_tabs.retain(|t| {
+            !close_files.contains(&t.rel_path)
+                || dirty_to_prompt.as_deref() == Some(t.rel_path.as_str())
+        });
+        if dirty_to_prompt.is_none()
+            && self
+                .file_editor_path
+                .as_ref()
+                .is_some_and(|p| close_files.contains(p))
+        {
+            self.file_editor_path = None;
+            self.file_editor_loaded_path = None;
+        }
+
+        let active_was_closed = to_close.iter().any(|t| t == &self.active_center_tab);
+        if active_was_closed {
+            match fallback_tab {
+                CenterTab::Diff(key) => {
+                    self.activate_center_diff_tab(key.clone(), cx);
+                }
+                CenterTab::File(path) => {
+                    self.active_center_tab = CenterTab::File(path.clone());
+                    self.shell.set_active_pane(ActivePane::DiffOrMerge);
+                }
+                CenterTab::Terminal(id) => {
+                    self.active_center_tab = CenterTab::Terminal(id.clone());
+                    self.shell.set_active_pane(ActivePane::DiffOrMerge);
+                }
+                CenterTab::GitLog => {
+                    self.active_center_tab = CenterTab::GitLog;
+                    self.shell
+                        .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
+                }
+            }
+        }
+
+        cx.notify();
+        if let Some(dirty) = dirty_to_prompt {
+            self.close_center_file_tab(&dirty, cx);
+        }
+    }
+
+    /// Close all closable center tabs positioned strictly to the left of `anchor`.
+    pub(crate) fn close_center_tabs_to_left(&mut self, anchor: &CenterTab, cx: &mut Context<Self>) {
+        if matches!(anchor, CenterTab::GitLog) {
+            return;
+        }
+        let closable = self.ordered_closable_center_tabs();
+        let Some(pos) = closable.iter().position(|t| t == anchor) else {
+            return;
+        };
+        self.close_center_tabs_batch(&closable[..pos], anchor, cx);
+    }
+
+    /// Close all closable center tabs positioned strictly to the right of `anchor`.
+    pub(crate) fn close_center_tabs_to_right(
+        &mut self,
+        anchor: &CenterTab,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(anchor, CenterTab::GitLog) {
+            self.close_all_center_tabs(cx);
+            return;
+        }
+        let closable = self.ordered_closable_center_tabs();
+        let Some(pos) = closable.iter().position(|t| t == anchor) else {
+            return;
+        };
+        self.close_center_tabs_batch(&closable[pos + 1..], anchor, cx);
     }
 
     /// Close all closable center Diff and File tabs, returning focus to pinned `Git Log`.
@@ -4443,6 +4620,7 @@ impl GraftWindow {
         self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
         self.has_more_commits = false;
         self.is_loading_more_commits = false;
+        self.commit_log_auto_load_watermark = 0;
         self.selected_commit_oid = None;
         self.selected_commit_oids.clear();
         self.selected_commit_anchor_oid = None;
@@ -4797,6 +4975,86 @@ impl GraftWindow {
 
     pub(crate) fn copy_to_clipboard_silent(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    /// Copy the active pane's selected entity to clipboard (IntelliJ IDEA parity):
+    /// - `Ctrl/Cmd+C` (`extended == false`): primary value (branch name, commit hash, relative path, worktree path).
+    /// - `Ctrl/Cmd+Shift+C` (`extended == true`): secondary value (`<short_oid> <summary>`, absolute path, worktree branch).
+    pub(crate) fn copy_contextual_selection(
+        &mut self,
+        extended: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.has_valid_repo {
+            return false;
+        }
+        let repo_root = self.active_repo_path();
+        let copied: Option<String> = match self.shell.active_pane {
+            ActivePane::LeftDock(ToolPanel::Branches) => {
+                self.branches_selected_branch.clone().or_else(|| {
+                    self.branches_head_selected.then(|| {
+                        self.workbench
+                            .active_worktree()
+                            .and_then(|wt| wt.branch.clone())
+                            .unwrap_or_else(|| "HEAD".to_string())
+                    })
+                })
+            }
+            ActivePane::LeftDock(ToolPanel::Commit) => match &self.changes_selected_node {
+                Some(ChangesSelection::File(path)) => {
+                    Some(format_path_copy_text(&repo_root, path, extended))
+                }
+                Some(ChangesSelection::Dir { key, .. }) if !key.is_empty() => {
+                    Some(format_path_copy_text(&repo_root, key, extended))
+                }
+                _ => self
+                    .selected_file_path
+                    .as_deref()
+                    .map(|p| format_path_copy_text(&repo_root, p, extended)),
+            },
+            ActivePane::LeftDock(ToolPanel::Project) => self
+                .project_selected_path
+                .as_deref()
+                .map(|p| format_path_copy_text(&repo_root, p, extended)),
+            ActivePane::LeftDock(ToolPanel::Worktrees) => {
+                self.workbench.active_worktree().map(|wt| {
+                    if extended {
+                        wt.branch
+                            .clone()
+                            .unwrap_or_else(|| wt.path.display().to_string())
+                    } else {
+                        wt.path.display().to_string()
+                    }
+                })
+            }
+            ActivePane::CommitLog | ActivePane::BottomDock(BottomPanel::GitLog) => {
+                format_commit_copy_text(
+                    &self.workbench.commits,
+                    &self.selected_commit_oids,
+                    self.selected_commit_oid.as_deref(),
+                    extended,
+                )
+            }
+            ActivePane::DiffOrMerge | ActivePane::RightDock(RightPanel::Diff) => {
+                let path = match &self.active_center_tab {
+                    CenterTab::File(p) => Some(p.as_str()),
+                    _ => match &self.diff_source {
+                        DiffSource::WorkingFile { path, .. }
+                        | DiffSource::CommitFile { path, .. } => Some(path.as_str()),
+                        DiffSource::None => self.selected_file_path.as_deref(),
+                    },
+                };
+                path.map(|p| format_path_copy_text(&repo_root, p, extended))
+            }
+            _ => None,
+        };
+
+        if let Some(text) = copied.filter(|s| !s.is_empty()) {
+            self.copy_to_clipboard(text, cx);
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn toggle_changes_tree_view(&mut self, cx: &mut Context<Self>) {
@@ -9382,15 +9640,22 @@ impl GraftWindow {
             return;
         }
 
-        // Copy selected Diff header text (hash / path) or selected Diff code lines via Ctrl/Cmd+C
+        // Contextual Ctrl/Cmd+C (primary value) & Ctrl/Cmd+Shift+C (extended value) across panes.
+        // Never intercept when a text input, code editor, or terminal pane has focus.
         if primary
-            && !mods.shift
             && !mods.alt
             && key.eq_ignore_ascii_case("c")
-            && let Some(selected_text) = self.extract_selected_diff_text()
+            && !self.any_text_input_focused(window, cx)
         {
-            self.copy_to_clipboard_silent(selected_text, cx);
-            return;
+            if !mods.shift
+                && let Some(selected_text) = self.extract_selected_diff_text()
+            {
+                self.copy_to_clipboard_silent(selected_text, cx);
+                return;
+            }
+            if self.copy_contextual_selection(mods.shift, cx) {
+                return;
+            }
         }
 
         // Topmost-only Escape dismissal hierarchy
@@ -11571,6 +11836,48 @@ fn format_revision_blob_preview(bytes: &[u8]) -> String {
     }
 }
 
+/// Format a repository-relative path for `Ctrl/Cmd+C` (relative) or `Ctrl/Cmd+Shift+C` (absolute).
+pub(crate) fn format_path_copy_text(repo_root: &Path, rel_path: &str, extended: bool) -> String {
+    if extended {
+        repo_root.join(rel_path).display().to_string()
+    } else {
+        rel_path.to_string()
+    }
+}
+
+/// Format selected commit(s) for `Ctrl/Cmd+C` (full OID(s)) or `Ctrl/Cmd+Shift+C` (`<short_oid> <summary>`).
+pub(crate) fn format_commit_copy_text(
+    commits: &[graft_git_core::dag::CommitNode],
+    selected_oids: &[String],
+    primary_oid: Option<&str>,
+    extended: bool,
+) -> Option<String> {
+    let oids: Vec<&str> = if selected_oids.len() > 1 {
+        selected_oids.iter().map(String::as_str).collect()
+    } else if let Some(oid) = primary_oid {
+        vec![oid]
+    } else {
+        let first = selected_oids.first()?;
+        vec![first.as_str()]
+    };
+
+    if !extended {
+        return Some(oids.join("\n"));
+    }
+
+    let lines: Vec<String> = oids
+        .into_iter()
+        .map(|oid| {
+            let short = &oid[..oid.len().min(7)];
+            match commits.iter().find(|c| c.oid == oid) {
+                Some(c) if !c.summary.is_empty() => format!("{short} {}", c.summary),
+                _ => short.to_string(),
+            }
+        })
+        .collect();
+    Some(lines.join("\n"))
+}
+
 #[cfg(test)]
 mod review_fix_tests {
     use super::*;
@@ -11796,5 +12103,55 @@ mod review_fix_tests {
         // Removing notes.md from status prunes it from checked.
         sync_commit_checked_set(&mut checked, &mut known, &entries[..2]);
         assert!(!checked.contains("notes.md"));
+    }
+
+    #[core::prelude::v1::test]
+    fn contextual_copy_formats_paths_and_commits() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            format_path_copy_text(root, "src/main.rs", false),
+            "src/main.rs"
+        );
+        assert_eq!(
+            format_path_copy_text(root, "src/main.rs", true),
+            Path::new("/repo").join("src/main.rs").display().to_string()
+        );
+
+        let commits = vec![
+            graft_git_core::dag::CommitNode {
+                oid: "abcdef1234567890".into(),
+                parents: vec![],
+                summary: "feat: add copy".into(),
+                author: "dev".into(),
+                timestamp: 1,
+            },
+            graft_git_core::dag::CommitNode {
+                oid: "1234567890abcdef".into(),
+                parents: vec![],
+                summary: "fix: scroll".into(),
+                author: "dev".into(),
+                timestamp: 2,
+            },
+        ];
+        assert_eq!(
+            format_commit_copy_text(&commits, &[], Some("abcdef1234567890"), false),
+            Some("abcdef1234567890".to_string())
+        );
+        assert_eq!(
+            format_commit_copy_text(&commits, &[], Some("abcdef1234567890"), true),
+            Some("abcdef1 feat: add copy".to_string())
+        );
+        let multi = vec![
+            "abcdef1234567890".to_string(),
+            "1234567890abcdef".to_string(),
+        ];
+        assert_eq!(
+            format_commit_copy_text(&commits, &multi, Some("abcdef1234567890"), false),
+            Some("abcdef1234567890\n1234567890abcdef".to_string())
+        );
+        assert_eq!(
+            format_commit_copy_text(&commits, &multi, Some("abcdef1234567890"), true),
+            Some("abcdef1 feat: add copy\n1234567 fix: scroll".to_string())
+        );
     }
 }

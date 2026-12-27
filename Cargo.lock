@@ -2997,6 +2997,7 @@ version = "0.1.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "block2 0.6.2",
  "embed-resource",
  "gpui-kit",
  "graft-agent-manager",
@@ -3011,6 +3012,9 @@ dependencies = [
  "graft-views",
  "image",
  "notify",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "raw-window-handle",
  "regex",
  "serde",
