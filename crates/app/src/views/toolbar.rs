@@ -83,7 +83,12 @@ pub(crate) enum BranchPickerItem {
 
 impl GraftWindow {
     /// Merged IntelliJ Islands client-side TitleBar + 40px Main Toolbar.
-    pub(crate) fn render_toolbar(&self, p: &IntUiPalette, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_toolbar(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = p.tokens;
         let has_repo = self.has_valid_repo;
         let repo_name = if has_repo {
@@ -131,10 +136,14 @@ impl GraftWindow {
         );
 
         let monogram = project_monogram(&repo_name);
+        let is_mac_fullscreen = cfg!(target_os = "macos") && window.is_fullscreen();
 
         TitleBar::new()
             .h(p.s(TOOLBAR_HEIGHT_PX as f32))
             .when(!cfg!(target_os = "macos"), |el| el.pl(px(0.0)))
+            // In macOS native fullscreen, macOS moves the three traffic light buttons into
+            // the auto-hiding system menu bar, so collapse the 80px+ traffic-light reserve.
+            .when(is_mac_fullscreen, |el| el.pl(p.s(8.0)))
             .bg(rgb(t.island_frame_bg))
             .border_b_0()
             .child(
@@ -644,6 +653,7 @@ impl GraftWindow {
     pub(crate) fn render_project_picker_popover(
         &self,
         p: &IntUiPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -652,8 +662,10 @@ impl GraftWindow {
         } else {
             "Ctrl+O"
         };
-        let left_x = if cfg!(target_os = "macos") {
+        let left_x = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             76.0
+        } else if cfg!(target_os = "macos") {
+            8.0
         } else {
             STRIPE_WIDTH_PX as f32
         };

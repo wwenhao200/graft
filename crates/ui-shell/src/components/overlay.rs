@@ -7,6 +7,8 @@ use crate::{
     ALERT_WIDTH_DEFAULT_PX, ALERT_WIDTH_WIDE_PX, BUTTON_GROUP_GAP_PX, DIALOG_FOOTER_HEIGHT_PX,
     DIALOG_PADDING_X_PX, DIALOG_PADDING_Y_PX, OVERLAY_RADIUS_PX,
 };
+use gpui_kit::component::theme::Theme;
+use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_theme_intui::IntUiTokens;
@@ -250,6 +252,7 @@ pub struct IntModalDialog {
     card_bg: Option<u32>,
     header_bar: bool,
     headless: bool,
+    native_window: bool,
     flush_body: bool,
     flush_footer: bool,
     dismiss_on_backdrop: bool,
@@ -276,6 +279,7 @@ impl IntModalDialog {
             card_bg: None,
             header_bar: false,
             headless: false,
+            native_window: false,
             flush_body: false,
             flush_footer: false,
             dismiss_on_backdrop: false,
@@ -322,6 +326,13 @@ impl IntModalDialog {
     /// Omit the title bar completely (e.g. Search Everywhere / Command Palette).
     pub fn headless(mut self) -> Self {
         self.headless = true;
+        self
+    }
+
+    /// Render full-bleed inside a native OS dialog window (`IntNativeDialogWindow`),
+    /// omitting the backdrop scrim, floating card frame, and custom traffic-light header.
+    pub fn native_window(mut self) -> Self {
+        self.native_window = true;
         self
     }
 
@@ -392,28 +403,44 @@ impl RenderOnce for IntModalDialog {
         let card_bg = self.card_bg.unwrap_or(t.popover_surface);
         let dialog_radius = (OVERLAY_RADIUS_PX as f32).max(10.0);
         let card_click_cb = self.on_card_click;
-        let mut card = div()
-            .id(self.id.clone())
-            .track_focus(&modal_fh)
-            .w(p.s(self.width_px))
-            .max_w_full()
-            .when_some(self.height_px, |el, h| el.h(p.s(h)).max_h_full())
-            .rounded(p.s(dialog_radius))
-            .bg(rgb(card_bg))
-            .border_1()
-            .border_color(rgb(t.popup_border))
-            .shadow(p.overlay_shadow())
-            .overflow_hidden()
-            .flex()
-            .flex_col()
-            .on_click(move |ev, window, cx| {
-                cx.stop_propagation();
-                if let Some(cb) = &card_click_cb {
-                    cb(ev, window, cx);
-                }
-            });
+        let mut card = if self.native_window {
+            div()
+                .id(self.id.clone())
+                .track_focus(&modal_fh)
+                .size_full()
+                .bg(rgb(card_bg))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_click(move |ev, window, cx| {
+                    if let Some(cb) = &card_click_cb {
+                        cb(ev, window, cx);
+                    }
+                })
+        } else {
+            div()
+                .id(self.id.clone())
+                .track_focus(&modal_fh)
+                .w(p.s(self.width_px))
+                .max_w_full()
+                .when_some(self.height_px, |el, h| el.h(p.s(h)).max_h_full())
+                .rounded(p.s(dialog_radius))
+                .bg(rgb(card_bg))
+                .border_1()
+                .border_color(rgb(t.popup_border))
+                .shadow(p.overlay_shadow())
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_click(move |ev, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(cb) = &card_click_cb {
+                        cb(ev, window, cx);
+                    }
+                })
+        };
 
-        if !self.headless {
+        if !self.headless && !self.native_window {
             let has_icon = self.title_icon.is_some();
             let header = if cfg!(target_os = "macos") {
                 let mut red_dot = div()
@@ -565,8 +592,11 @@ impl RenderOnce for IntModalDialog {
         } else {
             card = card.child(
                 div()
+                    .when(self.native_window, |el| {
+                        el.flex_1().min_h_0().w_full().overflow_hidden()
+                    })
                     .px(p.s(16.0))
-                    .pt(p.s(if self.header_bar {
+                    .pt(p.s(if self.header_bar || self.native_window {
                         DIALOG_PADDING_Y_PX as f32
                     } else {
                         6.0
@@ -585,14 +615,17 @@ impl RenderOnce for IntModalDialog {
             } else {
                 card = card.child(
                     div()
+                        .flex_shrink_0()
                         .px(p.s(16.0))
-                        .when(self.header_bar, |el| {
+                        .when(self.header_bar || self.native_window, |el| {
                             el.min_h(p.s(DIALOG_FOOTER_HEIGHT_PX as f32))
                                 .py(p.s(10.0))
                                 .border_t_1()
                                 .border_color(rgb(t.hairline_border))
                         })
-                        .when(!self.header_bar, |el| el.pt(p.s(2.0)).pb(p.s(12.0)))
+                        .when(!self.header_bar && !self.native_window, |el| {
+                            el.pt(p.s(2.0)).pb(p.s(12.0))
+                        })
                         .flex()
                         .items_center()
                         .justify_end()
@@ -600,6 +633,10 @@ impl RenderOnce for IntModalDialog {
                         .children(self.footer),
                 );
             }
+        }
+
+        if self.native_window {
+            return card.into_any_element();
         }
 
         let mut overlay = div()
@@ -624,8 +661,198 @@ impl RenderOnce for IntModalDialog {
             overlay = overlay.on_click(|_, _, cx| cx.stop_propagation());
         }
 
-        overlay.child(card)
+        overlay.child(card).into_any_element()
     }
+}
+
+/// Configuration for opening a standalone native OS dialog window via [`open_native_dialog_window`].
+pub struct IntNativeDialogOptions {
+    pub title: SharedString,
+    pub width_px: f32,
+    pub height_px: f32,
+}
+
+type DialogTitleFn<T> = Box<dyn Fn(&T, &App) -> SharedString>;
+type DialogOpenFn<T> = Box<dyn Fn(&T, &App) -> bool>;
+type DialogRenderFn<T> =
+    Box<dyn Fn(&mut T, &IntUiPalette, &mut Window, &mut Context<T>) -> AnyElement>;
+type DialogEscapeFn<T> = Box<dyn Fn(&mut T, &mut Window, &mut Context<T>) -> bool>;
+type DialogCloseFn<T> = Rc<dyn Fn(&mut T, &mut Context<T>)>;
+
+/// Reusable native OS dialog window host (`TitleBar` + live theme/zoom sync + owner observation
+/// + `Esc` interception + automatic window close when `is_open` flips false).
+pub struct IntNativeDialogWindow<T: 'static> {
+    owner: Entity<T>,
+    title_fn: DialogTitleFn<T>,
+    is_open_fn: DialogOpenFn<T>,
+    render_fn: DialogRenderFn<T>,
+    on_escape_fn: DialogEscapeFn<T>,
+    on_close_fn: DialogCloseFn<T>,
+    closing: bool,
+    _subscription: Subscription,
+}
+
+impl<T: 'static> IntNativeDialogWindow<T> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        owner: Entity<T>,
+        window: &mut Window,
+        title_fn: impl Fn(&T, &App) -> SharedString + 'static,
+        is_open_fn: impl Fn(&T, &App) -> bool + 'static,
+        render_fn: impl Fn(&mut T, &IntUiPalette, &mut Window, &mut Context<T>) -> AnyElement + 'static,
+        on_escape_fn: impl Fn(&mut T, &mut Window, &mut Context<T>) -> bool + 'static,
+        on_close_fn: impl Fn(&mut T, &mut Context<T>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.observe(&owner, |_, _, cx| cx.notify());
+        let on_close_rc: DialogCloseFn<T> = Rc::new(on_close_fn);
+        let owner_for_close = owner.clone();
+        let close_cb = Rc::clone(&on_close_rc);
+        window.on_window_should_close(cx, move |_window, cx| {
+            owner_for_close.update(cx, |owner, owner_cx| {
+                close_cb(owner, owner_cx);
+            });
+            true
+        });
+        Self {
+            owner,
+            title_fn: Box::new(title_fn),
+            is_open_fn: Box::new(is_open_fn),
+            render_fn: Box::new(render_fn),
+            on_escape_fn: Box::new(on_escape_fn),
+            on_close_fn: on_close_rc,
+            closing: false,
+            _subscription: subscription,
+        }
+    }
+}
+
+impl<T: 'static> Render for IntNativeDialogWindow<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = IntUiPalette::from_theme(Theme::global(cx));
+        let t = p.tokens;
+        let is_open = (self.is_open_fn)(self.owner.read(cx), cx);
+        if !is_open {
+            if !self.closing {
+                self.closing = true;
+                window.defer(cx, |window, _| {
+                    window.remove_window();
+                });
+            }
+            return div()
+                .size_full()
+                .bg(rgb(t.panel_surface))
+                .into_any_element();
+        }
+
+        let title_text = (self.title_fn)(self.owner.read(cx), cx);
+        let content = self.owner.update(cx, |owner, owner_cx| {
+            (self.render_fn)(owner, &p, window, owner_cx)
+        });
+
+        div()
+            .id("int-native-dialog-window-root")
+            .size_full()
+            .bg(rgb(t.panel_surface))
+            .text_color(rgb(t.text_primary))
+            .font_family(p.ui_font.clone())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    let consumed = this.owner.update(cx, |owner, owner_cx| {
+                        (this.on_escape_fn)(owner, window, owner_cx)
+                    });
+                    if !consumed {
+                        let close_cb = Rc::clone(&this.on_close_fn);
+                        this.owner.update(cx, |owner, owner_cx| {
+                            close_cb(owner, owner_cx);
+                        });
+                        window.remove_window();
+                    }
+                }
+            }))
+            .child(
+                TitleBar::new()
+                    .when(cfg!(target_os = "macos") && window.is_fullscreen(), |el| {
+                        el.pl(px(0.0))
+                    })
+                    .child(
+                        div()
+                            .h_full()
+                            .w_full()
+                            .px(p.s(12.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.font(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_bright))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(title_text),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(content),
+            )
+            .into_any_element()
+    }
+}
+
+/// Opens a standalone native OS dialog window hosting an [`IntNativeDialogWindow`].
+#[allow(clippy::too_many_arguments)]
+pub fn open_native_dialog_window<T: 'static>(
+    owner: Entity<T>,
+    options: IntNativeDialogOptions,
+    title_fn: impl Fn(&T, &App) -> SharedString + 'static,
+    is_open_fn: impl Fn(&T, &App) -> bool + 'static,
+    render_fn: impl Fn(&mut T, &IntUiPalette, &mut Window, &mut Context<T>) -> AnyElement + 'static,
+    on_escape_fn: impl Fn(&mut T, &mut Window, &mut Context<T>) -> bool + 'static,
+    on_close_fn: impl Fn(&mut T, &mut Context<T>) + 'static,
+    cx: &mut App,
+) -> Task<Result<WindowHandle<Root>>> {
+    let mut win_opts = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(options.width_px), px(options.height_px)),
+            cx,
+        ))),
+        ..TitleBar::window_options()
+    };
+    if let Some(tb) = win_opts.titlebar.as_mut() {
+        tb.title = Some(options.title);
+    }
+    cx.open_window(win_opts, move |window, cx| {
+        let view = cx.new(|cx| {
+            IntNativeDialogWindow::new(
+                owner.clone(),
+                window,
+                title_fn,
+                is_open_fn,
+                render_fn,
+                on_escape_fn,
+                on_close_fn,
+                cx,
+            )
+        });
+        cx.new(|cx| Root::new(view, window, cx))
+    })
 }
 
 /// Semantic icon type for headless `IntAlertDialog`.

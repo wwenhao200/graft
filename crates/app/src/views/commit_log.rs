@@ -230,14 +230,13 @@ pub(crate) struct CommitLogRenderCache {
 /// Whether the Commit Log should tint commits shared with `HEAD` (`current_branch_bg`).
 ///
 /// Only tints shared commits when filtering to another branch (or multi-branch selection
-/// containing another branch) AND that filtered list contains at least one differentiated
-/// commit not reachable from `HEAD`. Viewing the current branch never tints rows.
+/// containing another branch) AND that branch's commit set differs from `HEAD` in either
+/// direction (ahead, behind, or diverged). Viewing the current branch never tints rows.
 pub(crate) fn should_show_shared_head_tint(
     active_branch: Option<&str>,
     branch_filter: Option<&str>,
     multi_branches: &[String],
-    commits: &[graft_git_core::dag::CommitNode],
-    filtered_indices: &[usize],
+    branch_reachable_oids: Option<&HashSet<String>>,
     head_reachable_oids: &HashSet<String>,
 ) -> bool {
     let viewing_other_branch = branch_filter.is_some_and(|b| Some(b) != active_branch)
@@ -245,10 +244,10 @@ pub(crate) fn should_show_shared_head_tint(
             && multi_branches
                 .iter()
                 .any(|b| Some(b.as_str()) != active_branch));
-    viewing_other_branch
-        && filtered_indices
-            .iter()
-            .any(|&i| !head_reachable_oids.contains(&commits[i].oid))
+    if !viewing_other_branch {
+        return false;
+    }
+    branch_reachable_oids.is_some_and(|branch_oids| branch_oids != head_reachable_oids)
 }
 
 fn ref_priority(kind: BranchPillKind) -> u8 {
@@ -620,8 +619,7 @@ impl GraftWindow {
                 active_branch,
                 branch_filter,
                 multi_branches,
-                &self.workbench.commits,
-                &filtered_indices,
+                branch_reachable_oids.as_ref(),
                 &head_reachable_oids,
             );
             let refs_rc = std::rc::Rc::new(refs_by_oid);

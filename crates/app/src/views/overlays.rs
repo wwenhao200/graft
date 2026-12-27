@@ -77,6 +77,7 @@ fn category_label(cat: SettingsCategory) -> String {
         SettingsCategory::Agents => translate("settings.cat.agents"),
         SettingsCategory::Diagnostics => translate("settings.cat.diagnostics"),
         SettingsCategory::Keymap => translate("settings.cat.keymap"),
+        SettingsCategory::Updates => translate("settings.updates"),
     }
 }
 
@@ -145,6 +146,9 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
             "日志",
         ],
         SettingsCategory::Keymap => &["keymap", "shortcut", "hotkey", "binding", "keyboard"],
+        SettingsCategory::Updates => &[
+            "update", "updates", "version", "upgrade", "check", "download",
+        ],
     };
     if keywords.iter().any(|kw| speed_search_matches(q, kw)) {
         return true;
@@ -967,115 +971,6 @@ impl GraftWindow {
                         .collect(),
                     cx,
                 );
-                let auto_update_check = if draft.auto_check_updates {
-                    CheckState::Checked
-                } else {
-                    CheckState::Unchecked
-                };
-                #[derive(Clone, Copy, PartialEq, Eq)]
-                enum UpdaterButtonAction {
-                    Check,
-                    Download,
-                    Open,
-                    Disabled,
-                }
-                let (update_btn_label, update_status_text, update_action) = match &self.update_state
-                {
-                    crate::workbench::AppUpdateState::Idle => (
-                        translate("updater.check_now"),
-                        None,
-                        UpdaterButtonAction::Check,
-                    ),
-                    crate::workbench::AppUpdateState::Checking => (
-                        translate("updater.checking"),
-                        Some(translate("updater.checking")),
-                        UpdaterButtonAction::Disabled,
-                    ),
-                    crate::workbench::AppUpdateState::UpToDate => (
-                        translate("updater.check_now"),
-                        Some(translate("updater.up_to_date")),
-                        UpdaterButtonAction::Check,
-                    ),
-                    crate::workbench::AppUpdateState::ManagedByPackageManager => (
-                        translate("updater.check_now"),
-                        Some(translate("updater.managed_by_pm")),
-                        UpdaterButtonAction::Disabled,
-                    ),
-                    crate::workbench::AppUpdateState::Available { version, .. } => (
-                        translate("updater.download_btn").replace("{version}", version),
-                        Some(format!("v{version}")),
-                        UpdaterButtonAction::Download,
-                    ),
-                    crate::workbench::AppUpdateState::Downloading { version } => (
-                        translate("updater.pill_downloading").replace("{version}", version),
-                        None,
-                        UpdaterButtonAction::Disabled,
-                    ),
-                    crate::workbench::AppUpdateState::Downloaded { version, .. } => (
-                        translate("updater.open_file_btn"),
-                        Some(format!("v{version}")),
-                        UpdaterButtonAction::Open,
-                    ),
-                    crate::workbench::AppUpdateState::Failed(err) => (
-                        translate("updater.check_now"),
-                        Some(err.clone()),
-                        UpdaterButtonAction::Check,
-                    ),
-                };
-                let updates_ctrl = div()
-                    .flex()
-                    .flex_col()
-                    .gap(p.s(6.0))
-                    .child(
-                        IntCheckbox::new("set-auto-check-updates", auto_update_check, p)
-                            .label(translate("settings.auto_check_updates"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.update_settings_draft(
-                                    |d| d.auto_check_updates = !d.auto_check_updates,
-                                    None,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(p.s(8.0))
-                            .child(
-                                IntButton::new("set-updater-action-btn", update_btn_label, p)
-                                    .variant(if update_action == UpdaterButtonAction::Download {
-                                        IntButtonVariant::Primary
-                                    } else {
-                                        IntButtonVariant::Secondary
-                                    })
-                                    .disabled(update_action == UpdaterButtonAction::Disabled)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| match update_action {
-                                            UpdaterButtonAction::Check => {
-                                                this.check_for_updates(false, cx)
-                                            }
-                                            UpdaterButtonAction::Download => {
-                                                this.download_available_update(cx)
-                                            }
-                                            UpdaterButtonAction::Open => {
-                                                this.open_downloaded_update(cx)
-                                            }
-                                            UpdaterButtonAction::Disabled => {}
-                                        },
-                                    )),
-                            )
-                            .when_some(update_status_text, |el, msg| {
-                                el.child(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .truncate()
-                                        .child(msg),
-                                )
-                            }),
-                    )
-                    .into_any_element();
                 div()
                     .flex()
                     .flex_col()
@@ -1089,7 +984,6 @@ impl GraftWindow {
                     ))
                     .child(form_row(translate("settings.ui_font_size"), ui_font_ctrl))
                     .child(form_row(translate("settings.density"), density_ctrl))
-                    .child(form_row(translate("settings.updates"), updates_ctrl))
                     .into_any_element()
             }
             SettingsCategory::Notifications => {
@@ -1539,6 +1433,8 @@ impl GraftWindow {
                     CheckState::Unchecked
                 };
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(p.s(8.0))
@@ -1712,13 +1608,15 @@ impl GraftWindow {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .pt(p.s(4.0))
                             .text_size(p.font(12.0))
                             .text_color(rgb(t.text_muted))
                             .child(translate("settings.diagnostics.privacy_note")),
                     )
                     .child(
-                        div().pt(p.s(6.0)).child(
+                        div().pt(p.s(6.0)).flex().items_center().child(
                             IntButton::new(
                                 "set-open-diag-btn",
                                 translate("settings.diagnostics.open_monitor"),
@@ -1737,10 +1635,14 @@ impl GraftWindow {
                 let bindings: Vec<_> = filter_commands("")
                     .into_iter()
                     .filter(|kb| {
+                        let Some(sc) =
+                            shortcut_for(kb.command, platform).filter(|sc| !sc.is_empty())
+                        else {
+                            return false;
+                        };
                         kq.is_empty()
                             || speed_search_matches(kq, kb.label)
-                            || shortcut_for(kb.command, platform)
-                                .is_some_and(|sc| speed_search_matches(kq, sc))
+                            || speed_search_matches(kq, sc)
                     })
                     .collect();
                 div()
@@ -1792,6 +1694,120 @@ impl GraftWindow {
                     }))
                     .into_any_element()
             }
+            SettingsCategory::Updates => {
+                let auto_update_check = if draft.auto_check_updates {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
+                #[derive(Clone, Copy, PartialEq, Eq)]
+                enum UpdaterButtonAction {
+                    Check,
+                    Download,
+                    Open,
+                    Disabled,
+                }
+                let (update_btn_label, update_status_text, update_action) = match &self.update_state
+                {
+                    crate::workbench::AppUpdateState::Idle => (
+                        translate("updater.check_now"),
+                        None,
+                        UpdaterButtonAction::Check,
+                    ),
+                    crate::workbench::AppUpdateState::Checking => (
+                        translate("updater.checking"),
+                        Some(translate("updater.checking")),
+                        UpdaterButtonAction::Disabled,
+                    ),
+                    crate::workbench::AppUpdateState::UpToDate => (
+                        translate("updater.check_now"),
+                        Some(translate("updater.up_to_date")),
+                        UpdaterButtonAction::Check,
+                    ),
+                    crate::workbench::AppUpdateState::ManagedByPackageManager => (
+                        translate("updater.check_now"),
+                        Some(translate("updater.managed_by_pm")),
+                        UpdaterButtonAction::Disabled,
+                    ),
+                    crate::workbench::AppUpdateState::Available { version, .. } => (
+                        translate("updater.download_btn").replace("{version}", version),
+                        Some(format!("v{version}")),
+                        UpdaterButtonAction::Download,
+                    ),
+                    crate::workbench::AppUpdateState::Downloading { version } => (
+                        translate("updater.pill_downloading").replace("{version}", version),
+                        None,
+                        UpdaterButtonAction::Disabled,
+                    ),
+                    crate::workbench::AppUpdateState::Downloaded { version, .. } => (
+                        translate("updater.open_file_btn"),
+                        Some(format!("v{version}")),
+                        UpdaterButtonAction::Open,
+                    ),
+                    crate::workbench::AppUpdateState::Failed(err) => (
+                        translate("updater.check_now"),
+                        Some(err.clone()),
+                        UpdaterButtonAction::Check,
+                    ),
+                };
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(12.0))
+                    .child(
+                        IntCheckbox::new("set-auto-check-updates", auto_update_check, p)
+                            .label(translate("settings.auto_check_updates"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_settings_draft(
+                                    |d| d.auto_check_updates = !d.auto_check_updates,
+                                    None,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(10.0))
+                            .child(
+                                IntButton::new("set-updater-action-btn", update_btn_label, p)
+                                    .variant(if update_action == UpdaterButtonAction::Download {
+                                        IntButtonVariant::Primary
+                                    } else {
+                                        IntButtonVariant::Secondary
+                                    })
+                                    .disabled(update_action == UpdaterButtonAction::Disabled)
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| match update_action {
+                                            UpdaterButtonAction::Check => {
+                                                this.check_for_updates(false, cx)
+                                            }
+                                            UpdaterButtonAction::Download => {
+                                                this.download_available_update(cx)
+                                            }
+                                            UpdaterButtonAction::Open => {
+                                                this.open_downloaded_update(cx)
+                                            }
+                                            UpdaterButtonAction::Disabled => {}
+                                        },
+                                    )),
+                            )
+                            .when_some(update_status_text, |el, msg| {
+                                el.child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .truncate()
+                                        .child(msg),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            }
         };
 
         let btn_ok = IntButton::new("btn-settings-ok", translate("settings.ok"), p)
@@ -1812,17 +1828,7 @@ impl GraftWindow {
             }));
 
         IntModalDialog::new("settings-dialog-card", translate("settings.title"), p)
-            .title_icon(
-                div()
-                    .w(p.s(18.0))
-                    .h(p.s(18.0))
-                    .rounded(p.s(4.0))
-                    .bg(rgb(t.accent))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(p.icon("icons/ui/graft-mark.svg", IconSize::Xs, t.accent_fg)),
-            )
+            .native_window()
             .width(760.0)
             .height(540.0)
             .card_bg(t.island_bg)
@@ -1923,7 +1929,7 @@ impl GraftWindow {
                                         .child(category_label(active_cat)),
                                 )
                                 .child(right_body)
-                                .overflow_scrollbar(),
+                                .overflow_y_scrollbar(),
                         ),
                     ),
             )
@@ -2294,6 +2300,7 @@ impl GraftWindow {
         ];
 
         IntModalDialog::new("reset-mode-dialog", translate("reset_modal.title"), p)
+            .native_window()
             .width(460.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
@@ -2386,8 +2393,9 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Push Options modal supporting remote selection, `--force-with-lease`, and `--tags`.
-    pub(crate) fn render_push_options_modal(
+    /// Push Options standalone native window body + footer supporting remote selection,
+    /// target branch override, `--force-with-lease`, and `--tags`.
+    pub(crate) fn render_push_window_content(
         &self,
         p: &IntUiPalette,
         cx: &mut Context<Self>,
@@ -2398,6 +2406,7 @@ impl GraftWindow {
         let t = p.tokens;
         let remote_val = modal.remote.clone();
         let branch_val = modal.branch.clone();
+        let target_branch_val = modal.target_branch.clone();
         let force_lease = modal.force_with_lease;
         let push_tags = modal.push_tags;
         let push_tags_all = modal.push_tags_all;
@@ -2407,35 +2416,65 @@ impl GraftWindow {
         let selected_file = modal.selected_file.clone();
         let push_menu_open = modal.push_menu_open;
         let push_tags_menu_open = modal.push_tags_menu_open;
+        let remote_menu_open = modal.remote_menu_open;
+        let target_branch_menu_open = modal.target_branch_menu_open;
+        let target_branch_input = modal.target_branch_input.clone();
+        let split_right_width_px = modal.split_right_width_px;
+        let is_dragging_split = self.push_split_drag.is_some();
+
         let remotes_list: Vec<String> = if self.remotes.is_empty() {
             vec!["origin".to_string()]
         } else {
             self.remotes.iter().map(|(n, _)| n.clone()).collect()
         };
-        let repo_name = self
-            .active_repo_path()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("repository")
-            .to_string();
-        let dialog_title = translate("push_modal.title_to").replace("{repo}", &repo_name);
+
+        // Candidate target branches on the currently selected remote (plus current local branch)
+        let remote_prefix = format!("{remote_val}/");
+        let mut target_branch_candidates: Vec<String> = Vec::new();
+        for b in &self.workbench.branches {
+            if b.is_remote
+                && let Some(stripped) = b.name.strip_prefix(&remote_prefix)
+                && !stripped.is_empty()
+                && stripped != "HEAD"
+                && !target_branch_candidates.iter().any(|x| x == stripped)
+            {
+                target_branch_candidates.push(stripped.to_string());
+            }
+        }
+        if !target_branch_candidates.iter().any(|x| x == &branch_val) {
+            target_branch_candidates.insert(0, branch_val.clone());
+        }
+        if !target_branch_candidates
+            .iter()
+            .any(|x| x == &target_branch_val)
+        {
+            target_branch_candidates.insert(0, target_branch_val.clone());
+        }
 
         // Collect files for the right-hand tree: either the selected commit's files or
         // the deduplicated union across all outgoing commits when the branch row is selected.
+        // Also record the owning commit OID for each file so Diff works in merged view too.
+        let mut file_commit_oids: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         let active_files: Vec<graft_git_core::pool::CommitFileChange> =
             if let Some(sel_oid) = selected_commit_oid.as_deref() {
-                modal
+                let files = modal
                     .commits
                     .iter()
                     .find(|c| c.oid == sel_oid)
                     .map(|c| c.files.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                for f in &files {
+                    file_commit_oids.insert(f.path.clone(), sel_oid.to_string());
+                }
+                files
             } else {
                 let mut seen = std::collections::HashSet::new();
                 let mut merged = Vec::new();
                 for commit in &modal.commits {
                     for f in &commit.files {
                         if seen.insert(f.path.clone()) {
+                            file_commit_oids.insert(f.path.clone(), commit.oid.clone());
                             merged.push(f.clone());
                         }
                     }
@@ -2456,17 +2495,16 @@ impl GraftWindow {
 
         let commits_snapshot = modal.commits.clone();
         let header_selected = selected_commit_oid.is_none();
-        let can_cycle_remote = remotes_list.len() > 1;
-        let next_remote = if can_cycle_remote {
-            let cur_idx = remotes_list
-                .iter()
-                .position(|r| r == &remote_val)
-                .unwrap_or(0);
-            remotes_list[(cur_idx + 1) % remotes_list.len()].clone()
+        let sep_color = if header_selected {
+            t.text_bright
         } else {
-            remote_val.clone()
+            t.text_muted
         };
-        let branch_for_remote_cycle = branch_val.clone();
+        let link_color = if header_selected {
+            t.text_bright
+        } else {
+            t.accent
+        };
 
         // Build left-pane branch header + outgoing commits list
         let left_pane = div()
@@ -2474,19 +2512,19 @@ impl GraftWindow {
             .min_w_0()
             .h_full()
             .bg(rgb(t.editor_bg))
-            .border_r_1()
-            .border_color(rgb(t.hairline_border))
             .flex()
             .flex_col()
             .overflow_hidden()
             .child(
                 div()
                     .id("push-branch-mapping-row")
+                    .w_full()
+                    .min_w_0()
                     .h(p.s(28.0))
                     .px(p.s(12.0))
                     .flex()
                     .items_center()
-                    .gap(p.s(6.0))
+                    .gap(p.s(4.0))
                     .cursor_pointer()
                     .text_size(p.font(12.0))
                     .when(header_selected, |el| el.bg(rgb(t.selected_active)))
@@ -2499,6 +2537,8 @@ impl GraftWindow {
                             m.selected_file = None;
                             m.push_menu_open = false;
                             m.push_tags_menu_open = false;
+                            m.remote_menu_open = false;
+                            m.target_branch_menu_open = false;
                             cx.notify();
                         }
                     }))
@@ -2507,41 +2547,54 @@ impl GraftWindow {
                             .text_color(rgb(t.text_bright))
                             .font_weight(FontWeight::MEDIUM)
                             .whitespace_nowrap()
+                            .flex_shrink_0()
                             .child(branch_val.clone()),
                     )
-                    .child(div().text_color(rgb(t.text_muted)).child("→"))
+                    .child(div().text_color(rgb(sep_color)).flex_shrink_0().child("→"))
                     .child(
                         div()
                             .id("push-remote-link")
-                            .text_color(rgb(t.accent))
+                            .px(p.s(4.0))
+                            .py(p.s(1.0))
+                            .rounded(p.s(3.0))
+                            .text_color(rgb(link_color))
+                            .underline()
                             .whitespace_nowrap()
-                            .when(can_cycle_remote, |el| {
-                                let nr = next_remote.clone();
-                                let br = branch_for_remote_cycle.clone();
-                                el.underline().cursor_pointer().on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if let Some(m) = this.pending_push.as_mut() {
-                                            m.remote = nr.clone();
-                                            m.is_loading = true;
-                                            m.commits.clear();
-                                            m.selected_commit_oid = None;
-                                            m.selected_file = None;
-                                        }
-                                        this.load_push_preview_async(nr.clone(), br.clone(), cx);
-                                        cx.notify();
-                                    },
-                                ))
-                            })
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(m) = this.pending_push.as_mut() {
+                                    m.remote_menu_open = !m.remote_menu_open;
+                                    m.target_branch_menu_open = false;
+                                    m.push_menu_open = false;
+                                    m.push_tags_menu_open = false;
+                                    cx.notify();
+                                }
+                            }))
                             .child(remote_val.clone()),
                     )
-                    .child(div().text_color(rgb(t.text_muted)).child(":"))
+                    .child(div().text_color(rgb(sep_color)).flex_shrink_0().child(":"))
                     .child(
                         div()
-                            .text_color(rgb(t.accent))
+                            .id("push-target-branch-link")
+                            .px(p.s(4.0))
+                            .py(p.s(1.0))
+                            .rounded(p.s(3.0))
+                            .text_color(rgb(link_color))
+                            .underline()
+                            .min_w_0()
                             .overflow_hidden()
+                            .text_ellipsis()
                             .whitespace_nowrap()
-                            .child(branch_val.clone()),
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_push_target_branch_menu(window, cx);
+                            }))
+                            .child(target_branch_val.clone()),
                     )
                     .when(is_new_branch, |el| {
                         el.child(
@@ -2549,35 +2602,28 @@ impl GraftWindow {
                                 .px(p.s(6.0))
                                 .py(p.s(1.0))
                                 .rounded(p.s(4.0))
-                                .bg(rgb(t.hover_surface))
+                                .bg(rgb(if header_selected {
+                                    t.selected_inactive
+                                } else {
+                                    t.hover_surface
+                                }))
                                 .border_1()
-                                .border_color(rgb(t.hairline_border))
+                                .border_color(rgb(if header_selected {
+                                    t.text_bright
+                                } else {
+                                    t.hairline_border
+                                }))
                                 .text_size(p.font(11.0))
-                                .text_color(rgb(t.text_secondary))
+                                .text_color(rgb(if header_selected {
+                                    t.text_bright
+                                } else {
+                                    t.text_secondary
+                                }))
                                 .flex_shrink_0()
                                 .child(translate("push_modal.new_badge")),
                         )
                     })
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("btn-push-manage-remotes")
-                            .px(p.s(6.0))
-                            .py(p.s(2.0))
-                            .rounded(p.s(4.0))
-                            .text_size(p.font(11.0))
-                            .text_color(rgb(t.text_secondary))
-                            .flex_shrink_0()
-                            .cursor_pointer()
-                            .hover(move |s| {
-                                s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_remotes_modal(window, cx);
-                            }))
-                            .child(translate("push_modal.remotes_btn")),
-                    ),
+                    .child(div().flex_1().min_w(p.s(4.0))),
             )
             .child(
                 div()
@@ -2588,7 +2634,8 @@ impl GraftWindow {
                     .py(p.s(2.0))
                     .flex()
                     .flex_col()
-                    .overflow_scrollbar()
+                    .overflow_y_scroll()
+                    .overflow_x_hidden()
                     .when(is_loading, |el| {
                         el.child(
                             div()
@@ -2614,6 +2661,8 @@ impl GraftWindow {
                         let oid_pick = c.oid.clone();
                         div()
                             .id(SharedString::from(format!("push-commit-row-{idx}")))
+                            .w_full()
+                            .min_w_0()
                             .h(p.s(24.0))
                             .pl(p.s(22.0))
                             .pr(p.s(10.0))
@@ -2621,6 +2670,7 @@ impl GraftWindow {
                             .items_center()
                             .justify_between()
                             .gap(p.s(8.0))
+                            .overflow_hidden()
                             .cursor_pointer()
                             .when(is_sel, |el| el.bg(rgb(t.selected_active)))
                             .when(!is_sel, |el| el.hover(move |s| s.bg(rgb(t.hover_surface))))
@@ -2630,6 +2680,8 @@ impl GraftWindow {
                                     m.selected_file = None;
                                     m.push_menu_open = false;
                                     m.push_tags_menu_open = false;
+                                    m.remote_menu_open = false;
+                                    m.target_branch_menu_open = false;
                                     cx.notify();
                                 }
                             }))
@@ -2644,6 +2696,7 @@ impl GraftWindow {
                                         t.text_primary
                                     }))
                                     .overflow_hidden()
+                                    .text_ellipsis()
                                     .whitespace_nowrap()
                                     .child(c.summary),
                             )
@@ -2652,17 +2705,64 @@ impl GraftWindow {
                                     .flex_shrink_0()
                                     .font_family(p.mono_font.clone())
                                     .text_size(p.font(11.0))
-                                    .text_color(rgb(t.text_muted))
+                                    .text_color(rgb(if is_sel {
+                                        t.text_bright
+                                    } else {
+                                        t.text_muted
+                                    }))
                                     .child(c.short_oid),
                             )
                     })),
             );
 
+        // Draggable vertical divider between left commits pane and right files pane
+        let middle_splitter = div()
+            .id("push-modal-splitter")
+            .w(p.s(5.0))
+            .h_full()
+            .flex_shrink_0()
+            .cursor_col_resize()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(t.panel_surface))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        this.reset_push_split_width(cx);
+                    } else {
+                        this.begin_push_split_drag(f32::from(ev.position.x), cx);
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .w(px(if is_dragging_split { 2.0 } else { 1.0 }))
+                    .h_full()
+                    .bg(rgb(if is_dragging_split {
+                        t.accent
+                    } else {
+                        t.hairline_border
+                    })),
+            )
+            .hover(move |s| s.bg(rgb(t.hover_surface)));
+
         // Build right-pane changed files toolbar + directory tree
-        let can_show_diff = selected_commit_oid.is_some() && selected_file.is_some();
-        let diff_oid = selected_commit_oid.clone();
+        let diff_oid = selected_commit_oid.clone().or_else(|| {
+            selected_file
+                .as_deref()
+                .and_then(|path| file_commit_oids.get(path).cloned())
+        });
         let diff_file = selected_file.clone();
-        let all_dir_keys_collapse = all_dir_keys.clone();
+        let can_show_diff = diff_oid.is_some() && diff_file.is_some();
+        let has_dirs = !all_dir_keys.is_empty();
+        let all_dirs_collapsed = has_dirs
+            && all_dir_keys
+                .iter()
+                .all(|k| modal.collapsed_dirs.contains(k));
+        let all_dir_keys_toggle = all_dir_keys.clone();
         let file_count_label = if total_files == 1 {
             translate("push_modal.file_single")
         } else {
@@ -2680,7 +2780,7 @@ impl GraftWindow {
                     expanded,
                 } => {
                     let toggle_key = key.clone();
-                    let indent = p.s(8.0 + (depth as f32) * 14.0);
+                    let indent = p.s(10.0 + (depth as f32) * 14.0);
                     let count_text = if file_count == 1 {
                         translate("push_modal.file_single")
                     } else {
@@ -2690,12 +2790,15 @@ impl GraftWindow {
                     tree_rows_el.push(
                         div()
                             .id(SharedString::from(format!("push-tree-dir-{idx}")))
+                            .w_full()
+                            .min_w_0()
                             .h(p.s(24.0))
                             .pl(indent)
-                            .pr(p.s(8.0))
+                            .pr(p.s(10.0))
                             .flex()
                             .items_center()
                             .gap(p.s(5.0))
+                            .overflow_hidden()
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2709,20 +2812,25 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .w(p.s(12.0))
-                                    .text_size(p.font(10.0))
+                                    .flex_shrink_0()
+                                    .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(if expanded { "▾" } else { "▸" }),
                             )
                             .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_secondary))
                             .child(
                                 div()
+                                    .min_w_0()
                                     .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_primary))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
                                     .whitespace_nowrap()
                                     .child(label),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(p.font(11.0))
                                     .text_color(rgb(t.text_muted))
                                     .whitespace_nowrap()
@@ -2737,26 +2845,41 @@ impl GraftWindow {
                     depth,
                 } => {
                     let fpath = change.path.clone();
+                    let row_diff_oid = selected_commit_oid
+                        .clone()
+                        .or_else(|| file_commit_oids.get(&fpath).cloned());
                     let is_sel = selected_file.as_deref() == Some(fpath.as_str());
                     let color = crate::views::diff::commit_change_color(change.status, p);
-                    let indent = p.s(22.0 + (depth as f32) * 14.0);
+                    let indent = p.s(24.0 + (depth as f32) * 14.0);
                     tree_rows_el.push(
                         div()
                             .id(SharedString::from(format!("push-tree-file-{idx}")))
+                            .w_full()
+                            .min_w_0()
                             .h(p.s(24.0))
                             .pl(indent)
-                            .pr(p.s(8.0))
+                            .pr(p.s(10.0))
                             .flex()
                             .items_center()
                             .gap(p.s(6.0))
+                            .overflow_hidden()
                             .cursor_pointer()
                             .when(is_sel, |el| el.bg(rgb(t.selected_active)))
                             .when(!is_sel, |el| el.hover(move |s| s.bg(rgb(t.hover_surface))))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                 if let Some(m) = this.pending_push.as_mut() {
                                     m.selected_file = Some(fpath.clone());
-                                    cx.notify();
                                 }
+                                if ev.click_count() >= 2
+                                    && let Some(oid) = row_diff_oid.clone()
+                                {
+                                    this.close_push_window(Some(window), cx);
+                                    this.activate_main_window(cx);
+                                    this.select_commit_file(oid.clone(), fpath.clone(), cx);
+                                    this.open_commit_diff_tab(oid, fpath.clone(), cx);
+                                    return;
+                                }
+                                cx.notify();
                             }))
                             .child(p.icon("icons/ui/file.svg", IconSize::Sm, color))
                             .child(
@@ -2766,6 +2889,7 @@ impl GraftWindow {
                                     .text_size(p.font(12.0))
                                     .text_color(rgb(color))
                                     .overflow_hidden()
+                                    .text_ellipsis()
                                     .whitespace_nowrap()
                                     .child(label),
                             )
@@ -2776,7 +2900,7 @@ impl GraftWindow {
         }
 
         let right_pane = div()
-            .w(p.s(370.0))
+            .w(p.s(split_right_width_px))
             .flex_shrink_0()
             .h_full()
             .bg(rgb(t.panel_surface))
@@ -2786,7 +2910,8 @@ impl GraftWindow {
             .child(
                 div()
                     .h(p.s(30.0))
-                    .px(p.s(8.0))
+                    .pl(p.s(10.0))
+                    .pr(p.s(8.0))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
                     .flex()
@@ -2803,11 +2928,12 @@ impl GraftWindow {
                                     .compact()
                                     .tooltip(translate("push_modal.show_diff"))
                                     .disabled(!can_show_diff)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         if let (Some(oid), Some(path)) =
                                             (diff_oid.clone(), diff_file.clone())
                                         {
-                                            this.pending_push = None;
+                                            this.close_push_window(Some(window), cx);
+                                            this.activate_main_window(cx);
                                             this.select_commit_file(oid.clone(), path.clone(), cx);
                                             this.open_commit_diff_tab(oid, path, cx);
                                         }
@@ -2821,45 +2947,33 @@ impl GraftWindow {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(p.s(2.0))
-                            .child(
-                                IntIconButton::new(
-                                    "push-tree-expand-all",
-                                    "icons/ui/chevron-down.svg",
-                                    p,
-                                )
-                                .compact()
-                                .tooltip(translate("context.expand_all"))
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(m) = this.pending_push.as_mut() {
-                                            m.collapsed_dirs.clear();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                            .child(
-                                IntIconButton::new(
-                                    "push-tree-collapse-all",
-                                    "icons/ui/chevron-up.svg",
-                                    p,
-                                )
-                                .compact()
-                                .tooltip(translate("context.collapse_all"))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        if let Some(m) = this.pending_push.as_mut() {
-                                            m.collapsed_dirs =
-                                                all_dir_keys_collapse.iter().cloned().collect();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
+                        IntIconButton::new(
+                            "push-tree-toggle-all",
+                            if all_dirs_collapsed {
+                                "icons/ui/chevron-down.svg"
+                            } else {
+                                "icons/ui/chevron-up.svg"
+                            },
+                            p,
+                        )
+                        .compact()
+                        .disabled(!has_dirs)
+                        .tooltip(if all_dirs_collapsed {
+                            translate("context.expand_all")
+                        } else {
+                            translate("context.collapse_all")
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = this.pending_push.as_mut() {
+                                if all_dirs_collapsed {
+                                    m.collapsed_dirs.clear();
+                                } else {
+                                    m.collapsed_dirs =
+                                        all_dir_keys_toggle.iter().cloned().collect();
+                                }
+                                cx.notify();
+                            }
+                        })),
                     ),
             )
             .child(
@@ -2885,11 +2999,231 @@ impl GraftWindow {
                     .children(tree_rows_el),
             );
 
-        let push_btn_bg = if force_lease { 0xDB5C5C } else { t.accent };
+        // Floating dropdown for selecting a remote (mounted on outer body so left_pane does not clip it)
+        let remote_dropdown_menu = if remote_menu_open {
+            let cur_remote = remote_val.clone();
+            let cur_branch = branch_val.clone();
+            let cur_target = target_branch_val.clone();
+            Some(
+                div()
+                    .id("push-remote-dropdown-menu")
+                    .absolute()
+                    .top(p.s(30.0))
+                    .left(p.s(56.0))
+                    .w(p.s(190.0))
+                    .p(p.s(4.0))
+                    .rounded(p.s(6.0))
+                    .bg(rgb(t.panel_surface))
+                    .border_1()
+                    .border_color(rgb(t.popup_border))
+                    .shadow(p.overlay_shadow())
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(2.0))
+                    .children(remotes_list.into_iter().enumerate().map(|(idx, r_name)| {
+                        let is_active = r_name == cur_remote;
+                        let r_pick = r_name.clone();
+                        let b_pick = cur_branch.clone();
+                        let t_pick = cur_target.clone();
+                        div()
+                            .id(SharedString::from(format!("push-remote-opt-{idx}")))
+                            .h(p.s(26.0))
+                            .px(p.s(8.0))
+                            .rounded(p.s(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .cursor_pointer()
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_primary))
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(m) = this.pending_push.as_mut() {
+                                    m.remote_menu_open = false;
+                                    if m.remote != r_pick {
+                                        m.remote = r_pick.clone();
+                                        m.is_loading = true;
+                                        m.commits.clear();
+                                        m.selected_commit_oid = None;
+                                        m.selected_file = None;
+                                        this.load_push_preview_async(
+                                            r_pick.clone(),
+                                            b_pick.clone(),
+                                            t_pick.clone(),
+                                            cx,
+                                        );
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(r_name)
+                            .when(is_active, |s| {
+                                s.child(div().text_color(rgb(t.accent)).child("✓"))
+                            })
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(1.0))
+                            .my(p.s(2.0))
+                            .bg(rgb(t.hairline_border)),
+                    )
+                    .child(
+                        div()
+                            .id("push-remote-opt-manage")
+                            .h(p.s(26.0))
+                            .px(p.s(8.0))
+                            .rounded(p.s(4.0))
+                            .flex()
+                            .items_center()
+                            .cursor_pointer()
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_secondary))
+                            .hover(move |s| {
+                                s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_remotes_modal_on_main_window(window, cx);
+                            }))
+                            .child(translate("push_modal.remotes_btn")),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        // Floating dropdown for editing or picking the target branch on the selected remote
+        let target_branch_dropdown_menu = if target_branch_menu_open {
+            let cur_target = target_branch_val.clone();
+            let input_for_apply = target_branch_input.clone();
+            Some(
+                div()
+                    .id("push-target-branch-menu")
+                    .absolute()
+                    .top(p.s(30.0))
+                    .left(p.s(110.0))
+                    .w(p.s(260.0))
+                    .p(p.s(6.0))
+                    .rounded(p.s(6.0))
+                    .bg(rgb(t.panel_surface))
+                    .border_1()
+                    .border_color(rgb(t.popup_border))
+                    .shadow(p.overlay_shadow())
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(6.0))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.stop_propagation();
+                    }))
+                    .when_some(target_branch_input, |el, input_entity| {
+                        let apply_input = input_for_apply.clone();
+                        el.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(p.s(4.0))
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        IntTextField::new("push-target-branch-input", p)
+                                            .focused(true)
+                                            .input(&input_entity),
+                                    ),
+                                )
+                                .child(
+                                    IntButton::new(
+                                        "btn-push-target-apply",
+                                        translate("settings.ok"),
+                                        p,
+                                    )
+                                    .variant(IntButtonVariant::Primary)
+                                    .compact()
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(inp) = apply_input.as_ref() {
+                                                let val = inp.read(cx).value().to_string();
+                                                this.set_push_target_branch(val, cx);
+                                            }
+                                        },
+                                    )),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("push-target-branch-list")
+                            .w_full()
+                            .max_h(p.s(180.0))
+                            .flex()
+                            .flex_col()
+                            .gap(p.s(2.0))
+                            .overflow_scrollbar()
+                            .children(target_branch_candidates.into_iter().enumerate().map(
+                                |(idx, b_name)| {
+                                    let is_active = b_name == cur_target;
+                                    let b_pick = b_name.clone();
+                                    div()
+                                        .id(SharedString::from(format!("push-target-opt-{idx}")))
+                                        .w_full()
+                                        .min_w_0()
+                                        .h(p.s(24.0))
+                                        .px(p.s(8.0))
+                                        .rounded(p.s(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(p.s(6.0))
+                                        .cursor_pointer()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.set_push_target_branch(b_pick.clone(), cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .child(b_name),
+                                        )
+                                        .when(is_active, |s| {
+                                            s.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_color(rgb(t.accent))
+                                                    .child("✓"),
+                                            )
+                                        })
+                                },
+                            )),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        let push_btn_bg = if force_lease { t.danger } else { t.accent };
         let push_btn_hover = if force_lease {
-            0xC75450
+            t.danger_hover
         } else {
             t.accent_hover
+        };
+        let push_btn_pressed = if force_lease {
+            t.danger_pressed
+        } else {
+            t.accent_pressed
+        };
+        let push_btn_fg = if force_lease {
+            t.danger_fg
+        } else {
+            t.accent_fg
         };
         let push_btn_label = if force_lease {
             translate("push_modal.force_push")
@@ -2898,8 +3232,80 @@ impl GraftWindow {
         };
         let remote_push = remote_val.clone();
         let branch_push = branch_val.clone();
+        let target_branch_push = target_branch_val.clone();
 
-        // Flush IntelliJ-style footer bar: left Push tags + mode selector; right Push split button + Cancel
+        let push_split_btn = div()
+            .h(p.s(28.0))
+            .rounded(p.s(4.0))
+            .bg(rgb(push_btn_bg))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id("btn-push-confirm")
+                    .h_full()
+                    .px(p.s(14.0))
+                    .rounded_l(p.s(4.0))
+                    .bg(rgb(push_btn_bg))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(p.font(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(push_btn_fg))
+                    .hover(move |s| s.bg(rgb(push_btn_hover)))
+                    .active(move |s| s.bg(rgb(push_btn_pressed)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_push_window(Some(window), cx);
+                        this.action_push_with_options(
+                            remote_push.clone(),
+                            branch_push.clone(),
+                            target_branch_push.clone(),
+                            force_lease,
+                            push_tags,
+                            push_tags_all,
+                            cx,
+                        );
+                    }))
+                    .child(push_btn_label),
+            )
+            .child(div().w(px(1.0)).h(p.s(16.0)).bg(rgba(0xFFFFFF44)))
+            .child(
+                div()
+                    .id("btn-push-split-caret")
+                    .h_full()
+                    .px(p.s(7.0))
+                    .rounded_r(p.s(4.0))
+                    .bg(rgb(push_btn_bg))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(p.font(11.0))
+                    .text_color(rgb(push_btn_fg))
+                    .hover(move |s| s.bg(rgb(push_btn_hover)))
+                    .active(move |s| s.bg(rgb(push_btn_pressed)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(m) = this.pending_push.as_mut() {
+                            m.push_menu_open = !m.push_menu_open;
+                            m.push_tags_menu_open = false;
+                            m.remote_menu_open = false;
+                            m.target_branch_menu_open = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child("▾"),
+            );
+
+        let cancel_btn = IntButton::new("btn-push-cancel", translate("dialog.cancel"), p)
+            .variant(IntButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close_push_window(Some(window), cx);
+            }));
+
+        // Flush IntelliJ-style footer bar: left Push tags + mode selector; right Cancel / Push split button
         let footer_bar = div()
             .relative()
             .w_full()
@@ -2962,9 +3368,12 @@ impl GraftWindow {
                                 el.cursor_pointer()
                                     .hover(move |s| s.border_color(rgb(t.accent)))
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
                                         if let Some(m) = this.pending_push.as_mut() {
                                             m.push_tags_menu_open = !m.push_tags_menu_open;
                                             m.push_menu_open = false;
+                                            m.remote_menu_open = false;
+                                            m.target_branch_menu_open = false;
                                             cx.notify();
                                         }
                                     }))
@@ -2974,7 +3383,7 @@ impl GraftWindow {
                             } else {
                                 translate("push_modal.tags_current_branch")
                             })
-                            .child(div().text_size(p.font(10.0)).child("▾")),
+                            .child(div().text_size(p.font(11.0)).child("▾")),
                     )
                     .when(push_tags && push_tags_menu_open, |el| {
                         el.child(
@@ -3045,163 +3454,151 @@ impl GraftWindow {
                     .items_center()
                     .gap(p.s(8.0))
                     .when(push_menu_open, |el| {
-                        el.child(
-                            div()
-                                .id("push-split-dropdown-menu")
-                                .absolute()
-                                .right(p.s(82.0))
-                                .bottom(p.s(36.0))
-                                .w(p.s(220.0))
-                                .p(p.s(4.0))
-                                .rounded(p.s(6.0))
-                                .bg(rgb(t.panel_surface))
-                                .border_1()
-                                .border_color(rgb(t.popup_border))
-                                .shadow(p.overlay_shadow())
-                                .flex()
-                                .flex_col()
-                                .gap(p.s(2.0))
-                                .child(
-                                    div()
-                                        .id("push-mode-normal")
-                                        .h(p.s(26.0))
-                                        .px(p.s(8.0))
-                                        .rounded(p.s(4.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .cursor_pointer()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_primary))
-                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(m) = this.pending_push.as_mut() {
-                                                m.force_with_lease = false;
-                                                m.push_menu_open = false;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(translate("push_modal.confirm"))
-                                        .when(!force_lease, |s| {
-                                            s.child(div().text_color(rgb(t.accent)).child("✓"))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .id("push-mode-force-lease")
-                                        .h(p.s(26.0))
-                                        .px(p.s(8.0))
-                                        .rounded(p.s(4.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .cursor_pointer()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_primary))
-                                        .hover(move |s| s.bg(rgb(t.hover_surface)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(m) = this.pending_push.as_mut() {
-                                                m.force_with_lease = true;
-                                                m.push_menu_open = false;
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(translate("push_modal.force_push_lease"))
-                                        .when(force_lease, |s| {
-                                            s.child(div().text_color(rgb(t.accent)).child("✓"))
-                                        }),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .h(p.s(28.0))
-                            .rounded(p.s(4.0))
-                            .bg(rgb(push_btn_bg))
+                        let menu = div()
+                            .id("push-split-dropdown-menu")
+                            .absolute()
+                            .bottom(p.s(36.0))
+                            .w(p.s(220.0))
+                            .p(p.s(4.0))
+                            .rounded(p.s(6.0))
+                            .bg(rgb(t.panel_surface))
+                            .border_1()
+                            .border_color(rgb(t.popup_border))
+                            .shadow(p.overlay_shadow())
                             .flex()
-                            .items_center()
-                            .overflow_hidden()
+                            .flex_col()
+                            .gap(p.s(2.0))
                             .child(
                                 div()
-                                    .id("btn-push-confirm")
-                                    .h_full()
-                                    .px(p.s(14.0))
+                                    .id("push-mode-normal")
+                                    .h(p.s(26.0))
+                                    .px(p.s(8.0))
+                                    .rounded(p.s(4.0))
                                     .flex()
                                     .items_center()
-                                    .justify_center()
+                                    .justify_between()
                                     .cursor_pointer()
-                                    .text_size(p.font(13.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(white())
-                                    .hover(move |s| s.bg(rgb(push_btn_hover)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pending_push = None;
-                                        this.action_push_with_options(
-                                            remote_push.clone(),
-                                            branch_push.clone(),
-                                            force_lease,
-                                            push_tags,
-                                            push_tags_all,
-                                            cx,
-                                        );
-                                    }))
-                                    .child(push_btn_label),
-                            )
-                            .child(div().w(px(1.0)).h(p.s(16.0)).bg(rgba(0xFFFFFF44)))
-                            .child(
-                                div()
-                                    .id("btn-push-split-caret")
-                                    .h_full()
-                                    .px(p.s(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .text_size(p.font(10.0))
-                                    .text_color(white())
-                                    .hover(move |s| s.bg(rgb(push_btn_hover)))
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(m) = this.pending_push.as_mut() {
-                                            m.push_menu_open = !m.push_menu_open;
-                                            m.push_tags_menu_open = false;
+                                            m.force_with_lease = false;
+                                            m.push_menu_open = false;
                                             cx.notify();
                                         }
                                     }))
-                                    .child("▾"),
-                            ),
-                    )
-                    .child(
-                        IntButton::new("btn-push-cancel", translate("dialog.cancel"), p)
-                            .variant(IntButtonVariant::Secondary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pending_push = None;
-                                cx.notify();
-                            })),
-                    ),
+                                    .child(translate("push_modal.confirm"))
+                                    .when(!force_lease, |s| {
+                                        s.child(div().text_color(rgb(t.accent)).child("✓"))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("push-mode-force-lease")
+                                    .h(p.s(26.0))
+                                    .px(p.s(8.0))
+                                    .rounded(p.s(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .cursor_pointer()
+                                    .text_size(p.font(12.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(m) = this.pending_push.as_mut() {
+                                            m.force_with_lease = true;
+                                            m.push_menu_open = false;
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(translate("push_modal.force_push_lease"))
+                                    .when(force_lease, |s| {
+                                        s.child(div().text_color(rgb(t.accent)).child("✓"))
+                                    }),
+                            );
+                        let aligned_menu = if cfg!(target_os = "macos") {
+                            menu.right_0()
+                        } else {
+                            menu.right(p.s(82.0))
+                        };
+                        el.child(aligned_menu)
+                    })
+                    .child(if cfg!(target_os = "macos") {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .child(cancel_btn)
+                            .child(push_split_btn)
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .child(push_split_btn)
+                            .child(cancel_btn)
+                    }),
             );
 
-        IntModalDialog::new("push-options-dialog", dialog_title, p)
-            .width(920.0)
-            .height(540.0)
-            .header_bar(true)
-            .flush_body()
-            .flush_footer()
-            .dismiss_on_backdrop(true)
-            .on_close(cx.listener(|this, _, _, cx| {
-                this.pending_push = None;
-                cx.notify();
+        div()
+            .id("push-options-window-content")
+            .size_full()
+            .bg(rgb(t.panel_surface))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(m) = this.pending_push.as_mut()
+                    && (m.remote_menu_open
+                        || m.target_branch_menu_open
+                        || m.push_menu_open
+                        || m.push_tags_menu_open)
+                {
+                    m.remote_menu_open = false;
+                    m.target_branch_menu_open = false;
+                    m.push_menu_open = false;
+                    m.push_tags_menu_open = false;
+                    cx.notify();
+                }
             }))
-            .body(
+            .child(
                 div()
+                    .id("push-modal-body")
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .overflow_hidden()
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                        if this.push_split_drag.is_some() {
+                            if ev.pressed_button == Some(MouseButton::Left) {
+                                this.update_push_split_drag(f32::from(ev.position.x), cx);
+                            } else {
+                                this.finish_push_split_drag(cx);
+                            }
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.finish_push_split_drag(cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.finish_push_split_drag(cx);
+                        }),
+                    )
                     .child(left_pane)
-                    .child(right_pane),
+                    .child(middle_splitter)
+                    .child(right_pane)
+                    .when_some(remote_dropdown_menu, |el, menu| el.child(menu))
+                    .when_some(target_branch_dropdown_menu, |el, menu| el.child(menu)),
             )
-            .footer(footer_bar)
+            .child(footer_bar)
             .into_any_element()
     }
 
@@ -3222,6 +3619,7 @@ impl GraftWindow {
             translate("rebase_modal.title"),
             p,
         )
+        .native_window()
         .width(560.0)
         .dismiss_on_backdrop(true)
         .on_close(cx.listener(|this, _, _, cx| {
@@ -3481,6 +3879,7 @@ impl GraftWindow {
 
         let dialog =
             IntModalDialog::new("manage-remotes-dialog", translate("remotes_modal.title"), p)
+                .native_window()
                 .width(560.0)
                 .dismiss_on_backdrop(true)
                 .on_close(cx.listener(|this, _, _, cx| {
@@ -3956,6 +4355,7 @@ impl GraftWindow {
         let new_line = format!("{}  {}", cmp.new_short, cmp.new_summary);
 
         IntModalDialog::new("commit-compare-modal", title, p)
+            .native_window()
             .width(560.0)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.commit_compare = None;
@@ -4111,6 +4511,7 @@ impl GraftWindow {
         let modal_title = format!("{} ({sel_count})", translate("branch_filter.title"));
 
         IntModalDialog::new("branch-filter-modal", modal_title, p)
+            .native_window()
             .width(420.0)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.branch_filter_modal = None;
@@ -4390,6 +4791,7 @@ impl GraftWindow {
         let use_fixed_label_col = is_new_branch || subtitle.is_some();
         let label_col_w = p.s(88.0);
         let mut dialog = IntModalDialog::new("text-prompt-dialog", title, p)
+            .native_window()
             .width(460.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
@@ -4536,6 +4938,7 @@ impl GraftWindow {
         let preview_text = rb.preview_text.clone();
 
         IntModalDialog::new("revision-browser-dialog", title, p)
+            .native_window()
             .width(820.0)
             .height(540.0)
             .header_bar(true)

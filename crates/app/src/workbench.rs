@@ -443,6 +443,7 @@ pub(crate) enum AppUpdateState {
 pub(crate) struct PendingPushModal {
     pub(crate) remote: String,
     pub(crate) branch: String,
+    pub(crate) target_branch: String,
     pub(crate) force_with_lease: bool,
     pub(crate) push_tags: bool,
     pub(crate) push_tags_all: bool,
@@ -454,6 +455,10 @@ pub(crate) struct PendingPushModal {
     pub(crate) collapsed_dirs: HashSet<String>,
     pub(crate) push_menu_open: bool,
     pub(crate) push_tags_menu_open: bool,
+    pub(crate) remote_menu_open: bool,
+    pub(crate) target_branch_menu_open: bool,
+    pub(crate) target_branch_input: Option<Entity<InputState>>,
+    pub(crate) split_right_width_px: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -581,10 +586,11 @@ pub(crate) enum SettingsCategory {
     Agents,
     Diagnostics,
     Keymap,
+    Updates,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Appearance,
         Self::Notifications,
         Self::Editor,
@@ -593,6 +599,36 @@ impl SettingsCategory {
         Self::Agents,
         Self::Diagnostics,
         Self::Keymap,
+        Self::Updates,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DialogWindowKind {
+    Push,
+    Settings,
+    Diagnostics,
+    Remotes,
+    InteractiveRebase,
+    CommitCompare,
+    RevisionBrowser,
+    BranchFilter,
+    ResetMode,
+    TextPrompt,
+}
+
+impl DialogWindowKind {
+    pub const ALL: [Self; 10] = [
+        Self::Push,
+        Self::Settings,
+        Self::Diagnostics,
+        Self::Remotes,
+        Self::InteractiveRebase,
+        Self::CommitCompare,
+        Self::RevisionBrowser,
+        Self::BranchFilter,
+        Self::ResetMode,
+        Self::TextPrompt,
     ];
 }
 
@@ -949,6 +985,7 @@ pub struct GraftWindow {
     pub(crate) diff_split_ratio: f32,
     /// Active drag state for the Side-by-Side Diff center divider: `(start_x, start_ratio, pane_width_px)`.
     pub(crate) diff_split_drag: Option<(f32, f32, f32)>,
+    pub(crate) push_split_drag: Option<(f32, f32)>,
     /// Horizontal scroll offsets (px) for left/right Side-by-Side Diff code panes.
     pub(crate) diff_left_scroll_x: f32,
     pub(crate) diff_right_scroll_x: f32,
@@ -980,7 +1017,10 @@ pub struct GraftWindow {
     pub(crate) commit_files_group_by_module: bool,
     pub(crate) collapsed_commit_file_dirs: HashSet<String>,
     pub(crate) commit_trailers_expanded: bool,
+    pub(crate) main_window_handle: Option<AnyWindowHandle>,
     pub(crate) diff_window_handle: Option<AnyWindowHandle>,
+    pub(crate) dialog_windows: HashMap<DialogWindowKind, AnyWindowHandle>,
+    pub(crate) dialog_windows_opening: HashSet<DialogWindowKind>,
     pub(crate) open_diff_tabs: Vec<CenterDiffTab>,
     pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
     pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
@@ -1586,6 +1626,7 @@ impl GraftWindow {
             commit_details_drag: None,
             diff_split_ratio: initial_diff_split_ratio,
             diff_split_drag: None,
+            push_split_drag: None,
             diff_left_scroll_x: 0.0,
             diff_right_scroll_x: 0.0,
             diff_hscroll_drag: None,
@@ -1606,7 +1647,10 @@ impl GraftWindow {
             commit_files_group_by_module: false,
             collapsed_commit_file_dirs: HashSet::new(),
             commit_trailers_expanded: false,
+            main_window_handle: Some(window.window_handle()),
             diff_window_handle: None,
+            dialog_windows: HashMap::new(),
+            dialog_windows_opening: HashSet::new(),
             open_diff_tabs: Vec::new(),
             open_file_tabs: Vec::new(),
             open_terminal_tabs: Vec::new(),
@@ -2045,11 +2089,8 @@ impl GraftWindow {
 
     /// Push lightweight lock-free runtime counts & memory attribution into `graft-observability`.
     pub(crate) fn sync_observability_counters(&self) {
-        let open_windows = if self.diff_window_handle.is_some() {
-            2
-        } else {
-            1
-        };
+        let open_windows =
+            1 + u32::from(self.diff_window_handle.is_some()) + self.dialog_windows.len() as u32;
         graft_observability::set_open_windows(open_windows);
         graft_observability::set_active_ptys(
             (self.open_terminal_tabs.len() + self.agent_handles.len()) as u32,
@@ -4070,6 +4111,7 @@ impl GraftWindow {
     ) {
         self.settings.locale = locale;
         apply_intui_locale(locale);
+        crate::app_menu::refresh_app_menus(locale, cx);
         self.commit_input.update(cx, |input, cx| {
             input.set_placeholder(translate("changes.commit_placeholder"), window, cx);
         });
@@ -5033,6 +5075,7 @@ impl GraftWindow {
             || self.commit_details_drag.is_some()
             || self.commit_composer_drag_start.is_some()
             || self.diff_split_drag.is_some()
+            || self.push_split_drag.is_some()
             || self.diff_hscroll_drag.is_some()
             || self.diff_selecting_lines
     }
@@ -5168,6 +5211,41 @@ impl GraftWindow {
     pub(crate) fn finish_diff_split_drag(&mut self, cx: &mut Context<Self>) {
         if self.diff_split_drag.take().is_some() {
             self.persist_state();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn begin_push_split_drag(&mut self, start_x: f32, cx: &mut Context<Self>) {
+        if let Some(m) = self.pending_push.as_ref() {
+            self.push_split_drag = Some((start_x, m.split_right_width_px));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn update_push_split_drag(&mut self, current_x: f32, cx: &mut Context<Self>) {
+        let Some((start_x, start_right_w)) = self.push_split_drag else {
+            return;
+        };
+        if let Some(m) = self.pending_push.as_mut() {
+            let scale = (self.settings.ui_zoom_percent as f32 / 100.0).max(0.5);
+            let delta_logical = (current_x - start_x) / scale;
+            let next = (start_right_w - delta_logical).clamp(220.0, 620.0);
+            if (next - m.split_right_width_px).abs() >= 0.5 {
+                m.split_right_width_px = next;
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn finish_push_split_drag(&mut self, cx: &mut Context<Self>) {
+        if self.push_split_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reset_push_split_width(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = self.pending_push.as_mut() {
+            m.split_right_width_px = 370.0;
             cx.notify();
         }
     }
@@ -5470,7 +5548,7 @@ impl GraftWindow {
                             Some(err_text),
                             cx,
                         );
-                        cx.notify();
+                        view.reload_repo(cx);
                     }
                 }
             });
@@ -5516,7 +5594,7 @@ impl GraftWindow {
             return;
         }
         self.close_transient_popovers();
-        self.pending_push = None;
+        self.close_push_window(None, cx);
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("origin"));
         let url_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/org/repo.git"));
@@ -5693,20 +5771,26 @@ impl GraftWindow {
 
     pub(crate) fn action_pull(&mut self, cx: &mut Context<Self>) {
         let repo = self.active_repo_path();
+        let remote = self
+            .remotes
+            .iter()
+            .find(|(n, _)| n == "origin")
+            .or_else(|| self.remotes.first())
+            .map(|(n, _)| n.clone())
+            .unwrap_or_else(|| "origin".to_string());
         let branch = self
             .shell
             .status
             .active_branch
             .clone()
             .unwrap_or_else(|| "main".to_string());
-        let cmd_label = format!("git pull --ff-only origin {branch}");
+        let cmd_label = format!("git pull {remote} {branch}");
+        let remote_for_task = remote.clone();
+        let branch_for_task = branch.clone();
         self.run_git_write_action(
             cmd_label,
-            format!("Pulling origin/{branch}..."),
-            async move {
-                ops::pull(&repo, "origin", &branch).await?;
-                Ok(format!("Pulled origin/{branch} (ff-only)"))
-            },
+            format!("Pulling {remote}/{branch}..."),
+            async move { ops::pull_smart(&repo, &remote_for_task, &branch_for_task).await },
             cx,
         );
     }
@@ -5724,7 +5808,8 @@ impl GraftWindow {
     pub(crate) fn load_push_preview_async(
         &mut self,
         remote: String,
-        branch: String,
+        local_branch: String,
+        target_branch: String,
         cx: &mut Context<Self>,
     ) {
         if !self.has_valid_repo {
@@ -5736,17 +5821,20 @@ impl GraftWindow {
         let repo = self.active_repo_path();
         let bg_rt = Arc::clone(&self.bg_rt);
         let req_remote = remote.clone();
-        let req_branch = branch.clone();
+        let req_local = local_branch.clone();
+        let req_target = target_branch.clone();
         cx.spawn(async move |this, cx| {
             let preview = run_bg(&bg_rt, async move {
-                ops::preview_push_commits(&repo, &remote, &branch).await
+                ops::preview_push_commits_to_target(&repo, &remote, &local_branch, &target_branch)
+                    .await
             })
             .await
             .and_then(|r| r);
             let _ = this.update(cx, |view, cx| {
                 if let Some(m) = view.pending_push.as_mut()
                     && m.remote == req_remote
-                    && m.branch == req_branch
+                    && m.branch == req_local
+                    && m.target_branch == req_target
                 {
                     m.is_loading = false;
                     if let Ok(data) = preview {
@@ -5760,10 +5848,66 @@ impl GraftWindow {
         .detach();
     }
 
+    pub(crate) fn toggle_push_target_branch_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(m) = self.pending_push.as_mut() else {
+            return;
+        };
+        let opening = !m.target_branch_menu_open;
+        m.target_branch_menu_open = opening;
+        m.remote_menu_open = false;
+        m.push_menu_open = false;
+        m.push_tags_menu_open = false;
+        if opening {
+            let cur_target = m.target_branch.clone();
+            let input = m.target_branch_input.clone().unwrap_or_else(|| {
+                cx.new(|cx| InputState::new(window, cx).placeholder("target branch"))
+            });
+            input.update(cx, |ed, cx| {
+                ed.set_value(cur_target, window, cx);
+            });
+            input.read(cx).focus_handle(cx).focus(window, cx);
+            m.target_branch_input = Some(input);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_push_target_branch(&mut self, new_target: String, cx: &mut Context<Self>) {
+        let trimmed = new_target.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let reload = if let Some(m) = self.pending_push.as_mut() {
+            m.target_branch_menu_open = false;
+            m.remote_menu_open = false;
+            if m.target_branch == trimmed {
+                None
+            } else {
+                m.target_branch = trimmed.clone();
+                m.is_loading = true;
+                m.commits.clear();
+                m.selected_commit_oid = None;
+                m.selected_file = None;
+                Some((m.remote.clone(), m.branch.clone(), trimmed))
+            }
+        } else {
+            None
+        };
+        if let Some((remote, local_branch, target_branch)) = reload {
+            self.load_push_preview_async(remote, local_branch, target_branch, cx);
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn action_push_with_options(
         &mut self,
         remote: String,
-        branch: String,
+        local_branch: String,
+        target_branch: String,
         force_with_lease: bool,
         push_tags: bool,
         all_tags: bool,
@@ -5781,16 +5925,30 @@ impl GraftWindow {
                 " --follow-tags"
             });
         }
-        let cmd_label = format!("git push{flags} {remote} {branch}");
+        let refspec_label = if local_branch == target_branch {
+            local_branch.clone()
+        } else {
+            format!("{local_branch}:{target_branch}")
+        };
+        let cmd_label = format!("git push{flags} {remote} {refspec_label}");
         let r = remote.clone();
-        let b = branch.clone();
+        let lb = local_branch.clone();
+        let tb = target_branch.clone();
         self.run_git_write_action(
             cmd_label,
-            format!("Pushing {remote}/{branch}..."),
+            format!("Pushing {remote}/{target_branch}..."),
             async move {
-                ops::push_with_tag_mode(&repo, &r, &b, force_with_lease, push_tags, all_tags)
-                    .await?;
-                Ok(format!("Pushed {r}/{b}"))
+                ops::push_refspec_with_tag_mode(
+                    &repo,
+                    &r,
+                    &lb,
+                    &tb,
+                    force_with_lease,
+                    push_tags,
+                    all_tags,
+                )
+                .await?;
+                Ok(format!("Pushed {r}/{tb}"))
             },
             cx,
         );
@@ -6348,6 +6506,391 @@ impl GraftWindow {
         );
     }
 
+    pub(crate) fn push_window_title(&self) -> String {
+        let repo_path = self.active_repo_path();
+        let repo_name = repo_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("repository");
+        translate("push_modal.title_to").replace("{repo}", repo_name)
+    }
+
+    pub(crate) fn activate_main_window(&self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.main_window_handle {
+            cx.spawn(async move |_, cx| {
+                cx.update(|app_cx| {
+                    let _ = handle.update(app_cx, |_, window, _| {
+                        window.activate_window();
+                    });
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn is_dialog_open(&self, kind: DialogWindowKind) -> bool {
+        match kind {
+            DialogWindowKind::Push => self.pending_push.is_some(),
+            DialogWindowKind::Settings => self.settings_open,
+            DialogWindowKind::Diagnostics => self.diagnostics_open,
+            DialogWindowKind::Remotes => self.pending_remotes.is_some(),
+            DialogWindowKind::InteractiveRebase => self.pending_rebase.is_some(),
+            DialogWindowKind::CommitCompare => self.commit_compare.is_some(),
+            DialogWindowKind::RevisionBrowser => self.revision_browser.is_some(),
+            DialogWindowKind::BranchFilter => self.branch_filter_modal.is_some(),
+            DialogWindowKind::ResetMode => self.pending_reset.is_some(),
+            DialogWindowKind::TextPrompt => self.pending_prompt.is_some(),
+        }
+    }
+
+    pub(crate) fn dialog_window_title(&self, kind: DialogWindowKind) -> SharedString {
+        match kind {
+            DialogWindowKind::Push => self.push_window_title().into(),
+            DialogWindowKind::Settings => translate("settings.title").into(),
+            DialogWindowKind::Diagnostics => translate("diagnostics.title").into(),
+            DialogWindowKind::Remotes => translate("remotes_modal.title").into(),
+            DialogWindowKind::InteractiveRebase => translate("rebase_modal.title").into(),
+            DialogWindowKind::CommitCompare => {
+                if let Some(cmp) = self.commit_compare.as_ref() {
+                    format!(
+                        "{} ({}..{} · {})",
+                        translate("compare_commits.title"),
+                        cmp.old_short,
+                        cmp.new_short,
+                        translate("compare_commits.files_count")
+                            .replace("{count}", &cmp.files.len().to_string())
+                    )
+                    .into()
+                } else {
+                    translate("compare_commits.title").into()
+                }
+            }
+            DialogWindowKind::RevisionBrowser => {
+                if let Some(rb) = self.revision_browser.as_ref() {
+                    format!(
+                        "{} ({})",
+                        translate("context.show_repo_at_revision"),
+                        rb.short_oid
+                    )
+                    .into()
+                } else {
+                    translate("context.show_repo_at_revision").into()
+                }
+            }
+            DialogWindowKind::BranchFilter => {
+                if let Some(modal) = self.branch_filter_modal.as_ref() {
+                    format!(
+                        "{} ({})",
+                        translate("branch_filter.title"),
+                        modal.selected.len()
+                    )
+                    .into()
+                } else {
+                    translate("branch_filter.title").into()
+                }
+            }
+            DialogWindowKind::ResetMode => translate("reset_modal.title").into(),
+            DialogWindowKind::TextPrompt => {
+                let title = match self.pending_prompt.as_ref() {
+                    Some(PendingTextPrompt::NewBranch { start_point }) => match start_point {
+                        Some(sp) => {
+                            let ref_label =
+                                if sp.len() >= 40 && sp.bytes().all(|b| b.is_ascii_hexdigit()) {
+                                    sp.chars().take(7).collect::<String>()
+                                } else {
+                                    sp.clone()
+                                };
+                            translate("prompt.create_branch_from").replace("{ref}", &ref_label)
+                        }
+                        None => match self.shell.status.active_branch.as_deref() {
+                            Some(cur) if !cur.is_empty() => {
+                                translate("prompt.create_branch_from").replace("{ref}", cur)
+                            }
+                            _ => translate("popup.new_branch"),
+                        },
+                    },
+                    Some(PendingTextPrompt::RenameBranch { old_name }) => {
+                        format!("{} ({old_name})", translate("context.rename_branch"))
+                    }
+                    Some(PendingTextPrompt::NewTag { target_oid }) => format!(
+                        "{} ({})",
+                        translate("context.new_tag"),
+                        target_oid.chars().take(7).collect::<String>()
+                    ),
+                    Some(PendingTextPrompt::CheckoutRevision) => {
+                        translate("popup.checkout_tag_rev")
+                    }
+                    Some(PendingTextPrompt::FilterByPath) => translate("commit_log.filter_paths"),
+                    Some(PendingTextPrompt::FilterByBranches) => {
+                        translate("prompt.select_branches")
+                    }
+                    Some(PendingTextPrompt::ShelveChanges { .. }) => translate("shelf.shelve_now"),
+                    Some(PendingTextPrompt::EditCommitMessage { .. }) => {
+                        translate("context.edit_commit_message")
+                    }
+                    Some(PendingTextPrompt::CloneRepository) => translate("project.clone_title"),
+                    Some(PendingTextPrompt::NewProjectGroup) => translate("project.new_group"),
+                    Some(PendingTextPrompt::RenameProjectGroup { old_name }) => {
+                        format!("{} ({old_name})", translate("project.rename_group"))
+                    }
+                    Some(PendingTextPrompt::NewProjectFile { .. }) => translate("context.new_file"),
+                    Some(PendingTextPrompt::NewProjectFolder { .. }) => {
+                        translate("context.new_folder")
+                    }
+                    Some(PendingTextPrompt::RenameProjectEntry { .. }) => {
+                        translate("context.rename")
+                    }
+                    None => "Graft".to_string(),
+                };
+                title.into()
+            }
+        }
+    }
+
+    pub(crate) fn dialog_window_size(&self, kind: DialogWindowKind) -> (f32, f32) {
+        match kind {
+            DialogWindowKind::Push => (920.0, 560.0),
+            DialogWindowKind::Settings => (760.0, 540.0),
+            DialogWindowKind::Diagnostics => (740.0, 520.0),
+            DialogWindowKind::Remotes => (580.0, 440.0),
+            DialogWindowKind::InteractiveRebase => (600.0, 520.0),
+            DialogWindowKind::CommitCompare => (620.0, 500.0),
+            DialogWindowKind::RevisionBrowser => (840.0, 560.0),
+            DialogWindowKind::BranchFilter => (440.0, 460.0),
+            DialogWindowKind::ResetMode => (480.0, 360.0),
+            DialogWindowKind::TextPrompt => (480.0, 220.0),
+        }
+    }
+
+    pub(crate) fn render_dialog_window_content(
+        &self,
+        kind: DialogWindowKind,
+        p: &IntUiPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match kind {
+            DialogWindowKind::Push => self.render_push_window_content(p, cx),
+            DialogWindowKind::Settings => self.render_settings_modal(p, window, cx),
+            DialogWindowKind::Diagnostics => self.render_diagnostics_modal(p, cx),
+            DialogWindowKind::Remotes => self.render_remotes_modal(p, cx),
+            DialogWindowKind::InteractiveRebase => self.render_interactive_rebase_modal(p, cx),
+            DialogWindowKind::CommitCompare => self.render_commit_compare_modal(p, cx),
+            DialogWindowKind::RevisionBrowser => self.render_revision_browser_modal(p, cx),
+            DialogWindowKind::BranchFilter => self.render_branch_filter_modal(p, cx),
+            DialogWindowKind::ResetMode => self.render_reset_mode_modal(p, cx),
+            DialogWindowKind::TextPrompt => self.render_text_prompt_modal(p, cx),
+        }
+    }
+
+    pub(crate) fn handle_dialog_escape(
+        &mut self,
+        kind: DialogWindowKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match kind {
+            DialogWindowKind::Push => {
+                if let Some(push) = self.pending_push.as_mut()
+                    && (push.push_menu_open
+                        || push.push_tags_menu_open
+                        || push.remote_menu_open
+                        || push.target_branch_menu_open)
+                {
+                    push.push_menu_open = false;
+                    push.push_tags_menu_open = false;
+                    push.remote_menu_open = false;
+                    push.target_branch_menu_open = false;
+                    cx.notify();
+                    return true;
+                }
+                false
+            }
+            DialogWindowKind::Settings => {
+                if self.settings_open_dropdown.is_some() {
+                    self.settings_open_dropdown = None;
+                    cx.notify();
+                    return true;
+                }
+                self.cancel_settings_draft(Some(window), cx);
+                true
+            }
+            DialogWindowKind::Remotes => {
+                if let Some(m) = self.pending_remotes.as_mut()
+                    && m.form_open
+                {
+                    m.form_open = false;
+                    m.editing_original_name = None;
+                    cx.notify();
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn clear_dialog_state(&mut self, kind: DialogWindowKind, cx: &mut Context<Self>) {
+        match kind {
+            DialogWindowKind::Push => {
+                self.pending_push = None;
+                self.push_split_drag = None;
+            }
+            DialogWindowKind::Settings => {
+                self.cancel_settings_draft(None, cx);
+            }
+            DialogWindowKind::Diagnostics => {
+                self.diagnostics_open = false;
+            }
+            DialogWindowKind::Remotes => {
+                self.pending_remotes = None;
+            }
+            DialogWindowKind::InteractiveRebase => {
+                self.pending_rebase = None;
+            }
+            DialogWindowKind::CommitCompare => {
+                self.commit_compare = None;
+            }
+            DialogWindowKind::RevisionBrowser => {
+                self.revision_browser = None;
+            }
+            DialogWindowKind::BranchFilter => {
+                self.branch_filter_modal = None;
+            }
+            DialogWindowKind::ResetMode => {
+                self.pending_reset = None;
+            }
+            DialogWindowKind::TextPrompt => {
+                self.pending_prompt = None;
+            }
+        }
+        self.dialog_windows.remove(&kind);
+        self.dialog_windows_opening.remove(&kind);
+        self.sync_observability_counters();
+        cx.notify();
+    }
+
+    pub(crate) fn open_or_focus_dialog_window(
+        &mut self,
+        kind: DialogWindowKind,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(&handle) = self.dialog_windows.get(&kind) {
+            let reused = handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                    window.refresh();
+                })
+                .is_ok();
+            if reused {
+                return;
+            }
+            self.dialog_windows.remove(&kind);
+        }
+        if !self.dialog_windows_opening.insert(kind) {
+            return;
+        }
+        let (width_px, height_px) = self.dialog_window_size(kind);
+        let title = self.dialog_window_title(kind);
+        let main_entity = cx.entity().clone();
+        let task = graft_ui_shell::components::open_native_dialog_window(
+            main_entity,
+            graft_ui_shell::components::IntNativeDialogOptions {
+                title,
+                width_px,
+                height_px,
+            },
+            move |owner, _| owner.dialog_window_title(kind),
+            move |owner, _| owner.is_dialog_open(kind),
+            move |owner, p, window, owner_cx| {
+                owner.render_dialog_window_content(kind, p, window, owner_cx)
+            },
+            move |owner, window, owner_cx| owner.handle_dialog_escape(kind, window, owner_cx),
+            move |owner, owner_cx| owner.clear_dialog_state(kind, owner_cx),
+            cx,
+        );
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(handle) => {
+                let _ = this.update(cx, |view, _| {
+                    view.dialog_windows_opening.remove(&kind);
+                    if view.is_dialog_open(kind) {
+                        view.dialog_windows.insert(kind, handle.into());
+                        view.sync_observability_counters();
+                    }
+                });
+            }
+            Err(err) => {
+                let _ = this.update(cx, |view, _| {
+                    view.dialog_windows_opening.remove(&kind);
+                });
+                tracing::warn!(error = %err, ?kind, "failed to open native dialog window");
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn sync_native_dialog_windows(&mut self, cx: &mut Context<Self>) {
+        for kind in DialogWindowKind::ALL {
+            if self.is_dialog_open(kind)
+                && !self.dialog_windows.contains_key(&kind)
+                && !self.dialog_windows_opening.contains(&kind)
+            {
+                self.open_or_focus_dialog_window(kind, cx);
+            }
+        }
+    }
+
+    pub(crate) fn close_push_window(
+        &mut self,
+        current_window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_push = None;
+        self.push_split_drag = None;
+        let handle = self.dialog_windows.remove(&DialogWindowKind::Push);
+        self.dialog_windows_opening.remove(&DialogWindowKind::Push);
+        if let Some(w) = current_window {
+            w.remove_window();
+        } else if let Some(h) = handle {
+            cx.spawn(async move |_, cx| {
+                cx.update(|app_cx| {
+                    let _ = h.update(app_cx, |_, window, _| {
+                        window.remove_window();
+                    });
+                });
+            })
+            .detach();
+        }
+        self.sync_observability_counters();
+        cx.notify();
+    }
+
+    pub(crate) fn open_remotes_modal_on_main_window(
+        &mut self,
+        current_window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let main_handle = self.main_window_handle;
+        if main_handle == Some(current_window.window_handle()) {
+            self.open_remotes_modal(current_window, cx);
+            return;
+        }
+        self.close_push_window(Some(current_window), cx);
+        if let Some(handle) = main_handle {
+            let main_entity = cx.entity().clone();
+            cx.spawn(async move |_, cx| {
+                cx.update(|app_cx| {
+                    let _ = handle.update(app_cx, |_, main_window, app_cx| {
+                        main_entity.update(app_cx, |view, view_cx| {
+                            view.open_remotes_modal(main_window, view_cx);
+                        });
+                    });
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn open_push_modal_for_branch(&mut self, branch: String, cx: &mut Context<Self>) {
         self.close_transient_popovers();
         let remote = self
@@ -6358,6 +6901,7 @@ impl GraftWindow {
         self.pending_push = Some(PendingPushModal {
             remote: remote.clone(),
             branch: branch.clone(),
+            target_branch: branch.clone(),
             force_with_lease: false,
             push_tags: false,
             push_tags_all: true,
@@ -6369,8 +6913,13 @@ impl GraftWindow {
             collapsed_dirs: HashSet::new(),
             push_menu_open: false,
             push_tags_menu_open: false,
+            remote_menu_open: false,
+            target_branch_menu_open: false,
+            target_branch_input: None,
+            split_right_width_px: 370.0,
         });
-        self.load_push_preview_async(remote, branch, cx);
+        self.load_push_preview_async(remote, branch.clone(), branch, cx);
+        self.open_or_focus_dialog_window(DialogWindowKind::Push, cx);
         cx.notify();
     }
 
@@ -8870,17 +9419,7 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
-            if let Some(push) = self.pending_push.as_mut() {
-                if push.push_menu_open || push.push_tags_menu_open {
-                    push.push_menu_open = false;
-                    push.push_tags_menu_open = false;
-                    cx.notify();
-                    return;
-                }
-                self.pending_push = None;
-                cx.notify();
-                return;
-            }
+
             if self.branch_filter_modal.take().is_some() {
                 cx.notify();
                 return;
@@ -9221,7 +9760,6 @@ impl GraftWindow {
             || self.pending_confirm.is_some()
             || self.pending_prompt.is_some()
             || self.pending_reset.is_some()
-            || self.pending_push.is_some()
             || self.pending_rebase.is_some()
             || self.pending_remotes.is_some()
             || self.revision_browser.is_some()
@@ -10433,15 +10971,9 @@ impl Render for GraftWindow {
             }
         };
 
-        let has_modal = self.palette_open
-            || self.settings_open
-            || self.pending_confirm.is_some()
-            || self.pending_prompt.is_some()
-            || self.pending_reset.is_some()
-            || self.pending_push.is_some()
-            || self.pending_rebase.is_some()
-            || self.pending_remotes.is_some()
-            || self.revision_browser.is_some();
+        self.sync_native_dialog_windows(cx);
+
+        let has_modal = self.palette_open || self.pending_confirm.is_some();
 
         let workbench_shell = graft_ui_shell::components::TabStopScope::new(
             has_modal,
@@ -10449,7 +10981,7 @@ impl Render for GraftWindow {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(self.render_toolbar(&p, cx))
+                .child(self.render_toolbar(&p, window, cx))
                 .when(has_repo && self.repo_op_state.is_some(), |el| {
                     el.child(self.render_repo_operation_banner(&p, cx))
                 })
@@ -10477,6 +11009,107 @@ impl Render for GraftWindow {
         div()
             .id("graft-root")
             .track_focus(&self.focus_handle)
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::OpenSettings, _, cx| {
+                    if !this.settings_open {
+                        this.toggle_settings(cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::CheckForUpdates, _, cx| {
+                    this.settings_category = SettingsCategory::Updates;
+                    if !this.settings_open {
+                        this.toggle_settings(cx);
+                    } else {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::NewRepository, _, cx| {
+                    this.prompt_init_repository(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::OpenRepository, _, cx| {
+                    this.prompt_open_repository(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::CloneRepository, window, cx| {
+                    this.open_text_prompt(PendingTextPrompt::CloneRepository, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::RefreshRepository, _, cx| {
+                    if this.has_valid_repo {
+                        this.reload_repo(cx);
+                    }
+                }),
+            )
+            .on_action(|_: &crate::app_menu::CloseWindow, window, _| {
+                window.remove_window();
+            })
+            .on_action(cx.listener(|this, _: &crate::app_menu::GitFetch, _, cx| {
+                if this.has_valid_repo {
+                    this.action_fetch(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::app_menu::GitPull, _, cx| {
+                if this.has_valid_repo {
+                    this.action_pull(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::app_menu::GitPush, _, cx| {
+                if this.has_valid_repo {
+                    this.open_push_modal(cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::GitNewBranch, window, cx| {
+                    if this.has_valid_repo {
+                        this.open_text_prompt(
+                            PendingTextPrompt::NewBranch { start_point: None },
+                            window,
+                            cx,
+                        );
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::app_menu::GitStash, _, cx| {
+                if this.has_valid_repo {
+                    this.action_stash(cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::TogglePalette, window, cx| {
+                    if this.has_valid_repo {
+                        this.toggle_palette(window, cx);
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::ToggleTheme, _, cx| {
+                    this.toggle_theme(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::ToggleDockPlacement, _, cx| {
+                    if this.has_valid_repo {
+                        this.toggle_git_log_placement(cx);
+                    }
+                }),
+            )
+            .on_action(|_: &crate::app_menu::ToggleFullscreen, window, _| {
+                window.toggle_fullscreen();
+            })
+            .on_action(|_: &crate::app_menu::MinimizeWindow, window, _| {
+                window.minimize_window();
+            })
+            .on_action(|_: &crate::app_menu::ZoomWindow, window, _| {
+                window.zoom_window();
+            })
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_2().border_color(rgb(t.accent))
             })
@@ -10524,6 +11157,9 @@ impl Render for GraftWindow {
                     if this.diff_split_drag.is_some() {
                         this.finish_diff_split_drag(cx);
                     }
+                    if this.push_split_drag.is_some() {
+                        this.finish_push_split_drag(cx);
+                    }
                     if this.diff_hscroll_drag.is_some() {
                         this.finish_diff_hscroll_drag(cx);
                     }
@@ -10544,6 +11180,9 @@ impl Render for GraftWindow {
                 if this.diff_split_drag.is_some() {
                     this.update_diff_split_drag(f32::from(ev.position.x), cx);
                 }
+                if this.push_split_drag.is_some() {
+                    this.update_push_split_drag(f32::from(ev.position.x), cx);
+                }
                 if this.diff_hscroll_drag.is_some() {
                     this.update_diff_hscroll_drag(f32::from(ev.position.x), cx);
                 }
@@ -10555,6 +11194,7 @@ impl Render for GraftWindow {
                     this.finish_commit_details_drag(cx);
                     this.finish_commit_composer_drag(cx);
                     this.finish_diff_split_drag(cx);
+                    this.finish_push_split_drag(cx);
                     this.finish_diff_hscroll_drag(cx);
                     this.diff_selecting_lines = false;
                 }),
@@ -10574,7 +11214,7 @@ impl Render for GraftWindow {
                 el.child(self.render_commit_options_popover(&p, window, cx))
             })
             .when(self.project_picker_open, |el| {
-                el.child(self.render_project_picker_popover(&p, cx))
+                el.child(self.render_project_picker_popover(&p, window, cx))
             })
             .when(self.branch_picker_open, |el| {
                 el.child(self.render_branch_picker_popover(&p, window, cx))
@@ -10582,35 +11222,8 @@ impl Render for GraftWindow {
             .when(self.palette_open, |el| {
                 el.child(self.render_command_palette(&p, cx))
             })
-            .when(self.settings_open, |el| {
-                el.child(self.render_settings_modal(&p, window, cx))
-            })
             .when(self.pending_confirm.is_some(), |el| {
                 el.child(self.render_confirm_modal(&p, cx))
-            })
-            .when(self.pending_prompt.is_some(), |el| {
-                el.child(self.render_text_prompt_modal(&p, cx))
-            })
-            .when(self.pending_reset.is_some(), |el| {
-                el.child(self.render_reset_mode_modal(&p, cx))
-            })
-            .when(self.pending_push.is_some(), |el| {
-                el.child(self.render_push_options_modal(&p, cx))
-            })
-            .when(self.pending_rebase.is_some(), |el| {
-                el.child(self.render_interactive_rebase_modal(&p, cx))
-            })
-            .when(self.pending_remotes.is_some(), |el| {
-                el.child(self.render_remotes_modal(&p, cx))
-            })
-            .when(self.revision_browser.is_some(), |el| {
-                el.child(self.render_revision_browser_modal(&p, cx))
-            })
-            .when(self.commit_compare.is_some(), |el| {
-                el.child(self.render_commit_compare_modal(&p, cx))
-            })
-            .when(self.branch_filter_modal.is_some(), |el| {
-                el.child(self.render_branch_filter_modal(&p, cx))
             })
             .when(self.log_ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))
@@ -10623,9 +11236,6 @@ impl Render for GraftWindow {
             })
             .when(self.context_menu.is_some(), |el| {
                 el.child(self.render_context_menu(&p, cx))
-            })
-            .when(self.diagnostics_open, |el| {
-                el.child(self.render_diagnostics_modal(&p, cx))
             })
             .child(frame_paint_probe(
                 "workbench_frame",
@@ -10743,6 +11353,7 @@ pub fn run_gui(
         .run(move |cx| {
             gpui_kit::init(cx);
             init_intui_theme_and_fonts(initial_theme_mode, initial_locale, cx);
+            crate::app_menu::install_app_menus(initial_locale, cx);
             // Periodic foreground heartbeat keeps FreezeWatchdog accurate even when GPUI is idle.
             cx.spawn(async move |cx| {
                 loop {
@@ -10810,7 +11421,7 @@ impl Drop for DetachedDiffWindow {
 }
 
 impl Render for DetachedDiffWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let t = p.tokens;
         let title_text = {
@@ -10880,39 +11491,55 @@ impl Render for DetachedDiffWindow {
                     });
                 }),
             )
+            .on_action(|_: &crate::app_menu::CloseWindow, window, _| {
+                window.remove_window();
+            })
+            .on_action(|_: &crate::app_menu::ToggleFullscreen, window, _| {
+                window.toggle_fullscreen();
+            })
+            .on_action(|_: &crate::app_menu::MinimizeWindow, window, _| {
+                window.minimize_window();
+            })
+            .on_action(|_: &crate::app_menu::ZoomWindow, window, _| {
+                window.zoom_window();
+            })
             .on_key_down(|ev: &KeyDownEvent, window, _cx| {
                 if ev.keystroke.key == "escape" {
                     window.remove_window();
                 }
             })
             .child(
-                TitleBar::new().child(
-                    div()
-                        .h_full()
-                        .w_full()
-                        .px(p.s(12.0))
-                        .flex()
-                        .items_center()
-                        .gap(p.s(8.0))
-                        .overflow_hidden()
-                        .child(p.icon(
-                            "icons/ui/diff.svg",
-                            graft_ui_shell::components::IconSize::Sm,
-                            t.accent,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(p.font(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(t.text_bright))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(title_text),
-                        ),
-                ),
+                TitleBar::new()
+                    .when(cfg!(target_os = "macos") && window.is_fullscreen(), |el| {
+                        el.pl(px(0.0))
+                    })
+                    .child(
+                        div()
+                            .h_full()
+                            .w_full()
+                            .px(p.s(12.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .overflow_hidden()
+                            .child(p.icon(
+                                "icons/ui/diff.svg",
+                                graft_ui_shell::components::IconSize::Sm,
+                                t.accent,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.font(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_bright))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(title_text),
+                            ),
+                    ),
             )
             .child(
                 div()

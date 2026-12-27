@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IconSize, IntButton, IntButtonVariant, IntModalDialog, IntUiPalette, ScrollableElement,
+    IntButton, IntButtonVariant, IntModalDialog, IntUiPalette, ScrollableElement,
 };
 
 const BUCKET_LABELS: [&str; 8] = [
@@ -508,7 +508,7 @@ impl GraftWindow {
             }));
 
         IntModalDialog::new("diagnostics-modal", translate("diagnostics.title"), p)
-            .title_icon(p.icon("icons/ui/info.svg", IconSize::Sm, t.accent))
+            .native_window()
             .width(720.0)
             .height(500.0)
             .card_bg(t.island_bg)

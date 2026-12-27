@@ -497,6 +497,11 @@ pub fn parse_branches(raw: &str) -> Vec<BranchInfo> {
             }
             let mut fields = line.split('\x1f');
             let full_ref = fields.next()?;
+            // Skip remote symbolic HEAD pointers (e.g. `refs/remotes/origin/HEAD` whose
+            // short name is just `origin`), matching IntelliJ IDEA's Remote Branches tree.
+            if full_ref.starts_with("refs/remotes/") && full_ref.ends_with("/HEAD") {
+                return None;
+            }
             let name = fields.next()?.to_string();
             let short_oid = fields.next().unwrap_or("").to_string();
             let upstream_raw = fields.next().unwrap_or("").trim();
@@ -681,6 +686,7 @@ mod tests {
     #[test]
     fn parses_branches_and_tracking() {
         let raw = "refs/heads/main\x1fmain\x1f1a2b3c4\x1forigin/main\x1f[ahead 2, behind 1]\n\
+                   refs/remotes/origin/HEAD\x1forigin\x1f1a2b3c4\x1f\x1f\n\
                    refs/remotes/origin/main\x1forigin/main\x1f1a2b3c4\x1f\x1f\n";
         let branches = parse_branches(raw);
         assert_eq!(branches.len(), 2);
@@ -688,6 +694,7 @@ mod tests {
         assert_eq!(branches[0].ahead, 2);
         assert_eq!(branches[0].behind, 1);
         assert!(branches[1].is_remote);
+        assert_eq!(branches[1].name, "origin/main");
     }
 
     #[test]

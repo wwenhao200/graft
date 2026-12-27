@@ -201,6 +201,24 @@ jobs:
           fi
 
           tar -C "$STAGE" -czf "dist/graft-${TAG}-macos-aarch64.tar.gz" Graft.app LICENSE NOTICE README.md
+
+          DMG_OUT="dist/graft-${TAG}-macos-aarch64.dmg"
+          bash scripts/package-macos-dmg.sh \
+            --app "$APP" \
+            --output "$DMG_OUT" \
+            --volume-name "Install Graft"
+
+          if [[ -n "${MACOS_CERT_P12_BASE64:-}" && -n "${MACOS_CERT_PASSWORD:-}" && -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
+            codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$DMG_OUT"
+            if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+              xcrun notarytool submit "$DMG_OUT" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait
+              xcrun stapler staple "$DMG_OUT"
+            fi
+          fi
           rm -rf "$STAGE"
       - name: Upload release artifact
         uses: actions/upload-artifact@v4

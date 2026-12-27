@@ -856,11 +856,66 @@ pub async fn fetch_remote(repo: &Path, remote: &str, prune: bool) -> Result<()> 
 }
 
 pub async fn pull(repo: &Path, remote: &str, branch: &str) -> Result<()> {
-    let out = run_git(repo, &["pull", "--ff-only", remote, branch]).await?;
-    if !out.success() {
-        bail!("git pull failed: {}", out.stderr.trim());
+    pull_smart(repo, remote, branch).await.map(|_| ())
+}
+
+/// Pull from `remote`/`branch` like IntelliJ IDEA:
+/// - Fast-forwards cleanly when possible.
+/// - Reconciles diverged branches (local unpushed commits + incoming remote commits)
+///   using `--rebase --autostash` when `pull.rebase` is configured, or
+///   `--no-rebase --no-edit --autostash` (merge) by default.
+pub async fn pull_smart(repo: &Path, remote: &str, branch: &str) -> Result<String> {
+    let rebase_cfg = run_git(repo, &["config", "--get", "pull.rebase"])
+        .await
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let use_rebase = matches!(rebase_cfg.as_str(), "true" | "merges" | "interactive");
+
+    let args: Vec<&str> = if use_rebase {
+        vec!["pull", "--rebase", "--autostash", remote, branch]
+    } else {
+        vec![
+            "pull",
+            "--no-rebase",
+            "--no-edit",
+            "--autostash",
+            remote,
+            branch,
+        ]
+    };
+
+    let mut out = run_git(repo, &args).await?;
+    if !out.success() && out.stderr.contains("unknown option") {
+        let fallback_args: Vec<&str> = if use_rebase {
+            vec!["pull", "--rebase", remote, branch]
+        } else {
+            vec!["pull", "--no-rebase", "--no-edit", remote, branch]
+        };
+        out = run_git(repo, &fallback_args).await?;
     }
-    Ok(())
+
+    if !out.success() {
+        let stderr = out.stderr.trim();
+        let stdout = out.stdout.trim();
+        let detail = match (stderr.is_empty(), stdout.is_empty()) {
+            (false, false) => format!("{stderr}\n{stdout}"),
+            (false, true) => stderr.to_string(),
+            (true, false) => stdout.to_string(),
+            (true, true) => "unknown error".to_string(),
+        };
+        bail!("git pull failed: {detail}");
+    }
+
+    let stdout_lower = out.stdout.to_ascii_lowercase();
+    if stdout_lower.contains("already up to date") || stdout_lower.contains("already up-to-date") {
+        Ok(format!("{remote}/{branch} is already up to date"))
+    } else if use_rebase {
+        Ok(format!("Pulled {remote}/{branch} (rebased)"))
+    } else {
+        Ok(format!("Pulled {remote}/{branch}"))
+    }
 }
 
 /// Push using `--force-with-lease` when forcing (never raw `--force`).
@@ -888,8 +943,35 @@ pub async fn push_with_tag_mode(
     push_tags: bool,
     all_tags: bool,
 ) -> Result<()> {
+    push_refspec_with_tag_mode(
+        repo,
+        remote,
+        branch,
+        branch,
+        force_with_lease,
+        push_tags,
+        all_tags,
+    )
+    .await
+}
+
+pub async fn push_refspec_with_tag_mode(
+    repo: &Path,
+    remote: &str,
+    local_branch: &str,
+    target_branch: &str,
+    force_with_lease: bool,
+    push_tags: bool,
+    all_tags: bool,
+) -> Result<()> {
     let remote = validate_git_ref_arg("remote", remote)?;
-    let branch = validate_git_ref_arg("branch", branch)?;
+    let local_branch = validate_git_ref_arg("branch", local_branch)?;
+    let target_branch = validate_git_ref_arg("target_branch", target_branch)?;
+    let refspec = if local_branch == target_branch {
+        local_branch.to_string()
+    } else {
+        format!("{local_branch}:{target_branch}")
+    };
     let mut args = vec!["push"];
     if force_with_lease {
         args.push("--force-with-lease");
@@ -902,7 +984,7 @@ pub async fn push_with_tag_mode(
         }
     }
     args.push(remote);
-    args.push(branch);
+    args.push(&refspec);
     let out = run_git(repo, &args).await?;
     if !out.success() {
         bail!("git push failed: {}", out.stderr.trim());
@@ -934,13 +1016,24 @@ pub async fn preview_push_commits(
     remote: &str,
     branch: &str,
 ) -> Result<PushPreviewData> {
+    preview_push_commits_to_target(repo, remote, branch, branch).await
+}
+
+/// Inspect outgoing commits and their changed files for `local_branch` pushed to `remote/target_branch`.
+pub async fn preview_push_commits_to_target(
+    repo: &Path,
+    remote: &str,
+    local_branch: &str,
+    target_branch: &str,
+) -> Result<PushPreviewData> {
     let remote = validate_git_ref_arg("remote", remote)?;
-    let branch = validate_git_ref_arg("branch", branch)?;
-    let remote_ref = format!("refs/remotes/{remote}/{branch}");
+    let local_branch = validate_git_ref_arg("branch", local_branch)?;
+    let target_branch = validate_git_ref_arg("target_branch", target_branch)?;
+    let remote_ref = format!("refs/remotes/{remote}/{target_branch}");
     let verify = run_git(repo, &["rev-parse", "--verify", "--quiet", &remote_ref]).await?;
     let is_new_branch = !verify.success();
 
-    let range_arg = format!("{remote_ref}..{branch}");
+    let range_arg = format!("{remote_ref}..{local_branch}");
     let not_remotes_arg = format!("--remotes={remote}");
     let mut args: Vec<&str> = vec![
         "log",
@@ -950,7 +1043,7 @@ pub async fn preview_push_commits(
         "--format=%x1e%H%x1f%h%x1f%s%x1f%an%x1f%ct",
     ];
     if is_new_branch {
-        args.push(branch);
+        args.push(local_branch);
         args.push("--not");
         args.push(&not_remotes_arg);
     } else {

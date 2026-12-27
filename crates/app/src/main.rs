@@ -7,6 +7,8 @@
 )]
 
 #[cfg(feature = "gui")]
+mod app_menu;
+#[cfg(feature = "gui")]
 mod app_theme;
 #[cfg(feature = "gui")]
 mod assets;

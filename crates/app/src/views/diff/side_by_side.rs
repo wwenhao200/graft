@@ -944,15 +944,11 @@ impl GraftWindow {
                                             }
                                             ScrollDelta::Lines(pt) => (pt.x * 24.0, pt.y * 24.0),
                                         };
-                                        let horiz = if dx.abs() > 0.01 {
-                                            -dx
-                                        } else if ev.modifiers.shift && dy.abs() > 0.01 {
-                                            -dy
-                                        } else {
-                                            0.0
-                                        };
-                                        if horiz.abs() > 0.01
-                                            && (max_left_scroll > 0.0 || max_right_scroll > 0.0)
+                                        if let Some(horiz) = resolve_sbs_horizontal_scroll_delta(
+                                            dx,
+                                            dy,
+                                            ev.modifiers.shift,
+                                        ) && (max_left_scroll > 0.0 || max_right_scroll > 0.0)
                                         {
                                             cx.stop_propagation();
                                             this.scroll_diff_horizontal(
@@ -1087,15 +1083,11 @@ impl GraftWindow {
                                             }
                                             ScrollDelta::Lines(pt) => (pt.x * 24.0, pt.y * 24.0),
                                         };
-                                        let horiz = if dx.abs() > 0.01 {
-                                            -dx
-                                        } else if ev.modifiers.shift && dy.abs() > 0.01 {
-                                            -dy
-                                        } else {
-                                            0.0
-                                        };
-                                        if horiz.abs() > 0.01
-                                            && (max_left_scroll > 0.0 || max_right_scroll > 0.0)
+                                        if let Some(horiz) = resolve_sbs_horizontal_scroll_delta(
+                                            dx,
+                                            dy,
+                                            ev.modifiers.shift,
+                                        ) && (max_left_scroll > 0.0 || max_right_scroll > 0.0)
                                         {
                                             cx.stop_propagation();
                                             this.scroll_diff_horizontal(
@@ -1547,5 +1539,74 @@ impl GraftWindow {
         if self.diff_hscroll_drag.take().is_some() {
             cx.notify();
         }
+    }
+}
+
+/// Resolve whether a scroll event in Side-by-Side Diff should be consumed as horizontal scrolling.
+///
+/// On macOS trackpads, vertical two-finger gestures emit continuous 2D pixel deltas where a small
+/// non-zero `dx` accompanies a much larger `dy`. Only consuming horizontal-dominant gestures
+/// (`dx.abs() > dy.abs()`) lets vertical-dominant trackpad swipes bubble cleanly to the parent
+/// vertical scroll container instead of fighting between axes.
+pub(super) fn resolve_sbs_horizontal_scroll_delta(dx: f32, dy: f32, shift: bool) -> Option<f32> {
+    const EPS: f32 = 0.01;
+    if shift {
+        let dominant = if dx.abs() >= dy.abs() { -dx } else { -dy };
+        (dominant.abs() > EPS).then_some(dominant)
+    } else if dx.abs() > EPS && dx.abs() > dy.abs() {
+        Some(-dx)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_sbs_horizontal_scroll_delta;
+
+    #[test]
+    fn vertical_dominant_trackpad_gesture_bubbles_to_vertical_scroll() {
+        assert_eq!(resolve_sbs_horizontal_scroll_delta(0.8, 18.0, false), None);
+        assert_eq!(
+            resolve_sbs_horizontal_scroll_delta(-2.5, -12.0, false),
+            None
+        );
+    }
+
+    #[test]
+    fn horizontal_dominant_trackpad_gesture_scrolls_horizontally() {
+        assert_eq!(
+            resolve_sbs_horizontal_scroll_delta(-14.0, 2.0, false),
+            Some(14.0)
+        );
+        assert_eq!(
+            resolve_sbs_horizontal_scroll_delta(10.0, -3.5, false),
+            Some(-10.0)
+        );
+    }
+
+    #[test]
+    fn equal_diagonal_prefers_vertical_scroll() {
+        assert_eq!(resolve_sbs_horizontal_scroll_delta(5.0, 5.0, false), None);
+    }
+
+    #[test]
+    fn shift_wheel_maps_either_axis_to_horizontal() {
+        // Windows/Linux: Shift + vertical wheel arrives on dy
+        assert_eq!(
+            resolve_sbs_horizontal_scroll_delta(0.0, -24.0, true),
+            Some(24.0)
+        );
+        // macOS AppKit: Shift + vertical wheel is swapped onto dx
+        assert_eq!(
+            resolve_sbs_horizontal_scroll_delta(24.0, 0.0, true),
+            Some(-24.0)
+        );
+    }
+
+    #[test]
+    fn sub_threshold_noise_is_ignored() {
+        assert_eq!(resolve_sbs_horizontal_scroll_delta(0.005, 0.0, false), None);
+        assert_eq!(resolve_sbs_horizontal_scroll_delta(0.0, 0.005, true), None);
     }
 }
