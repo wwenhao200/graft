@@ -167,7 +167,7 @@ pub async fn run_git_bytes(cwd: &Path, args: &[&str]) -> Result<GitRawOutput> {
         subcmd,
         started.elapsed().as_millis() as u64,
         status_code == 0,
-        None,
+        Some(output.stdout.len() as u64),
     );
 
     Ok(GitRawOutput {
@@ -196,7 +196,7 @@ pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
         subcmd,
         started.elapsed().as_millis() as u64,
         status_code == 0,
-        None,
+        Some(output.stdout.len() as u64),
     );
 
     Ok(GitOutput {
@@ -233,7 +233,7 @@ pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> 
         subcmd,
         started.elapsed().as_millis() as u64,
         status_code == 0,
-        None,
+        Some(output.stdout.len() as u64),
     );
 
     Ok(GitOutput {

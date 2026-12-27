@@ -1003,6 +1003,7 @@ pub struct GraftWindow {
     pub(crate) file_viewer_replace_query: String,
     pub(crate) file_viewer_goto_open: bool,
     pub(crate) last_window_title: String,
+    pub(crate) last_active_view_label: String,
 
     // Tree collapse toggles (Branches & Commit Tree)
     pub(crate) commit_panel_tab: u8,
@@ -1400,7 +1401,7 @@ impl GraftWindow {
                 while fs_rx.try_recv().is_ok() {}
                 let alive = this.update(cx, |this, cx| {
                     if this.has_valid_repo && this.settings.auto_refresh && !this.is_loading {
-                        this.reload_repo(cx);
+                        this.reload_repo_with_source("fs_watcher", cx);
                     }
                 });
                 if alive.is_err() {
@@ -1608,6 +1609,7 @@ impl GraftWindow {
             file_viewer_replace_query: String::new(),
             file_viewer_goto_open: false,
             last_window_title: String::new(),
+            last_active_view_label: String::new(),
             commit_panel_tab: 0,
             branch_popup_collapsed: HashSet::from(["remote", "tags"]),
             local_branches_expanded: true,
@@ -1836,6 +1838,7 @@ impl GraftWindow {
         if !self.workbench.switch_worktree(idx) {
             return false;
         }
+        crate::logging::record_breadcrumb(format!("switch_worktree idx={idx}"));
         self.retarget_fs_watcher();
         self.sync_status_after_worktree_change();
         self.persist_state();
@@ -1994,6 +1997,36 @@ impl GraftWindow {
             .unwrap_or(0);
         self.shell.status.blocked_agents = counts.blocked;
         self.shell.status.done_agents = counts.done;
+        self.sync_observability_counters();
+    }
+
+    /// Push lightweight lock-free runtime counts & memory attribution into `graft-observability`.
+    pub(crate) fn sync_observability_counters(&self) {
+        let open_windows = if self.diff_window_handle.is_some() {
+            2
+        } else {
+            1
+        };
+        graft_observability::set_open_windows(open_windows);
+        graft_observability::set_active_ptys(
+            (self.open_terminal_tabs.len() + self.agent_handles.len()) as u32,
+        );
+        let status_entries = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.len())
+            .unwrap_or(0) as u32;
+        let project_dir_entries: usize = self.project_dir_cache.values().map(Vec::len).sum();
+        graft_observability::set_memory_attribution(
+            graft_observability::schema::MemoryAttribution {
+                commits: self.workbench.commits.len() as u32,
+                status_entries,
+                changes_cache_kb: (self.changes_flat_cache.estimated_heap_bytes() / 1024) as u32,
+                diff_tabs: self.open_diff_tabs.len() as u32,
+                file_tabs: self.open_file_tabs.len() as u32,
+                project_dir_entries: project_dir_entries as u32,
+            },
+        );
     }
 
     /// Refresh Commit panel caches, project Git tint cache, and status bar after worktree Git status changes.
@@ -2044,6 +2077,7 @@ impl GraftWindow {
             .active_context()
             .map(|c| c.status_entries.as_slice())
             .unwrap_or(&[]);
+        let t_cache = std::time::Instant::now();
         let cache = crate::views::changes::build_changes_flat_cache(
             entries,
             key.tree_mode,
@@ -2054,8 +2088,16 @@ impl GraftWindow {
             &self.collapsed_change_dirs,
             key.speed_query.as_deref(),
         );
+        graft_observability::record_op(
+            graft_observability::schema::OpCategory::Interaction,
+            "build_changes_flat_cache",
+            t_cache.elapsed().as_millis() as u64,
+            true,
+            Some(entries.len() as u64),
+        );
         self.changes_flat_cache = Arc::new(cache);
         self.changes_cache_key = Some(key);
+        self.sync_observability_counters();
     }
 
     /// Collect checked paths lazily on user click (zero per-frame allocations).
@@ -2109,7 +2151,15 @@ impl GraftWindow {
             .active_context()
             .map(|c| c.status_entries.as_slice())
             .unwrap_or(&[]);
+        let t_tint = std::time::Instant::now();
         let (files, dirs) = crate::views::project_files::build_git_status_kind_maps(entries);
+        graft_observability::record_op(
+            graft_observability::schema::OpCategory::Interaction,
+            "rebuild_project_git_tint_cache",
+            t_tint.elapsed().as_millis() as u64,
+            true,
+            Some(entries.len() as u64),
+        );
         self.project_git_tint_files = files;
         self.project_git_tint_dirs = dirs;
     }
@@ -2293,6 +2343,10 @@ impl GraftWindow {
     }
 
     pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {
+        self.reload_repo_with_source("manual", cx);
+    }
+
+    pub(crate) fn reload_repo_with_source(&mut self, source: &'static str, cx: &mut Context<Self>) {
         if !self.has_valid_repo {
             return;
         }
@@ -2311,6 +2365,8 @@ impl GraftWindow {
             self.reload_pending = true;
             return;
         }
+        crate::logging::record_breadcrumb(format!("reload_repo source={source}"));
+        let reload_started = std::time::Instant::now();
         self.is_loading = true;
         self.reload_pending = false;
         let req_gen = self.repo_generation;
@@ -2410,7 +2466,15 @@ impl GraftWindow {
                 let (wts, branches, status, refreshed_diff) = meta_result;
                 view.workbench.worktrees = wts;
                 view.workbench.branches = branches;
+                let t_dag = std::time::Instant::now();
                 view.workbench.load_shared_commits(initial_commits);
+                graft_observability::record_op(
+                    graft_observability::schema::OpCategory::Graph,
+                    "compute_dag_lanes",
+                    t_dag.elapsed().as_millis() as u64,
+                    true,
+                    Some(view.workbench.commits.len() as u64),
+                );
                 if let Some(active) = view.workbench.active_worktree().map(|w| w.path.clone()) {
                     view.workbench.update_worktree_status(active, status);
                 }
@@ -2483,7 +2547,15 @@ impl GraftWindow {
                             return;
                         }
                         still_valid = true;
+                        let t_dag = std::time::Instant::now();
                         view.workbench.append_shared_commits(chunk);
+                        graft_observability::record_op(
+                            graft_observability::schema::OpCategory::Graph,
+                            "compute_dag_lanes_append",
+                            t_dag.elapsed().as_millis() as u64,
+                            true,
+                            Some(view.workbench.commits.len() as u64),
+                        );
                         view.notify_commit_log(cx);
                     });
                     if !still_valid {
@@ -2501,6 +2573,20 @@ impl GraftWindow {
                 }
                 view.has_more_commits = total_emitted >= reload_commit_limit;
                 view.is_loading = false;
+                graft_observability::mark_first_repo_ready_now();
+                let status_count = view
+                    .workbench
+                    .active_context()
+                    .map(|c| c.status_entries.len())
+                    .unwrap_or(0);
+                graft_observability::record_op(
+                    graft_observability::schema::OpCategory::Interaction,
+                    &format!("reload_repo({source})"),
+                    reload_started.elapsed().as_millis() as u64,
+                    true,
+                    Some((view.workbench.commits.len() + status_count) as u64),
+                );
+                view.sync_observability_counters();
                 view.status_message = format!(
                     "{} {} · {} {}",
                     view.workbench.commits.len(),
@@ -2651,17 +2737,40 @@ impl GraftWindow {
         if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
             return (DiffContent::LfsPointer, None, None);
         }
+        let t_diff = std::time::Instant::now();
         let hunks = build_unified_hunks(&old_text, &new_text, options);
         if hunks.is_empty() {
+            graft_observability::record_op(
+                graft_observability::schema::OpCategory::Diff,
+                "compute_diff",
+                t_diff.elapsed().as_millis() as u64,
+                true,
+                Some((old_bytes.len() + new_bytes.len()) as u64),
+            );
             (DiffContent::Empty, None, None)
         } else {
             let lang = detect_language(Path::new(path), new_text.lines().next());
+            let t_syntax = std::time::Instant::now();
             let syntax = Some(Arc::new(crate::views::diff::build_diff_syntax_cache(
                 &old_text, &new_text, lang,
             )));
+            graft_observability::record_op(
+                graft_observability::schema::OpCategory::Syntax,
+                "diff_syntax_highlight",
+                t_syntax.elapsed().as_millis() as u64,
+                true,
+                Some((old_text.lines().count() + new_text.lines().count()) as u64),
+            );
             let render_cache = Some(Arc::new(crate::views::diff::DiffRenderCache::from_hunks(
                 &hunks,
             )));
+            graft_observability::record_op(
+                graft_observability::schema::OpCategory::Diff,
+                "compute_diff",
+                t_diff.elapsed().as_millis() as u64,
+                true,
+                Some((old_bytes.len() + new_bytes.len()) as u64),
+            );
             (DiffContent::Hunks(hunks), syntax, render_cache)
         }
     }
@@ -2953,6 +3062,7 @@ impl GraftWindow {
     ) {
         self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
         let req_seq = self.diff_request_seq;
+        crate::logging::record_breadcrumb(format!("select_working_file scope={scope:?}"));
         self.selected_file_path = Some(path.clone());
         self.selected_commit_oid = None;
         self.selected_commit_details = None;
@@ -3298,9 +3408,11 @@ impl GraftWindow {
                     if !view.open_file_tabs.iter().any(|t| t.rel_path == rel_path) {
                         view.open_file_tabs.push(tab);
                     }
+                    crate::logging::record_breadcrumb("open_project_file_tab");
                     view.active_center_tab = CenterTab::File(rel_path.clone());
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
                     view.load_file_tab_git_gutter(rel_path, cx);
+                    view.sync_observability_counters();
                     cx.notify();
                 }
             });
@@ -3546,6 +3658,8 @@ impl GraftWindow {
             Ok(handle) => {
                 let _ = this.update(cx, |view, _| {
                     view.diff_window_handle = Some(handle.into());
+                    crate::logging::record_breadcrumb("open_detached_diff_window");
+                    view.sync_observability_counters();
                 });
             }
             Err(err) => {
@@ -3589,19 +3703,35 @@ impl GraftWindow {
             self.diff_content = DiffContent::LfsPointer;
             return;
         }
+        let t_diff = std::time::Instant::now();
         let hunks = build_unified_hunks(&old_text, &new_text, self.diff_options);
         if hunks.is_empty() {
             self.diff_content = DiffContent::Empty;
         } else {
             let lang = detect_language(Path::new(path), new_text.lines().next());
+            let t_syntax = std::time::Instant::now();
             self.diff_syntax_cache = Some(Arc::new(crate::views::diff::build_diff_syntax_cache(
                 &old_text, &new_text, lang,
             )));
+            graft_observability::record_op(
+                graft_observability::schema::OpCategory::Syntax,
+                "diff_syntax_highlight",
+                t_syntax.elapsed().as_millis() as u64,
+                true,
+                Some((old_text.lines().count() + new_text.lines().count()) as u64),
+            );
             self.diff_render_cache = Some(Arc::new(
                 crate::views::diff::DiffRenderCache::from_hunks(&hunks),
             ));
             self.diff_content = DiffContent::Hunks(hunks);
         }
+        graft_observability::record_op(
+            graft_observability::schema::OpCategory::Diff,
+            "recompute_diff",
+            t_diff.elapsed().as_millis() as u64,
+            true,
+            Some((old_bytes.len() + new_bytes.len()) as u64),
+        );
         if let CenterTab::Diff(active_key) = self.active_center_tab.clone() {
             self.sync_diff_tab_cache(&active_key);
         }
@@ -4536,12 +4666,20 @@ impl GraftWindow {
 
     pub(crate) fn toggle_changes_tree_view(&mut self, cx: &mut Context<Self>) {
         self.state.changes_tree_view = !self.state.changes_tree_view;
+        crate::logging::record_breadcrumb(format!(
+            "toggle_changes_tree_view tree={}",
+            self.state.changes_tree_view
+        ));
         self.persist_state();
         cx.notify();
     }
 
     pub(crate) fn toggle_changes_show_ignored(&mut self, cx: &mut Context<Self>) {
         self.state.changes_show_ignored = !self.state.changes_show_ignored;
+        crate::logging::record_breadcrumb(format!(
+            "toggle_changes_show_ignored show={}",
+            self.state.changes_show_ignored
+        ));
         self.persist_state();
         self.reload_active_worktree_status(cx);
         cx.notify();
@@ -5203,6 +5341,7 @@ impl GraftWindow {
             cx.notify();
             return;
         }
+        crate::logging::record_breadcrumb(format!("git_write {cmd_label}"));
         self.status_message = in_progress;
         cx.notify();
 
@@ -8122,6 +8261,10 @@ impl GraftWindow {
             cx.notify();
             return;
         }
+        crate::logging::record_breadcrumb(format!(
+            "action_commit amend={amend} files={} push={open_push_after}",
+            selected_paths.len()
+        ));
         let author = {
             let raw = self.commit_author_input.read(cx).value().to_string();
             let trimmed = raw.trim().to_string();
@@ -9806,36 +9949,107 @@ impl GraftWindow {
     }
 }
 
+/// Zero-size trailing canvas that fires at the end of GPUI's paint pass for the current frame,
+/// capturing true end-to-end `render + layout + prepaint + paint` duration without scheduling
+/// any extra redraws (0% idle CPU).
+pub(crate) fn frame_paint_probe(
+    surface: &'static str,
+    started: std::time::Instant,
+    detail: Option<String>,
+    mark_first_frame: bool,
+) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |_, _, _, _| {
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            graft_observability::record_surface_frame_ms(surface, elapsed_ms, detail.as_deref());
+            if mark_first_frame {
+                graft_observability::mark_first_frame_now();
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+    .into_any_element()
+}
+
 impl Render for GraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_started = std::time::Instant::now();
         graft_observability::ack_ui_thread();
         let active_view_label = if self.diagnostics_open {
-            "diagnostics"
+            "modal=diagnostics".to_string()
         } else if !self.has_valid_repo {
-            "welcome"
+            "welcome".to_string()
         } else if self.settings_open {
-            "settings"
+            format!("modal=settings({:?})", self.settings_category)
         } else if self.diff_window_handle.is_some() {
-            "diff_detached"
+            "diff_detached".to_string()
         } else {
-            match self.active_center_tab {
+            let center = match self.active_center_tab {
                 CenterTab::GitLog => "git_log",
                 CenterTab::Diff(_) => "diff",
                 CenterTab::File(_) => "file_editor",
                 CenterTab::Terminal(_) => "terminal",
-            }
+            };
+            let left = match self.shell.active_left_panel {
+                Some(ToolPanel::Commit) => "commit",
+                Some(ToolPanel::Branches) => "branches",
+                Some(ToolPanel::Project) => "project",
+                Some(ToolPanel::Worktrees) => "worktrees",
+                Some(ToolPanel::Agents) => "agents",
+                Some(ToolPanel::GitLog) => "git_log",
+                Some(ToolPanel::Console) => "console",
+                Some(ToolPanel::Reflog) => "reflog",
+                None => "none",
+            };
+            let right = match self.shell.active_right_panel {
+                Some(RightPanel::Diff) => "diff",
+                Some(RightPanel::AgentLogs) => "agent_logs",
+                None => "none",
+            };
+            let bottom = match self.shell.active_bottom_panel {
+                Some(BottomPanel::GitLog) => "git_log",
+                Some(BottomPanel::Console) => "console",
+                Some(BottomPanel::Reflog) => "reflog",
+                None => "none",
+            };
+            format!("center={center}|left={left}|right={right}|bottom={bottom}")
         };
-        graft_observability::set_active_view(active_view_label);
-        struct RenderFrameTimer(std::time::Instant);
-        impl Drop for RenderFrameTimer {
+        if self.last_active_view_label != active_view_label {
+            graft_observability::set_active_view(&active_view_label);
+            crate::logging::record_breadcrumb(format!("view {active_view_label}"));
+            self.last_active_view_label = active_view_label;
+        }
+        let status_entries_len = self
+            .workbench
+            .active_context()
+            .map(|c| c.status_entries.len())
+            .unwrap_or(0);
+        let commits_len = self.workbench.commits.len();
+        struct RenderBuildTimer {
+            started: std::time::Instant,
+            status_entries_len: usize,
+        }
+        impl Drop for RenderBuildTimer {
             fn drop(&mut self) {
-                let elapsed = self.0.elapsed();
-                graft_observability::record_frame_ms(elapsed.as_secs_f64() * 1000.0);
-                graft_observability::mark_first_frame_now();
+                let elapsed_ms = self.started.elapsed().as_millis() as u64;
+                if elapsed_ms >= 100 {
+                    graft_observability::record_op(
+                        graft_observability::schema::OpCategory::Interaction,
+                        "workbench_render_build",
+                        elapsed_ms,
+                        true,
+                        Some(self.status_entries_len as u64),
+                    );
+                }
             }
         }
-        let _frame_timer = RenderFrameTimer(render_started);
+        let _render_build_timer = RenderBuildTimer {
+            started: render_started,
+            status_entries_len,
+        };
+        let frame_detail = Some(format!("files={status_entries_len} commits={commits_len}"));
 
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let t = p.tokens;
@@ -10189,6 +10403,12 @@ impl Render for GraftWindow {
             .when(self.diagnostics_open, |el| {
                 el.child(self.render_diagnostics_modal(&p, cx))
             })
+            .child(frame_paint_probe(
+                "workbench_frame",
+                render_started,
+                frame_detail,
+                true,
+            ))
     }
 }
 
@@ -10251,8 +10471,9 @@ impl GraftWindow {
 
     pub(crate) fn copy_diagnostics_summary(&mut self, cx: &mut Context<Self>) {
         let snap = graft_observability::snapshot();
+        let attr = snap.memory.attribution;
         let text = format!(
-            "Graft {} ({}/{}) | Crash-Free: {:.1}% | Frame P95: {:.1}ms (jank={} severe={}) | Freezes: {}/{} | Memory: {}MB (peak {}MB) | Slow ops: {} | Crashes: {}",
+            "Graft {} ({}/{}) | Crash-Free: {:.1}% | Frame P95: {:.1}ms (jank={} severe={} slow_frames={}) | Freezes: {}/{} | Memory: {}MB (peak {}MB; commits={} files={} cache={}KB diff_tabs={} file_tabs={} ptys={}) | Slow ops: {} | Crashes: {}",
             snap.app_version,
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -10260,10 +10481,17 @@ impl GraftWindow {
             snap.frame.p95_ms,
             snap.frame.jank_count,
             snap.frame.severe_jank_count,
+            snap.recent_slow_frames.len(),
             snap.warning_freeze_count,
             snap.severe_freeze_count,
             snap.memory.current_rss_mb,
             snap.memory.peak_rss_mb,
+            attr.commits,
+            attr.status_entries,
+            attr.changes_cache_kb,
+            attr.diff_tabs,
+            attr.file_tabs,
+            snap.memory.active_ptys,
             snap.recent_slow_ops.len(),
             snap.crash_logs.len(),
         );
@@ -10342,11 +10570,18 @@ impl DetachedDiffWindow {
         let diff_pane =
             cx.new(|cx| crate::views::diff::DiffViewerPane::new_detached(main.clone(), cx));
         let subscription = cx.observe(&main, |_, _, cx| cx.notify());
+        graft_observability::set_open_windows(2);
         Self {
             main,
             diff_pane,
             _subscription: subscription,
         }
+    }
+}
+
+impl Drop for DetachedDiffWindow {
+    fn drop(&mut self) {
+        graft_observability::set_open_windows(1);
     }
 }
 

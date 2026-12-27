@@ -13,11 +13,13 @@ pub mod storage;
 pub mod transport;
 pub mod watchdog;
 
-use crate::frame::{FrameSnapshot, FrameTracker};
+use crate::frame::{FrameSnapshot, FrameTracker, SlowFrameRecord};
 use crate::memory::{MemorySnapshot, MemoryTracker};
 use crate::ops::{OpTracker, SlowOpRecord, StartupMilestones};
 use crate::privacy::redact;
-use crate::schema::{AppMetadata, OpCategory, TelemetryEnvelope, TelemetryEvent};
+use crate::schema::{
+    AppMetadata, MemoryAttribution, OpCategory, TelemetryEnvelope, TelemetryEvent,
+};
 use crate::session::{SessionManager, SessionStats, UncleanExitInfo, generate_id, now_unix_ms};
 use crate::storage::{
     CrashLogEntry, DEFAULT_MAX_METRICS_BYTES, LocalJsonlStore, export_diagnostic_bundle,
@@ -70,6 +72,7 @@ pub struct DiagnosticsSnapshot {
     pub session_stats: SessionStats,
     pub last_unclean_exit: Option<UncleanExitInfo>,
     pub frame: FrameSnapshot,
+    pub recent_slow_frames: Vec<SlowFrameRecord>,
     pub warning_freeze_count: u64,
     pub severe_freeze_count: u64,
     pub recent_freezes: Vec<FreezeEvent>,
@@ -93,6 +96,7 @@ impl Default for DiagnosticsSnapshot {
             session_stats: SessionStats::default(),
             last_unclean_exit: None,
             frame: FrameSnapshot::default(),
+            recent_slow_frames: Vec::new(),
             warning_freeze_count: 0,
             severe_freeze_count: 0,
             recent_freezes: Vec::new(),
@@ -176,6 +180,14 @@ pub fn init(config: ObservabilityConfig) {
                 .lock()
                 .map(|q| q.iter().rev().take(15).rev().cloned().collect())
                 .unwrap_or_default();
+            tracing::warn!(
+                target: "graft_observability",
+                severity = ?evt.severity,
+                duration_ms = evt.duration_ms,
+                active_view = %evt.active_view,
+                last_breadcrumb = crumbs.last().map(String::as_str).unwrap_or("-"),
+                "UI freeze detected"
+            );
             let env = TelemetryEnvelope::new(
                 generate_id("evt"),
                 evt.timestamp_ms,
@@ -223,6 +235,7 @@ pub fn init(config: ObservabilityConfig) {
                                 TelemetryEvent::CrashReport { .. }
                                 | TelemetryEvent::UncleanExit { .. } => r.upload_crashes,
                                 TelemetryEvent::FrameWindowSummary { .. }
+                                | TelemetryEvent::SlowFrame { .. }
                                 | TelemetryEvent::UiFreeze { .. }
                                 | TelemetryEvent::SlowOp { .. }
                                 | TelemetryEvent::StartupProfile { .. }
@@ -393,6 +406,31 @@ pub fn record_frame_ms(duration_ms: f64) {
     }
 }
 
+/// Record a frame duration attributed to a specific UI surface (e.g. `"workbench_frame"`,
+/// `"commit_log"`, `"diff_viewer"`, `"file_editor"`, `"terminal"`). Slow frames (`>= 50ms`)
+/// emit rate-limited `TelemetryEvent::SlowFrame` records and a `tracing::warn!` line.
+pub fn record_surface_frame_ms(surface: &str, duration_ms: f64, detail: Option<&str>) {
+    if let Some(rt) = RUNTIME.get()
+        && rt.local_enabled.load(Ordering::Relaxed)
+    {
+        let active_view = rt.watchdog.active_view();
+        if let Some(evt) =
+            rt.frames
+                .record_surface_frame_ms(surface, duration_ms, &active_view, detail)
+        {
+            tracing::warn!(
+                target: "graft_observability",
+                surface,
+                duration_ms = (duration_ms * 10.0).round() / 10.0,
+                active_view = %active_view,
+                detail = detail.unwrap_or("-"),
+                "Slow UI frame"
+            );
+            rt.emit(evt);
+        }
+    }
+}
+
 pub fn ack_ui_thread() {
     if let Some(rt) = RUNTIME.get() {
         rt.watchdog.ack_main_thread();
@@ -423,6 +461,15 @@ pub fn record_op(
             .ops
             .record_op(category, name, duration_ms, ok, item_count)
         {
+            tracing::warn!(
+                target: "graft_observability",
+                category = ?category,
+                op = name,
+                duration_ms,
+                ok,
+                item_count = ?item_count,
+                "Slow or failed operation"
+            );
             rt.emit(evt);
         }
     }
@@ -544,6 +591,12 @@ pub fn set_active_ptys(count: u32) {
     }
 }
 
+pub fn set_memory_attribution(attr: MemoryAttribution) {
+    if let Some(rt) = RUNTIME.get() {
+        rt.memory.set_attribution(attr);
+    }
+}
+
 pub fn inc_active_git_ops() {
     if let Some(rt) = RUNTIME.get() {
         rt.memory.inc_active_git_ops();
@@ -613,6 +666,7 @@ pub fn snapshot() -> DiagnosticsSnapshot {
         session_stats: rt.session.stats(),
         last_unclean_exit: rt.last_unclean_exit.clone(),
         frame: rt.frames.snapshot(),
+        recent_slow_frames: rt.frames.recent_slow_frames(),
         warning_freeze_count: rt.watchdog.warning_count(),
         severe_freeze_count: rt.watchdog.severe_count(),
         recent_freezes: rt.watchdog.recent_freezes(),
@@ -632,6 +686,49 @@ pub fn export_bundle(output_zip: &Path) -> Result<usize> {
         anyhow::bail!("Observability runtime is not initialized");
     };
     let snap = snapshot();
+    let recent_slow_frames: Vec<_> = snap
+        .recent_slow_frames
+        .iter()
+        .take(15)
+        .map(|f| {
+            serde_json::json!({
+                "surface": f.surface,
+                "duration_ms": f.duration_ms,
+                "active_view": f.active_view,
+                "detail": f.detail,
+                "timestamp_ms": f.timestamp_ms,
+            })
+        })
+        .collect();
+    let recent_slow_ops: Vec<_> = snap
+        .recent_slow_ops
+        .iter()
+        .take(20)
+        .map(|o| {
+            serde_json::json!({
+                "category": o.category,
+                "name": o.name,
+                "duration_ms": o.duration_ms,
+                "ok": o.ok,
+                "item_count": o.item_count,
+                "timestamp_ms": o.timestamp_ms,
+            })
+        })
+        .collect();
+    let recent_freezes: Vec<_> = snap
+        .recent_freezes
+        .iter()
+        .rev()
+        .take(10)
+        .map(|f| {
+            serde_json::json!({
+                "severity": f.severity,
+                "duration_ms": f.duration_ms,
+                "active_view": f.active_view,
+                "timestamp_ms": f.timestamp_ms,
+            })
+        })
+        .collect();
     let summary = serde_json::json!({
         "app_version": snap.app_version,
         "os": std::env::consts::OS,
@@ -642,15 +739,24 @@ pub fn export_bundle(output_zip: &Path) -> Result<usize> {
         "frame_p50_ms": snap.frame.p50_ms,
         "frame_p95_ms": snap.frame.p95_ms,
         "frame_p99_ms": snap.frame.p99_ms,
+        "frame_max_ms": snap.frame.max_ms,
         "jank_count": snap.frame.jank_count,
         "severe_jank_count": snap.frame.severe_jank_count,
         "warning_freeze_count": snap.warning_freeze_count,
         "severe_freeze_count": snap.severe_freeze_count,
         "memory_current_mb": snap.memory.current_rss_mb,
         "memory_peak_mb": snap.memory.peak_rss_mb,
+        "open_windows": snap.memory.open_windows,
+        "active_git_ops": snap.memory.active_git_ops,
+        "active_ptys": snap.memory.active_ptys,
+        "memory_attribution": snap.memory.attribution,
         "startup_init_ms": snap.startup.init_ms,
         "startup_first_frame_ms": snap.startup.first_frame_ms,
         "startup_first_repo_ready_ms": snap.startup.first_repo_ready_ms,
+        "recent_freezes": recent_freezes,
+        "recent_slow_frames": recent_slow_frames,
+        "recent_slow_ops": recent_slow_ops,
+        "recent_breadcrumbs": recent_breadcrumbs(),
     });
     let summary_text = serde_json::to_string_pretty(&summary)?;
     export_diagnostic_bundle(&rt.logs_dir, output_zip, &summary_text)

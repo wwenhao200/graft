@@ -3058,6 +3058,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tracing",
  "windows 0.62.2",
 ]
 

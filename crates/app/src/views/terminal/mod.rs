@@ -676,6 +676,7 @@ impl EntityInputHandler for TerminalPaneView {
 
 impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_started = std::time::Instant::now();
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let dark_mode = p.mode == IntUiMode::Dark;
         let term_bg = if dark_mode { 0x16171A } else { 0xFFFFFF };
@@ -1121,6 +1122,11 @@ impl Render for TerminalPaneView {
                         cx,
                     );
                 }
+                graft_observability::record_surface_frame_ms(
+                    "terminal",
+                    render_started.elapsed().as_secs_f64() * 1000.0,
+                    None,
+                );
             },
         )
         .size_full();

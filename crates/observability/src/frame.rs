@@ -1,9 +1,13 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Lock-free frame duration histogram and jank tier counters.
+//! Lock-free frame duration histogram, jank tier counters, and rate-limited slow-frame records.
 
+use crate::privacy::redact;
 use crate::schema::TelemetryEvent;
+use crate::session::now_unix_ms;
+use std::collections::VecDeque;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Upper bounds (in milliseconds) for the 8 frame-time histogram buckets.
@@ -11,6 +15,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const BUCKET_UPPER_BOUNDS_MS: [f64; 8] = [8.0, 16.7, 33.0, 50.0, 100.0, 200.0, 500.0, 1000.0];
 
 const MAX_RECORDABLE_MS: f64 = 600_000.0;
+const SLOW_FRAME_THRESHOLD_MS: f64 = 50.0;
+const SLOW_FRAME_MIN_INTERVAL_MS: u64 = 250;
+const MAX_RECENT_SLOW_FRAMES: usize = 30;
+const MAX_DETAIL_LEN: usize = 96;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlowFrameRecord {
+    pub surface: String,
+    pub duration_ms: f64,
+    pub active_view: String,
+    pub detail: Option<String>,
+    pub timestamp_ms: u64,
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrameSnapshot {
@@ -152,10 +169,13 @@ fn build_snapshot(
     }
 }
 
-/// Thread-safe frame duration tracker maintaining both session-total and rolling-window stats.
+/// Thread-safe frame duration tracker maintaining session-total stats, rolling-window stats,
+/// and a rate-limited ring buffer of attributed slow frames (`>= 50ms`).
 pub struct FrameTracker {
     session: HistogramCounters,
     window: HistogramCounters,
+    last_slow_emit_ms: AtomicU64,
+    recent_slow_frames: Mutex<VecDeque<SlowFrameRecord>>,
 }
 
 impl Default for FrameTracker {
@@ -169,6 +189,8 @@ impl FrameTracker {
         Self {
             session: HistogramCounters::new(),
             window: HistogramCounters::new(),
+            last_slow_emit_ms: AtomicU64::new(0),
+            recent_slow_frames: Mutex::new(VecDeque::with_capacity(MAX_RECENT_SLOW_FRAMES)),
         }
     }
 
@@ -185,6 +207,74 @@ impl FrameTracker {
         };
         self.session.record(clamped);
         self.window.record(clamped);
+    }
+
+    /// Record a frame duration attributed to a UI surface (e.g. `"workbench_frame"`, `"diff_viewer"`).
+    /// Always updates the lock-free histogram; emits a rate-limited `TelemetryEvent::SlowFrame`
+    /// when `duration_ms >= 50.0` so jank root causes remain diagnosable without spamming disk.
+    pub fn record_surface_frame_ms(
+        &self,
+        surface: &str,
+        duration_ms: f64,
+        active_view: &str,
+        detail: Option<&str>,
+    ) -> Option<TelemetryEvent> {
+        if duration_ms.is_nan() || duration_ms < 0.0 {
+            return None;
+        }
+        let clamped = if duration_ms.is_finite() {
+            duration_ms.min(MAX_RECORDABLE_MS)
+        } else {
+            MAX_RECORDABLE_MS
+        };
+        self.session.record(clamped);
+        self.window.record(clamped);
+
+        if clamped < SLOW_FRAME_THRESHOLD_MS {
+            return None;
+        }
+        let now_ms = now_unix_ms();
+        let prev = self.last_slow_emit_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) < SLOW_FRAME_MIN_INTERVAL_MS && clamped < 200.0 {
+            return None;
+        }
+        self.last_slow_emit_ms.store(now_ms, Ordering::Relaxed);
+
+        let clean_surface: String = redact(surface.trim()).chars().take(32).collect();
+        let clean_view: String = redact(active_view.trim()).chars().take(96).collect();
+        let clean_detail = detail
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| redact(s).chars().take(MAX_DETAIL_LEN).collect::<String>());
+        let rounded_ms = (clamped * 10.0).round() / 10.0;
+
+        let rec = SlowFrameRecord {
+            surface: clean_surface.clone(),
+            duration_ms: rounded_ms,
+            active_view: clean_view.clone(),
+            detail: clean_detail.clone(),
+            timestamp_ms: now_ms,
+        };
+        if let Ok(mut q) = self.recent_slow_frames.lock() {
+            if q.len() >= MAX_RECENT_SLOW_FRAMES {
+                q.pop_front();
+            }
+            q.push_back(rec);
+        }
+        Some(TelemetryEvent::SlowFrame {
+            surface: clean_surface,
+            duration_ms: rounded_ms,
+            active_view: clean_view,
+            detail: clean_detail,
+        })
+    }
+
+    /// Return recent attributed slow frames ordered newest-first.
+    pub fn recent_slow_frames(&self) -> Vec<SlowFrameRecord> {
+        self.recent_slow_frames
+            .lock()
+            .map(|q| q.iter().rev().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Read session-cumulative frame statistics for UI diagnostics.
@@ -263,5 +353,52 @@ mod tests {
         let evt = tracker.take_window_summary(60).expect("window summary");
         assert!(matches!(evt, TelemetryEvent::FrameWindowSummary { .. }));
         assert!(tracker.take_window_summary(60).is_none());
+    }
+
+    #[test]
+    fn records_attributed_slow_frames_and_rate_limits_bursts() {
+        let tracker = FrameTracker::new();
+        assert!(
+            tracker
+                .record_surface_frame_ms("diff_viewer", 12.0, "center=diff|left=commit", None)
+                .is_none()
+        );
+        let slow = tracker
+            .record_surface_frame_ms(
+                "diff_viewer",
+                78.4,
+                "center=diff|left=commit",
+                Some("hunks=42"),
+            )
+            .expect("first slow frame must emit");
+        assert!(matches!(
+            slow,
+            TelemetryEvent::SlowFrame {
+                ref surface,
+                ref active_view,
+                ..
+            } if surface == "diff_viewer" && active_view == "center=diff|left=commit"
+        ));
+        // Immediate moderate slow frame within 250ms is rate-limited
+        assert!(
+            tracker
+                .record_surface_frame_ms("diff_viewer", 65.0, "center=diff|left=commit", None)
+                .is_none()
+        );
+        // Severe jank (>= 200ms) bypasses rate-limit so major freezes are never hidden
+        assert!(
+            tracker
+                .record_surface_frame_ms(
+                    "workbench_frame",
+                    240.0,
+                    "center=git_log|left=commit",
+                    Some("files=5000")
+                )
+                .is_some()
+        );
+        let recent = tracker.recent_slow_frames();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].surface, "workbench_frame");
+        assert_eq!(recent[1].detail.as_deref(), Some("hunks=42"));
     }
 }

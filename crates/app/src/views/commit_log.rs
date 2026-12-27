@@ -285,13 +285,26 @@ impl CommitLogView {
 
 impl Render for CommitLogView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_started = std::time::Instant::now();
         let Some(host) = self.host.upgrade() else {
             return div().size_full().into_any_element();
         };
         let p = IntUiPalette::from_theme(Theme::global(cx));
-        host.update(cx, |host, host_cx| {
-            host.render_commit_log(&p, window, host_cx)
-        })
+        let (content, commits_len) = host.update(cx, |host, host_cx| {
+            let commits_len = host.workbench.commits.len();
+            (host.render_commit_log(&p, window, host_cx), commits_len)
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(crate::workbench::frame_paint_probe(
+                "commit_log",
+                render_started,
+                Some(format!("commits={commits_len}")),
+                false,
+            ))
+            .into_any_element()
     }
 }
 

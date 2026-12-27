@@ -69,6 +69,16 @@ impl OpCategory {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MemoryAttribution {
+    pub commits: u32,
+    pub status_entries: u32,
+    pub changes_cache_kb: u32,
+    pub diff_tabs: u32,
+    pub file_tabs: u32,
+    pub project_dir_entries: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
 pub enum TelemetryEvent {
@@ -109,6 +119,13 @@ pub enum TelemetryEvent {
         severe_jank_count: u64,
         buckets: [u64; 8],
     },
+    SlowFrame {
+        surface: String,
+        duration_ms: f64,
+        active_view: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     UiFreeze {
         duration_ms: u64,
         severity: FreezeSeverity,
@@ -137,6 +154,8 @@ pub enum TelemetryEvent {
         open_windows: u32,
         active_git_ops: u32,
         active_ptys: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attribution: Option<MemoryAttribution>,
     },
 }
 
@@ -197,5 +216,43 @@ mod tests {
         assert!(json.contains("\"kind\":\"ui_freeze\""));
         let decoded: TelemetryEnvelope = serde_json::from_str(&json).expect("deserialize envelope");
         assert_eq!(decoded, env);
+    }
+
+    #[test]
+    fn slow_frame_and_legacy_memory_sample_roundtrip() {
+        let slow_env = TelemetryEnvelope::new(
+            "evt-002",
+            1_798_282_334_000,
+            AppMetadata::current("0.1.2"),
+            SessionMetadata {
+                install_id: "inst-1".to_string(),
+                session_id: "sess-1".to_string(),
+                uptime_ms: 5100,
+            },
+            TelemetryEvent::SlowFrame {
+                surface: "diff_viewer".to_string(),
+                duration_ms: 92.4,
+                active_view: "center=diff|left=commit|right=none|bottom=none".to_string(),
+                detail: Some("hunks=12 detached=false".to_string()),
+            },
+        );
+        let slow_json = serde_json::to_string(&slow_env).expect("serialize slow_frame");
+        assert!(slow_json.contains("\"kind\":\"slow_frame\""));
+        let decoded_slow: TelemetryEnvelope =
+            serde_json::from_str(&slow_json).expect("deserialize slow_frame");
+        assert_eq!(decoded_slow, slow_env);
+
+        // Legacy MemorySample JSON without `attribution` must still deserialize cleanly.
+        let legacy_mem = r#"{"kind":"memory_sample","payload":{"rss_mb":74,"peak_rss_mb":88,"open_windows":1,"active_git_ops":0,"active_ptys":1}}"#;
+        let decoded_mem: TelemetryEvent =
+            serde_json::from_str(legacy_mem).expect("deserialize legacy memory_sample");
+        assert!(matches!(
+            decoded_mem,
+            TelemetryEvent::MemorySample {
+                rss_mb: 74,
+                attribution: None,
+                ..
+            }
+        ));
     }
 }

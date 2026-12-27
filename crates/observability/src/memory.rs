@@ -3,7 +3,7 @@
 
 //! Low-frequency process RSS / Working Set memory and concurrency sampler.
 
-use crate::schema::TelemetryEvent;
+use crate::schema::{MemoryAttribution, TelemetryEvent};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -13,6 +13,7 @@ pub struct MemorySnapshot {
     pub open_windows: u32,
     pub active_git_ops: u32,
     pub active_ptys: u32,
+    pub attribution: MemoryAttribution,
 }
 
 pub struct MemoryTracker {
@@ -21,6 +22,12 @@ pub struct MemoryTracker {
     open_windows: AtomicU32,
     active_git_ops: AtomicU32,
     active_ptys: AtomicU32,
+    commits: AtomicU32,
+    status_entries: AtomicU32,
+    changes_cache_kb: AtomicU32,
+    diff_tabs: AtomicU32,
+    file_tabs: AtomicU32,
+    project_dir_entries: AtomicU32,
 }
 
 impl Default for MemoryTracker {
@@ -37,6 +44,35 @@ impl MemoryTracker {
             open_windows: AtomicU32::new(1),
             active_git_ops: AtomicU32::new(0),
             active_ptys: AtomicU32::new(0),
+            commits: AtomicU32::new(0),
+            status_entries: AtomicU32::new(0),
+            changes_cache_kb: AtomicU32::new(0),
+            diff_tabs: AtomicU32::new(0),
+            file_tabs: AtomicU32::new(0),
+            project_dir_entries: AtomicU32::new(0),
+        }
+    }
+
+    pub fn set_attribution(&self, attr: MemoryAttribution) {
+        self.commits.store(attr.commits, Ordering::Relaxed);
+        self.status_entries
+            .store(attr.status_entries, Ordering::Relaxed);
+        self.changes_cache_kb
+            .store(attr.changes_cache_kb, Ordering::Relaxed);
+        self.diff_tabs.store(attr.diff_tabs, Ordering::Relaxed);
+        self.file_tabs.store(attr.file_tabs, Ordering::Relaxed);
+        self.project_dir_entries
+            .store(attr.project_dir_entries, Ordering::Relaxed);
+    }
+
+    fn load_attribution(&self) -> MemoryAttribution {
+        MemoryAttribution {
+            commits: self.commits.load(Ordering::Relaxed),
+            status_entries: self.status_entries.load(Ordering::Relaxed),
+            changes_cache_kb: self.changes_cache_kb.load(Ordering::Relaxed),
+            diff_tabs: self.diff_tabs.load(Ordering::Relaxed),
+            file_tabs: self.file_tabs.load(Ordering::Relaxed),
+            project_dir_entries: self.project_dir_entries.load(Ordering::Relaxed),
         }
     }
 
@@ -73,12 +109,14 @@ impl MemoryTracker {
         self.current_rss_mb.store(rss_mb, Ordering::Relaxed);
         let prev_peak = self.peak_rss_mb.fetch_max(rss_mb, Ordering::Relaxed);
         let peak_rss_mb = prev_peak.max(rss_mb);
+        let attribution = self.load_attribution();
         let snap = MemorySnapshot {
             current_rss_mb: rss_mb,
             peak_rss_mb,
             open_windows: self.open_windows.load(Ordering::Relaxed),
             active_git_ops: self.active_git_ops.load(Ordering::Relaxed),
             active_ptys: self.active_ptys.load(Ordering::Relaxed),
+            attribution,
         };
         let event = TelemetryEvent::MemorySample {
             rss_mb: snap.current_rss_mb,
@@ -86,6 +124,7 @@ impl MemoryTracker {
             open_windows: snap.open_windows,
             active_git_ops: snap.active_git_ops,
             active_ptys: snap.active_ptys,
+            attribution: Some(attribution),
         };
         (snap, event)
     }
@@ -97,6 +136,7 @@ impl MemoryTracker {
             open_windows: self.open_windows.load(Ordering::Relaxed),
             active_git_ops: self.active_git_ops.load(Ordering::Relaxed),
             active_ptys: self.active_ptys.load(Ordering::Relaxed),
+            attribution: self.load_attribution(),
         }
     }
 }
@@ -180,6 +220,15 @@ mod tests {
     #[test]
     fn sample_process_rss_is_non_zero_on_supported_os() {
         let tracker = MemoryTracker::new();
+        let attr = MemoryAttribution {
+            commits: 1200,
+            status_entries: 45,
+            changes_cache_kb: 18,
+            diff_tabs: 2,
+            file_tabs: 3,
+            project_dir_entries: 320,
+        };
+        tracker.set_attribution(attr);
         let (snap, evt) = tracker.record_sample();
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         assert!(
@@ -187,6 +236,13 @@ mod tests {
             "expected RSS > 0 MiB on Windows/macOS"
         );
         assert!(snap.peak_rss_mb >= snap.current_rss_mb);
-        assert!(matches!(evt, TelemetryEvent::MemorySample { .. }));
+        assert_eq!(snap.attribution, attr);
+        assert!(matches!(
+            evt,
+            TelemetryEvent::MemorySample {
+                attribution: Some(a),
+                ..
+            } if a == attr
+        ));
     }
 }

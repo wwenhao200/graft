@@ -346,15 +346,40 @@ impl DiffViewerPane {
 
 impl Render for DiffViewerPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_started = std::time::Instant::now();
         let Some(host) = self.host.upgrade() else {
             return div().size_full().into_any_element();
         };
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let show_commit_details = self.show_commit_details;
         let detached_scroll = self.detached_scroll_handle.clone();
-        host.update(cx, |host, host_cx| {
-            host.render_diff_pane_inner(&p, show_commit_details, detached_scroll.as_ref(), host_cx)
-        })
+        let (content, detail) = host.update(cx, |host, host_cx| {
+            let hunks = match &host.diff_content {
+                crate::workbench::DiffContent::Hunks(h) => h.len(),
+                _ => 0,
+            };
+            let detail = format!("hunks={hunks} detached={}", detached_scroll.is_some());
+            (
+                host.render_diff_pane_inner(
+                    &p,
+                    show_commit_details,
+                    detached_scroll.as_ref(),
+                    host_cx,
+                ),
+                detail,
+            )
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(crate::workbench::frame_paint_probe(
+                "diff_viewer",
+                render_started,
+                Some(detail),
+                false,
+            ))
+            .into_any_element()
     }
 }
 

@@ -75,6 +75,7 @@ impl FileEditorPane {
 
 impl Render for FileEditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_started = std::time::Instant::now();
         let Some(host) = self.host.upgrade() else {
             return div().size_full().into_any_element();
         };
@@ -83,9 +84,20 @@ impl Render for FileEditorPane {
             _ => return div().size_full().into_any_element(),
         };
         let p = IntUiPalette::from_theme(Theme::global(cx));
-        host.update(cx, |host, host_cx| {
+        let content = host.update(cx, |host, host_cx| {
             host.render_file_viewer_pane(&active_path, &p, window, host_cx)
-        })
+        });
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(crate::workbench::frame_paint_probe(
+                "file_editor",
+                render_started,
+                None,
+                false,
+            ))
+            .into_any_element()
     }
 }
 

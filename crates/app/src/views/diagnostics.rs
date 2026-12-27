@@ -203,6 +203,18 @@ impl GraftWindow {
                     snap.warning_freeze_count,
                     snap.severe_freeze_count,
                 );
+                let attr = snap.memory.attribution;
+                let attribution_line = format!(
+                    "Memory attribution: commits={}  files={}  changes_cache={}KB  diff_tabs={}  file_tabs={}  dir_entries={}  windows={}  ptys={}",
+                    attr.commits,
+                    attr.status_entries,
+                    attr.changes_cache_kb,
+                    attr.diff_tabs,
+                    attr.file_tabs,
+                    attr.project_dir_entries,
+                    snap.memory.open_windows,
+                    snap.memory.active_ptys,
+                );
                 div()
                     .w_full()
                     .flex()
@@ -213,6 +225,13 @@ impl GraftWindow {
                             .text_size(p.font(12.0))
                             .text_color(rgb(t.text_secondary))
                             .child(startup_line),
+                    )
+                    .child(
+                        div()
+                            .font_family(p.mono_font.clone())
+                            .text_size(p.font(11.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(attribution_line),
                     )
                     .child(
                         div()
@@ -267,6 +286,29 @@ impl GraftWindow {
                                     )
                             })),
                     )
+                    .when(!snap.recent_slow_frames.is_empty(), |el| {
+                        el.child(div().flex().flex_col().gap(p.s(4.0)).children(
+                            snap.recent_slow_frames.iter().take(6).map(|sf| {
+                                let detail_suffix = sf
+                                    .detail
+                                    .as_deref()
+                                    .map(|d| format!(" ({d})"))
+                                    .unwrap_or_default();
+                                div()
+                                    .px(p.s(8.0))
+                                    .py(p.s(4.0))
+                                    .rounded(p.s(4.0))
+                                    .bg(rgb(t.panel_surface))
+                                    .font_family(p.mono_font.clone())
+                                    .text_size(p.font(11.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(format!(
+                                        "[SlowFrame] {} {:.1}ms in {}{}",
+                                        sf.surface, sf.duration_ms, sf.active_view, detail_suffix
+                                    ))
+                            }),
+                        ))
+                    })
                     .child(if snap.recent_freezes.is_empty() {
                         div()
                             .text_size(p.font(12.0))
