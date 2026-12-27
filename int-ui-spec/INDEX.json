@@ -1,0 +1,218 @@
+{
+  "updatedAt": "2026-12-25T12:12:55.516Z",
+  "count": 36,
+  "pages": [
+    {
+      "pageId": "6222:73687",
+      "pageName": "Getting started",
+      "file": "01-getting-started.json"
+    },
+    {
+      "pageId": "305:26005",
+      "pageName": "Colors",
+      "file": "02-colors.json"
+    },
+    {
+      "pageId": "733:46971",
+      "pageName": "Typography",
+      "file": "03-typography.json"
+    },
+    {
+      "pageId": "7990:79465",
+      "pageName": "Spacing",
+      "file": "04-spacing.json"
+    },
+    {
+      "pageId": "733:46953",
+      "pageName": "Button",
+      "file": "comp-button.json",
+      "sizeKb": 681
+    },
+    {
+      "pageId": "3342:79586",
+      "pageName": "Alert",
+      "file": "comp-alert.json",
+      "sizeKb": 1124
+    },
+    {
+      "pageId": "3346:81444",
+      "pageName": "Banner",
+      "file": "comp-banner.json",
+      "sizeKb": 955
+    },
+    {
+      "pageId": "3590:81582",
+      "pageName": "Checkbox",
+      "file": "comp-checkbox.json",
+      "sizeKb": 446
+    },
+    {
+      "pageId": "3595:81748",
+      "pageName": "Combo box",
+      "file": "comp-combo-box.json",
+      "sizeKb": 186
+    },
+    {
+      "pageId": "7884:49935",
+      "pageName": "Context menu",
+      "file": "comp-context-menu.json",
+      "sizeKb": 1763
+    },
+    {
+      "pageId": "1041:54281",
+      "pageName": "Dialog",
+      "file": "comp-dialog.json",
+      "sizeKb": 1330
+    },
+    {
+      "pageId": "3595:82599",
+      "pageName": "Dropdown",
+      "file": "comp-dropdown.json",
+      "sizeKb": 279
+    },
+    {
+      "pageId": "7985:87624",
+      "pageName": "Group header",
+      "file": "comp-group-header.json",
+      "sizeKb": 86
+    },
+    {
+      "pageId": "3622:84458",
+      "pageName": "Input field",
+      "file": "comp-input-field.json",
+      "sizeKb": 143
+    },
+    {
+      "pageId": "1041:55439",
+      "pageName": "Link",
+      "file": "comp-link.json",
+      "sizeKb": 1482
+    },
+    {
+      "pageId": "1569:59168",
+      "pageName": "Loader",
+      "file": "comp-loader.json",
+      "sizeKb": 1381
+    },
+    {
+      "pageId": "51:7113",
+      "pageName": "Notification",
+      "file": "comp-notification.json",
+      "sizeKb": 2659
+    },
+    {
+      "pageId": "58:8661",
+      "pageName": "Popup",
+      "file": "comp-popup.json",
+      "sizeKb": 2881
+    },
+    {
+      "pageId": "8075:77809",
+      "pageName": "Progress bar",
+      "file": "comp-progress-bar.json",
+      "sizeKb": 124
+    },
+    {
+      "pageId": "3894:82006",
+      "pageName": "Radio button",
+      "file": "comp-radio-button.json",
+      "sizeKb": 357
+    },
+    {
+      "pageId": "7879:68072",
+      "pageName": "Segmented control",
+      "file": "comp-segmented-control.json",
+      "sizeKb": 436
+    },
+    {
+      "pageId": "1114:53694",
+      "pageName": "Search",
+      "file": "comp-search.json",
+      "sizeKb": 1512
+    },
+    {
+      "pageId": "2498:66606",
+      "pageName": "Scrollbar",
+      "file": "comp-scrollbar.json",
+      "sizeKb": 119
+    },
+    {
+      "pageId": "3458:80872",
+      "pageName": "Shortcut and code sample",
+      "file": "comp-shortcut-and-code-sample.json",
+      "sizeKb": 244
+    },
+    {
+      "pageId": "1114:53696",
+      "pageName": "Tab",
+      "file": "comp-tab.json",
+      "sizeKb": 419
+    },
+    {
+      "pageId": "8022:79218",
+      "pageName": "Table",
+      "file": "comp-table.json",
+      "sizeKb": 1562
+    },
+    {
+      "pageId": "6222:74504",
+      "pageName": "Toggle",
+      "file": "comp-toggle.json",
+      "sizeKb": 153
+    },
+    {
+      "pageId": "1146:54150",
+      "pageName": "Toolbar",
+      "file": "comp-toolbar.json",
+      "sizeKb": 1212
+    },
+    {
+      "pageId": "459:39930",
+      "pageName": "Tooltip",
+      "file": "comp-tooltip.json",
+      "sizeKb": 1595
+    },
+    {
+      "pageId": "5410:77761",
+      "pageName": "Tooltip: Editor",
+      "file": "comp-tooltip-editor.json",
+      "sizeKb": 1667
+    },
+    {
+      "pageId": "5389:83606",
+      "pageName": "Tooltip: Got It",
+      "file": "comp-tooltip-got-it.json",
+      "sizeKb": 2399
+    },
+    {
+      "pageId": "1113:52835",
+      "pageName": "Tree",
+      "file": "comp-tree.json",
+      "sizeKb": 579
+    },
+    {
+      "pageId": "217:51116",
+      "pageName": "Windows: Main window",
+      "file": "comp-windows-main-window.json",
+      "sizeKb": 5690
+    },
+    {
+      "pageId": "1145:53999",
+      "pageName": "Windows: Tool window",
+      "file": "comp-windows-tool-window.json",
+      "sizeKb": 2176
+    },
+    {
+      "pageId": "6204:73431",
+      "pageName": "Components",
+      "file": "comp-components.json",
+      "sizeKb": 17124
+    },
+    {
+      "pageId": "306:35660",
+      "pageName": "Cover",
+      "file": "comp-cover.json",
+      "sizeKb": 936
+    }
+  ]
+}

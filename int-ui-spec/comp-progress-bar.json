@@ -1,0 +1,3597 @@
+{
+  "capturedAt": "2026-12-25T12:10:34.029Z",
+  "channel": "j6tu7euj",
+  "pageId": "8075:77809",
+  "pageName": "Progress bar",
+  "topLevelCount": 4,
+  "children": [
+    {
+      "id": "8162:78752",
+      "name": "_Header",
+      "type": "INSTANCE",
+      "absoluteBoundingBox": {
+        "x": -136,
+        "y": -388,
+        "width": 600,
+        "height": 163
+      },
+      "children": [
+        {
+          "id": "I8162:78752;7875:49250",
+          "name": "Header",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": -136,
+            "y": -388,
+            "width": 375,
+            "height": 73
+          },
+          "characters": "Progress bar",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Bold",
+            "fontWeight": 700,
+            "fontSize": 60,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 72.61363220214844
+          }
+        },
+        {
+          "id": "I8162:78752;7968:72578",
+          "name": "Text and link",
+          "type": "FRAME",
+          "absoluteBoundingBox": {
+            "x": -136,
+            "y": -275,
+            "width": 600,
+            "height": 50
+          },
+          "children": [
+            {
+              "id": "I8162:78752;7875:49251",
+              "name": "Text",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#000000"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -136,
+                "y": -275,
+                "width": 600,
+                "height": 21
+              },
+              "characters": "A progress bar informs users about the progress of a lengthy operation.",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Regular",
+                "fontWeight": 400,
+                "fontSize": 15,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 21
+              }
+            },
+            {
+              "id": "I8162:78752;7875:49252",
+              "name": "Link",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#315fbd"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -136,
+                "y": -246,
+                "width": 154,
+                "height": 21
+              },
+              "characters": "When and how to use",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Regular",
+                "fontWeight": 400,
+                "fontSize": 15,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 21
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "8162:78759",
+      "name": "Themes",
+      "type": "SECTION",
+      "fills": [
+        {
+          "blendMode": "NORMAL",
+          "type": "GRADIENT_LINEAR",
+          "gradientHandlePositions": [
+            {
+              "x": 0.5,
+              "y": -3.0616171314629196e-17
+            },
+            {
+              "x": 0.5,
+              "y": 0.9999999999999999
+            },
+            {
+              "x": 0,
+              "y": 0
+            }
+          ],
+          "gradientStops": [
+            {
+              "color": "#ffffff",
+              "position": 0
+            },
+            {
+              "color": "#ffffff",
+              "position": 0.4999949038028717
+            },
+            {
+              "color": "#2b2d30",
+              "position": 0.500127375125885
+            },
+            {
+              "color": "#2b2d30",
+              "position": 1
+            }
+          ]
+        }
+      ],
+      "strokes": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#d3d5db"
+        }
+      ],
+      "absoluteBoundingBox": {
+        "x": -136,
+        "y": 25,
+        "width": 425,
+        "height": 256
+      },
+      "children": [
+        {
+          "id": "8162:78731",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": -76,
+            "y": 81,
+            "width": 305,
+            "height": 16
+          },
+          "children": [
+            {
+              "id": "I8162:78731;7059:86459",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -76,
+                "y": 81,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8162:78731;9838:68924",
+              "name": "_Progress",
+              "type": "INSTANCE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#dfe1e5"
+                }
+              ],
+              "cornerRadius": 2,
+              "absoluteBoundingBox": {
+                "x": 1,
+                "y": 87,
+                "width": 200,
+                "height": 4
+              },
+              "children": [
+                {
+                  "id": "I8162:78731;9838:68924;9838:68112",
+                  "name": "Progress",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#3574f0"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 1,
+                    "y": 87,
+                    "width": 118,
+                    "height": 4
+                  }
+                }
+              ]
+            },
+            {
+              "id": "I8162:78731;7059:86461",
+              "name": "Stop",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 213,
+                "y": 81,
+                "width": 16,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8162:78731;7059:86461;3224:45574",
+                  "name": "Ellipse",
+                  "type": "ELLIPSE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 213,
+                    "y": 81,
+                    "width": 16,
+                    "height": 16
+                  }
+                },
+                {
+                  "id": "I8162:78731;7059:86461;3224:45603",
+                  "name": "Union",
+                  "type": "BOOLEAN_OPERATION",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 217.37347412109375,
+                    "y": 85.32903289794922,
+                    "width": 7.254664421081543,
+                    "height": 7.341659069061279
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "8162:78732",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": -76,
+            "y": 209,
+            "width": 305,
+            "height": 16
+          },
+          "children": [
+            {
+              "id": "I8162:78732;7059:86472",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6f737a"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": -76,
+                "y": 209,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8162:78732;9838:69054",
+              "name": "_Progress",
+              "type": "INSTANCE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#43454a"
+                }
+              ],
+              "cornerRadius": 2,
+              "absoluteBoundingBox": {
+                "x": 1,
+                "y": 215,
+                "width": 200,
+                "height": 4
+              },
+              "children": [
+                {
+                  "id": "I8162:78732;9838:69054;9838:68113",
+                  "name": "Progress",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#3574f0"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 1,
+                    "y": 215,
+                    "width": 118,
+                    "height": 4
+                  }
+                }
+              ]
+            },
+            {
+              "id": "I8162:78732;7059:86504",
+              "name": "Stop",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 213,
+                "y": 209,
+                "width": 16,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8162:78732;7059:86504;3224:45656",
+                  "name": "progress/stop",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 213,
+                    "y": 209,
+                    "width": 16,
+                    "height": 16
+                  },
+                  "children": [
+                    {
+                      "id": "I8162:78732;7059:86504;3224:45656;3224:45574",
+                      "name": "Ellipse",
+                      "type": "ELLIPSE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#f0f1f2"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 213,
+                        "y": 209,
+                        "width": 16,
+                        "height": 16
+                      }
+                    },
+                    {
+                      "id": "I8162:78732;7059:86504;3224:45656;3224:45603",
+                      "name": "Union",
+                      "type": "BOOLEAN_OPERATION",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#868a91"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 217.37347412109375,
+                        "y": 213.32904052734375,
+                        "width": 7.254664421081543,
+                        "height": 7.341659069061279
+                      },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "8162:78945",
+      "name": "Examples",
+      "type": "SECTION",
+      "fills": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#ffffff"
+        }
+      ],
+      "strokes": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#d3d5db"
+        }
+      ],
+      "absoluteBoundingBox": {
+        "x": 1106,
+        "y": 25,
+        "width": 1105,
+        "height": 577
+      },
+      "children": [
+        {
+          "id": "8162:78944",
+          "name": "Status bar",
+          "type": "FRAME",
+          "absoluteBoundingBox": {
+            "x": 1206,
+            "y": 155,
+            "width": 905,
+            "height": 29
+          },
+          "children": [
+            {
+              "id": "8162:78783",
+              "name": "Status bar",
+              "type": "INSTANCE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#f7f8fa"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 941,
+                "y": 155,
+                "width": 1170,
+                "height": 29
+              },
+              "children": [
+                {
+                  "id": "I8162:78783;544:47833",
+                  "name": "border",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#ebecf0"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 941,
+                    "y": 155,
+                    "width": 1170,
+                    "height": 1
+                  }
+                },
+                {
+                  "id": "I8162:78783;7059:95465",
+                  "name": "Progress Bar",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 1601,
+                    "y": 162,
+                    "width": 305,
+                    "height": 16
+                  },
+                  "children": [
+                    {
+                      "id": "I8162:78783;7059:95465;7059:86459",
+                      "name": "Label",
+                      "type": "TEXT",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#6c707e"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1601,
+                        "y": 162,
+                        "width": 65,
+                        "height": 16
+                      },
+                      "characters": "Indexing...",
+                      "style": {
+                        "fontFamily": "Inter",
+                        "fontStyle": "Medium",
+                        "fontWeight": 500,
+                        "fontSize": 13,
+                        "textAlignHorizontal": "LEFT",
+                        "letterSpacing": 0,
+                        "lineHeightPx": 16
+                      }
+                    },
+                    {
+                      "id": "I8162:78783;7059:95465;9838:68924",
+                      "name": "_Progress",
+                      "type": "INSTANCE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#dfe1e5"
+                        }
+                      ],
+                      "cornerRadius": 2,
+                      "absoluteBoundingBox": {
+                        "x": 1678,
+                        "y": 168,
+                        "width": 200,
+                        "height": 4
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;7059:95465;9838:68924;9838:68112",
+                          "name": "Progress",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#3574f0"
+                            }
+                          ],
+                          "cornerRadius": 2,
+                          "absoluteBoundingBox": {
+                            "x": 1678,
+                            "y": 168,
+                            "width": 118,
+                            "height": 4
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;7059:95465;7059:86461",
+                      "name": "Stop",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1890,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;7059:95465;7059:86461;3224:45574",
+                          "name": "Ellipse",
+                          "type": "ELLIPSE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#818594"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1890,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          }
+                        },
+                        {
+                          "id": "I8162:78783;7059:95465;7059:86461;3224:45603",
+                          "name": "Union",
+                          "type": "BOOLEAN_OPERATION",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#818594"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1894.3734130859375,
+                            "y": 166.32904052734375,
+                            "width": 7.254664421081543,
+                            "height": 7.341659069061279
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "I8162:78783;544:52878",
+                  "name": "widgets",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": 1930,
+                    "y": 156,
+                    "width": 173,
+                    "height": 28
+                  },
+                  "children": [
+                    {
+                      "id": "I8162:78783;544:52879",
+                      "name": "Status Bar / Widget",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1930,
+                        "y": 156,
+                        "width": 54,
+                        "height": 28
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;544:52879;544:50253",
+                          "name": "39:34",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1938,
+                            "y": 162,
+                            "width": 38,
+                            "height": 16
+                          },
+                          "characters": "39:34",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;544:52880",
+                      "name": "Status Bar / Widget",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1984,
+                        "y": 156,
+                        "width": 31,
+                        "height": 28
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;544:52880;544:50253",
+                          "name": "39:34",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1992,
+                            "y": 162,
+                            "width": 15,
+                            "height": 16
+                          },
+                          "characters": "LF",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;544:52881",
+                      "name": "Status Bar / Widget",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 2015,
+                        "y": 156,
+                        "width": 56,
+                        "height": 28
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;544:52881;544:50253",
+                          "name": "39:34",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 2023,
+                            "y": 162,
+                            "width": 40,
+                            "height": 16
+                          },
+                          "characters": "UTF-8",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;7815:47025",
+                      "name": "Status Bar / Widget",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 2071,
+                        "y": 156,
+                        "width": 32,
+                        "height": 28
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;7815:47025;989:55493",
+                          "name": "general / unlocked",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 2079,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;7815:47025;989:55493;2611:35206",
+                              "name": "Union",
+                              "type": "BOOLEAN_OPERATION",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#6c707e"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 2082,
+                                "y": 164,
+                                "width": 13,
+                                "height": 12
+                              },
+                              "children": [
+                                {
+                                  "id": "I8162:78783;7815:47025;989:55493;2611:35207",
+                                  "name": "Union",
+                                  "type": "BOOLEAN_OPERATION",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#6c707e"
+                                    }
+                                  ],
+                                  "absoluteBoundingBox": {
+                                    "x": 2089,
+                                    "y": 164,
+                                    "width": 6,
+                                    "height": 5
+                                  },
+                                  "children": [
+                                    {
+                                      "id": "I8162:78783;7815:47025;989:55493;2611:35208",
+                                      "name": "Union",
+                                      "type": "BOOLEAN_OPERATION",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#6c707e"
+                                        }
+                                      ],
+                                      "children": []
+                                    },
+                                    {
+                                      "id": "I8162:78783;7815:47025;989:55493;2611:35209",
+                                      "name": "Subtract",
+                                      "type": "BOOLEAN_OPERATION",
+                                      "fills": [
+                                        {
+                                          "blendMode": "NORMAL",
+                                          "type": "SOLID",
+                                          "color": "#000000"
+                                        }
+                                      ],
+                                      "absoluteBoundingBox": {
+                                        "x": 2089,
+                                        "y": 164,
+                                        "width": 6,
+                                        "height": 5
+                                      },
+                                      "children": []
+                                    }
+                                  ]
+                                },
+                                {
+                                  "id": "I8162:78783;7815:47025;989:55493;2611:35211",
+                                  "name": "Rectangle 2641",
+                                  "type": "RECTANGLE",
+                                  "strokes": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#000000"
+                                    }
+                                  ],
+                                  "cornerRadius": 2,
+                                  "absoluteBoundingBox": {
+                                    "x": 2082,
+                                    "y": 168,
+                                    "width": 10,
+                                    "height": 8
+                                  }
+                                },
+                                {
+                                  "id": "I8162:78783;7815:47025;989:55493;2611:35212",
+                                  "name": "Rectangle 2643",
+                                  "type": "RECTANGLE",
+                                  "fills": [
+                                    {
+                                      "blendMode": "NORMAL",
+                                      "type": "SOLID",
+                                      "color": "#c4c4c4"
+                                    }
+                                  ],
+                                  "cornerRadius": 2,
+                                  "absoluteBoundingBox": {
+                                    "x": 2086.5,
+                                    "y": 170.5,
+                                    "width": 1,
+                                    "height": 3
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "I8162:78783;4521:96133",
+                  "name": "Breadcrumbs",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": 857,
+                    "y": 160,
+                    "width": 652,
+                    "height": 20
+                  },
+                  "children": [
+                    {
+                      "id": "I8162:78783;4521:96134",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 857,
+                        "y": 160,
+                        "width": 57,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96134;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 861,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96134;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 861,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96134;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 862,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96134;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 873,
+                            "y": 162,
+                            "width": 37,
+                            "height": 16
+                          },
+                          "characters": "intellij",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96135",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 914,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96136",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 930,
+                        "y": 160,
+                        "width": 146,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96136;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 934,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96136;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 934,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96136;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 935,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96136;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 946,
+                            "y": 162,
+                            "width": 126,
+                            "height": 16
+                          },
+                          "characters": "accurate-math-core",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96137",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1076,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96138",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1092,
+                        "y": 160,
+                        "width": 28,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96138;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1096,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96138;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1116,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96138;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1117,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96138;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1096,
+                            "y": 162,
+                            "width": 20,
+                            "height": 16
+                          },
+                          "characters": "src",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96139",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1120,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96140",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1136,
+                        "y": 160,
+                        "width": 38,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96140;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1140,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96140;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1160,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96140;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1161,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96140;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1140,
+                            "y": 162,
+                            "width": 30,
+                            "height": 16
+                          },
+                          "characters": "main",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96141",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1174,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96142",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1190,
+                        "y": 160,
+                        "width": 33,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96142;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1194,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96142;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1214,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96142;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1215,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96142;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1194,
+                            "y": 162,
+                            "width": 25,
+                            "height": 16
+                          },
+                          "characters": "java",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96143",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1223,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96144",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1239,
+                        "y": 160,
+                        "width": 29,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96144;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1243,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96144;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1263,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96144;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1264,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96144;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1243,
+                            "y": 162,
+                            "width": 21,
+                            "height": 16
+                          },
+                          "characters": "org",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96145",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1268,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96146",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1284,
+                        "y": 160,
+                        "width": 40,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96146;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1288,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96146;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1308,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96146;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1309,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96146;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1288,
+                            "y": 162,
+                            "width": 32,
+                            "height": 16
+                          },
+                          "characters": "math",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96147",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1324,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96148",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1340,
+                        "y": 160,
+                        "width": 36,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96148;544:53509",
+                          "name": "stub",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1344,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "I8162:78783;4521:96148;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1364,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96148;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1365,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96148;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1344,
+                            "y": 162,
+                            "width": 28,
+                            "height": 16
+                          },
+                          "characters": "core",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8162:78783;4521:96149",
+                      "name": "general / chevronRight",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1376,
+                        "y": 162,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": []
+                    },
+                    {
+                      "id": "I8162:78783;4521:96150",
+                      "name": "Status Bar / Breadcrumb",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1392,
+                        "y": 160,
+                        "width": 117,
+                        "height": 20
+                      },
+                      "children": [
+                        {
+                          "id": "I8162:78783;4521:96150;544:53509",
+                          "name": "nodes / class",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "visible": false,
+                              "type": "SOLID",
+                              "color": "#ffffff"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1396,
+                            "y": 162,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96150;544:53509;1241:26361",
+                              "name": "Ellipse 379",
+                              "type": "ELLIPSE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 1397,
+                                "y": 163,
+                                "width": 14,
+                                "height": 14
+                              }
+                            },
+                            {
+                              "id": "I8162:78783;4521:96150;544:53509;1523:29321",
+                              "name": "Alphabet",
+                              "type": "INSTANCE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "visible": false,
+                                  "type": "SOLID",
+                                  "color": "#ffffff"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 1400.78759765625,
+                                "y": 166.5,
+                                "width": 6.4247236251831055,
+                                "height": 7
+                              },
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96150;7059:87006",
+                          "name": "Module",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1416,
+                            "y": 166,
+                            "width": 8,
+                            "height": 8
+                          },
+                          "children": [
+                            {
+                              "id": "I8162:78783;4521:96150;7059:87006;1357:26159",
+                              "name": "Rectangle 1477",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#edf3ff"
+                                }
+                              ],
+                              "strokes": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 1,
+                              "absoluteBoundingBox": {
+                                "x": 1417,
+                                "y": 167,
+                                "width": 6,
+                                "height": 6
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8162:78783;4521:96150;544:50309",
+                          "name": "Breadcrumb",
+                          "type": "TEXT",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#6c707e"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1416,
+                            "y": 162,
+                            "width": 89,
+                            "height": 16
+                          },
+                          "characters": "AccurateMath",
+                          "style": {
+                            "fontFamily": "Inter",
+                            "fontStyle": "Medium",
+                            "fontWeight": 500,
+                            "fontSize": 13,
+                            "textAlignHorizontal": "LEFT",
+                            "letterSpacing": 0,
+                            "lineHeightPx": 16
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "8162:79082",
+          "name": "Popup",
+          "type": "FRAME",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "strokes": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#c9ccd6"
+            }
+          ],
+          "cornerRadius": 8,
+          "absoluteBoundingBox": {
+            "x": 1206,
+            "y": 304,
+            "width": 374,
+            "height": 120
+          },
+          "children": [
+            {
+              "id": "8162:79083",
+              "name": "Popup / Cell / Regular",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 1206,
+                "y": 304,
+                "width": 374,
+                "height": 36
+              },
+              "children": [
+                {
+                  "id": "I8162:79083;6448:76835",
+                  "name": "Space",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": 1206,
+                    "y": 304,
+                    "width": 374,
+                    "height": 8
+                  },
+                  "children": []
+                },
+                {
+                  "id": "I8162:79083;6448:76898",
+                  "name": "Content",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": 1206,
+                    "y": 312,
+                    "width": 374,
+                    "height": 28
+                  },
+                  "children": [
+                    {
+                      "id": "I8162:79083;3815:80285",
+                      "name": "Text",
+                      "type": "TEXT",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#000000"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1218,
+                        "y": 316,
+                        "width": 350,
+                        "height": 16
+                      },
+                      "characters": "Background Tasks",
+                      "style": {
+                        "fontFamily": "Inter",
+                        "fontStyle": "Semi Bold",
+                        "fontWeight": 600,
+                        "fontSize": 13,
+                        "textAlignHorizontal": "CENTER",
+                        "letterSpacing": 0,
+                        "lineHeightPx": 16
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "8162:79205",
+              "name": "Toolbar / Icon",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 1546,
+                "y": 312,
+                "width": 26,
+                "height": 26
+              },
+              "children": [
+                {
+                  "id": "I8162:79205;6418:73931",
+                  "name": "State",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 1546,
+                    "y": 312,
+                    "width": 26,
+                    "height": 26
+                  },
+                  "children": []
+                },
+                {
+                  "id": "I8162:79205;5701:76454",
+                  "name": "general / remove",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 1551,
+                    "y": 317,
+                    "width": 16,
+                    "height": 16
+                  },
+                  "children": []
+                },
+                {
+                  "id": "I8162:79205;5701:76455",
+                  "name": "Dropdown",
+                  "type": "INSTANCE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "visible": false,
+                      "type": "SOLID",
+                      "color": "#ffffff"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 1552,
+                    "y": 318,
+                    "width": 16,
+                    "height": 16
+                  },
+                  "children": []
+                }
+              ]
+            },
+            {
+              "id": "8270:116076",
+              "name": "Progress Bar",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 1226,
+                "y": 356,
+                "width": 334,
+                "height": 48
+              },
+              "children": [
+                {
+                  "id": "I8270:116076;8255:114778",
+                  "name": "Label",
+                  "type": "TEXT",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#000000"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 1226,
+                    "y": 356,
+                    "width": 116,
+                    "height": 16
+                  },
+                  "characters": "Updating indices...",
+                  "style": {
+                    "fontFamily": "Inter",
+                    "fontStyle": "Medium",
+                    "fontWeight": 500,
+                    "fontSize": 13,
+                    "textAlignHorizontal": "LEFT",
+                    "letterSpacing": 0,
+                    "lineHeightPx": 16
+                  }
+                },
+                {
+                  "id": "I8270:116076;8255:114787",
+                  "name": "Content",
+                  "type": "FRAME",
+                  "absoluteBoundingBox": {
+                    "x": 1226,
+                    "y": 372,
+                    "width": 334,
+                    "height": 16
+                  },
+                  "children": [
+                    {
+                      "id": "I8270:116076;9838:68799",
+                      "name": "_Progress",
+                      "type": "INSTANCE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#dfe1e5"
+                        }
+                      ],
+                      "cornerRadius": 2,
+                      "absoluteBoundingBox": {
+                        "x": 1226,
+                        "y": 378,
+                        "width": 306,
+                        "height": 4
+                      },
+                      "children": [
+                        {
+                          "id": "I8270:116076;9838:68799;9838:68112",
+                          "name": "Progress",
+                          "type": "RECTANGLE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#3574f0"
+                            }
+                          ],
+                          "cornerRadius": 2,
+                          "absoluteBoundingBox": {
+                            "x": 1226,
+                            "y": 378,
+                            "width": 224,
+                            "height": 4
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8270:116076;8255:114782",
+                      "name": "Stop",
+                      "type": "INSTANCE",
+                      "absoluteBoundingBox": {
+                        "x": 1544,
+                        "y": 372,
+                        "width": 16,
+                        "height": 16
+                      },
+                      "children": [
+                        {
+                          "id": "I8270:116076;8255:114782;3224:45574",
+                          "name": "Ellipse",
+                          "type": "ELLIPSE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#818594"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1544,
+                            "y": 372,
+                            "width": 16,
+                            "height": 16
+                          }
+                        },
+                        {
+                          "id": "I8270:116076;8255:114782;3224:45603",
+                          "name": "Union",
+                          "type": "BOOLEAN_OPERATION",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#818594"
+                            }
+                          ],
+                          "absoluteBoundingBox": {
+                            "x": 1548.3734130859375,
+                            "y": 376.32904052734375,
+                            "width": 7.254664421081543,
+                            "height": 7.341659069061279
+                          },
+                          "children": []
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "I8270:116076;8255:114788",
+                  "name": "Label",
+                  "type": "TEXT",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#6c707e"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 1226,
+                    "y": 388,
+                    "width": 298,
+                    "height": 16
+                  },
+                  "characters": "C:/Users/jetbrains/.rvm/gems/ruby-2.3.3/active_job",
+                  "style": {
+                    "fontFamily": "Inter",
+                    "fontStyle": "Medium",
+                    "fontWeight": 500,
+                    "fontSize": 12,
+                    "textAlignHorizontal": "LEFT",
+                    "letterSpacing": 0,
+                    "lineHeightPx": 16
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "8166:75619",
+          "name": "Window",
+          "type": "FRAME",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#ffffff"
+            }
+          ],
+          "strokes": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#c9ccd6"
+            }
+          ],
+          "cornerRadius": 4,
+          "absoluteBoundingBox": {
+            "x": 1651,
+            "y": 304,
+            "width": 460,
+            "height": 113
+          },
+          "children": [
+            {
+              "id": "8166:75668",
+              "name": "Dialog / Header",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 1651,
+                "y": 304,
+                "width": 460,
+                "height": 33
+              },
+              "children": [
+                {
+                  "id": "I8166:75668;7070:146086",
+                  "name": "Border",
+                  "type": "RECTANGLE",
+                  "strokes": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#ebecf0"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 1651,
+                    "y": 336,
+                    "width": 460,
+                    "height": 1
+                  }
+                },
+                {
+                  "id": "I8166:75668;7070:146087",
+                  "name": "Text",
+                  "type": "TEXT",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#000000"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 1831,
+                    "y": 312,
+                    "width": 99,
+                    "height": 16
+                  },
+                  "characters": "Loading Project",
+                  "style": {
+                    "fontFamily": "Inter",
+                    "fontStyle": "Semi Bold",
+                    "fontWeight": 600,
+                    "fontSize": 13,
+                    "textAlignHorizontal": "CENTER",
+                    "letterSpacing": 0,
+                    "lineHeightPx": 16
+                  }
+                },
+                {
+                  "id": "I8166:75668;7070:146115",
+                  "name": "Main Toolbar / MacOS Buttons",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 1661,
+                    "y": 314,
+                    "width": 52,
+                    "height": 12
+                  },
+                  "children": [
+                    {
+                      "id": "I8166:75668;7070:146115;217:51275",
+                      "name": "Close",
+                      "type": "ELLIPSE",
+                      "strokes": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#c9ccd6"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1661,
+                        "y": 314,
+                        "width": 12,
+                        "height": 12
+                      }
+                    },
+                    {
+                      "id": "I8166:75668;7070:146115;217:51276",
+                      "name": "Expand",
+                      "type": "ELLIPSE",
+                      "strokes": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#c9ccd6"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1701,
+                        "y": 314,
+                        "width": 12,
+                        "height": 12
+                      }
+                    },
+                    {
+                      "id": "I8166:75668;7070:146115;217:51277",
+                      "name": "Minimize",
+                      "type": "ELLIPSE",
+                      "strokes": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#c9ccd6"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1681,
+                        "y": 314,
+                        "width": 12,
+                        "height": 12
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "8264:116121",
+              "name": "Progress with Button",
+              "type": "FRAME",
+              "absoluteBoundingBox": {
+                "x": 1671,
+                "y": 353,
+                "width": 420,
+                "height": 44
+              },
+              "children": [
+                {
+                  "id": "8166:75678",
+                  "name": "Button",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 2019,
+                    "y": 357,
+                    "width": 72,
+                    "height": 40
+                  },
+                  "children": [
+                    {
+                      "id": "I8166:75678;7260:47950",
+                      "name": "Content",
+                      "type": "FRAME",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#ffffff"
+                        }
+                      ],
+                      "strokes": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#3574f0"
+                        }
+                      ],
+                      "cornerRadius": 4,
+                      "absoluteBoundingBox": {
+                        "x": 2019,
+                        "y": 363,
+                        "width": 72,
+                        "height": 28
+                      },
+                      "children": [
+                        {
+                          "id": "I8166:75678;146:52086",
+                          "name": "Button",
+                          "type": "FRAME",
+                          "absoluteBoundingBox": {
+                            "x": 2019,
+                            "y": 363,
+                            "width": 72,
+                            "height": 28
+                          },
+                          "children": [
+                            {
+                              "id": "I8166:75678;146:52087",
+                              "name": "Text",
+                              "type": "TEXT",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#000000"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 2033.5,
+                                "y": 369,
+                                "width": 43,
+                                "height": 16
+                              },
+                              "characters": "Cancel",
+                              "style": {
+                                "fontFamily": "Inter",
+                                "fontStyle": "Medium",
+                                "fontWeight": 500,
+                                "fontSize": 13,
+                                "textAlignHorizontal": "LEFT",
+                                "letterSpacing": 0,
+                                "lineHeightPx": 16
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8166:75678;7260:47939",
+                          "name": "Split",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 2091,
+                            "y": 363,
+                            "width": 28,
+                            "height": 28
+                          },
+                          "children": [
+                            {
+                              "id": "I8166:75678;7260:47939;7191:45593",
+                              "name": "general / chevronDown",
+                              "type": "INSTANCE",
+                              "absoluteBoundingBox": {
+                                "x": 2097,
+                                "y": 369,
+                                "width": 16,
+                                "height": 16
+                              },
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "id": "8270:116088",
+                  "name": "Progress Bar",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 1671,
+                    "y": 353,
+                    "width": 328,
+                    "height": 32
+                  },
+                  "children": [
+                    {
+                      "id": "I8270:116088;8255:114778",
+                      "name": "Label",
+                      "type": "TEXT",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#000000"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1671,
+                        "y": 353,
+                        "width": 143,
+                        "height": 16
+                      },
+                      "characters": "Preparing workspace...",
+                      "style": {
+                        "fontFamily": "Inter",
+                        "fontStyle": "Medium",
+                        "fontWeight": 500,
+                        "fontSize": 13,
+                        "textAlignHorizontal": "LEFT",
+                        "letterSpacing": 0,
+                        "lineHeightPx": 16
+                      }
+                    },
+                    {
+                      "id": "I8270:116088;8255:114787",
+                      "name": "Content",
+                      "type": "FRAME",
+                      "absoluteBoundingBox": {
+                        "x": 1671,
+                        "y": 369,
+                        "width": 328,
+                        "height": 16
+                      },
+                      "children": [
+                        {
+                          "id": "I8270:116088;9838:68799",
+                          "name": "_Progress",
+                          "type": "INSTANCE",
+                          "fills": [
+                            {
+                              "blendMode": "NORMAL",
+                              "type": "SOLID",
+                              "color": "#dfe1e5"
+                            }
+                          ],
+                          "cornerRadius": 2,
+                          "absoluteBoundingBox": {
+                            "x": 1671,
+                            "y": 375,
+                            "width": 328,
+                            "height": 4
+                          },
+                          "children": [
+                            {
+                              "id": "I8270:116088;9838:68799;9838:68112",
+                              "name": "Progress",
+                              "type": "RECTANGLE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#3574f0"
+                                }
+                              ],
+                              "cornerRadius": 2,
+                              "absoluteBoundingBox": {
+                                "x": 1671,
+                                "y": 375,
+                                "width": 246,
+                                "height": 4
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "id": "I8270:116088;8255:114782",
+                          "name": "Stop",
+                          "type": "INSTANCE",
+                          "absoluteBoundingBox": {
+                            "x": 1960,
+                            "y": 369,
+                            "width": 16,
+                            "height": 16
+                          },
+                          "children": [
+                            {
+                              "id": "I8270:116088;8255:114782;3224:45574",
+                              "name": "Ellipse",
+                              "type": "ELLIPSE",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#818594"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 1960,
+                                "y": 369,
+                                "width": 16,
+                                "height": 16
+                              }
+                            },
+                            {
+                              "id": "I8270:116088;8255:114782;3224:45603",
+                              "name": "Union",
+                              "type": "BOOLEAN_OPERATION",
+                              "fills": [
+                                {
+                                  "blendMode": "NORMAL",
+                                  "type": "SOLID",
+                                  "color": "#818594"
+                                }
+                              ],
+                              "absoluteBoundingBox": {
+                                "x": 1964.3734130859375,
+                                "y": 373.32904052734375,
+                                "width": 7.254664421081543,
+                                "height": 7.341659069061279
+                              },
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "id": "I8270:116088;8255:114788",
+                      "name": "Label",
+                      "type": "TEXT",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#6c707e"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 1671,
+                        "y": 385,
+                        "width": 298,
+                        "height": 16
+                      },
+                      "characters": "C:/Users/jetbrains/.rvm/gems/ruby-2.3.3/active_job",
+                      "style": {
+                        "fontFamily": "Inter",
+                        "fontStyle": "Medium",
+                        "fontWeight": 500,
+                        "fontSize": 12,
+                        "textAlignHorizontal": "LEFT",
+                        "letterSpacing": 0,
+                        "lineHeightPx": 16
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "8162:79219",
+      "name": "Content",
+      "type": "SECTION",
+      "fills": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#ffffff"
+        }
+      ],
+      "strokes": [
+        {
+          "blendMode": "NORMAL",
+          "type": "SOLID",
+          "color": "#d3d5db"
+        }
+      ],
+      "absoluteBoundingBox": {
+        "x": 389,
+        "y": 25,
+        "width": 617,
+        "height": 577
+      },
+      "children": [
+        {
+          "id": "8162:79220",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": 435,
+            "y": 280,
+            "width": 305,
+            "height": 16
+          },
+          "children": [
+            {
+              "id": "I8162:79220;7059:86459",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 435,
+                "y": 280,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8162:79220;9838:68924",
+              "name": "_Progress",
+              "type": "INSTANCE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#dfe1e5"
+                }
+              ],
+              "cornerRadius": 2,
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 286,
+                "width": 200,
+                "height": 4
+              },
+              "children": [
+                {
+                  "id": "I8162:79220;9838:68924;9838:68112",
+                  "name": "Progress",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#3574f0"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 512,
+                    "y": 286,
+                    "width": 118,
+                    "height": 4
+                  }
+                }
+              ]
+            },
+            {
+              "id": "I8162:79220;7059:86461",
+              "name": "Stop",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 724,
+                "y": 280,
+                "width": 16,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8162:79220;7059:86461;3224:45574",
+                  "name": "Ellipse",
+                  "type": "ELLIPSE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 724,
+                    "y": 280,
+                    "width": 16,
+                    "height": 16
+                  }
+                },
+                {
+                  "id": "I8162:79220;7059:86461;3224:45603",
+                  "name": "Union",
+                  "type": "BOOLEAN_OPERATION",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 728.3734741210938,
+                    "y": 284.32904052734375,
+                    "width": 7.254664421081543,
+                    "height": 7.341659069061279
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "8166:75609",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": 512,
+            "y": 363,
+            "width": 228,
+            "height": 32
+          },
+          "children": [
+            {
+              "id": "I8166:75609;8255:114778",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#000000"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 363,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8166:75609;8255:114787",
+              "name": "Content",
+              "type": "FRAME",
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 379,
+                "width": 228,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8166:75609;9838:68799",
+                  "name": "_Progress",
+                  "type": "INSTANCE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#dfe1e5"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 512,
+                    "y": 385,
+                    "width": 200,
+                    "height": 4
+                  },
+                  "children": [
+                    {
+                      "id": "I8166:75609;9838:68799;9838:68112",
+                      "name": "Progress",
+                      "type": "RECTANGLE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#3574f0"
+                        }
+                      ],
+                      "cornerRadius": 2,
+                      "absoluteBoundingBox": {
+                        "x": 512,
+                        "y": 385,
+                        "width": 118,
+                        "height": 4
+                      }
+                    }
+                  ]
+                },
+                {
+                  "id": "I8166:75609;8255:114782",
+                  "name": "Stop",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 724,
+                    "y": 379,
+                    "width": 16,
+                    "height": 16
+                  },
+                  "children": [
+                    {
+                      "id": "I8166:75609;8255:114782;3224:45574",
+                      "name": "Ellipse",
+                      "type": "ELLIPSE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 724,
+                        "y": 379,
+                        "width": 16,
+                        "height": 16
+                      }
+                    },
+                    {
+                      "id": "I8166:75609;8255:114782;3224:45603",
+                      "name": "Union",
+                      "type": "BOOLEAN_OPERATION",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 728.3734741210938,
+                        "y": 383.32904052734375,
+                        "width": 7.254664421081543,
+                        "height": 7.341659069061279
+                      },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "I8166:75609;8255:114788",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 395,
+                "width": 24,
+                "height": 16
+              },
+              "characters": "Hint",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 12,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            }
+          ]
+        },
+        {
+          "id": "8270:115518",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": 512,
+            "y": 458,
+            "width": 228,
+            "height": 48
+          },
+          "children": [
+            {
+              "id": "I8270:115518;8255:114778",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#000000"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 458,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8270:115518;8255:114787",
+              "name": "Content",
+              "type": "FRAME",
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 474,
+                "width": 228,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8270:115518;9838:68799",
+                  "name": "_Progress",
+                  "type": "INSTANCE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#dfe1e5"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 512,
+                    "y": 480,
+                    "width": 200,
+                    "height": 4
+                  },
+                  "children": [
+                    {
+                      "id": "I8270:115518;9838:68799;9838:68112",
+                      "name": "Progress",
+                      "type": "RECTANGLE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#3574f0"
+                        }
+                      ],
+                      "cornerRadius": 2,
+                      "absoluteBoundingBox": {
+                        "x": 512,
+                        "y": 480,
+                        "width": 118,
+                        "height": 4
+                      }
+                    }
+                  ]
+                },
+                {
+                  "id": "I8270:115518;8255:114782",
+                  "name": "Stop",
+                  "type": "INSTANCE",
+                  "absoluteBoundingBox": {
+                    "x": 724,
+                    "y": 474,
+                    "width": 16,
+                    "height": 16
+                  },
+                  "children": [
+                    {
+                      "id": "I8270:115518;8255:114782;3224:45574",
+                      "name": "Ellipse",
+                      "type": "ELLIPSE",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 724,
+                        "y": 474,
+                        "width": 16,
+                        "height": 16
+                      }
+                    },
+                    {
+                      "id": "I8270:115518;8255:114782;3224:45603",
+                      "name": "Union",
+                      "type": "BOOLEAN_OPERATION",
+                      "fills": [
+                        {
+                          "blendMode": "NORMAL",
+                          "type": "SOLID",
+                          "color": "#818594"
+                        }
+                      ],
+                      "absoluteBoundingBox": {
+                        "x": 728.3734741210938,
+                        "y": 478.32904052734375,
+                        "width": 7.254664421081543,
+                        "height": 7.341659069061279
+                      },
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "I8270:115518;8255:114788",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 490,
+                "width": 24,
+                "height": 16
+              },
+              "characters": "Hint",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 12,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            }
+          ]
+        },
+        {
+          "id": "8162:79230",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": 512,
+            "y": 183,
+            "width": 228,
+            "height": 16
+          },
+          "children": [
+            {
+              "id": "I8162:79230;7059:86459",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 183,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8162:79230;9838:68924",
+              "name": "_Progress",
+              "type": "INSTANCE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#dfe1e5"
+                }
+              ],
+              "cornerRadius": 2,
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 189,
+                "width": 200,
+                "height": 4
+              },
+              "children": [
+                {
+                  "id": "I8162:79230;9838:68924;9838:68112",
+                  "name": "Progress",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#3574f0"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 512,
+                    "y": 189,
+                    "width": 118,
+                    "height": 4
+                  }
+                }
+              ]
+            },
+            {
+              "id": "I8162:79230;7059:86461",
+              "name": "Stop",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 724,
+                "y": 183,
+                "width": 16,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8162:79230;7059:86461;3224:45574",
+                  "name": "Ellipse",
+                  "type": "ELLIPSE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 724,
+                    "y": 183,
+                    "width": 16,
+                    "height": 16
+                  }
+                },
+                {
+                  "id": "I8162:79230;7059:86461;3224:45603",
+                  "name": "Union",
+                  "type": "BOOLEAN_OPERATION",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 728.3734741210938,
+                    "y": 187.32904052734375,
+                    "width": 7.254664421081543,
+                    "height": 7.341659069061279
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "8162:79240",
+          "name": "Progress Bar",
+          "type": "INSTANCE",
+          "absoluteBoundingBox": {
+            "x": 512,
+            "y": 86,
+            "width": 200,
+            "height": 16
+          },
+          "children": [
+            {
+              "id": "I8162:79240;7059:86459",
+              "name": "Label",
+              "type": "TEXT",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#6c707e"
+                }
+              ],
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 86,
+                "width": 65,
+                "height": 16
+              },
+              "characters": "Indexing...",
+              "style": {
+                "fontFamily": "Inter",
+                "fontStyle": "Medium",
+                "fontWeight": 500,
+                "fontSize": 13,
+                "textAlignHorizontal": "LEFT",
+                "letterSpacing": 0,
+                "lineHeightPx": 16
+              }
+            },
+            {
+              "id": "I8162:79240;9838:68924",
+              "name": "_Progress",
+              "type": "INSTANCE",
+              "fills": [
+                {
+                  "blendMode": "NORMAL",
+                  "type": "SOLID",
+                  "color": "#dfe1e5"
+                }
+              ],
+              "cornerRadius": 2,
+              "absoluteBoundingBox": {
+                "x": 512,
+                "y": 92,
+                "width": 200,
+                "height": 4
+              },
+              "children": [
+                {
+                  "id": "I8162:79240;9838:68924;9838:68112",
+                  "name": "Progress",
+                  "type": "RECTANGLE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#3574f0"
+                    }
+                  ],
+                  "cornerRadius": 2,
+                  "absoluteBoundingBox": {
+                    "x": 512,
+                    "y": 92,
+                    "width": 118,
+                    "height": 4
+                  }
+                }
+              ]
+            },
+            {
+              "id": "I8162:79240;7059:86461",
+              "name": "Stop",
+              "type": "INSTANCE",
+              "absoluteBoundingBox": {
+                "x": 801,
+                "y": 86,
+                "width": 16,
+                "height": 16
+              },
+              "children": [
+                {
+                  "id": "I8162:79240;7059:86461;3224:45574",
+                  "name": "Ellipse",
+                  "type": "ELLIPSE",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 801,
+                    "y": 86,
+                    "width": 16,
+                    "height": 16
+                  }
+                },
+                {
+                  "id": "I8162:79240;7059:86461;3224:45603",
+                  "name": "Union",
+                  "type": "BOOLEAN_OPERATION",
+                  "fills": [
+                    {
+                      "blendMode": "NORMAL",
+                      "type": "SOLID",
+                      "color": "#818594"
+                    }
+                  ],
+                  "absoluteBoundingBox": {
+                    "x": 805.3734741210938,
+                    "y": 90.32903289794922,
+                    "width": 7.254664421081543,
+                    "height": 7.341659069061279
+                  },
+                  "children": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "8162:79260",
+          "name": "Single progress bar",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": 788,
+            "y": 83,
+            "width": 138,
+            "height": 21
+          },
+          "characters": "Single progress bar",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Regular",
+            "fontWeight": 400,
+            "fontSize": 15,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 21
+          }
+        },
+        {
+          "id": "8162:79269",
+          "name": "With stop button",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": 788,
+            "y": 180,
+            "width": 119,
+            "height": 21
+          },
+          "characters": "With stop button",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Regular",
+            "fontWeight": 400,
+            "fontSize": 15,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 21
+          }
+        },
+        {
+          "id": "8162:79270",
+          "name": "With label on the left",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": 788,
+            "y": 277,
+            "width": 147,
+            "height": 21
+          },
+          "characters": "With label on the left",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Regular",
+            "fontWeight": 400,
+            "fontSize": 15,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 21
+          }
+        },
+        {
+          "id": "8162:79271",
+          "name": "With label on top",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": 788,
+            "y": 375,
+            "width": 120,
+            "height": 21
+          },
+          "characters": "With label on top",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Regular",
+            "fontWeight": 400,
+            "fontSize": 15,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 21
+          }
+        },
+        {
+          "id": "8162:79272",
+          "name": "With hint",
+          "type": "TEXT",
+          "fills": [
+            {
+              "blendMode": "NORMAL",
+              "type": "SOLID",
+              "color": "#000000"
+            }
+          ],
+          "absoluteBoundingBox": {
+            "x": 788,
+            "y": 471,
+            "width": 64,
+            "height": 21
+          },
+          "characters": "With hint",
+          "style": {
+            "fontFamily": "Inter",
+            "fontStyle": "Regular",
+            "fontWeight": 400,
+            "fontSize": 15,
+            "textAlignHorizontal": "LEFT",
+            "letterSpacing": 0,
+            "lineHeightPx": 21
+          }
+        }
+      ]
+    }
+  ]
+}
