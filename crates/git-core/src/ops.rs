@@ -215,12 +215,47 @@ pub async fn discard_file(
 }
 
 /// Extra flags for `git commit`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitOptions {
     pub amend: bool,
     pub signoff: bool,
     pub no_verify: bool,
     pub gpg_sign: bool,
+    pub author: Option<String>,
+}
+
+/// A `TODO`/`FIXME` token found in a staged diff added line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoMatch {
+    pub path: String,
+    pub line: usize,
+    pub snippet: String,
+}
+
+/// Strategy used by `rollback_entries` for each selected/targeted working-tree path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RollbackKind {
+    /// Tracked file with staged and/or unstaged edits: restore index and working tree to `HEAD`.
+    TrackedToHead,
+    /// Newly added staged file (`A `, absent from `HEAD`): unstage back to untracked without deleting from disk.
+    UnstageAdded,
+    /// Explicitly confirmed untracked file/directory: remove from disk within the repo root.
+    DeleteUntracked,
+}
+
+/// Single path and rollback strategy passed to `rollback_entries`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollbackTarget {
+    pub path: String,
+    pub kind: RollbackKind,
+}
+
+/// Aggregate counts reported after `rollback_entries` finishes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RollbackSummary {
+    pub reverted: usize,
+    pub unstaged: usize,
+    pub deleted: usize,
 }
 
 /// Full outcome of a `git commit` invocation, including hook stdout/stderr.
@@ -308,6 +343,15 @@ pub async fn commit_with_options_detailed(
     if opts.gpg_sign {
         args.push("-S");
     }
+    let author_trimmed = opts
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(author) = author_trimmed {
+        args.push("--author");
+        args.push(author);
+    }
     if let Some(msg) = trimmed {
         args.push("-m");
         args.push(msg);
@@ -329,6 +373,141 @@ pub async fn commit_with_options_detailed(
         stderr: out.stderr,
         combined,
     })
+}
+
+/// Scan staged added lines (`git diff --cached -U0`) for `TODO` or `FIXME` markers.
+/// Output scanning is bounded to 1 MiB and 20 matches so large commits never stall the UI.
+pub async fn scan_staged_todos(repo: &Path) -> Result<Vec<TodoMatch>> {
+    const MAX_SCAN_BYTES: usize = 1_048_576;
+    const MAX_MATCHES: usize = 20;
+
+    let out = run_git(repo, &["diff", "--cached", "-U0", "--no-color"]).await?;
+    if !out.success() {
+        return Ok(Vec::new());
+    }
+
+    let raw = if out.stdout.len() > MAX_SCAN_BYTES {
+        let mut end = MAX_SCAN_BYTES;
+        while end > 0 && !out.stdout.is_char_boundary(end) {
+            end -= 1;
+        }
+        &out.stdout[..end]
+    } else {
+        out.stdout.as_str()
+    };
+
+    let mut matches = Vec::new();
+    let mut current_path = String::new();
+    let mut current_line: usize = 0;
+
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            current_path = rest.trim().to_string();
+            current_line = 0;
+            continue;
+        }
+        if line.starts_with("+++ ") || line.starts_with("--- ") {
+            continue;
+        }
+        if let Some(hunk) = line.strip_prefix("@@ ") {
+            // Parse `@@ -a,b +start,count @@`
+            if let Some(plus_part) = hunk.split(" +").nth(1) {
+                let start_str = plus_part
+                    .split([',', ' '])
+                    .next()
+                    .unwrap_or("1");
+                current_line = start_str.parse::<usize>().unwrap_or(1);
+            }
+            continue;
+        }
+        if let Some(added) = line.strip_prefix('+') {
+            let upper = added.to_ascii_uppercase();
+            if upper.contains("TODO") || upper.contains("FIXME") {
+                let snippet: String = added.trim().chars().take(100).collect();
+                matches.push(TodoMatch {
+                    path: current_path.clone(),
+                    line: current_line.max(1),
+                    snippet,
+                });
+                if matches.len() >= MAX_MATCHES {
+                    break;
+                }
+            }
+            current_line = current_line.saturating_add(1);
+        }
+    }
+
+    Ok(matches)
+}
+
+/// Safely rollback mixed working-tree targets:
+/// - `TrackedToHead`: restores both index and working tree to `HEAD`.
+/// - `UnstageAdded`: removes from index (`git restore --staged`) without deleting from disk.
+/// - `DeleteUntracked`: deletes untracked path strictly inside `repo` (rejects `..` / absolute paths).
+pub async fn rollback_entries(repo: &Path, targets: &[RollbackTarget]) -> Result<RollbackSummary> {
+    let mut tracked = Vec::new();
+    let mut unstage_added = Vec::new();
+    let mut delete_untracked = Vec::new();
+
+    for t in targets {
+        match t.kind {
+            RollbackKind::TrackedToHead => tracked.push(t.path.as_str()),
+            RollbackKind::UnstageAdded => unstage_added.push(t.path.as_str()),
+            RollbackKind::DeleteUntracked => delete_untracked.push(t.path.as_str()),
+        }
+    }
+
+    let mut summary = RollbackSummary::default();
+
+    if !tracked.is_empty() {
+        let mut args = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
+        args.extend(tracked.iter().copied());
+        let out = run_git(repo, &args).await?;
+        if !out.success() {
+            bail!("git restore tracked failed: {}", out.stderr.trim());
+        }
+        summary.reverted = tracked.len();
+    }
+
+    if !unstage_added.is_empty() {
+        // Use `git rm --cached -r --` fallback if `git restore --staged` fails on unborn HEAD.
+        let mut args = vec!["restore", "--staged", "--"];
+        args.extend(unstage_added.iter().copied());
+        let out = run_git(repo, &args).await?;
+        if !out.success() {
+            let mut rm_args = vec!["rm", "--cached", "-r", "--quiet", "--"];
+            rm_args.extend(unstage_added.iter().copied());
+            let rm_out = run_git(repo, &rm_args).await?;
+            if !rm_out.success() {
+                bail!(
+                    "unstage added files failed: {}",
+                    rm_out.stderr.trim()
+                );
+            }
+        }
+        summary.unstaged = unstage_added.len();
+    }
+
+    for rel in delete_untracked {
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            bail!("Refusing to delete path outside repository: {rel}");
+        }
+        let target = repo.join(rel_path);
+        if target.is_dir() {
+            std::fs::remove_dir_all(&target)?;
+            summary.deleted += 1;
+        } else if target.exists() {
+            std::fs::remove_file(&target)?;
+            summary.deleted += 1;
+        }
+    }
+
+    Ok(summary)
 }
 
 /// Create or amend a commit with optional `--signoff` (`-s`), `--no-verify`, and `-S`.
@@ -2684,6 +2863,7 @@ filename main.rs
                 signoff: true,
                 no_verify: true,
                 gpg_sign: false,
+                author: None,
             },
         )
         .await
@@ -3048,5 +3228,170 @@ filename main.rs
         cherry_pick_commits(dir.path(), &[c1, c2]).await.unwrap();
         assert!(dir.path().join("f1.txt").exists());
         assert!(dir.path().join("f2.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn commit_with_options_applies_custom_author() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Default"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "default@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("note.txt"), "hello\n").unwrap();
+        stage_files(dir.path(), &["note.txt"]).await.unwrap();
+        let res = commit_with_options_detailed(
+            dir.path(),
+            Some("feat: custom author"),
+            CommitOptions {
+                author: Some("Jane Doe <jane@example.com>".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(res.success, "commit failed: {}", res.combined);
+        let author = run_git(dir.path(), &["log", "-1", "--pretty=%an <%ae>"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        assert_eq!(author, "Jane Doe <jane@example.com>");
+    }
+
+    #[tokio::test]
+    async fn scan_staged_todos_detects_added_lines_only_and_ignores_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() {\n    // TODO old\n    println!(\"ok\");\n}\n",
+        )
+        .unwrap();
+        stage_files(dir.path(), &["main.rs"]).await.unwrap();
+        commit(dir.path(), "init").await.unwrap();
+
+        fs::write(
+            dir.path().join("main.rs"),
+            "fn main() {\n    // TODO new item\n    println!(\"ok\");\n    // fixme later\n}\n",
+        )
+        .unwrap();
+        stage_files(dir.path(), &["main.rs"]).await.unwrap();
+
+        let matches = scan_staged_todos(dir.path()).await.unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].path, "main.rs");
+        assert_eq!(matches[0].line, 2);
+        assert!(matches[0].snippet.contains("TODO new item"));
+        assert_eq!(matches[1].path, "main.rs");
+        assert_eq!(matches[1].line, 4);
+        assert!(matches[1].snippet.contains("fixme later"));
+    }
+
+    #[tokio::test]
+    async fn rollback_entries_handles_tracked_staged_added_and_untracked_safely() {
+        // 1. Unborn HEAD: rollback UnstageAdded must unstage without deleting or failing on missing HEAD.
+        let unborn = tempfile::tempdir().unwrap();
+        init_repository(unborn.path()).await.unwrap();
+        fs::write(unborn.path().join("fresh.txt"), "brand new\n").unwrap();
+        stage_files(unborn.path(), &["fresh.txt"]).await.unwrap();
+        let unborn_sum = rollback_entries(
+            unborn.path(),
+            &[RollbackTarget {
+                path: "fresh.txt".to_string(),
+                kind: RollbackKind::UnstageAdded,
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unborn_sum.unstaged, 1);
+        assert_eq!(
+            fs::read_to_string(unborn.path().join("fresh.txt")).unwrap(),
+            "brand new\n"
+        );
+
+        // 2. Normal repo with HEAD: MM + M_ tracked, A_ newly staged, and untracked delete + path traversal guard.
+        let dir = tempfile::tempdir().unwrap();
+        init_repository(dir.path()).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        fs::write(dir.path().join("tracked.txt"), "orig\n").unwrap();
+        stage_files(dir.path(), &["tracked.txt"]).await.unwrap();
+        commit(dir.path(), "init").await.unwrap();
+
+        // Create MM staged+unstaged modification on tracked.txt
+        fs::write(dir.path().join("tracked.txt"), "staged\n").unwrap();
+        stage_files(dir.path(), &["tracked.txt"]).await.unwrap();
+        fs::write(dir.path().join("tracked.txt"), "unstaged\n").unwrap();
+
+        // Create newly staged file added.txt (A )
+        fs::write(dir.path().join("added.txt"), "keep me\n").unwrap();
+        stage_files(dir.path(), &["added.txt"]).await.unwrap();
+
+        // Create untracked file trash.txt
+        fs::write(dir.path().join("trash.txt"), "bye\n").unwrap();
+
+        let summary = rollback_entries(
+            dir.path(),
+            &[
+                RollbackTarget {
+                    path: "tracked.txt".to_string(),
+                    kind: RollbackKind::TrackedToHead,
+                },
+                RollbackTarget {
+                    path: "added.txt".to_string(),
+                    kind: RollbackKind::UnstageAdded,
+                },
+                RollbackTarget {
+                    path: "trash.txt".to_string(),
+                    kind: RollbackKind::DeleteUntracked,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.reverted, 1);
+        assert_eq!(summary.unstaged, 1);
+        assert_eq!(summary.deleted, 1);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("tracked.txt"))
+                .unwrap()
+                .trim(),
+            "orig"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("added.txt"))
+                .unwrap()
+                .trim(),
+            "keep me"
+        );
+        assert!(!dir.path().join("trash.txt").exists());
+
+        // Path traversal guard for DeleteUntracked
+        let err = rollback_entries(
+            dir.path(),
+            &[RollbackTarget {
+                path: "../escape.txt".to_string(),
+                kind: RollbackKind::DeleteUntracked,
+            }],
+        )
+        .await;
+        assert!(err.is_err());
     }
 }

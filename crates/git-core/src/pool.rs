@@ -36,6 +36,7 @@ pub enum ChangeKind {
     Copied,
     Untracked,
     Conflicted,
+    Ignored,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -237,8 +238,22 @@ impl GitReadPool {
 
     /// Read working tree and index status using NUL-delimited porcelain v1 output.
     pub async fn read_status(&self, repo: &Path) -> Result<Vec<FileStatusEntry>> {
+        self.read_status_with_options(repo, false).await
+    }
+
+    /// Read working tree and index status, optionally including ignored entries
+    /// via `--ignored=traditional` (collapsing ignored directories to keep latency low).
+    pub async fn read_status_with_options(
+        &self,
+        repo: &Path,
+        include_ignored: bool,
+    ) -> Result<Vec<FileStatusEntry>> {
         let _permit = self.semaphore.acquire().await?;
-        let out = run_git(repo, &["status", "--porcelain=v1", "-z", "-uall"]).await?;
+        let mut args = vec!["status", "--porcelain=v1", "-z", "-uall"];
+        if include_ignored {
+            args.push("--ignored=traditional");
+        }
+        let out = run_git(repo, &args).await?;
         if !out.success() {
             bail!("git status failed: {}", out.stderr.trim());
         }
@@ -580,6 +595,8 @@ pub fn parse_status_porcelain_z(raw: &str) -> Vec<FileStatusEntry> {
 
         let (staged, unstaged, original_path) = if x == '?' && y == '?' {
             (None, Some(ChangeKind::Untracked), None)
+        } else if x == '!' && y == '!' {
+            (None, Some(ChangeKind::Ignored), None)
         } else if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
             (
                 Some(ChangeKind::Conflicted),
@@ -652,6 +669,56 @@ mod tests {
         assert_eq!(entries[0].original_path.as_deref(), Some("old_name.rs"));
         assert_eq!(entries[1].unstaged, Some(ChangeKind::Modified));
         assert_eq!(entries[2].unstaged, Some(ChangeKind::Untracked));
+    }
+
+    #[test]
+    fn parses_ignored_entries_in_status_porcelain_z() {
+        let raw = "!! target/\0 M src/a.rs\0?? new.txt\0";
+        let entries = parse_status_porcelain_z(raw);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].path, "target/");
+        assert_eq!(entries[0].staged, None);
+        assert_eq!(entries[0].unstaged, Some(ChangeKind::Ignored));
+        assert_eq!(entries[1].unstaged, Some(ChangeKind::Modified));
+        assert_eq!(entries[2].unstaged, Some(ChangeKind::Untracked));
+    }
+
+    #[tokio::test]
+    async fn read_status_with_options_only_returns_ignored_when_requested() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+        run_git(dir.path(), &["add", ".gitignore"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "add gitignore"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("ignored.log"), "noise\n").unwrap();
+        fs::write(dir.path().join("visible.txt"), "hi\n").unwrap();
+
+        let pool = GitReadPool::default();
+        let default_status = pool
+            .read_status_with_options(dir.path(), false)
+            .await
+            .unwrap();
+        assert_eq!(default_status.len(), 1);
+        assert_eq!(default_status[0].path, "visible.txt");
+
+        let with_ignored = pool
+            .read_status_with_options(dir.path(), true)
+            .await
+            .unwrap();
+        let ignored: Vec<_> = with_ignored
+            .iter()
+            .filter(|e| e.unstaged == Some(ChangeKind::Ignored))
+            .collect();
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(ignored[0].path, "ignored.log");
     }
 
     #[tokio::test]
