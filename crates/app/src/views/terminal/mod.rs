@@ -537,7 +537,9 @@ fn fallback_size(
         return None;
     }
     let primary = ts.resolve_font(font);
-    if ts.advance(primary, font_size, ch).is_ok() {
+    if let Ok(adv) = ts.advance(primary, font_size, ch)
+        && f32::from(adv.width) <= f32::from(cell_w) * 1.05
+    {
         return None;
     }
     let mut buf = [0u8; 4];
@@ -653,7 +655,7 @@ impl EntityInputHandler for TerminalPaneView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let (cw, ch) = self.last_cell_size.get();
-        let (row, col) = self.emulator.cursor_position();
+        let (row, col) = self.emulator.ime_anchor_position();
         let x = element_bounds.origin.x + px(cw * col as f32);
         let y = element_bounds.origin.y + px(ch * row as f32);
         Some(Bounds::new(
@@ -718,7 +720,7 @@ impl Render for TerminalPaneView {
         let focus_handle_ime = self.focus_handle.clone();
         let entity_handle = cx.entity().clone();
         let ime_preedit = self.ime_preedit.clone();
-        let cursor_pos = self.emulator.cursor_position();
+        let ime_anchor_pos = self.emulator.ime_anchor_position();
         let preedit_bg = if dark_mode {
             rgb(p.tokens.popover_surface)
         } else {
@@ -785,6 +787,7 @@ impl Render for TerminalPaneView {
                 let origin_y = snap_px(bounds.origin.y);
 
                 // 1. Paint cell backgrounds and cursor quads first (device-pixel snapped).
+                let show_cursor = focused && ime_preedit.is_empty();
                 for (row_idx, runs) in snap.rows.iter().enumerate() {
                     let y = origin_y + cell_h * row_idx as f32;
                     for run in runs {
@@ -792,12 +795,12 @@ impl Render for TerminalPaneView {
                         let w = cell_w * run.cell_count.max(1) as f32;
                         let rect = snap_box(Bounds::new(point(x, y), size(w, cell_h)));
                         let solid_block_cursor = run.is_cursor
-                            && focused
+                            && show_cursor
                             && snap.cursor_shape == TerminalCursorShape::Block;
                         if !solid_block_cursor && let Some(bg) = run.bg {
                             window.paint_quad(fill(rect, rgb(bg)));
                         }
-                        if run.is_cursor {
+                        if run.is_cursor && ime_preedit.is_empty() {
                             match (focused, snap.cursor_shape) {
                                 (true, TerminalCursorShape::Block) => {
                                     window.paint_quad(fill(rect, rgb(cursor_bg)));
@@ -893,7 +896,7 @@ impl Render for TerminalPaneView {
                 });
                 for (row_idx, runs) in snap.rows.iter().enumerate() {
                     let y = origin_y + cell_h * row_idx as f32;
-                    let row_hash = terminal_row_hash(runs, focused, snap.cursor_shape, term_bg);
+                    let row_hash = terminal_row_hash(runs, show_cursor, snap.cursor_shape, term_bg);
                     let segments = cache.get_or_shape_row(row_hash, || {
                         let mut out = Vec::new();
                         for run in runs {
@@ -901,7 +904,7 @@ impl Render for TerminalPaneView {
                                 continue;
                             }
                             let fg_color = if run.is_cursor
-                                && focused
+                                && show_cursor
                                 && snap.cursor_shape == TerminalCursorShape::Block
                             {
                                 rgb(term_bg)
@@ -1081,8 +1084,9 @@ impl Render for TerminalPaneView {
                 }
                 drop(cache);
 
-                // 4. Paint inline IME composition pre-edit overlay right at the cursor cell.
-                if !ime_preedit.is_empty() {
+                // 4. Paint inline IME composition pre-edit overlay anchored over the active
+                // cursor (including TUI fake inverse-space cursors when DECTCEM is off).
+                if !ime_preedit.is_empty() && ime_anchor_pos.0 < snap.rows_count {
                     let preedit_run = TextRun {
                         len: ime_preedit.len(),
                         font: base_font.clone(),
@@ -1101,15 +1105,15 @@ impl Render for TerminalPaneView {
                         &[preedit_run],
                         None,
                     );
-                    let px_x = origin_x + cell_w * cursor_pos.1 as f32;
-                    let px_y = origin_y + cell_h * cursor_pos.0 as f32;
                     let box_w = shaped_preedit.width.max(cell_w) + px(4.0);
-                    window.paint_quad(fill(
-                        Bounds::new(point(px_x, px_y), size(box_w, cell_h)),
-                        preedit_bg,
-                    ));
+                    let max_x = (origin_x + bounds.size.width - box_w).max(origin_x);
+                    let px_x = (origin_x + cell_w * ime_anchor_pos.1 as f32).min(max_x);
+                    let px_y = origin_y + cell_h * ime_anchor_pos.0 as f32;
+                    let preedit_rect =
+                        snap_box(Bounds::new(point(px_x, px_y), size(box_w, cell_h)));
+                    window.paint_quad(fill(preedit_rect, preedit_bg));
                     let _ = shaped_preedit.paint(
-                        point(px_x + px(2.0), px_y),
+                        point(preedit_rect.origin.x + px(2.0), preedit_rect.origin.y),
                         cell_h,
                         TextAlign::Left,
                         None,

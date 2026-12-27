@@ -247,6 +247,56 @@ impl TerminalEmulator {
         )
     }
 
+    /// Visual `(row, col)` anchor for IME composition pre-edit and OS candidate windows.
+    ///
+    /// TUI applications such as Claude Code hide the hardware cursor (`DECTCEM` off) and render
+    /// a fake cursor using a single inverse-video blank cell (`\x1b[7m \x1b[27m`), leaving the
+    /// PTY cursor one or more columns to the right. When the hardware cursor is hidden and an
+    /// isolated inverse-video blank cell sits immediately before the PTY cursor (separated only
+    /// by unstyled spaces), anchor IME composition directly over that fake cursor cell so the
+    /// pre-edit overlay replaces the block cleanly instead of floating beside it.
+    pub fn ime_anchor_position(&self) -> (usize, usize) {
+        let (row, col) = self.cursor_position();
+        let grid = self.term.grid();
+        let display_offset = grid.display_offset() as i32;
+        let raw_shape = self.term.cursor_style().shape;
+        let cursor_visible = display_offset == 0
+            && row < self.rows
+            && self.term.mode().contains(TermMode::SHOW_CURSOR)
+            && raw_shape != alacritty_terminal::vte::ansi::CursorShape::Hidden;
+
+        if !cursor_visible && display_offset == 0 && row < self.rows && col > 0 {
+            let line = Line(row as i32);
+            let curr_is_inverse =
+                col < self.cols && grid[line][Column(col)].flags.contains(Flags::INVERSE);
+            if !curr_is_inverse {
+                let mut scan = col;
+                while scan > 0 {
+                    scan -= 1;
+                    let cell = &grid[line][Column(scan)];
+                    let is_blank = cell.c == ' ' || cell.c == '\0';
+                    let is_inverse = cell.flags.contains(Flags::INVERSE);
+                    if is_inverse && is_blank {
+                        let prev_is_inverse =
+                            scan > 0 && grid[line][Column(scan - 1)].flags.contains(Flags::INVERSE);
+                        if !prev_is_inverse {
+                            return (row, scan);
+                        }
+                        break;
+                    }
+                    if !is_inverse
+                        && is_blank
+                        && matches!(cell.bg, Color::Named(NamedColor::Background))
+                    {
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        (row, col)
+    }
+
     /// Detect a clickable HTTP(S) URL or `path/to/file.ext[:line[:col]]` token at viewport `(row, col)`.
     pub fn link_at_cell(&self, row: usize, col: usize) -> Option<TerminalLink> {
         if row >= self.rows || col >= self.cols {
@@ -400,6 +450,7 @@ impl TerminalEmulator {
         for row_idx in 0..self.rows {
             let line = Line(row_idx as i32 - display_offset);
             let mut runs: Vec<StyledRun> = Vec::new();
+            let mut last_was_wide = false;
             for col_idx in 0..self.cols {
                 let cell = &grid[line][Column(col_idx)];
                 if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
@@ -431,6 +482,7 @@ impl TerminalEmulator {
                 // never drifts from subsequent ASCII/box-drawing characters on the same row.
                 if !is_cursor
                     && cell_span == 1
+                    && !last_was_wide
                     && let Some(last) = runs.last_mut()
                     && !last.is_cursor
                     && last.start_col + last.cell_count == col_idx
@@ -456,6 +508,7 @@ impl TerminalEmulator {
                         underline,
                         is_cursor,
                     });
+                    last_was_wide = cell_span > 1;
                 }
             }
             // Trim trailing unstyled spaces after the cursor to keep GPUI text layout fast.
@@ -632,5 +685,48 @@ mod tests {
 
         emu.feed(b"\x1b[2 q");
         assert_eq!(emu.snapshot(true).cursor_shape, TerminalCursorShape::Block);
+    }
+
+    #[test]
+    fn wide_char_run_does_not_absorb_following_narrow_chars() {
+        let mut emu = TerminalEmulator::new(80, 24);
+        emu.feed("收拾abc".as_bytes());
+        let snap = emu.snapshot(true);
+        let row = &snap.rows[0];
+        assert_eq!(row[0].text, "收");
+        assert_eq!(row[0].start_col, 0);
+        assert_eq!(row[0].cell_count, 2);
+        assert_eq!(row[1].text, "拾");
+        assert_eq!(row[1].start_col, 2);
+        assert_eq!(row[1].cell_count, 2);
+        assert_eq!(row[2].text, "abc");
+        assert_eq!(row[2].start_col, 4);
+        assert_eq!(row[2].cell_count, 3);
+    }
+
+    #[test]
+    fn ime_anchor_covers_tui_fake_inverse_cursor_and_ignores_status_bars() {
+        // Case A: Claude Code hides hardware cursor and writes an inverse space immediately
+        // before the PTY cursor.
+        let mut emu = TerminalEmulator::new(80, 24);
+        emu.feed("\x1b[?25l> 收拾\x1b[7m \x1b[27m".as_bytes());
+        assert_eq!(emu.cursor_position(), (0, 7));
+        assert_eq!(emu.ime_anchor_position(), (0, 6));
+
+        // Case B: Fake inverse cursor followed by trailing plain padding spaces.
+        let mut emu_padded = TerminalEmulator::new(80, 24);
+        emu_padded.feed(b"\x1b[?25l> \x1b[7m \x1b[27m     ");
+        assert_eq!(emu_padded.cursor_position(), (0, 8));
+        assert_eq!(emu_padded.ime_anchor_position(), (0, 2));
+
+        // Case C: Full-row inverse status bar must NOT shift the IME anchor.
+        let mut emu_bar = TerminalEmulator::new(80, 24);
+        emu_bar.feed(b"\x1b[?25l\x1b[7m STATUS   \x1b[27m");
+        assert_eq!(emu_bar.ime_anchor_position(), emu_bar.cursor_position());
+
+        // Case D: Normal visible hardware cursor uses live cursor_position unchanged.
+        let mut emu_vis = TerminalEmulator::new(80, 24);
+        emu_vis.feed(b"\x1b[?25h> abc");
+        assert_eq!(emu_vis.ime_anchor_position(), (0, 5));
     }
 }
