@@ -650,6 +650,14 @@ fn validate_repo_relative_path(repo: &Path, rel: &str) -> Result<std::path::Path
     if rel.trim().is_empty() {
         bail!("Refusing to modify empty path");
     }
+    let bytes = rel.as_bytes();
+    if bytes.contains(&0)
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+    {
+        bail!("Refusing to access rooted or drive-prefixed path: {rel}");
+    }
     let rel_path = Path::new(rel);
     let mut saw_normal = false;
     for comp in rel_path.components() {
