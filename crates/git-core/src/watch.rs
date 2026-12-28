@@ -14,7 +14,32 @@ const IGNORED_COMPONENTS: &[&str] = &[
     "build",
     ".next",
     "__pycache__",
+    ".idea",
+    ".vscode",
 ];
+
+/// Return true if a filesystem event path belongs to Git metadata that can change
+/// branches, worktrees, or commit history (as opposed to working-tree source edits).
+pub fn is_git_meta_watch_path(path: &Path) -> bool {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let Some(idx) = text.find("/.git/") else {
+        return false;
+    };
+    let rel = &text[idx + "/.git/".len()..];
+    matches!(
+        rel,
+        "HEAD"
+            | "ORIG_HEAD"
+            | "FETCH_HEAD"
+            | "MERGE_HEAD"
+            | "REBASE_HEAD"
+            | "CHERRY_PICK_HEAD"
+            | "REVERT_HEAD"
+            | "packed-refs"
+    ) || rel.starts_with("refs/")
+        || rel.starts_with("logs/")
+        || rel.starts_with("worktrees/")
+}
 
 /// Return true if a filesystem event path should be ignored by Graft's watcher.
 pub fn should_ignore_watch_path(path: &Path) -> bool {
@@ -161,9 +186,30 @@ mod tests {
         assert!(should_ignore_watch_path(Path::new(
             "E:/repo/node_modules/pkg/index.js"
         )));
+        assert!(should_ignore_watch_path(Path::new(
+            "E:/repo/.idea/workspace.xml"
+        )));
+        assert!(should_ignore_watch_path(Path::new(
+            "E:/repo/.vscode/settings.json"
+        )));
         assert!(!should_ignore_watch_path(Path::new(
             "E:/repo/crates/app/src/main.rs"
         )));
+    }
+
+    #[test]
+    fn classifies_git_meta_vs_working_tree_paths() {
+        assert!(is_git_meta_watch_path(Path::new("E:/repo/.git/HEAD")));
+        assert!(is_git_meta_watch_path(Path::new(
+            "E:/repo/.git/refs/heads/main"
+        )));
+        assert!(is_git_meta_watch_path(Path::new(
+            "E:/repo/.git/packed-refs"
+        )));
+        assert!(!is_git_meta_watch_path(Path::new(
+            "E:/repo/crates/app/src/main.rs"
+        )));
+        assert!(!is_git_meta_watch_path(Path::new("E:/repo/.git/index")));
     }
 
     #[test]

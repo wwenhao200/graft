@@ -690,8 +690,14 @@ impl GraftWindow {
             )
         };
         let matched_count = filtered_rc.len();
-        let virtual_row_count =
-            commit_log_virtual_row_count(matched_count, self.is_loading_more_commits);
+        let show_filtered_load_more = has_active_filters
+            && self.has_more_commits
+            && !self.is_loading_more_commits
+            && matched_count <= COMMIT_LOG_PREFETCH_ROWS;
+        let virtual_row_count = commit_log_virtual_row_count(
+            matched_count,
+            self.is_loading_more_commits || show_filtered_load_more,
+        );
         let row_h = p.s_f32(self.shell.row_height_px as f32);
         let p_cloned = p.clone();
 
@@ -742,6 +748,12 @@ impl GraftWindow {
                                     for vis_idx in range {
                                         if vis_idx >= matched_count {
                                             let tt = p_cloned.tokens;
+                                            let is_loading_footer = this.is_loading_more_commits;
+                                            let label = if is_loading_footer {
+                                                translate("commit_log.loading_more")
+                                            } else {
+                                                translate("commit_log.load_more")
+                                            };
                                             let footer = div()
                                                 .w_full()
                                                 .h(px(row_h))
@@ -758,10 +770,23 @@ impl GraftWindow {
                                                         .items_center()
                                                         .justify_center()
                                                         .text_size(p_cloned.font(12.0))
-                                                        .text_color(rgb(tt.text_muted))
-                                                        .child(translate(
-                                                            "commit_log.loading_more",
-                                                        )),
+                                                        .text_color(rgb(if is_loading_footer {
+                                                            tt.text_muted
+                                                        } else {
+                                                            tt.link
+                                                        }))
+                                                        .when(!is_loading_footer, |el| {
+                                                            el.cursor_pointer()
+                                                                .hover(move |s| {
+                                                                    s.bg(rgb(tt.hover_surface))
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    |view, _, _, cx| {
+                                                                        view.load_more_commits(cx);
+                                                                    },
+                                                                ))
+                                                        })
+                                                        .child(label),
                                                 );
                                             items.push(footer);
                                             continue;

@@ -855,6 +855,18 @@ impl DiffTabKey {
     }
 }
 
+/// Maximum number of inactive center Diff tabs that retain full raw bytes,
+/// parsed hunks, syntax cache, and render cache in memory.
+const MAX_CACHED_DIFF_TABS: usize = 8;
+
+/// Kind of filesystem change emitted by the multi-worktree watcher so pure
+/// working-tree edits only refresh `status` instead of reloading `git log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FsWatchKind {
+    WorkingTree,
+    GitMeta,
+}
+
 /// An open, closable Diff tab in the main center tab bar (deduplicated by `DiffTabKey`).
 #[derive(Debug, Clone)]
 pub(crate) struct CenterDiffTab {
@@ -864,6 +876,7 @@ pub(crate) struct CenterDiffTab {
     pub content: DiffContent,
     pub syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
     pub render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
+    pub last_used_seq: u64,
 }
 
 /// Active tab in the main center island: pinned `GitLog` (non-closable) or an open Diff tab.
@@ -1028,6 +1041,7 @@ pub struct GraftWindow {
     pub(crate) dialog_windows: HashMap<DialogWindowKind, AnyWindowHandle>,
     pub(crate) dialog_windows_opening: HashSet<DialogWindowKind>,
     pub(crate) open_diff_tabs: Vec<CenterDiffTab>,
+    pub(crate) diff_tab_access_seq: u64,
     pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
     pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
     pub(crate) terminal_launcher_open: bool,
@@ -1187,7 +1201,7 @@ pub struct GraftWindow {
 
     // Event-driven filesystem watcher (zero idle polling)
     pub(crate) auto_refresh_flag: Arc<AtomicBool>,
-    pub(crate) fs_tx: UnboundedSender<()>,
+    pub(crate) fs_tx: UnboundedSender<FsWatchKind>,
     pub(crate) _fs_watcher: Option<RecommendedWatcher>,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
@@ -1450,7 +1464,7 @@ impl GraftWindow {
 
         let bg_rt = build_bg_runtime();
         let auto_refresh_flag = Arc::new(AtomicBool::new(settings.auto_refresh));
-        let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<()>();
+        let (fs_tx, mut fs_rx) = mpsc::unbounded_channel::<FsWatchKind>();
         let fs_watcher = if has_valid_repo {
             Self::start_fs_watcher(
                 &repo_root,
@@ -1464,14 +1478,24 @@ impl GraftWindow {
 
         // Event-driven filesystem watcher consumer (parks at 0% CPU when idle).
         cx.spawn(async move |this, cx| {
-            while fs_rx.recv().await.is_some() {
+            while let Some(first_kind) = fs_rx.recv().await {
+                let mut needs_full_reload = first_kind == FsWatchKind::GitMeta;
                 cx.background_executor()
                     .timer(Duration::from_millis(220))
                     .await;
-                while fs_rx.try_recv().is_ok() {}
+                while let Ok(more_kind) = fs_rx.try_recv() {
+                    if more_kind == FsWatchKind::GitMeta {
+                        needs_full_reload = true;
+                    }
+                }
                 let alive = this.update(cx, |this, cx| {
-                    if this.has_valid_repo && this.settings.auto_refresh && !this.is_loading {
+                    if !this.has_valid_repo || !this.settings.auto_refresh || this.is_loading {
+                        return;
+                    }
+                    if needs_full_reload {
                         this.reload_repo_with_source("fs_watcher", cx);
+                    } else {
+                        this.reload_active_worktree_status(cx);
                     }
                 });
                 if alive.is_err() {
@@ -1660,6 +1684,7 @@ impl GraftWindow {
             dialog_windows: HashMap::new(),
             dialog_windows_opening: HashSet::new(),
             open_diff_tabs: Vec::new(),
+            diff_tab_access_seq: 0,
             open_file_tabs: Vec::new(),
             open_terminal_tabs: Vec::new(),
             terminal_launcher_open: false,
@@ -1844,6 +1869,11 @@ impl GraftWindow {
         if view.settings.auto_check_updates {
             view.check_for_updates(true, cx);
         }
+        #[cfg(target_os = "windows")]
+        if let Some(update_err) = graft_updater::take_windows_update_failure() {
+            tracing::warn!(error = %update_err, "previous Windows restart-to-update failed");
+            view.push_toast(translate("updater.failed_toast"), update_err, true, cx);
+        }
         // Probe bundled/installed `herdr-core` asynchronously so startup stays instant even when
         // `hc.exe` is present but its daemon is not running yet.
         let probe_rt = view.bg_rt.clone();
@@ -1884,7 +1914,7 @@ impl GraftWindow {
     fn start_fs_watcher(
         repo_root: &Path,
         active_wt: &Path,
-        tx: UnboundedSender<()>,
+        tx: UnboundedSender<FsWatchKind>,
         enabled: Arc<AtomicBool>,
     ) -> Option<RecommendedWatcher> {
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
@@ -1892,9 +1922,24 @@ impl GraftWindow {
                 return;
             }
             if let Ok(event) = res {
-                let interesting = event.paths.iter().any(|p| !should_ignore_watch_path(p));
-                if interesting {
-                    let _ = tx.send(());
+                let mut saw_interesting = false;
+                let mut saw_git_meta = false;
+                for p in &event.paths {
+                    if should_ignore_watch_path(p) {
+                        continue;
+                    }
+                    saw_interesting = true;
+                    if graft_git_core::watch::is_git_meta_watch_path(p) {
+                        saw_git_meta = true;
+                    }
+                }
+                if saw_interesting {
+                    let kind = if saw_git_meta {
+                        FsWatchKind::GitMeta
+                    } else {
+                        FsWatchKind::WorkingTree
+                    };
+                    let _ = tx.send(kind);
                 }
             }
         })
@@ -2774,6 +2819,17 @@ impl GraftWindow {
         let bg_rt = Arc::clone(&self.bg_rt);
         let offset = self.workbench.commits.len();
         self.commit_log_auto_load_watermark = offset;
+        // When a branch filter is active, rendering rebuilds the filtered BFS + DAG
+        // layout on every `dag_generation` bump. Batch the full page into a single
+        // update instead of emitting 5 intermediate chunks of 200 commits.
+        let batch_full_page = self.commit_log_current_branch_only
+            || self.commit_log_branch_filter.is_some()
+            || !self.commit_log_multi_branch_filter.is_empty();
+        let stream_chunk_size = if batch_full_page {
+            COMMIT_LOG_PAGE_SIZE
+        } else {
+            COMMIT_LOG_PAGE_SIZE.min(200)
+        };
         self.notify_commit_log(cx);
 
         cx.spawn(async move |this, cx| {
@@ -2784,7 +2840,7 @@ impl GraftWindow {
                     &repo,
                     offset,
                     COMMIT_LOG_PAGE_SIZE,
-                    COMMIT_LOG_PAGE_SIZE.min(200),
+                    stream_chunk_size,
                     chunk_tx,
                 )
                 .await
@@ -3392,6 +3448,7 @@ impl GraftWindow {
             }
         } else {
             let (fname, _) = crate::views::changes::split_file_dir_name(key.path());
+            let last_used_seq = self.next_diff_tab_seq();
             self.open_diff_tabs.push(CenterDiffTab {
                 key: key.clone(),
                 title: fname.to_string(),
@@ -3399,8 +3456,10 @@ impl GraftWindow {
                 content: DiffContent::Empty,
                 syntax_cache: None,
                 render_cache: None,
+                last_used_seq,
             });
         }
+        self.evict_excess_diff_tab_caches(&key);
         self.diff_compare_labels = None;
         self.clear_diff_hunk_status();
         self.active_center_tab = CenterTab::Diff(key);
@@ -3433,6 +3492,10 @@ impl GraftWindow {
 
     /// Switch the main center tab bar to an already-open Diff tab and restore its cached diff.
     pub(crate) fn activate_center_diff_tab(&mut self, key: DiffTabKey, cx: &mut Context<Self>) {
+        let next_seq = self.next_diff_tab_seq();
+        if let Some(tab) = self.open_diff_tabs.iter_mut().find(|t| t.key == key) {
+            tab.last_used_seq = next_seq;
+        }
         if let Some(tab) = self.open_diff_tabs.iter().find(|t| t.key == key).cloned() {
             self.diff_compare_labels = None;
             self.clear_diff_hunk_status();
@@ -3452,7 +3515,77 @@ impl GraftWindow {
                 self.diff_syntax_cache = tab.syntax_cache;
                 self.diff_render_cache = tab.render_cache;
                 self.load_diff_blame_if_needed(cx);
+            } else {
+                match &key {
+                    DiffTabKey::WorkingFile { path } => {
+                        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+                        let req_seq = self.diff_request_seq;
+                        let entry = self
+                            .workbench
+                            .active_context()
+                            .and_then(|c| c.status_entries.iter().find(|e| &e.path == path))
+                            .cloned();
+                        let has_both = entry
+                            .as_ref()
+                            .is_some_and(|e| e.staged.is_some() && e.unstaged.is_some());
+                        let effective_scope = if entry
+                            .as_ref()
+                            .is_some_and(|e| e.staged.is_some() && e.unstaged.is_none())
+                        {
+                            DiffStagedScope::Staged
+                        } else {
+                            DiffStagedScope::Unstaged
+                        };
+                        let repo = self.active_repo_path();
+                        let pool = self.pool.clone();
+                        let bg_rt = Arc::clone(&self.bg_rt);
+                        let path_owned = path.clone();
+                        let path_bg = path_owned.clone();
+                        cx.spawn(async move |this, cx| {
+                            let (old_bytes, new_bytes) = run_bg(&bg_rt, async move {
+                                match effective_scope {
+                                    DiffStagedScope::Unstaged => pool
+                                        .read_index_working_pair(&repo, &path_bg)
+                                        .await
+                                        .unwrap_or_default(),
+                                    DiffStagedScope::Staged => pool
+                                        .read_head_index_pair(&repo, &path_bg)
+                                        .await
+                                        .unwrap_or_default(),
+                                }
+                            })
+                            .await
+                            .unwrap_or_default();
+                            let _ = this.update(cx, |view, cx| {
+                                if view.diff_request_seq != req_seq {
+                                    return;
+                                }
+                                let tab_key = DiffTabKey::WorkingFile {
+                                    path: path_owned.clone(),
+                                };
+                                view.diff_source = DiffSource::WorkingFile {
+                                    path: path_owned,
+                                    scope: effective_scope,
+                                    has_both_staged_and_unstaged: has_both,
+                                    old_bytes,
+                                    new_bytes,
+                                };
+                                view.recompute_diff();
+                                view.load_diff_blame_if_needed(cx);
+                                view.sync_diff_tab_cache(&tab_key);
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                        return;
+                    }
+                    DiffTabKey::CommitFile { oid, path } => {
+                        self.select_commit_file(oid.clone(), path.clone(), cx);
+                        return;
+                    }
+                }
             }
+            self.evict_excess_diff_tab_caches(&key);
             cx.notify();
         }
     }
@@ -3956,14 +4089,48 @@ impl GraftWindow {
         cx.notify();
     }
 
+    fn next_diff_tab_seq(&mut self) -> u64 {
+        self.diff_tab_access_seq = self.diff_tab_access_seq.wrapping_add(1);
+        self.diff_tab_access_seq
+    }
+
+    /// Evict heavy diff payloads (raw bytes, parsed hunks, syntax/render caches) from
+    /// the least-recently-used inactive tabs once more than `MAX_CACHED_DIFF_TABS` remain cached.
+    fn evict_excess_diff_tab_caches(&mut self, active_key: &DiffTabKey) {
+        let mut cached: Vec<(usize, u64)> = self
+            .open_diff_tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| &t.key != active_key && !matches!(t.source, DiffSource::None))
+            .map(|(idx, t)| (idx, t.last_used_seq))
+            .collect();
+        let keep_inactive = MAX_CACHED_DIFF_TABS.saturating_sub(1);
+        if cached.len() <= keep_inactive {
+            return;
+        }
+        cached.sort_by_key(|&(_, seq)| seq);
+        let to_evict = cached.len() - keep_inactive;
+        for (idx, _) in cached.into_iter().take(to_evict) {
+            if let Some(tab) = self.open_diff_tabs.get_mut(idx) {
+                tab.source = DiffSource::None;
+                tab.content = DiffContent::Empty;
+                tab.syntax_cache = None;
+                tab.render_cache = None;
+            }
+        }
+    }
+
     /// Persist the current diff state into the matching open center Diff tab cache.
     pub(crate) fn sync_diff_tab_cache(&mut self, key: &DiffTabKey) {
+        let next_seq = self.next_diff_tab_seq();
         if let Some(tab) = self.open_diff_tabs.iter_mut().find(|t| &t.key == key) {
             tab.source = self.diff_source.clone();
             tab.content = self.diff_content.clone();
             tab.syntax_cache = self.diff_syntax_cache.clone();
             tab.render_cache = self.diff_render_cache.clone();
+            tab.last_used_seq = next_seq;
         }
+        self.evict_excess_diff_tab_caches(key);
     }
 
     /// Open (or focus & refresh) the dedicated IntelliJ-style separate Diff window,
@@ -11764,15 +11931,22 @@ pub fn run_gui(
                 tb.title = Some("Graft".into());
             }
             let main_window_id = std::rc::Rc::new(std::cell::Cell::new(None::<WindowId>));
+            let quitting = std::rc::Rc::new(std::cell::Cell::new(false));
             let main_id_for_close = std::rc::Rc::clone(&main_window_id);
+            let quitting_for_close = std::rc::Rc::clone(&quitting);
             cx.on_window_closed(move |cx, closed_id| {
+                if quitting_for_close.get() {
+                    return;
+                }
                 let closed_main = main_id_for_close.get() == Some(closed_id);
                 if closed_main {
+                    quitting_for_close.set(true);
                     for handle in cx.windows() {
                         let _ = handle.update(cx, |_, window, _| window.remove_window());
                     }
                     cx.quit();
                 } else if cx.windows().is_empty() {
+                    quitting_for_close.set(true);
                     cx.quit();
                 }
             })

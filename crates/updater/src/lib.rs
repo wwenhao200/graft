@@ -470,6 +470,27 @@ pub fn launch_windows_update_and_restart(
     Ok(())
 }
 
+/// Filename inside `%TEMP%` where the Windows PowerShell update helper writes
+/// diagnostics when an unattended update fails before relaunching Graft.
+pub const WINDOWS_UPDATE_LOG_FILENAME: &str = "graft-update.log";
+
+/// Read and clear any failure message left behind by a previous Windows
+/// restart-to-update attempt so the UI can notify the user on startup.
+pub fn take_windows_update_failure() -> Option<String> {
+    let log_path = std::env::temp_dir().join(WINDOWS_UPDATE_LOG_FILENAME);
+    if !log_path.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&log_path).ok()?;
+    let _ = std::fs::remove_file(&log_path);
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn launch_windows_update_and_restart(
     _downloaded_path: &Path,
