@@ -122,16 +122,20 @@ impl IntButton {
         let t = self.palette.tokens;
         let is_dark = self.palette.is_dark();
         if self.disabled {
-            let bg = match self.variant {
-                IntButtonVariant::Ghost => None,
-                _ => Some(t.disabled_bg),
+            let (bg, border) = match self.variant {
+                IntButtonVariant::Ghost => (None, None),
+                IntButtonVariant::Secondary | IntButtonVariant::Toggle(_) => (
+                    if is_dark { None } else { Some(t.disabled_bg) },
+                    Some(t.disabled_border),
+                ),
+                IntButtonVariant::Primary | IntButtonVariant::Danger => (Some(t.disabled_bg), None),
             };
             return ResolvedButtonStyle {
                 bg,
                 hover_bg: None,
                 pressed_bg: t.disabled_bg,
                 fg: t.disabled_fg,
-                border: None,
+                border,
                 hover_border: None,
                 pressed_border: None,
             };
@@ -1034,6 +1038,13 @@ mod tests {
             assert_eq!(s.bg, Some(t.disabled_bg));
             assert_eq!(s.fg, t.disabled_fg);
             assert_eq!(s.border, None);
+
+            let sec_dis = IntButton::new("sd", "Apply", &p)
+                .variant(IntButtonVariant::Secondary)
+                .disabled(true);
+            let s = sec_dis.resolved_style();
+            assert_eq!(s.fg, t.disabled_fg);
+            assert_eq!(s.border, Some(t.disabled_border));
 
             let ghost_dis = IntButton::new("g", "Cancel", &p)
                 .variant(IntButtonVariant::Ghost)

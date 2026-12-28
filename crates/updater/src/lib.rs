@@ -342,12 +342,15 @@ Start-Sleep -Milliseconds 400
 
 $targetDir = Split-Path -Parent $CurrentExe
 $ext = [System.IO.Path]::GetExtension($PackagePath).ToLowerInvariant()
+$logPath = Join-Path $env:TEMP 'graft-update.log'
 
 try {
     if ($ext -eq '.exe') {
         $proc = Start-Process -FilePath $PackagePath -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
         if ($proc.ExitCode -eq 0) {
             Remove-Item -LiteralPath $PackagePath -Force -ErrorAction SilentlyContinue
+        } else {
+            "Installer exited with code $($proc.ExitCode)" | Out-File -FilePath $logPath -Encoding utf8
         }
     } elseif ($ext -eq '.zip') {
         $stage = Join-Path $env:TEMP ("graft-update-stage-" + $ParentPid)
@@ -376,6 +379,8 @@ try {
             Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+} catch {
+    ($_ | Out-String) | Out-File -FilePath $logPath -Encoding utf8
 } finally {
     if (Test-Path -LiteralPath $CurrentExe) {
         Start-Process -FilePath $CurrentExe -WorkingDirectory $targetDir
@@ -383,6 +388,16 @@ try {
     Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
 }
 "#
+}
+
+#[cfg(target_os = "windows")]
+fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// Spawn a detached hidden PowerShell helper on Windows that waits for `current_pid` to exit,
@@ -394,13 +409,20 @@ pub fn launch_windows_update_and_restart(
     current_pid: u32,
 ) -> Result<()> {
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    // NOTE: CREATE_NO_WINDOW and DETACHED_PROCESS are mutually exclusive in CreateProcessW
+    // (combining them fails with ERROR_INVALID_PARAMETER). Use CREATE_NO_WINDOW with
+    // CREATE_NEW_PROCESS_GROUP and null stdio instead.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-    if !downloaded_path.is_file() {
+    let downloaded_clean = strip_windows_verbatim_prefix(downloaded_path);
+    let current_exe_clean = strip_windows_verbatim_prefix(current_exe);
+
+    if !downloaded_clean.is_file() {
         bail!(
             "downloaded update file does not exist: {}",
-            downloaded_path.display()
+            downloaded_clean.display()
         );
     }
     let script_path = std::env::temp_dir().join(format!("graft-apply-update-{current_pid}.ps1"));
@@ -411,7 +433,18 @@ pub fn launch_windows_update_and_restart(
         )
     })?;
 
-    std::process::Command::new("powershell.exe")
+    let powershell = std::env::var_os("SystemRoot")
+        .map(|root| {
+            PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+        })
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+
+    std::process::Command::new(powershell)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -425,10 +458,13 @@ pub fn launch_windows_update_and_restart(
         .arg("-ParentPid")
         .arg(current_pid.to_string())
         .arg("-PackagePath")
-        .arg(downloaded_path)
+        .arg(&downloaded_clean)
         .arg("-CurrentExe")
-        .arg(current_exe)
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .arg(&current_exe_clean)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .context("failed to spawn Windows auto-update helper")?;
     Ok(())

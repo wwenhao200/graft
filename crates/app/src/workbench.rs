@@ -2442,10 +2442,14 @@ impl GraftWindow {
                     std::process::id(),
                 ) {
                     Ok(()) => {
+                        for handle in cx.windows() {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        }
                         cx.quit();
                         return;
                     }
                     Err(err) => {
+                        tracing::error!(error = %err, "Windows restart-to-update failed");
                         self.push_toast(
                             translate("updater.failed_toast"),
                             err.to_string(),
@@ -2465,7 +2469,7 @@ impl GraftWindow {
             } else {
                 cmd.arg(&path);
             }
-            if let Err(err) = cmd.creation_flags(0x0800_0000).spawn() {
+            if let Err(err) = cmd.spawn() {
                 self.push_toast(translate("updater.failed_toast"), err.to_string(), true, cx);
             }
             cx.notify();
@@ -11759,7 +11763,23 @@ pub fn run_gui(
             if let Some(tb) = options.titlebar.as_mut() {
                 tb.title = Some("Graft".into());
             }
+            let main_window_id = std::rc::Rc::new(std::cell::Cell::new(None::<WindowId>));
+            let main_id_for_close = std::rc::Rc::clone(&main_window_id);
+            cx.on_window_closed(move |cx, closed_id| {
+                let closed_main = main_id_for_close.get() == Some(closed_id);
+                if closed_main {
+                    for handle in cx.windows() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    cx.quit();
+                } else if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let main_id_for_open = std::rc::Rc::clone(&main_window_id);
             gpui_kit::open_window(options, cx, move |window, cx| {
+                main_id_for_open.set(Some(window.window_handle().window_id()));
                 let repo = repo_root.clone();
                 let settings_path = settings_path.clone();
                 let state_path = state_path.clone();

@@ -925,7 +925,11 @@ pub fn open_native_dialog_window<T: 'static>(
             size(px(win_w), px(win_h)),
             cx,
         ))),
-        kind: WindowKind::Floating,
+        kind: if cfg!(target_os = "macos") {
+            WindowKind::Normal
+        } else {
+            WindowKind::Floating
+        },
         is_minimizable: false,
         is_movable: true,
         focus: true,
