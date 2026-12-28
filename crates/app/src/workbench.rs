@@ -2463,7 +2463,6 @@ impl GraftWindow {
                 self.push_toast(translate("updater.failed_toast"), err.to_string(), true, cx);
             }
             cx.notify();
-            return;
         }
         #[cfg(target_os = "macos")]
         let spawn_result = std::process::Command::new("open")
