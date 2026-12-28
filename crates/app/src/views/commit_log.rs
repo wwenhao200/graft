@@ -5,7 +5,7 @@ use crate::workbench::{GraftWindow, LogColumn, commit_log_pane_id_for};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_git_core::dag::DagRowLayout;
+use graft_git_core::dag::{DagRowLayout, MAX_RENDER_LANES};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
     BranchPillKind, IconSize, IntBranchPill, IntDropdown, IntDropdownOption, IntIconButton,
@@ -18,7 +18,6 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LANE_SPACING_PX: f32 = 14.0;
-const MAX_RENDER_LANES: usize = 6;
 const MAX_INLINE_REF_PILLS: usize = 2;
 
 #[allow(clippy::too_many_arguments)]
@@ -260,18 +259,17 @@ fn ref_priority(kind: BranchPillKind) -> u8 {
 }
 
 /// Prefetch window (in rows) before the end of the loaded commit list.
-/// Triggering the next page while the user is still ~40 rows above the bottom
-/// avoids hitting the footer and eliminates scrollbar thumb bounce.
-pub(crate) const COMMIT_LOG_PREFETCH_ROWS: usize = 40;
+/// Triggering the next page ~200 rows (4–5 screens) above the bottom keeps
+/// fast downward scrolling seamless without stalling on the footer.
+pub(crate) const COMMIT_LOG_PREFETCH_ROWS: usize = 200;
 
 /// Total virtual row count for the commit log `uniform_list`, reserving one
-/// fixed-height footer row for loading status / manual fallback when filters
-/// match fewer than one viewport of commits.
-pub(crate) fn commit_log_virtual_row_count(matched_count: usize, has_more_commits: bool) -> usize {
+/// fixed-height footer row only while background auto-pagination is actively loading.
+pub(crate) fn commit_log_virtual_row_count(matched_count: usize, is_loading_more: bool) -> usize {
     if matched_count == 0 {
         0
     } else {
-        matched_count + usize::from(has_more_commits)
+        matched_count + usize::from(is_loading_more)
     }
 }
 
@@ -657,13 +655,11 @@ impl GraftWindow {
             let filtered_dag_rc = if filtered_indices.len() == total_commits {
                 None
             } else {
-                let filtered_commits: Vec<graft_git_core::dag::CommitNode> = filtered_indices
-                    .iter()
-                    .map(|&i| self.workbench.commits[i].clone())
-                    .collect();
-                Some(std::rc::Rc::new(graft_git_core::dag::compute_dag_lanes(
-                    &filtered_commits,
-                )))
+                Some(std::rc::Rc::new(
+                    graft_git_core::dag::compute_dag_lanes_refs(
+                        filtered_indices.iter().map(|&i| &self.workbench.commits[i]),
+                    ),
+                ))
             };
             let show_shared_head_tint = should_show_shared_head_tint(
                 active_branch,
@@ -694,7 +690,8 @@ impl GraftWindow {
             )
         };
         let matched_count = filtered_rc.len();
-        let virtual_row_count = commit_log_virtual_row_count(matched_count, self.has_more_commits);
+        let virtual_row_count =
+            commit_log_virtual_row_count(matched_count, self.is_loading_more_commits);
         let row_h = p.s_f32(self.shell.row_height_px as f32);
         let p_cloned = p.clone();
 
@@ -745,12 +742,6 @@ impl GraftWindow {
                                     for vis_idx in range {
                                         if vis_idx >= matched_count {
                                             let tt = p_cloned.tokens;
-                                            let loading = this.is_loading_more_commits;
-                                            let footer_label = if loading {
-                                                translate("commit_log.loading_more")
-                                            } else {
-                                                translate("commit_log.load_more")
-                                            };
                                             let footer = div()
                                                 .w_full()
                                                 .h(px(row_h))
@@ -759,7 +750,7 @@ impl GraftWindow {
                                                 .items_center()
                                                 .child(
                                                     div()
-                                                        .id("commit-log-load-more-row")
+                                                        .id("commit-log-loading-more-row")
                                                         .h_full()
                                                         .flex_1()
                                                         .rounded(p_cloned.s(4.0))
@@ -767,23 +758,10 @@ impl GraftWindow {
                                                         .items_center()
                                                         .justify_center()
                                                         .text_size(p_cloned.font(12.0))
-                                                        .text_color(rgb(if loading {
-                                                            tt.text_muted
-                                                        } else {
-                                                            tt.link
-                                                        }))
-                                                        .when(!loading, |el| {
-                                                            el.cursor_pointer()
-                                                                .hover(move |s| {
-                                                                    s.bg(rgb(tt.hover_surface))
-                                                                })
-                                                                .on_click(cx.listener(
-                                                                    |this, _, _, cx| {
-                                                                        this.load_more_commits(cx);
-                                                                    },
-                                                                ))
-                                                        })
-                                                        .child(footer_label),
+                                                        .text_color(rgb(tt.text_muted))
+                                                        .child(translate(
+                                                            "commit_log.loading_more",
+                                                        )),
                                                 );
                                             items.push(footer);
                                             continue;
@@ -2470,13 +2448,14 @@ impl GraftWindow {
 
                 let cur_branch_for_row = cur_branch.clone();
                 el.child(
-                    IntDropdown::menu_panel("log-branch-dropdown-menu", 216.0, p)
-                        .absolute()
-                        .top(p.s(36.0))
-                        .left(p.s(branch_menu_left))
-                        .w(p.s(216.0))
-                        .occlude()
-                        .on_click(|_, _, cx| cx.stop_propagation())
+                    deferred(
+                        IntDropdown::menu_panel("log-branch-dropdown-menu", 216.0, p)
+                            .absolute()
+                            .top(p.s(36.0))
+                            .left(p.s(branch_menu_left))
+                            .w(p.s(216.0))
+                            .occlude()
+                            .on_click(|_, _, cx| cx.stop_propagation())
                         // Select...
                         .child(
                             div()
@@ -2766,6 +2745,8 @@ impl GraftWindow {
                                         .child(translate("commit_log.filter_branch_all")),
                                 ),
                         ),
+                    )
+                    .with_priority(2),
                 )
                 .when_some(self.log_branch_submenu.clone(), |el2, sub_group| {
                     let items: Vec<String> = if sub_group == "local" {
@@ -2785,71 +2766,86 @@ impl GraftWindow {
                             .collect()
                     };
                     let sub_scroll_h = (items.len().max(1) as f32 * 28.0 + 4.0).min(248.0);
+                    let submenu_w = 232.0_f32;
+                    let submenu_left = if branch_menu_left + 218.0 + submenu_w <= log_avail_w - 8.0
+                    {
+                        branch_menu_left + 218.0
+                    } else {
+                        (branch_menu_left - submenu_w - 2.0).max(4.0)
+                    };
                     el2.child(
-                        IntDropdown::menu_panel("log-branch-submenu", 232.0, p)
-                            .absolute()
-                            .top(p.s(140.0))
-                            .left(p.s(branch_menu_left + 218.0))
-                            .w(p.s(232.0))
-                            .occlude()
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id("log-branch-submenu-scroll")
-                                    .w_full()
-                                    .h(p.s(sub_scroll_h))
-                                    .flex()
-                                    .flex_col()
-                                    .children(items.into_iter().enumerate().map(|(bi, bname)| {
-                                        let active = self.commit_log_branch_filter.as_deref()
-                                            == Some(bname.as_str());
-                                        let select_name = bname.clone();
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "opt-log-br-sub-item-{bi}"
-                                            )))
-                                            .w_full()
-                                            .h(p.s(26.0))
-                                            .px(p.s(10.0))
-                                            .rounded(p.s(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .gap(p.s(6.0))
-                                            .cursor_pointer()
-                                            .when(active, |s| s.bg(rgb(t.selected_active)))
-                                            .hover(move |s| {
-                                                if active {
-                                                    s
-                                                } else {
-                                                    s.bg(rgb(t.hover_surface))
-                                                }
-                                            })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.log_branch_menu_open = false;
-                                                this.log_branch_submenu = None;
-                                                this.set_commit_log_branch_filter(
-                                                    Some(select_name.clone()),
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(p.icon(
-                                                "icons/ui/branch.svg",
-                                                IconSize::Xs,
-                                                t.text_muted,
-                                            ))
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_size(p.font(12.0))
-                                                    .text_color(rgb(t.text_primary))
-                                                    .truncate()
-                                                    .child(bname),
-                                            )
-                                    }))
-                                    .overflow_scrollbar(),
-                            ),
+                        deferred(
+                            IntDropdown::menu_panel("log-branch-submenu", submenu_w, p)
+                                .absolute()
+                                .top(p.s(140.0))
+                                .left(p.s(submenu_left))
+                                .w(p.s(submenu_w))
+                                .occlude()
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .id("log-branch-submenu-scroll")
+                                        .w_full()
+                                        .min_w_0()
+                                        .h(p.s(sub_scroll_h))
+                                        .flex()
+                                        .flex_col()
+                                        .children(items.into_iter().enumerate().map(|(bi, bname)| {
+                                            let active = self.commit_log_branch_filter.as_deref()
+                                                == Some(bname.as_str());
+                                            let select_name = bname.clone();
+                                            div()
+                                                .id(SharedString::from(format!(
+                                                    "opt-log-br-sub-item-{bi}"
+                                                )))
+                                                .w_full()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .h(p.s(26.0))
+                                                .px(p.s(10.0))
+                                                .rounded(p.s(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p.s(6.0))
+                                                .cursor_pointer()
+                                                .when(active, |s| s.bg(rgb(t.selected_active)))
+                                                .hover(move |s| {
+                                                    if active {
+                                                        s
+                                                    } else {
+                                                        s.bg(rgb(t.hover_surface))
+                                                    }
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.log_branch_menu_open = false;
+                                                    this.log_branch_submenu = None;
+                                                    this.set_commit_log_branch_filter(
+                                                        Some(select_name.clone()),
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(p.icon(
+                                                    "icons/ui/branch.svg",
+                                                    IconSize::Xs,
+                                                    t.text_muted,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_size(p.font(12.0))
+                                                        .text_color(rgb(t.text_primary))
+                                                        .child(bname),
+                                                )
+                                        }))
+                                        .overflow_y_scrollbar(),
+                                ),
+                        )
+                        .with_priority(2),
                     )
                 })
             });
@@ -3051,8 +3047,8 @@ impl GraftWindow {
             .top_segments
             .iter()
             .chain(layout.bottom_segments.iter())
-            .map(|s| s.top_lane_x2.max(s.bottom_lane_x2))
-            .fold(layout.lane * 2, usize::max)
+            .map(|s| usize::from(s.top_lane_x2.max(s.bottom_lane_x2)))
+            .fold(usize::from(layout.lane) * 2, usize::max)
             .min((MAX_RENDER_LANES - 1) * 2);
         let max_lane = max_lane_x2.div_ceil(2);
         let lane_spacing = p.s_f32(LANE_SPACING_PX);
@@ -3106,26 +3102,36 @@ impl GraftWindow {
                     for seg in &layout.top_segments {
                         paint_segment(
                             window,
-                            lane_x_half(seg.top_lane_x2),
+                            lane_x_half(usize::from(seg.top_lane_x2)),
                             top_y,
-                            lane_x_half(seg.bottom_lane_x2),
+                            lane_x_half(usize::from(seg.bottom_lane_x2)),
                             mid_y,
                             true,
                             false,
-                            seg.color_index,
+                            usize::from(seg.color_index),
                         );
                     }
 
                     // 2. Bottom-half collinear rails & diagonals (`mid_y -> bot_y`).
                     for seg in &layout.bottom_segments {
-                        let x0 = lane_x_half(seg.top_lane_x2);
-                        let x1 = lane_x_half(seg.bottom_lane_x2);
-                        paint_segment(window, x0, mid_y, x1, bot_y, false, true, seg.color_index);
+                        let x0 = lane_x_half(usize::from(seg.top_lane_x2));
+                        let x1 = lane_x_half(usize::from(seg.bottom_lane_x2));
+                        paint_segment(
+                            window,
+                            x0,
+                            mid_y,
+                            x1,
+                            bot_y,
+                            false,
+                            true,
+                            usize::from(seg.color_index),
+                        );
                     }
 
                     // 3. Commit node: IDEA concentric bull's-eye ring for HEAD, solid dot otherwise.
-                    let node_x = px(lane_x_half(layout.lane * 2));
-                    let node_color = rgb(t.dag_lanes[layout.color_index % t.dag_lanes.len()]);
+                    let node_x = px(lane_x_half(usize::from(layout.lane) * 2));
+                    let node_color =
+                        rgb(t.dag_lanes[usize::from(layout.color_index) % t.dag_lanes.len()]);
                     if is_head {
                         let outer_r = px(5.0);
                         let inner_bg_r = px(3.1);
@@ -3367,7 +3373,14 @@ mod tests {
             2_500
         );
 
-        // Seamless auto-prefetch triggers when scrolled within PREFETCH_ROWS of the bottom.
+        // Seamless auto-prefetch triggers well ahead of the bottom (within COMMIT_LOG_PREFETCH_ROWS).
+        assert!(super::should_prefetch_more_commits(
+            260, 310, 500, 500, true, false, 0
+        ));
+        // Does NOT trigger while still far above the prefetch threshold.
+        assert!(!super::should_prefetch_more_commits(
+            200, 250, 500, 500, true, false, 0
+        ));
         assert!(super::should_prefetch_more_commits(
             420, 470, 500, 500, true, false, 0
         ));

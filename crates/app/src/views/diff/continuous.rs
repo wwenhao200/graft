@@ -36,6 +36,10 @@ const MAX_CONTINUOUS_ROWS_PER_FILE: usize = 400;
 const CONTINUOUS_PREFETCH_FILES: usize = 3;
 /// Maximum number of files fetched per background batch.
 const CONTINUOUS_BATCH_LIMIT: usize = 8;
+/// Sliding-window radius (in files) kept `Loaded` around the current viewport
+/// anchor; sections further away are evicted back to `Pending` to cap memory
+/// when scrolling through large multi-file commits.
+const CONTINUOUS_KEEP_WINDOW_FILES: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MultiFileDiffScope {
@@ -301,6 +305,27 @@ impl MultiFileDiffState {
             .iter()
             .filter(|s| matches!(s.state, MultiFileSectionState::Loaded { .. }))
             .count()
+    }
+
+    /// Evict `Loaded` sections more than `keep_radius` files away from
+    /// `anchor_file` back to `Pending` so memory stays bounded while scrolling
+    /// through large multi-file commits or working trees.
+    pub(crate) fn evict_distant_sections(
+        &mut self,
+        anchor_file: usize,
+        keep_radius: usize,
+    ) -> usize {
+        let mut evicted = 0usize;
+        for (idx, sec) in self.sections.iter_mut().enumerate() {
+            if idx.abs_diff(anchor_file) > keep_radius
+                && matches!(sec.state, MultiFileSectionState::Loaded { .. })
+                && !self.loading_paths.contains(&sec.path)
+            {
+                sec.state = MultiFileSectionState::Pending;
+                evicted += 1;
+            }
+        }
+        evicted
     }
 }
 
@@ -584,6 +609,7 @@ impl GraftWindow {
                         };
                     }
                 }
+                st.evict_distant_sections(anchor_file, CONTINUOUS_KEEP_WINDOW_FILES);
                 st.rebuild_rows(mode);
 
                 let anchor_new_start = st.section_start_rows.get(anchor_file).copied().unwrap_or(0);
@@ -1644,5 +1670,51 @@ mod tests {
         assert_eq!(batch.len(), 5);
         assert!(!batch.contains(&20));
         assert_eq!(batch, vec![17, 18, 19, 21, 22]);
+    }
+
+    #[test]
+    fn evict_distant_sections_bounds_loaded_memory_window() {
+        let mut sections = make_sections(60);
+        for sec in &mut sections {
+            sec.state = MultiFileSectionState::Loaded {
+                content: DiffContent::Hunks(Vec::new()),
+                syntax: None,
+                render_cache: None,
+                stats: DiffStats {
+                    added: 0,
+                    deleted: 0,
+                },
+            };
+        }
+        let mut st = MultiFileDiffState::new(
+            MultiFileDiffScope::Commit {
+                oid: "abc1234".into(),
+            },
+            sections,
+            1,
+            DiffViewMode::SideBySide,
+        );
+        assert_eq!(st.loaded_count(), 60);
+
+        let evicted = st.evict_distant_sections(30, 12);
+        // Keeps indices 18..=42 (25 sections); evicts 0..18 (18) + 43..60 (17) = 35.
+        assert_eq!(evicted, 35);
+        assert_eq!(st.loaded_count(), 25);
+        assert!(matches!(
+            st.sections[17].state,
+            MultiFileSectionState::Pending
+        ));
+        assert!(matches!(
+            st.sections[18].state,
+            MultiFileSectionState::Loaded { .. }
+        ));
+        assert!(matches!(
+            st.sections[42].state,
+            MultiFileSectionState::Loaded { .. }
+        ));
+        assert!(matches!(
+            st.sections[43].state,
+            MultiFileSectionState::Pending
+        ));
     }
 }

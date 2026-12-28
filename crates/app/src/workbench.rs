@@ -51,10 +51,16 @@ use tokio::sync::oneshot;
 pub(crate) const MAX_CONSOLE_ENTRIES: usize = 200;
 const COMMIT_LOG_PAGE_SIZE: usize = graft_git_core::pool::COMMIT_LOG_STREAM_CHUNK_SIZE;
 
+/// Maximum commits fetched on a background/manual `reload_repo` so auto-refresh
+/// never double-buffers tens of thousands of commits in memory.
+const MAX_COMMIT_LOG_RELOAD_LIMIT: usize = 4_000;
+
 /// Compute how many commits `reload_repo` should request so background or manual
-/// refreshes never truncate previously loaded pages and snap the scrollbar back.
+/// refreshes preserve normal scroll depth without doubling peak RAM on huge histories.
 pub(crate) fn commit_log_reload_limit(loaded_len: usize, page_size: usize) -> usize {
-    loaded_len.max(page_size)
+    loaded_len
+        .max(page_size)
+        .min(page_size.max(MAX_COMMIT_LOG_RELOAD_LIMIT))
 }
 
 /// Build a bounded multi-thread Tokio runtime so Git I/O never blocks GPUI's foreground UI thread.
@@ -2774,7 +2780,7 @@ impl GraftWindow {
                     &repo,
                     offset,
                     COMMIT_LOG_PAGE_SIZE,
-                    COMMIT_LOG_PAGE_SIZE,
+                    COMMIT_LOG_PAGE_SIZE.min(200),
                     chunk_tx,
                 )
                 .await

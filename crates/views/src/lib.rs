@@ -63,6 +63,43 @@ pub fn group_branches(branches: &[BranchInfo]) -> GroupedBranches {
     GroupedBranches { local, remote }
 }
 
+/// Pack a 40-char hex SHA-1 OID into 20 raw bytes (zero heap allocation); falls back to raw ASCII
+/// bytes for short synthetic OIDs used in unit tests.
+fn compact_oid_key(oid: &str) -> [u8; 20] {
+    let bytes = oid.as_bytes();
+    let mut out = [0u8; 20];
+    if bytes.len() == 40 {
+        let mut ok = true;
+        for i in 0..20 {
+            let hi = match bytes[i * 2] {
+                b'0'..=b'9' => bytes[i * 2] - b'0',
+                b'a'..=b'f' => bytes[i * 2] - b'a' + 10,
+                b'A'..=b'F' => bytes[i * 2] - b'A' + 10,
+                _ => {
+                    ok = false;
+                    break;
+                }
+            };
+            let lo = match bytes[i * 2 + 1] {
+                b'0'..=b'9' => bytes[i * 2 + 1] - b'0',
+                b'a'..=b'f' => bytes[i * 2 + 1] - b'a' + 10,
+                b'A'..=b'F' => bytes[i * 2 + 1] - b'A' + 10,
+                _ => {
+                    ok = false;
+                    break;
+                }
+            };
+            out[i] = (hi << 4) | lo;
+        }
+        if ok {
+            return out;
+        }
+    }
+    let n = bytes.len().min(20);
+    out[..n].copy_from_slice(&bytes[..n]);
+    out
+}
+
 /// ViewModel backing the single-window multi-worktree & agent workbench.
 #[derive(Debug, Default)]
 pub struct WorkbenchState {
@@ -73,7 +110,7 @@ pub struct WorkbenchState {
     pub commits: Vec<CommitNode>,
     pub dag_layout: Vec<DagRowLayout>,
     pub dag_generation: u64,
-    commit_oids: HashSet<String>,
+    commit_oids: HashSet<[u8; 20]>,
     dag_state: DagLaneState,
     pub branches: Vec<BranchInfo>,
     pub agents: Vec<ManagedAgent>,
@@ -84,7 +121,7 @@ impl WorkbenchState {
         self.commit_oids.clear();
         self.commit_oids.reserve(commits.len());
         for c in &commits {
-            self.commit_oids.insert(c.oid.clone());
+            self.commit_oids.insert(compact_oid_key(&c.oid));
         }
         self.dag_state.clear();
         self.dag_layout.clear();
@@ -104,7 +141,7 @@ impl WorkbenchState {
         let before = self.commits.len();
         self.commits.reserve(more.len());
         for commit in more {
-            if self.commit_oids.insert(commit.oid.clone()) {
+            if self.commit_oids.insert(compact_oid_key(&commit.oid)) {
                 self.commits.push(commit);
             }
         }
