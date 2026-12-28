@@ -750,6 +750,9 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
             (self.render_fn)(owner, &p, window, owner_cx)
         });
 
+        let on_close_btn = Rc::clone(&self.on_close_fn);
+        let owner_for_close_btn = self.owner.clone();
+
         div()
             .id("int-native-dialog-window-root")
             .size_full()
@@ -775,6 +778,9 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
             }))
             .child(
                 TitleBar::new()
+                    .when(!cfg!(target_os = "macos"), |el| {
+                        el.window_controls(false).pl(px(0.0)).pr(px(0.0))
+                    })
                     .when(cfg!(target_os = "macos") && window.is_fullscreen(), |el| {
                         el.pl(px(0.0))
                     })
@@ -782,11 +788,34 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                         div()
                             .h_full()
                             .w_full()
-                            .px(p.s(12.0))
+                            .pl(p.s(if cfg!(target_os = "macos") {
+                                12.0
+                            } else {
+                                10.0
+                            }))
+                            .pr(p.s(if cfg!(target_os = "macos") { 12.0 } else { 0.0 }))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
                             .overflow_hidden()
+                            .when(!cfg!(target_os = "macos"), |el| {
+                                el.child(
+                                    div()
+                                        .w(p.s(18.0))
+                                        .h(p.s(18.0))
+                                        .flex_shrink_0()
+                                        .rounded(p.s(4.0))
+                                        .bg(rgb(t.accent))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(p.icon(
+                                            "icons/ui/graft-mark.svg",
+                                            IconSize::Xs,
+                                            t.accent_fg,
+                                        )),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -798,7 +827,37 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                                     .text_ellipsis()
                                     .whitespace_nowrap()
                                     .child(title_text),
-                            ),
+                            )
+                            .when(!cfg!(target_os = "macos"), |el| {
+                                el.child(
+                                    div()
+                                        .id("int-native-dialog-win-close")
+                                        .w(p.s(36.0))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(0xC42B1C)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let cb = Rc::clone(&on_close_btn);
+                                            owner_for_close_btn.update(cx, |owner, owner_cx| {
+                                                cb(owner, owner_cx);
+                                            });
+                                            window.remove_window();
+                                        })
+                                        .child(p.icon(
+                                            "icons/ui/close.svg",
+                                            IconSize::Xs,
+                                            t.text_primary,
+                                        )),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -833,6 +892,10 @@ pub fn open_native_dialog_window<T: 'static>(
             size(px(options.width_px), px(options.height_px)),
             cx,
         ))),
+        kind: WindowKind::Floating,
+        is_minimizable: false,
+        is_movable: true,
+        focus: true,
         ..TitleBar::window_options()
     };
     if let Some(tb) = win_opts.titlebar.as_mut() {

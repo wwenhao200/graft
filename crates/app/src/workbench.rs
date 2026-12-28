@@ -7067,12 +7067,17 @@ impl GraftWindow {
             move |owner, owner_cx| owner.clear_dialog_state(kind, owner_cx),
             cx,
         );
+        let owner_window_handle = self.main_window_handle;
         cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
+                let any_handle: AnyWindowHandle = handle.into();
+                cx.update(|cx| {
+                    configure_windows_dialog_window(any_handle, owner_window_handle, cx);
+                });
                 let _ = this.update(cx, |view, _| {
                     view.dialog_windows_opening.remove(&kind);
                     if view.is_dialog_open(kind) {
-                        view.dialog_windows.insert(kind, handle.into());
+                        view.dialog_windows.insert(kind, any_handle);
                         view.sync_observability_counters();
                     }
                 });
@@ -11876,6 +11881,88 @@ pub(crate) fn format_commit_copy_text(
         })
         .collect();
     Some(lines.join("\n"))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_win32_hwnd(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let raw = HasWindowHandle::window_handle(window).ok()?.as_raw();
+    match raw {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+/// Configure a native dialog window on Windows so it behaves like a true owned tool dialog:
+/// - Owned by the main Graft window (`GWLP_HWNDPARENT`), keeping it strictly above the main window.
+/// - Hidden from Windows Taskbar, Alt+Tab, and Task Manager switchers (`WS_EX_TOOLWINDOW`, no `WS_EX_APPWINDOW`).
+/// - Disables native minimize/maximize styles (`WS_MINIMIZEBOX`, `WS_MAXIMIZEBOX`).
+#[cfg(target_os = "windows")]
+fn configure_windows_dialog_window(
+    dialog_handle: AnyWindowHandle,
+    owner_handle: Option<AnyWindowHandle>,
+    cx: &mut App,
+) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GWL_STYLE, GWLP_HWNDPARENT, GetWindowLongPtrW, SW_HIDE, SW_SHOW,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
+        WS_MINIMIZEBOX,
+    };
+
+    let dialog_hwnd = dialog_handle
+        .update(cx, |_, window, _| extract_win32_hwnd(window))
+        .ok()
+        .flatten();
+    let Some(dialog_raw) = dialog_hwnd else {
+        return;
+    };
+    let owner_raw = owner_handle.and_then(|h| {
+        h.update(cx, |_, window, _| extract_win32_hwnd(window))
+            .ok()
+            .flatten()
+    });
+    let hwnd = HWND(dialog_raw as *mut std::ffi::c_void);
+    // SAFETY: `hwnd` and optional `owner_raw` are live Win32 HWNDs obtained from active GPUI windows.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        if let Some(owner) = owner_raw
+            && owner != 0
+            && owner != dialog_raw
+        {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner);
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let new_style = style & !(WS_MINIMIZEBOX.0 as isize) & !(WS_MAXIMIZEBOX.0 as isize);
+        if new_style != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, new_style);
+        }
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let new_ex_style =
+            (ex_style & !(WS_EX_APPWINDOW.0 as isize)) | (WS_EX_TOOLWINDOW.0 as isize);
+        if new_ex_style != ex_style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex_style);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn configure_windows_dialog_window(
+    _dialog_handle: AnyWindowHandle,
+    _owner_handle: Option<AnyWindowHandle>,
+    _cx: &mut App,
+) {
 }
 
 #[cfg(test)]
