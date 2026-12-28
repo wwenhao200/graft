@@ -869,26 +869,15 @@ impl GraftWindow {
                                                             move |this, ev: &ClickEvent, _, cx| {
                                                                 this.shell.set_active_pane(pane_id);
                                                                 if ev.click_count() >= 2 {
-                                                                    this.action_checkout_revision(
-                                                                        tag_click.clone(),
-                                                                        cx,
-                                                                    );
-                                                                } else {
-                                                                    let next = if this
-                                                                        .commit_log_branch_filter
-                                                                        .as_deref()
-                                                                        == Some(tag_click.as_str())
-                                                                    {
-                                                                        None
-                                                                    } else {
-                                                                        Some(tag_click.clone())
-                                                                    };
                                                                     this.active_center_tab =
                                                                         crate::workbench::CenterTab::GitLog;
                                                                     this.clear_diff_hunk_status();
                                                                     this.set_commit_log_branch_filter(
-                                                                        next, cx,
+                                                                        Some(tag_click.clone()),
+                                                                        cx,
                                                                     );
+                                                                } else {
+                                                                    cx.notify();
                                                                 }
                                                             },
                                                         ))

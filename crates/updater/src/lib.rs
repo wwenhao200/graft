@@ -27,6 +27,14 @@ pub struct PlatformAsset {
     pub sha256: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    WindowsInstaller,
+    WindowsPortable,
+    MacOsApp,
+    Other,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateDecision {
     DisabledByPackageManager,
@@ -57,6 +65,46 @@ pub fn current_platform_key() -> &'static str {
     }
 }
 
+/// Detect how the current Graft binary was installed (Windows Inno Setup installer,
+/// Windows portable ZIP, macOS `.app` bundle, or other).
+pub fn detect_install_kind(exe_path: &Path) -> InstallKind {
+    let s = exe_path.to_string_lossy();
+    if s.contains(".app/Contents/MacOS/") {
+        return InstallKind::MacOsApp;
+    }
+    let is_windows_exe = cfg!(target_os = "windows")
+        || exe_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if is_windows_exe {
+        if let Some(dir) = exe_path.parent()
+            && (dir.join("unins000.exe").is_file() || dir.join("unins001.exe").is_file())
+        {
+            return InstallKind::WindowsInstaller;
+        }
+        return InstallKind::WindowsPortable;
+    }
+    InstallKind::Other
+}
+
+/// Return ordered candidate `latest.json` platform keys for the running executable.
+/// Windows installer builds prefer `windows-x86_64-setup` and fall back to `windows-x86_64`.
+pub fn preferred_platform_keys(exe_path: &Path) -> Vec<&'static str> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        if detect_install_kind(exe_path) == InstallKind::WindowsInstaller {
+            return vec!["windows-x86_64-setup", "windows-x86_64"];
+        }
+        vec!["windows-x86_64"]
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    {
+        let _ = exe_path;
+        vec![current_platform_key()]
+    }
+}
+
 /// Detect whether Graft is installed via a read-only package manager (e.g. Homebrew on macOS).
 pub fn is_managed_by_package_manager(exe_path: &Path) -> bool {
     let s = exe_path.to_string_lossy();
@@ -69,16 +117,27 @@ pub fn select_update_asset(
     exe_path: &Path,
     platform_key: &str,
 ) -> Result<UpdateDecision> {
+    select_update_asset_for_keys(manifest, current_version, exe_path, &[platform_key])
+}
+
+pub fn select_update_asset_for_keys(
+    manifest: &ReleaseManifest,
+    current_version: &str,
+    exe_path: &Path,
+    platform_keys: &[&str],
+) -> Result<UpdateDecision> {
     if is_managed_by_package_manager(exe_path) {
         return Ok(UpdateDecision::DisabledByPackageManager);
     }
     if !is_newer(current_version, &manifest.version)? {
         return Ok(UpdateDecision::UpToDate);
     }
-    match manifest.platforms.get(platform_key) {
-        Some(asset) => Ok(UpdateDecision::UpdateAvailable(asset.clone())),
-        None => Ok(UpdateDecision::UpToDate),
+    for key in platform_keys {
+        if let Some(asset) = manifest.platforms.get(*key) {
+            return Ok(UpdateDecision::UpdateAvailable(asset.clone()));
+        }
     }
+    Ok(UpdateDecision::UpToDate)
 }
 
 pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
@@ -187,10 +246,30 @@ pub async fn fetch_release_manifest(manifest_url: &str) -> Result<ReleaseManifes
     parse_release_manifest(&body)
 }
 
+/// Check whether `asset` is already downloaded inside `dest_dir` and matches its SHA-256 checksum.
+pub fn find_cached_verified_asset(asset: &PlatformAsset, dest_dir: &Path) -> Option<PathBuf> {
+    let filename = asset_filename_from_url(&asset.url);
+    let final_path = dest_dir.join(filename);
+    if final_path.is_file() && verify_sha256_file(&final_path, &asset.sha256).unwrap_or(false) {
+        Some(final_path)
+    } else {
+        None
+    }
+}
+
 /// Download a platform release asset into `dest_dir`, verify its SHA-256 checksum via streaming I/O,
-/// and atomically move the verified file into place.
+/// and atomically move the verified file into place. Reuses any already-verified local file.
 pub async fn download_and_verify_asset(asset: &PlatformAsset, dest_dir: &Path) -> Result<PathBuf> {
     validate_https_url(&asset.url)?;
+    let asset_check = asset.clone();
+    let dir_check = dest_dir.to_path_buf();
+    if let Ok(Some(cached)) =
+        tokio::task::spawn_blocking(move || find_cached_verified_asset(&asset_check, &dir_check))
+            .await
+    {
+        return Ok(cached);
+    }
+
     std::fs::create_dir_all(dest_dir)
         .with_context(|| format!("failed to create update directory {}", dest_dir.display()))?;
     let filename = asset_filename_from_url(&asset.url);
@@ -231,12 +310,137 @@ pub async fn download_and_verify_asset(asset: &PlatformAsset, dest_dir: &Path) -
             let _ = std::fs::remove_file(&part_bg);
             bail!("SHA-256 checksum verification failed for {name_bg}");
         }
+        if final_bg.exists() {
+            let _ = std::fs::remove_file(&final_bg);
+        }
         std::fs::rename(&part_bg, &final_bg)
             .context("failed to finalize verified update archive")?;
         Ok(final_bg)
     })
     .await
     .context("update verification task panicked")?
+}
+
+/// PowerShell helper script that waits for the running Graft PID to exit, applies either
+/// an Inno Setup `.exe` installer silently or extracts a portable `.zip` in place with
+/// rollback protection, cleans up the package, and relaunches Graft automatically.
+pub fn build_windows_update_script() -> &'static str {
+    r#"param(
+    [Parameter(Mandatory=$true)][int]$ParentPid,
+    [Parameter(Mandatory=$true)][string]$PackagePath,
+    [Parameter(Mandatory=$true)][string]$CurrentExe
+)
+$ErrorActionPreference = 'Stop'
+
+for ($i = 0; $i -lt 150; $i++) {
+    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) {
+        break
+    }
+    Start-Sleep -Milliseconds 200
+}
+Start-Sleep -Milliseconds 400
+
+$targetDir = Split-Path -Parent $CurrentExe
+$ext = [System.IO.Path]::GetExtension($PackagePath).ToLowerInvariant()
+
+try {
+    if ($ext -eq '.exe') {
+        $proc = Start-Process -FilePath $PackagePath -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+        if ($proc.ExitCode -eq 0) {
+            Remove-Item -LiteralPath $PackagePath -Force -ErrorAction SilentlyContinue
+        }
+    } elseif ($ext -eq '.zip') {
+        $stage = Join-Path $env:TEMP ("graft-update-stage-" + $ParentPid)
+        if (Test-Path -LiteralPath $stage) {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Expand-Archive -LiteralPath $PackagePath -DestinationPath $stage -Force
+        $stagedExe = Join-Path $stage 'graft.exe'
+        if (-not (Test-Path -LiteralPath $stagedExe)) {
+            throw "Extracted archive does not contain graft.exe"
+        }
+        $backupExe = "$CurrentExe.bak"
+        try {
+            if (Test-Path -LiteralPath $CurrentExe) {
+                Move-Item -LiteralPath $CurrentExe -Destination $backupExe -Force
+            }
+            Copy-Item -Path (Join-Path $stage '*') -Destination $targetDir -Recurse -Force
+            Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $PackagePath -Force -ErrorAction SilentlyContinue
+        } catch {
+            if ((Test-Path -LiteralPath $backupExe) -and -not (Test-Path -LiteralPath $CurrentExe)) {
+                Move-Item -LiteralPath $backupExe -Destination $CurrentExe -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        } finally {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+} finally {
+    if (Test-Path -LiteralPath $CurrentExe) {
+        Start-Process -FilePath $CurrentExe -WorkingDirectory $targetDir
+    }
+    Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+}
+"#
+}
+
+/// Spawn a detached hidden PowerShell helper on Windows that waits for `current_pid` to exit,
+/// applies `downloaded_path` (`.exe` installer or portable `.zip`), and relaunches `current_exe`.
+#[cfg(target_os = "windows")]
+pub fn launch_windows_update_and_restart(
+    downloaded_path: &Path,
+    current_exe: &Path,
+    current_pid: u32,
+) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    if !downloaded_path.is_file() {
+        bail!(
+            "downloaded update file does not exist: {}",
+            downloaded_path.display()
+        );
+    }
+    let script_path = std::env::temp_dir().join(format!("graft-apply-update-{current_pid}.ps1"));
+    std::fs::write(&script_path, build_windows_update_script()).with_context(|| {
+        format!(
+            "failed to write Windows update script {}",
+            script_path.display()
+        )
+    })?;
+
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script_path)
+        .arg("-ParentPid")
+        .arg(current_pid.to_string())
+        .arg("-PackagePath")
+        .arg(downloaded_path)
+        .arg("-CurrentExe")
+        .arg(current_exe)
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .context("failed to spawn Windows auto-update helper")?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn launch_windows_update_and_restart(
+    _downloaded_path: &Path,
+    _current_exe: &Path,
+    _current_pid: u32,
+) -> Result<()> {
+    bail!("Windows restart-to-update is only supported on Windows")
 }
 
 #[cfg(test)]
@@ -340,5 +544,107 @@ mod tests {
         assert!(verify_sha256_file(&tmp, &expected).expect("verify ok"));
         assert!(!verify_sha256_file(&tmp, "0000").expect("verify mismatch"));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn detects_windows_installer_vs_portable_and_selects_preferred_keys() {
+        let base = std::env::temp_dir().join(format!("graft-install-kind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let exe = base.join("graft.exe");
+        std::fs::write(&exe, b"exe").unwrap();
+
+        assert_eq!(detect_install_kind(&exe), InstallKind::WindowsPortable);
+        let unins = base.join("unins000.exe");
+        std::fs::write(&unins, b"unins").unwrap();
+        assert_eq!(detect_install_kind(&exe), InstallKind::WindowsInstaller);
+
+        let zip_url = [
+            "https",
+            "://",
+            "releases.local/graft-v0.2.0-windows-x86_64.zip",
+        ]
+        .concat();
+        let setup_url = [
+            "https",
+            "://",
+            "releases.local/graft-v0.2.0-windows-x86_64-setup.exe",
+        ]
+        .concat();
+        let mut platforms = HashMap::new();
+        platforms.insert(
+            "windows-x86_64".to_string(),
+            PlatformAsset {
+                url: zip_url,
+                sha256: "aaa".to_string(),
+            },
+        );
+        platforms.insert(
+            "windows-x86_64-setup".to_string(),
+            PlatformAsset {
+                url: setup_url,
+                sha256: "bbb".to_string(),
+            },
+        );
+        let manifest = ReleaseManifest {
+            version: "0.2.0".to_string(),
+            pub_date: "2026-12-27T00:00:00Z".to_string(),
+            notes_en: String::new(),
+            notes_zh: String::new(),
+            platforms,
+        };
+        let selected = select_update_asset_for_keys(
+            &manifest,
+            "0.1.5",
+            &exe,
+            &["windows-x86_64-setup", "windows-x86_64"],
+        )
+        .unwrap();
+        match selected {
+            UpdateDecision::UpdateAvailable(asset) => {
+                assert!(asset.url.ends_with("-setup.exe"));
+            }
+            other => panic!("expected setup asset, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reuses_cached_verified_asset_and_generates_windows_update_scripts() {
+        let dir = std::env::temp_dir().join(format!("graft-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("graft-v0.2.0-windows-x86_64.zip");
+        std::fs::write(&file, b"verified-zip-payload").unwrap();
+        let sha = hex::encode(Sha256::digest(b"verified-zip-payload"));
+
+        let zip_url = [
+            "https",
+            "://",
+            "releases.local/graft-v0.2.0-windows-x86_64.zip",
+        ]
+        .concat();
+        let good_asset = PlatformAsset {
+            url: zip_url,
+            sha256: sha,
+        };
+        assert_eq!(
+            find_cached_verified_asset(&good_asset, &dir).as_deref(),
+            Some(file.as_path())
+        );
+
+        let bad_asset = PlatformAsset {
+            url: good_asset.url.clone(),
+            sha256: "deadbeef".to_string(),
+        };
+        assert!(find_cached_verified_asset(&bad_asset, &dir).is_none());
+
+        let script = build_windows_update_script();
+        assert!(script.contains("/VERYSILENT"));
+        assert!(script.contains("Expand-Archive"));
+        assert!(script.contains(".bak"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

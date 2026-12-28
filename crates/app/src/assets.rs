@@ -349,6 +349,30 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         "icons/ui/files/text.svg",
         include_bytes!("../../../assets/icons/ui/files/text.svg"),
     ),
+    (
+        "icons/ui/agents/claude.svg",
+        include_bytes!("../../../assets/icons/ui/agents/claude.svg"),
+    ),
+    (
+        "icons/ui/agents/codex.svg",
+        include_bytes!("../../../assets/icons/ui/agents/codex.svg"),
+    ),
+    (
+        "icons/ui/agents/gemini.svg",
+        include_bytes!("../../../assets/icons/ui/agents/gemini.svg"),
+    ),
+    (
+        "icons/ui/agents/copilot.svg",
+        include_bytes!("../../../assets/icons/ui/agents/copilot.svg"),
+    ),
+    (
+        "icons/ui/agents/opencode.svg",
+        include_bytes!("../../../assets/icons/ui/agents/opencode.svg"),
+    ),
+    (
+        "icons/ui/agents/pi.svg",
+        include_bytes!("../../../assets/icons/ui/agents/pi.svg"),
+    ),
 ];
 
 impl AssetSource for GraftAssets {

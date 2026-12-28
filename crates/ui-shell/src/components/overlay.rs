@@ -820,8 +820,8 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(p.font(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(p.font(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(t.text_bright))
                                     .overflow_hidden()
                                     .text_ellipsis()
@@ -832,7 +832,7 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                                 el.child(
                                     div()
                                         .id("int-native-dialog-win-close")
-                                        .w(p.s(36.0))
+                                        .w(p.s(40.0))
                                         .h_full()
                                         .flex_shrink_0()
                                         .flex()
@@ -874,6 +874,30 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
     }
 }
 
+/// Computes the logical OS window size for a native dialog, scaling the base content
+/// dimensions by the active `ui_scale`, accounting for the custom `TitleBar` height,
+/// and clamping within the available display bounds so controls are never clipped.
+pub fn scaled_native_dialog_size(
+    width_px: f32,
+    height_px: f32,
+    ui_scale: f32,
+    max_size: Option<(f32, f32)>,
+) -> (f32, f32) {
+    const TITLEBAR_CHROME_HEIGHT_PX: f32 = 36.0;
+    let scale = ui_scale.clamp(0.75, 2.5);
+    let mut w = (width_px * scale).round();
+    let mut h = ((height_px + TITLEBAR_CHROME_HEIGHT_PX) * scale).round();
+    if let Some((max_w, max_h)) = max_size {
+        if max_w > 0.0 {
+            w = w.min(max_w.max(320.0));
+        }
+        if max_h > 0.0 {
+            h = h.min(max_h.max(200.0));
+        }
+    }
+    (w, h)
+}
+
 /// Opens a standalone native OS dialog window hosting an [`IntNativeDialogWindow`].
 #[allow(clippy::too_many_arguments)]
 pub fn open_native_dialog_window<T: 'static>(
@@ -886,10 +910,19 @@ pub fn open_native_dialog_window<T: 'static>(
     on_close_fn: impl Fn(&mut T, &mut Context<T>) + 'static,
     cx: &mut App,
 ) -> Task<Result<WindowHandle<Root>>> {
+    let ui_scale = IntUiPalette::from_theme(Theme::global(cx)).ui_scale();
+    let max_size = cx.primary_display().map(|display| {
+        let bounds = display.bounds();
+        let w: f32 = bounds.size.width.into();
+        let h: f32 = bounds.size.height.into();
+        ((w * 0.92).round(), (h * 0.88).round())
+    });
+    let (win_w, win_h) =
+        scaled_native_dialog_size(options.width_px, options.height_px, ui_scale, max_size);
     let mut win_opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(options.width_px), px(options.height_px)),
+            size(px(win_w), px(win_h)),
             cx,
         ))),
         kind: WindowKind::Floating,
@@ -1240,5 +1273,21 @@ mod tests {
         assert_eq!(popover_step_index(3, 1, 4), 0);
         assert_eq!(popover_step_index(0, -1, 4), 3);
         assert_eq!(popover_step_index(10, 1, 4), 3);
+    }
+
+    #[::core::prelude::v1::test]
+    fn scaled_native_dialog_size_respects_ui_scale_and_display_clamp() {
+        let (w_1x, h_1x) = scaled_native_dialog_size(800.0, 560.0, 1.0, None);
+        assert_eq!((w_1x, h_1x), (800.0, 596.0));
+
+        let scale_16px = 16.0 / 13.0;
+        let (w_16, h_16) =
+            scaled_native_dialog_size(800.0, 560.0, scale_16px, Some((1760.0, 950.0)));
+        assert!(w_16 > 980.0 && w_16 <= 1760.0);
+        assert!(h_16 > 730.0 && h_16 <= 950.0);
+
+        let (w_clamped, h_clamped) =
+            scaled_native_dialog_size(800.0, 560.0, 2.0, Some((1100.0, 700.0)));
+        assert_eq!((w_clamped, h_clamped), (1100.0, 700.0));
     }
 }

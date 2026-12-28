@@ -583,20 +583,18 @@ pub(crate) enum SettingsCategory {
     Editor,
     Git,
     Worktrees,
-    Agents,
     Diagnostics,
     Keymap,
     Updates,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 8] = [
         Self::Appearance,
         Self::Notifications,
         Self::Editor,
         Self::Git,
         Self::Worktrees,
-        Self::Agents,
         Self::Diagnostics,
         Self::Keymap,
         Self::Updates,
@@ -892,6 +890,7 @@ pub struct GraftWindow {
     pub(crate) commit_log_auto_load_watermark: usize,
     pub(crate) commit_log_current_branch_only: bool,
     pub(crate) commit_log_branch_filter: Option<String>,
+    pub(crate) commit_log_branch_filter_tip: Option<String>,
     pub(crate) diff_compare_labels: Option<(String, String)>,
     pub(crate) commit_log_filter_query: String,
     pub(crate) commit_log_filter_regex: bool,
@@ -1533,6 +1532,7 @@ impl GraftWindow {
             commit_log_auto_load_watermark: 0,
             commit_log_current_branch_only: false,
             commit_log_branch_filter: None,
+            commit_log_branch_filter_tip: None,
             diff_compare_labels: None,
             commit_log_filter_query: String::new(),
             commit_log_filter_regex: false,
@@ -2278,6 +2278,13 @@ impl GraftWindow {
         let _ = save_json_atomic(&self.settings_path, &self.settings);
     }
 
+    pub(crate) fn updates_dir(&self) -> PathBuf {
+        self.settings_path
+            .parent()
+            .map(|p| p.join("updates"))
+            .unwrap_or_else(|| std::env::temp_dir().join("graft-updates"))
+    }
+
     /// Check GitHub Releases (`latest.json`) asynchronously for a newer Graft version.
     /// When `silent` is true (startup check), network errors fail quietly without nagging.
     pub(crate) fn check_for_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
@@ -2297,6 +2304,7 @@ impl GraftWindow {
         self.update_state = AppUpdateState::Checking;
         cx.notify();
 
+        let dest_dir = self.updates_dir();
         let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
             let outcome = run_bg(&bg_rt, async move {
@@ -2304,25 +2312,40 @@ impl GraftWindow {
                     graft_updater::fetch_release_manifest(graft_updater::DEFAULT_MANIFEST_URL)
                         .await?;
                 let exe_path = std::env::current_exe().unwrap_or_default();
-                let decision = graft_updater::select_update_asset(
+                let keys = graft_updater::preferred_platform_keys(&exe_path);
+                let decision = graft_updater::select_update_asset_for_keys(
                     &manifest,
                     env!("CARGO_PKG_VERSION"),
                     &exe_path,
-                    graft_updater::current_platform_key(),
+                    &keys,
                 )?;
-                Ok::<_, anyhow::Error>((manifest.version, decision))
+                let cached_path = match &decision {
+                    graft_updater::UpdateDecision::UpdateAvailable(asset) => {
+                        graft_updater::find_cached_verified_asset(asset, &dest_dir)
+                    }
+                    _ => None,
+                };
+                Ok::<_, anyhow::Error>((manifest.version, decision, cached_path))
             })
             .await;
 
             let _ = this.update(cx, |view, cx| {
                 match outcome {
-                    Ok(Ok((version, graft_updater::UpdateDecision::UpdateAvailable(asset)))) => {
-                        view.update_state = AppUpdateState::Available { version, asset };
+                    Ok(Ok((
+                        version,
+                        graft_updater::UpdateDecision::UpdateAvailable(asset),
+                        cached_path,
+                    ))) => {
+                        if let Some(path) = cached_path {
+                            view.update_state = AppUpdateState::Downloaded { version, path };
+                        } else {
+                            view.update_state = AppUpdateState::Available { version, asset };
+                        }
                     }
-                    Ok(Ok((_, graft_updater::UpdateDecision::DisabledByPackageManager))) => {
+                    Ok(Ok((_, graft_updater::UpdateDecision::DisabledByPackageManager, _))) => {
                         view.update_state = AppUpdateState::ManagedByPackageManager;
                     }
-                    Ok(Ok((_, graft_updater::UpdateDecision::UpToDate))) => {
+                    Ok(Ok((_, graft_updater::UpdateDecision::UpToDate, _))) => {
                         view.update_state = AppUpdateState::UpToDate;
                     }
                     Ok(Err(err)) => {
@@ -2360,11 +2383,7 @@ impl GraftWindow {
         };
         cx.notify();
 
-        let dest_dir = self
-            .settings_path
-            .parent()
-            .map(|p| p.join("updates"))
-            .unwrap_or_else(|| std::env::temp_dir().join("graft-updates"));
+        let dest_dir = self.updates_dir();
         let bg_rt = Arc::clone(&self.bg_rt);
         let ver_bg = version.clone();
         cx.spawn(async move |this, cx| {
@@ -2401,14 +2420,35 @@ impl GraftWindow {
         .detach();
     }
 
-    /// Reveal the verified downloaded update archive in the native OS file manager.
+    /// Apply the verified downloaded update on Windows (restart to complete automatically)
+    /// or reveal the archive in the native OS file manager on other platforms.
     pub(crate) fn open_downloaded_update(&mut self, cx: &mut Context<Self>) {
         let AppUpdateState::Downloaded { path, .. } = &self.update_state else {
             return;
         };
         let path = path.clone();
         #[cfg(target_os = "windows")]
-        let spawn_result = {
+        {
+            if let Ok(current_exe) = std::env::current_exe() {
+                match graft_updater::launch_windows_update_and_restart(
+                    &path,
+                    &current_exe,
+                    std::process::id(),
+                ) {
+                    Ok(()) => {
+                        cx.quit();
+                        return;
+                    }
+                    Err(err) => {
+                        self.push_toast(
+                            translate("updater.failed_toast"),
+                            err.to_string(),
+                            true,
+                            cx,
+                        );
+                    }
+                }
+            }
             use std::os::windows::process::CommandExt;
             let display = path.display().to_string();
             let mut cmd = std::process::Command::new("explorer");
@@ -2419,8 +2459,12 @@ impl GraftWindow {
             } else {
                 cmd.arg(&path);
             }
-            cmd.creation_flags(0x0800_0000).spawn()
-        };
+            if let Err(err) = cmd.creation_flags(0x0800_0000).spawn() {
+                self.push_toast(translate("updater.failed_toast"), err.to_string(), true, cx);
+            }
+            cx.notify();
+            return;
+        }
         #[cfg(target_os = "macos")]
         let spawn_result = std::process::Command::new("open")
             .arg("-R")
@@ -2431,10 +2475,13 @@ impl GraftWindow {
             std::io::ErrorKind::Unsupported,
             "reveal in file manager is unsupported on this platform",
         ));
-        if let Err(err) = spawn_result {
-            self.push_toast(translate("updater.failed_toast"), err.to_string(), true, cx);
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Err(err) = spawn_result {
+                self.push_toast(translate("updater.failed_toast"), err.to_string(), true, cx);
+            }
+            cx.notify();
         }
-        cx.notify();
     }
 
     pub(crate) fn reload_repo(&mut self, cx: &mut Context<Self>) {
@@ -3857,6 +3904,7 @@ impl GraftWindow {
         if !self.settings_open {
             self.toggle_settings(cx);
         } else {
+            self.open_or_focus_dialog_window(DialogWindowKind::Settings, cx);
             cx.notify();
         }
     }
@@ -4713,6 +4761,7 @@ impl GraftWindow {
         self.commit_hook_output_expanded = false;
         self.commit_log_current_branch_only = false;
         self.commit_log_branch_filter = None;
+        self.commit_log_branch_filter_tip = None;
         self.diff_compare_labels = None;
         self.commit_log_filter_query.clear();
         self.commit_log_author_filter = None;
@@ -6908,7 +6957,7 @@ impl GraftWindow {
     pub(crate) fn dialog_window_size(&self, kind: DialogWindowKind) -> (f32, f32) {
         match kind {
             DialogWindowKind::Push => (920.0, 560.0),
-            DialogWindowKind::Settings => (760.0, 540.0),
+            DialogWindowKind::Settings => (800.0, 560.0),
             DialogWindowKind::Diagnostics => (740.0, 520.0),
             DialogWindowKind::Remotes => (580.0, 440.0),
             DialogWindowKind::InteractiveRebase => (600.0, 520.0),
@@ -7071,14 +7120,28 @@ impl GraftWindow {
         cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
                 let any_handle: AnyWindowHandle = handle.into();
+                let still_open = this
+                    .update(cx, |view, _| {
+                        view.dialog_windows_opening.remove(&kind);
+                        let open = view.is_dialog_open(kind);
+                        if open {
+                            view.dialog_windows.insert(kind, any_handle);
+                            view.sync_observability_counters();
+                        }
+                        open
+                    })
+                    .unwrap_or(false);
                 cx.update(|cx| {
-                    configure_windows_dialog_window(any_handle, owner_window_handle, cx);
-                });
-                let _ = this.update(cx, |view, _| {
-                    view.dialog_windows_opening.remove(&kind);
-                    if view.is_dialog_open(kind) {
-                        view.dialog_windows.insert(kind, any_handle);
-                        view.sync_observability_counters();
+                    if still_open {
+                        configure_windows_dialog_window(any_handle, owner_window_handle, cx);
+                        let _ = any_handle.update(cx, |_, window, _| {
+                            window.activate_window();
+                            window.refresh();
+                        });
+                    } else {
+                        let _ = any_handle.update(cx, |_, window, _| {
+                            window.remove_window();
+                        });
                     }
                 });
             }
@@ -7093,6 +7156,23 @@ impl GraftWindow {
     }
 
     pub(crate) fn sync_native_dialog_windows(&mut self, cx: &mut Context<Self>) {
+        let live_windows = cx.windows();
+        let mut pruned = false;
+        for kind in DialogWindowKind::ALL {
+            let is_open = self.is_dialog_open(kind);
+            if let Some(&handle) = self.dialog_windows.get(&kind)
+                && (!is_open || !live_windows.contains(&handle))
+            {
+                self.dialog_windows.remove(&kind);
+                pruned = true;
+            }
+            if !is_open {
+                self.dialog_windows_opening.remove(&kind);
+            }
+        }
+        if pruned {
+            self.sync_observability_counters();
+        }
         for kind in DialogWindowKind::ALL {
             if self.is_dialog_open(kind)
                 && !self.dialog_windows.contains_key(&kind)
@@ -7229,6 +7309,7 @@ impl GraftWindow {
         self.commit_log_current_branch_only = false;
         self.commit_log_multi_branch_filter.clear();
         self.commit_log_branch_filter = branch.clone();
+        self.commit_log_branch_filter_tip = None;
 
         if let Some(ref ref_name) = branch
             && self.has_valid_repo
@@ -7238,6 +7319,7 @@ impl GraftWindow {
                 .branches
                 .iter()
                 .find(|b| b.name == *ref_name)
+                .filter(|b| !b.short_oid.is_empty())
                 .is_some_and(|b| {
                     self.workbench
                         .commits
@@ -7264,6 +7346,8 @@ impl GraftWindow {
                             return;
                         }
                         if let Ok(commits) = res {
+                            view.commit_log_branch_filter_tip =
+                                commits.first().map(|c| c.oid.clone());
                             if !commits.is_empty() {
                                 view.workbench.append_shared_commits(commits);
                             }
@@ -10756,7 +10840,10 @@ impl GraftWindow {
                 let tab_id_activate = tab.id.clone();
                 let tab_id_close = tab.id.clone();
                 let tab_id_ctx = tab.id.clone();
+                let (icon_path, icon_color) = Self::agent_preset_icon(tab.preset, p);
                 let state_dot = Self::agent_state_color(tab.state, p);
+                let show_state_dot =
+                    !tab.alive || tab.state != graft_agent_manager::state::AgentState::Idle;
 
                 let drag_payload = DragCenterTab {
                     kind: CenterTabKind::Terminal,
@@ -10836,11 +10923,30 @@ impl GraftWindow {
                     )
                     .child(
                         div()
-                            .w(p.s(6.0))
-                            .h(p.s(6.0))
-                            .rounded_full()
+                            .relative()
+                            .w(p.s(15.0))
+                            .h(p.s(15.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .flex_shrink_0()
-                            .bg(rgb(state_dot)),
+                            .child(p.icon(
+                                icon_path,
+                                graft_ui_shell::components::IconSize::Sm,
+                                icon_color,
+                            ))
+                            .when(show_state_dot, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .right(px(-2.0))
+                                        .bottom(px(-2.0))
+                                        .w(p.s(5.0))
+                                        .h(p.s(5.0))
+                                        .rounded_full()
+                                        .bg(rgb(state_dot)),
+                                )
+                            }),
                     )
                     .child(
                         div()

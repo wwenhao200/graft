@@ -204,6 +204,7 @@ pub(crate) struct CommitLogCacheKey {
     pub active_branch: Option<String>,
     pub current_only: bool,
     pub branch_filter: Option<String>,
+    pub branch_filter_tip: Option<String>,
     pub multi_branches: Vec<String>,
     pub author_filter: Option<String>,
     pub date_filter: crate::workbench::CommitDateFilter,
@@ -436,6 +437,7 @@ impl GraftWindow {
             active_branch: active_branch.map(ToOwned::to_owned),
             current_only,
             branch_filter: branch_filter.map(ToOwned::to_owned),
+            branch_filter_tip: self.commit_log_branch_filter_tip.clone(),
             multi_branches: multi_branches.clone(),
             author_filter: author_filter.map(ToOwned::to_owned),
             date_filter,
@@ -539,21 +541,31 @@ impl GraftWindow {
                 }
             }
 
+            let resolve_ref_short_oid = |ref_name: &str| -> Option<&str> {
+                self.workbench
+                    .branches
+                    .iter()
+                    .find(|b| b.name == ref_name)
+                    .map(|b| b.short_oid.as_str())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        (branch_filter == Some(ref_name))
+                            .then_some(self.commit_log_branch_filter_tip.as_deref())
+                            .flatten()
+                    })
+            };
             let branch_reachable_oids: Option<HashSet<String>> = if !multi_branches.is_empty() {
                 let mut union = HashSet::new();
                 for ref_name in multi_branches {
-                    if let Some(b) = self.workbench.branches.iter().find(|b| b.name == *ref_name) {
-                        union.extend(reachable_commit_oids(&self.workbench.commits, &b.short_oid));
+                    if let Some(short_oid) = resolve_ref_short_oid(ref_name) {
+                        union.extend(reachable_commit_oids(&self.workbench.commits, short_oid));
                     }
                 }
                 Some(union)
             } else {
                 branch_filter.map(|ref_name| {
-                    self.workbench
-                        .branches
-                        .iter()
-                        .find(|b| b.name == ref_name)
-                        .map(|b| reachable_commit_oids(&self.workbench.commits, &b.short_oid))
+                    resolve_ref_short_oid(ref_name)
+                        .map(|short_oid| reachable_commit_oids(&self.workbench.commits, short_oid))
                         .unwrap_or_default()
                 })
             };

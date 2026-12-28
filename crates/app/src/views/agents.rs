@@ -1,18 +1,76 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::views::terminal::OpenTerminalTab;
 use crate::workbench::{CenterTab, GraftWindow};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use graft_agent_manager::presets::AgentPreset;
+use graft_agent_manager::state::AgentState;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IntBadge, IntButton, IntButtonVariant, IntListRow, IntPanelHeader, IntSpeedSearchBar,
-    IntTextField, IntUiPalette, ScrollableElement,
+    IconSize, IntButton, IntButtonVariant, IntPanelHeader, IntSpeedSearchBar, IntTextField,
+    IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
 
+fn format_elapsed_compact(started_at: std::time::Instant) -> String {
+    let secs = started_at.elapsed().as_secs();
+    if secs < 60 {
+        "<1m".to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
 impl GraftWindow {
-    /// Left-dock `Agents` panel: minimal live terminal/agent session list + quick launch presets.
+    /// Brand SVG asset path and accent color for each agent/terminal preset.
+    pub(crate) fn agent_preset_icon(preset: AgentPreset, p: &IntUiPalette) -> (&'static str, u32) {
+        let t = p.tokens;
+        match preset {
+            AgentPreset::ClaudeCode => ("icons/ui/agents/claude.svg", 0xD97757),
+            AgentPreset::Codex => ("icons/ui/agents/codex.svg", 0x10A37F),
+            AgentPreset::GeminiCli => ("icons/ui/agents/gemini.svg", 0x4E8CFF),
+            AgentPreset::Copilot => ("icons/ui/agents/copilot.svg", t.text_primary),
+            AgentPreset::OpenCode => ("icons/ui/agents/opencode.svg", 0xF59E0B),
+            AgentPreset::Pi => ("icons/ui/agents/pi.svg", 0xA78BFA),
+            AgentPreset::Terminal => ("icons/ui/terminal.svg", t.text_secondary),
+        }
+    }
+
+    /// Infer an `AgentPreset` from a reattached session's title or command line.
+    pub(crate) fn infer_agent_preset(title: &str, command: Option<&str>) -> AgentPreset {
+        let haystack = format!(
+            "{} {}",
+            title.to_ascii_lowercase(),
+            command.unwrap_or_default().to_ascii_lowercase()
+        );
+        if haystack.contains("claude") {
+            AgentPreset::ClaudeCode
+        } else if haystack.contains("codex") {
+            AgentPreset::Codex
+        } else if haystack.contains("gemini") {
+            AgentPreset::GeminiCli
+        } else if haystack.contains("copilot") {
+            AgentPreset::Copilot
+        } else if haystack.contains("opencode") {
+            AgentPreset::OpenCode
+        } else if haystack.split_whitespace().any(|tok| tok == "pi")
+            || haystack.ends_with("/pi")
+            || haystack.ends_with("\\pi")
+        {
+            AgentPreset::Pi
+        } else {
+            AgentPreset::Terminal
+        }
+    }
+
+    /// Left-dock `Agents` panel modeled on Herdr: worktree-grouped live sessions with per-agent
+    /// brand icons, elapsed time, compact status ring/dot, quick restart/close, and 1-click launch.
     pub(crate) fn render_agents_panel(
         &self,
         p: &IntUiPalette,
@@ -24,12 +82,40 @@ impl GraftWindow {
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
 
         let total = self.open_terminal_tabs.len();
-        let filtered: Vec<_> = self
+        let filtered: Vec<&OpenTerminalTab> = self
             .open_terminal_tabs
             .iter()
             .filter(|tab| !speed_active || self.shell.speed_search.matches(&tab.title))
             .collect();
         let matched = filtered.len();
+
+        // Group sessions by worktree/repo folder name while preserving creation order.
+        let mut groups: Vec<(String, Vec<&OpenTerminalTab>)> = Vec::new();
+        for tab in filtered {
+            let group_name = tab
+                .worktree_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            if let Some((_, items)) = groups.iter_mut().find(|(name, _)| *name == group_name) {
+                items.push(tab);
+            } else {
+                groups.push((group_name, vec![tab]));
+            }
+        }
+
+        // Quick-launch presets: available installed agents + Terminal.
+        let mut quick_presets: Vec<AgentPreset> = self
+            .detected_agent_presets
+            .iter()
+            .filter(|item| item.available)
+            .map(|item| item.preset)
+            .collect();
+        quick_presets.push(AgentPreset::Terminal);
+
+        let mut row_counter = 0usize;
 
         div()
             .id("agents-tool-window")
@@ -56,18 +142,10 @@ impl GraftWindow {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_size(p.font(15.0))
-                            .text_color(rgb(if self.terminal_launcher_open {
-                                t.text_bright
-                            } else {
-                                t.text_secondary
-                            }))
                             .when(self.terminal_launcher_open, |el| {
                                 el.bg(rgb(t.hover_surface))
                             })
-                            .hover(move |s| {
-                                s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
-                            })
+                            .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -82,7 +160,15 @@ impl GraftWindow {
                                     }
                                 }),
                             )
-                            .child("+"),
+                            .child(p.icon(
+                                "icons/ui/plus.svg",
+                                IconSize::Sm,
+                                if self.terminal_launcher_open {
+                                    t.text_bright
+                                } else {
+                                    t.text_secondary
+                                },
+                            )),
                     ),
             )
             .child(
@@ -100,72 +186,286 @@ impl GraftWindow {
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .p(p.s(4.0))
+                            .px(p.s(6.0))
+                            .py(p.s(4.0))
                             .flex()
                             .flex_col()
                             .gap(p.s(2.0))
                             .overflow_scrollbar()
-                            .when(filtered.is_empty(), |el| {
+                            .when(groups.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .p(p.s(10.0))
-                                        .text_size(p.font(13.0))
+                                        .px(p.s(8.0))
+                                        .py(p.s(14.0))
+                                        .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_muted))
                                         .child(translate("agents.no_sessions")),
                                 )
                             })
-                            .children(filtered.into_iter().enumerate().map(|(idx, tab)| {
-                                let id = tab.id.clone();
-                                let selected =
-                                    self.active_center_tab == CenterTab::Terminal(tab.id.clone());
-                                let state_col = Self::agent_state_color(tab.state, p);
-                                let hl = if speed_active {
-                                    self.shell.speed_search.match_ranges(&tab.title)
-                                } else {
-                                    Vec::new()
-                                };
+                            .children(groups.into_iter().enumerate().map(
+                                |(g_idx, (group_name, tabs))| {
+                                    let rows: Vec<AnyElement> = tabs
+                                        .into_iter()
+                                        .map(|tab| {
+                                            let idx = row_counter;
+                                            row_counter += 1;
+                                            let id_activate = tab.id.clone();
+                                            let id_restart = tab.id.clone();
+                                            let id_close = tab.id.clone();
+                                            let selected = self.active_center_tab
+                                                == CenterTab::Terminal(tab.id.clone());
+                                            let (icon_path, icon_color) =
+                                                Self::agent_preset_icon(tab.preset, p);
+                                            let state_col = if tab.alive {
+                                                Self::agent_state_color(tab.state, p)
+                                            } else {
+                                                t.text_muted
+                                            };
+                                            let is_solid_dot = tab.alive
+                                                && matches!(
+                                                    tab.state,
+                                                    AgentState::Blocked | AgentState::Done
+                                                );
+                                            let elapsed = format_elapsed_compact(tab.started_at);
+                                            let alive = tab.alive;
 
-                                let wt_name = tab
-                                    .worktree_path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                let row_label = if wt_name.is_empty() {
-                                    tab.title.clone()
-                                } else {
-                                    format!("{} · {wt_name}", tab.title)
-                                };
+                                            let row_bg = if selected {
+                                                if pane_active {
+                                                    t.selected_active
+                                                } else {
+                                                    t.selected_inactive
+                                                }
+                                            } else {
+                                                0
+                                            };
 
-                                IntListRow::new(format!("agent-row-{idx}"), p)
-                                    .height(self.shell.row_height_px)
-                                    .selected(selected, pane_active)
-                                    .leading(
-                                        div()
-                                            .w(p.s(7.0))
-                                            .h(p.s(7.0))
-                                            .rounded_full()
-                                            .bg(rgb(state_col))
-                                            .flex_shrink_0(),
-                                    )
-                                    .label(row_label)
-                                    .highlight_ranges(hl)
-                                    .trailing(IntBadge::colored(
-                                        Self::agent_state_label(tab.state),
-                                        t.hover_surface,
-                                        state_col,
-                                    ))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.active_center_tab = CenterTab::Terminal(id.clone());
-                                        this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                                        if let Some(target) =
-                                            this.open_terminal_tabs.iter().find(|t| t.id == id)
-                                        {
-                                            target.focus(window, cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                            })),
+                                            div()
+                                                .id(SharedString::from(format!("agent-row-{idx}")))
+                                                .w_full()
+                                                .min_w_0()
+                                                .h(p.s(28.0))
+                                                .px(p.s(8.0))
+                                                .rounded(p.s(6.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(p.s(7.0))
+                                                .cursor_pointer()
+                                                .when(selected, |el| el.bg(rgb(row_bg)))
+                                                .when(!selected, |el| {
+                                                    el.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.active_center_tab =
+                                                            CenterTab::Terminal(
+                                                                id_activate.clone(),
+                                                            );
+                                                        this.shell.set_active_pane(
+                                                            ActivePane::DiffOrMerge,
+                                                        );
+                                                        if let Some(target) = this
+                                                            .open_terminal_tabs
+                                                            .iter()
+                                                            .find(|t| t.id == id_activate)
+                                                        {
+                                                            target.focus(window, cx);
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                                .child(p.icon(
+                                                    icon_path,
+                                                    IconSize::Sm,
+                                                    if alive { icon_color } else { t.text_muted },
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_size(p.font(13.0))
+                                                        .font_weight(if selected {
+                                                            FontWeight::MEDIUM
+                                                        } else {
+                                                            FontWeight::NORMAL
+                                                        })
+                                                        .text_color(rgb(if selected {
+                                                            t.text_bright
+                                                        } else if alive {
+                                                            t.text_primary
+                                                        } else {
+                                                            t.text_muted
+                                                        }))
+                                                        .child(tab.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_size(p.font(11.0))
+                                                        .text_color(rgb(t.text_muted))
+                                                        .child(elapsed),
+                                                )
+                                                .child(if is_solid_dot {
+                                                    div()
+                                                        .w(p.s(8.0))
+                                                        .h(p.s(8.0))
+                                                        .rounded_full()
+                                                        .flex_shrink_0()
+                                                        .bg(rgb(state_col))
+                                                } else {
+                                                    div()
+                                                        .w(p.s(9.0))
+                                                        .h(p.s(9.0))
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(rgb(state_col))
+                                                        .flex_shrink_0()
+                                                })
+                                                .when(!alive, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "agent-row-restart-{idx}"
+                                                            )))
+                                                            .w(p.s(18.0))
+                                                            .h(p.s(18.0))
+                                                            .rounded(p.s(4.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .flex_shrink_0()
+                                                            .cursor_pointer()
+                                                            .hover(move |s| {
+                                                                s.bg(rgb(t.hover_surface))
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.restart_terminal_tab(
+                                                                        &id_restart,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(p.icon(
+                                                                "icons/ui/refresh.svg",
+                                                                IconSize::Xs,
+                                                                t.text_secondary,
+                                                            )),
+                                                    )
+                                                })
+                                                .when(selected || !alive, |el| {
+                                                    el.child(
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "agent-row-close-{idx}"
+                                                            )))
+                                                            .w(p.s(18.0))
+                                                            .h(p.s(18.0))
+                                                            .rounded(p.s(4.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .flex_shrink_0()
+                                                            .cursor_pointer()
+                                                            .hover(move |s| {
+                                                                s.bg(rgb(t.hover_surface))
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.close_center_terminal_tab(
+                                                                        &id_close, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(p.icon(
+                                                                "icons/ui/close.svg",
+                                                                IconSize::Xs,
+                                                                t.text_muted,
+                                                            )),
+                                                    )
+                                                })
+                                                .into_any_element()
+                                        })
+                                        .collect();
+
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(p.s(1.0))
+                                        .when(g_idx > 0, |el| el.pt(p.s(6.0)))
+                                        .child(
+                                            div()
+                                                .px(p.s(8.0))
+                                                .py(p.s(3.0))
+                                                .text_size(p.font(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .child(group_name),
+                                        )
+                                        .children(rows)
+                                },
+                            )),
+                    )
+                    // Compact bottom quick-launch strip with per-agent brand icons.
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .px(p.s(8.0))
+                            .py(p.s(6.0))
+                            .border_t_1()
+                            .border_color(rgb(t.hairline_border))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(p.s(4.0))
+                            .children(quick_presets.into_iter().enumerate().map(
+                                |(q_idx, preset)| {
+                                    let (icon_path, icon_color) =
+                                        Self::agent_preset_icon(preset, p);
+                                    let label = if preset == AgentPreset::Terminal {
+                                        translate("terminal.launcher.terminal")
+                                    } else {
+                                        preset.display_name().to_string()
+                                    };
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "agents-quick-launch-{q_idx}"
+                                        )))
+                                        .h(p.s(24.0))
+                                        .px(p.s(7.0))
+                                        .rounded(p.s(5.0))
+                                        .border_1()
+                                        .border_color(rgb(t.hairline_border))
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(5.0))
+                                        .cursor_pointer()
+                                        .hover(move |s| {
+                                            s.bg(rgb(t.hover_surface))
+                                                .border_color(rgb(t.island_border))
+                                        })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.launch_terminal_tab(preset, window, cx);
+                                        }))
+                                        .child(p.icon(icon_path, IconSize::Sm, icon_color))
+                                        .child(
+                                            div()
+                                                .text_size(p.font(12.0))
+                                                .text_color(rgb(t.text_secondary))
+                                                .whitespace_nowrap()
+                                                .child(label),
+                                        )
+                                },
+                            )),
                     ),
             )
             .when(speed_active, |el| {

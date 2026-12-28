@@ -141,6 +141,7 @@ impl GitReadPool {
                 "--topo-order",
                 "--format=%H%x1f%P%x1f%s%x1f%an%x1f%ct%x1e",
                 &limit_arg,
+                "--",
             ],
         )
         .await?;

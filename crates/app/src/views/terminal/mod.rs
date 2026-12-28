@@ -124,7 +124,12 @@ impl TerminalShapedLineCache {
             &[sample_run],
             None,
         );
-        let cell_w = (sample.width / 10.0).max(px(5.0));
+        let raw_cell_w = (f32::from(sample.width) / 10.0).max(5.0);
+        let cell_w = if scale_factor > 0.0 {
+            px((raw_cell_w * scale_factor).ceil() / scale_factor)
+        } else {
+            px(raw_cell_w.ceil())
+        };
         let cell_h = px((f32::from(code_font_size) * 1.38).round().max(14.0));
         self.cached_cell_metrics =
             Some((font_family.clone(), size_bits, scale_bits, cell_w, cell_h));
@@ -767,7 +772,9 @@ impl Render for TerminalPaneView {
 
                 let inner_w = f32::from(bounds.size.width).max(cell_w_px * 20.0);
                 let inner_h = f32::from(bounds.size.height).max(cell_h_px * 4.0);
-                let next_cols = (inner_w / cell_w_px).floor().clamp(20.0, 400.0) as u16;
+                let next_cols = ((inner_w - 2.0).max(0.0) / cell_w_px)
+                    .floor()
+                    .clamp(20.0, 400.0) as u16;
                 let next_rows = (inner_h / cell_h_px).floor().clamp(4.0, 200.0) as u16;
                 let prev = dims_cell.get();
                 if prev != (next_cols, next_rows) {
@@ -901,7 +908,10 @@ impl Render for TerminalPaneView {
                     let segments = cache.get_or_shape_row(row_hash, || {
                         let mut out = Vec::new();
                         for run in runs {
-                            if run.text.is_empty() || run.text.bytes().all(|b| b == b' ') {
+                            if run.text.is_empty()
+                                || (!run.underline
+                                    && run.text.chars().all(|c| c == ' ' || c == '\u{00A0}'))
+                            {
                                 continue;
                             }
                             let fg_color = if run.is_cursor
@@ -941,6 +951,34 @@ impl Render for TerminalPaneView {
                                 let mut seg_buf = String::new();
                                 for (offset, ch) in run.text.chars().enumerate() {
                                     let col = run.start_col + offset;
+                                    // Treat NBSP (and plain space when not underlined) as an
+                                    // explicit column break so DirectWrite `force_width` never
+                                    // collides adjacent glyphs after leading/NBSP spacing.
+                                    if ch == '\u{00A0}' || (!run.underline && ch == ' ') {
+                                        if !seg_buf.is_empty() {
+                                            let seg_run = TextRun {
+                                                len: seg_buf.len(),
+                                                font: font.clone(),
+                                                color: fg_hsla,
+                                                background_color: None,
+                                                underline,
+                                                strikethrough: None,
+                                            };
+                                            let shaped = text_system.shape_line(
+                                                SharedString::from(std::mem::take(&mut seg_buf)),
+                                                code_font_size,
+                                                &[seg_run],
+                                                Some(cell_w),
+                                            );
+                                            out.push(CachedRowSegment::Shaped {
+                                                start_col: seg_start_col,
+                                                x_offset: px(0.0),
+                                                shaped: std::rc::Rc::new(shaped),
+                                            });
+                                        }
+                                        seg_start_col = col + 1;
+                                        continue;
+                                    }
                                     let sprite = is_sprite_char(ch);
                                     let fitted = if sprite {
                                         None
@@ -1037,8 +1075,19 @@ impl Render for TerminalPaneView {
                                 }
                                 continue;
                             }
+                            let (effective_start_col, effective_text) =
+                                if !run.underline && !is_wide {
+                                    let leading_spaces =
+                                        run.text.bytes().take_while(|&b| b == b' ').count();
+                                    (run.start_col + leading_spaces, &run.text[leading_spaces..])
+                                } else {
+                                    (run.start_col, run.text.as_str())
+                                };
+                            if effective_text.is_empty() {
+                                continue;
+                            }
                             let text_run = TextRun {
-                                len: run.text.len(),
+                                len: effective_text.len(),
                                 font,
                                 color: fg_hsla,
                                 background_color: None,
@@ -1047,13 +1096,13 @@ impl Render for TerminalPaneView {
                             };
                             let force_width = if is_wide { None } else { Some(cell_w) };
                             let shaped = text_system.shape_line(
-                                SharedString::from(run.text.clone()),
+                                SharedString::from(effective_text.to_owned()),
                                 code_font_size,
                                 &[text_run],
                                 force_width,
                             );
                             out.push(CachedRowSegment::Shaped {
-                                start_col: run.start_col,
+                                start_col: effective_start_col,
                                 x_offset: px(0.0),
                                 shaped: std::rc::Rc::new(shaped),
                             });
@@ -1705,11 +1754,11 @@ impl Render for TerminalPaneView {
 pub struct OpenTerminalTab {
     pub id: String,
     pub title: String,
-    #[allow(dead_code)]
     pub preset: AgentPreset,
     pub worktree_path: PathBuf,
     pub state: AgentState,
     pub alive: bool,
+    pub started_at: std::time::Instant,
     pub view: Entity<TerminalPaneView>,
 }
 
@@ -1843,6 +1892,7 @@ impl GraftWindow {
                             worktree_path: wt_path,
                             state: AgentState::Working,
                             alive: true,
+                            started_at: std::time::Instant::now(),
                             view,
                         });
                         this.active_center_tab = CenterTab::Terminal(tab_id);
@@ -1977,13 +2027,15 @@ impl GraftWindow {
                     } else {
                         info.name.clone()
                     };
+                    let preset = Self::infer_agent_preset(&title, info.command.as_deref());
                     this.open_terminal_tabs.push(OpenTerminalTab {
                         id: info.id,
                         title,
-                        preset: AgentPreset::Terminal,
+                        preset,
                         worktree_path: info.cwd,
                         state,
                         alive: true,
+                        started_at: std::time::Instant::now(),
                         view,
                     });
                 }
@@ -2094,6 +2146,7 @@ impl GraftWindow {
                         worktree_path: wt_path,
                         state: AgentState::Working,
                         alive: true,
+                        started_at: std::time::Instant::now(),
                         view,
                     });
                     this.active_center_tab = CenterTab::Terminal(tab_id);
@@ -2243,12 +2296,11 @@ impl GraftWindow {
                                     .gap(p.s(8.0))
                                     .text_size(p.font(13.0))
                                     .text_color(rgb(t.text_primary))
-                                    .child(
-                                        div()
-                                            .font_family(p.mono_font.clone())
-                                            .text_color(rgb(t.text_secondary))
-                                            .child(">_"),
-                                    )
+                                    .child(p.icon(
+                                        "icons/ui/terminal.svg",
+                                        graft_ui_shell::components::IconSize::Sm,
+                                        t.text_secondary,
+                                    ))
                                     .child(translate("terminal.launcher.terminal")),
                             )
                             .child(
@@ -2272,6 +2324,7 @@ impl GraftWindow {
                         let preset = item.preset;
                         let available = item.available;
                         let kbd_selected = preset_kbd_indices[idx] == Some(selected_idx);
+                        let (icon_path, icon_color) = Self::agent_preset_icon(preset, p);
                         let trailing = if let Some(digit) = item.shortcut_digit {
                             digit.to_string()
                         } else {
@@ -2306,6 +2359,11 @@ impl GraftWindow {
                                     } else {
                                         t.text_muted
                                     }))
+                                    .child(p.icon(
+                                        icon_path,
+                                        graft_ui_shell::components::IconSize::Sm,
+                                        if available { icon_color } else { t.text_muted },
+                                    ))
                                     .child(preset.display_name()),
                             )
                             .child(

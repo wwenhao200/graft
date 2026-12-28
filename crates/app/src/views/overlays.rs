@@ -74,7 +74,6 @@ fn category_label(cat: SettingsCategory) -> String {
         SettingsCategory::Editor => translate("settings.cat.editor"),
         SettingsCategory::Git => translate("settings.cat.git"),
         SettingsCategory::Worktrees => translate("settings.cat.worktrees"),
-        SettingsCategory::Agents => translate("settings.cat.agents"),
         SettingsCategory::Diagnostics => translate("settings.cat.diagnostics"),
         SettingsCategory::Keymap => translate("settings.cat.keymap"),
         SettingsCategory::Updates => translate("settings.updates"),
@@ -130,7 +129,6 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
             "watcher",
         ],
         SettingsCategory::Worktrees => &["worktree", "template", "path", "folder"],
-        SettingsCategory::Agents => &["agent", "claude", "codex", "gemini", "opencode", "cli"],
         SettingsCategory::Diagnostics => &[
             "diagnostics",
             "observability",
@@ -1359,51 +1357,6 @@ impl GraftWindow {
                         ),
                 )
                 .into_any_element(),
-            SettingsCategory::Agents => {
-                let presets = [
-                    ("Claude Code", "claude"),
-                    ("Codex CLI", "codex"),
-                    ("Gemini CLI", "gemini"),
-                    ("OpenCode", "opencode"),
-                ];
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(p.s(8.0))
-                    .children(presets.into_iter().map(|(name, bin)| {
-                        div()
-                            .h(p.s(34.0))
-                            .px(p.s(10.0))
-                            .rounded(p.s(6.0))
-                            .bg(rgb(t.panel_surface))
-                            .border_1()
-                            .border_color(rgb(t.hairline_border))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(p.s(8.0))
-                                    .child(p.icon("icons/ui/agent.svg", IconSize::Sm, t.accent))
-                                    .child(
-                                        div()
-                                            .text_size(p.font(13.0))
-                                            .text_color(rgb(t.text_primary))
-                                            .child(name),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .child(bin),
-                            )
-                    }))
-                    .into_any_element()
-            }
             SettingsCategory::Diagnostics => {
                 let local_enabled = draft.telemetry.local_diagnostics_enabled;
                 let remote_enabled = draft.telemetry.remote_upload_enabled;
@@ -1740,7 +1693,11 @@ impl GraftWindow {
                         UpdaterButtonAction::Disabled,
                     ),
                     crate::workbench::AppUpdateState::Downloaded { version, .. } => (
-                        translate("updater.open_file_btn"),
+                        if cfg!(target_os = "windows") {
+                            translate("updater.restart_update_btn")
+                        } else {
+                            translate("updater.open_file_btn")
+                        },
                         Some(format!("v{version}")),
                         UpdaterButtonAction::Open,
                     ),
@@ -1750,6 +1707,8 @@ impl GraftWindow {
                         UpdaterButtonAction::Check,
                     ),
                 };
+                let is_primary_update_btn = update_action == UpdaterButtonAction::Download
+                    || (cfg!(target_os = "windows") && update_action == UpdaterButtonAction::Open);
                 div()
                     .w_full()
                     .min_w_0()
@@ -1774,7 +1733,7 @@ impl GraftWindow {
                             .gap(p.s(10.0))
                             .child(
                                 IntButton::new("set-updater-action-btn", update_btn_label, p)
-                                    .variant(if update_action == UpdaterButtonAction::Download {
+                                    .variant(if is_primary_update_btn {
                                         IntButtonVariant::Primary
                                     } else {
                                         IntButtonVariant::Secondary
@@ -1829,8 +1788,8 @@ impl GraftWindow {
 
         IntModalDialog::new("settings-dialog-card", translate("settings.title"), p)
             .native_window()
-            .width(760.0)
-            .height(540.0)
+            .width(800.0)
+            .height(560.0)
             .card_bg(t.island_bg)
             .header_bar(true)
             .flush_body()
@@ -1844,7 +1803,7 @@ impl GraftWindow {
                     cx.notify();
                 }
             }))
-            // Two-Column Body (`220px` sidebar + scrollable right pane)
+            // Two-Column Body (`210px` Int UI panel-surface sidebar + `island_bg` right pane)
             .body(
                 div()
                     .flex_1()
@@ -1854,51 +1813,59 @@ impl GraftWindow {
                     .overflow_hidden()
                     .child(
                         div()
-                            .w(p.s(220.0))
+                            .w(p.s(210.0))
                             .h_full()
                             .flex_shrink_0()
-                            .bg(rgb(t.island_bg))
+                            .bg(rgb(t.panel_surface))
                             .border_r_1()
                             .border_color(rgb(t.hairline_border))
-                            .py(p.s(10.0))
                             .flex()
                             .flex_col()
-                            .gap(p.s(8.0))
                             .child(
-                                div().px(p.s(10.0)).child(
-                                    IntTextField::new("settings-search-field", p)
-                                        .focused(
-                                            self.settings_search_input
-                                                .focus_handle(cx)
-                                                .is_focused(window),
-                                        )
-                                        .leading_icon("icons/ui/search.svg")
-                                        .clearable(
-                                            !self.settings_search_query.is_empty(),
-                                            cx.listener(|this, _, window, cx| {
-                                                this.settings_search_query.clear();
-                                                this.settings_search_input.update(cx, |inp, cx| {
-                                                    inp.set_value("", window, cx)
-                                                });
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .input(&self.settings_search_input),
-                                ),
+                                div()
+                                    .h(p.s(38.0))
+                                    .px(p.s(8.0))
+                                    .border_b_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .child(
+                                        IntTextField::new("settings-search-field", p)
+                                            .compact()
+                                            .focused(
+                                                self.settings_search_input
+                                                    .focus_handle(cx)
+                                                    .is_focused(window),
+                                            )
+                                            .leading_icon("icons/ui/search.svg")
+                                            .clearable(
+                                                !self.settings_search_query.is_empty(),
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.settings_search_query.clear();
+                                                    this.settings_search_input
+                                                        .update(cx, |inp, cx| {
+                                                            inp.set_value("", window, cx)
+                                                        });
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .input(&self.settings_search_input),
+                                    ),
                             )
                             .child(
                                 div().flex_1().min_h_0().child(
                                     div()
                                         .id("settings-left-nav-scroll")
                                         .size_full()
-                                        .px(p.s(6.0))
+                                        .p(p.s(6.0))
                                         .flex()
                                         .flex_col()
                                         .gap(p.s(2.0))
                                         .children(visible_categories.into_iter().map(|cat| {
                                             let selected = cat == active_cat;
                                             IntListRow::new(format!("set-cat-{cat:?}"), p)
-                                                .height(28)
+                                                .height(26)
                                                 .selected(selected, true)
                                                 .label(category_label(cat))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1912,25 +1879,44 @@ impl GraftWindow {
                             ),
                     )
                     .child(
-                        div().flex_1().min_w_0().h_full().child(
-                            div()
-                                .id("settings-right-scroll")
-                                .size_full()
-                                .px(p.s(20.0))
-                                .py(p.s(16.0))
-                                .flex()
-                                .flex_col()
-                                .gap(p.s(16.0))
-                                .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .bg(rgb(t.island_bg))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .h(p.s(38.0))
+                                    .px(p.s(20.0))
+                                    .border_b_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .text_size(p.font(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(t.text_bright))
+                                            .child(category_label(active_cat)),
+                                    ),
+                            )
+                            .child(
+                                div().flex_1().min_h_0().child(
                                     div()
-                                        .text_size(p.font(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(t.text_bright))
-                                        .child(category_label(active_cat)),
-                                )
-                                .child(right_body)
-                                .overflow_y_scrollbar(),
-                        ),
+                                        .id("settings-right-scroll")
+                                        .size_full()
+                                        .px(p.s(20.0))
+                                        .py(p.s(14.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(p.s(12.0))
+                                        .child(right_body)
+                                        .overflow_y_scrollbar(),
+                                ),
+                            ),
                     ),
             )
             // 48px Footer (`Reset to Defaults` left, OS-specific `OK / Cancel / Apply` right)
@@ -1939,7 +1925,7 @@ impl GraftWindow {
                     .h(p.s(48.0))
                     .w_full()
                     .px(p.s(16.0))
-                    .bg(rgb(t.island_bg))
+                    .bg(rgb(t.popover_surface))
                     .border_t_1()
                     .border_color(rgb(t.hairline_border))
                     .flex()
@@ -1960,7 +1946,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32))
                             .child(btn_cancel)
                             .child(btn_apply)
                             .child(btn_ok)
@@ -1968,7 +1954,7 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32))
                             .child(btn_ok)
                             .child(btn_cancel)
                             .child(btn_apply)

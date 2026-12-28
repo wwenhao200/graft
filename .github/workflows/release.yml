@@ -54,6 +54,7 @@ jobs:
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
           $stage = "dist/stage"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/graft.exe" "$stage/graft.exe"
@@ -93,6 +94,26 @@ jobs:
           Copy-Item "LICENSE", "NOTICE", "README.md" "$stage/"
           $archive = "dist/graft-$tag-windows-x86_64.zip"
           Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+
+          # Build Windows Inno Setup installer (supports interactive install & silent auto-update)
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup ISCC.exe not found" }
+          $stageAbs = (Resolve-Path $stage).Path
+          $distAbs = (Resolve-Path "dist").Path
+          $setupBase = "graft-$tag-windows-x86_64-setup"
+          & $iscc "/DMyAppVersion=$ver" "/DMyStageDir=$stageAbs" "/DMyOutputDir=$distAbs" "/DMyOutputBaseFilename=$setupBase" "scripts/graft-installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC installer build failed" }
+          $setupExe = "dist/$setupBase.exe"
+          if (-not (Test-Path $setupExe)) { throw "Expected installer not found: $setupExe" }
+
           Remove-Item -Recurse -Force $stage
       - name: Package, sign, and notarize macOS release bundle
         if: matrix.os == 'macos-latest'
@@ -246,10 +267,13 @@ jobs:
           cd release-assets
           sha256sum graft-* > SHA256SUMS.txt
           WIN_FILE="graft-${TAG}-windows-x86_64.zip"
+          WIN_SETUP_FILE="graft-${TAG}-windows-x86_64-setup.exe"
           MAC_FILE="graft-${TAG}-macos-aarch64.tar.gz"
           WIN_SHA=$(sha256sum "$WIN_FILE" | awk '{print $1}')
+          WIN_SETUP_SHA=$(sha256sum "$WIN_SETUP_FILE" | awk '{print $1}')
           MAC_SHA=$(sha256sum "$MAC_FILE" | awk '{print $1}')
           PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          BASE_URL="${{ github.server_url }}/${REPO}/releases/download/${TAG}"
           cat > latest.json <<EOF
           {
             "version": "${VER}",
@@ -258,11 +282,15 @@ jobs:
             "notes_zh": "Graft ${TAG} 桌面端正式包（JetBrains Int UI / Islands 风格）。",
             "platforms": {
               "windows-x86_64": {
-                "url": "https://github.com/${REPO}/releases/download/${TAG}/${WIN_FILE}",
+                "url": "${BASE_URL}/${WIN_FILE}",
                 "sha256": "${WIN_SHA}"
               },
+              "windows-x86_64-setup": {
+                "url": "${BASE_URL}/${WIN_SETUP_FILE}",
+                "sha256": "${WIN_SETUP_SHA}"
+              },
               "macos-aarch64": {
-                "url": "https://github.com/${REPO}/releases/download/${TAG}/${MAC_FILE}",
+                "url": "${BASE_URL}/${MAC_FILE}",
                 "sha256": "${MAC_SHA}"
               }
             }
