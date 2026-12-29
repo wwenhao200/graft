@@ -487,7 +487,8 @@ impl GraftWindow {
         };
 
         let cached_hit = self
-            .commit_log_render_cache
+            .commit_log_paging
+            .render_cache
             .borrow()
             .as_ref()
             .filter(|c| c.key == cache_key)
@@ -729,7 +730,7 @@ impl GraftWindow {
             let refs_rc = std::rc::Rc::new(refs_by_oid);
             let idx_rc = std::rc::Rc::new(filtered_indices);
             let head_rc = std::rc::Rc::new(head_reachable_oids);
-            *self.commit_log_render_cache.borrow_mut() = Some(CommitLogRenderCache {
+            *self.commit_log_paging.render_cache.borrow_mut() = Some(CommitLogRenderCache {
                 key: cache_key,
                 refs_by_oid: std::rc::Rc::clone(&refs_rc),
                 filtered_indices: std::rc::Rc::clone(&idx_rc),
@@ -749,12 +750,12 @@ impl GraftWindow {
         };
         let matched_count = filtered_rc.len();
         let show_filtered_load_more = has_active_filters
-            && self.has_more_commits
-            && !self.is_loading_more_commits
+            && self.commit_log_paging.has_more
+            && !self.commit_log_paging.is_loading_more
             && matched_count <= COMMIT_LOG_PREFETCH_ROWS;
         let virtual_row_count = commit_log_virtual_row_count(
             matched_count,
-            self.is_loading_more_commits || show_filtered_load_more,
+            self.commit_log_paging.is_loading_more || show_filtered_load_more,
         );
         let row_h = p.s_f32(self.shell.row_height_px as f32);
         let p_cloned = p.clone();
@@ -789,11 +790,11 @@ impl GraftWindow {
                                         range.end,
                                         matched_count,
                                         loaded_commits,
-                                        this.has_more_commits,
-                                        this.is_loading_more_commits,
-                                        this.commit_log_auto_load_watermark,
+                                        this.commit_log_paging.has_more,
+                                        this.commit_log_paging.is_loading_more,
+                                        this.commit_log_paging.auto_load_watermark,
                                     ) {
-                                        this.commit_log_auto_load_watermark = loaded_commits;
+                                        this.commit_log_paging.auto_load_watermark = loaded_commits;
                                         cx.spawn(async move |this, cx| {
                                             let _ = this.update(cx, |view, cx| {
                                                 view.load_more_commits(cx);
@@ -806,7 +807,7 @@ impl GraftWindow {
                                     for vis_idx in range {
                                         if vis_idx >= matched_count {
                                             let tt = p_cloned.tokens;
-                                            let is_loading_footer = this.is_loading_more_commits;
+                                            let is_loading_footer = this.commit_log_paging.is_loading_more;
                                             let label = if is_loading_footer {
                                                 translate("commit_log.loading_more")
                                             } else {
@@ -1186,10 +1187,10 @@ impl GraftWindow {
                                 },
                             ),
                         )
-                        .track_scroll(&self.commit_log_scroll_handle)
+                        .track_scroll(&self.commit_log_paging.scroll_handle)
                         .size_full(),
                     )
-                    .child(IntScrollbar::vertical(&self.commit_log_scroll_handle))
+                    .child(IntScrollbar::vertical(&self.commit_log_paging.scroll_handle))
                     .into_any_element()
         };
 

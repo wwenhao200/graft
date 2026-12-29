@@ -9,13 +9,13 @@ use crate::config::{
     AppSettings, AppState, UI_ZOOM_DEFAULT_PERCENT, UI_ZOOM_PRESETS, save_json_atomic,
 };
 pub(crate) use crate::window_state::{
-    ActiveBlamePopover, ChangesGroupKind, ChangesSelection, CommitCompareModalState,
-    CommitDateFilter, DiagnosticsTab, DialogWindowKind, DiffContent, DiffHighlightMode, DiffSource,
-    DiffStagedScope, DiffTextSelection, DiffViewMode, GitCommandLogEntry, LogColumn,
-    MergeSyntaxCache, PatchPreviewState, PendingBranchFilterModal, PendingConfirm,
-    PendingInteractiveRebaseModal, PendingPushModal, PendingRemotesModal, PendingResetModal,
-    PendingTextPrompt, RevisionBrowserState, SearchEverywhereScope, SettingsCategory,
-    SettingsDropdown, WelcomeNav,
+    ActiveBlamePopover, CenterDiffTab, CenterTab, ChangesGroupKind, ChangesSelection,
+    CommitCompareModalState, CommitDateFilter, DiagnosticsTab, DialogWindowKind, DiffContent,
+    DiffHighlightMode, DiffSource, DiffStagedScope, DiffTabKey, DiffTextSelection, DiffViewMode,
+    FsWatchKind, GitCommandLogEntry, LogColumn, MergeSyntaxCache, PatchPreviewState,
+    PendingBranchFilterModal, PendingConfirm, PendingInteractiveRebaseModal, PendingPushModal,
+    PendingRemotesModal, PendingResetModal, PendingTextPrompt, RevisionBrowserState,
+    SearchEverywhereScope, SettingsCategory, SettingsDropdown, WelcomeNav,
 };
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::Root;
@@ -347,53 +347,9 @@ pub(crate) struct ActiveContextMenu {
     pub target: ContextMenuTarget,
 }
 
-/// Unique identity key for an open Diff tab in the main center editor tab bar.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum DiffTabKey {
-    WorkingFile { path: String },
-    CommitFile { oid: String, path: String },
-}
-
-impl DiffTabKey {
-    pub(crate) fn path(&self) -> &str {
-        match self {
-            Self::WorkingFile { path } | Self::CommitFile { path, .. } => path,
-        }
-    }
-}
-
 /// Maximum number of inactive center Diff tabs that retain full raw bytes,
 /// parsed hunks, syntax cache, and render cache in memory.
 const MAX_CACHED_DIFF_TABS: usize = 8;
-
-/// Kind of filesystem change emitted by the multi-worktree watcher so pure
-/// working-tree edits only refresh `status` instead of reloading `git log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FsWatchKind {
-    WorkingTree,
-    GitMeta,
-}
-
-/// An open, closable Diff tab in the main center tab bar (deduplicated by `DiffTabKey`).
-#[derive(Debug, Clone)]
-pub(crate) struct CenterDiffTab {
-    pub key: DiffTabKey,
-    pub title: String,
-    pub source: DiffSource,
-    pub content: DiffContent,
-    pub syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
-    pub render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
-    pub last_used_seq: u64,
-}
-
-/// Active tab in the main center island: pinned `GitLog` (non-closable) or an open Diff tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CenterTab {
-    GitLog,
-    Diff(DiffTabKey),
-    File(String),
-    Terminal(String),
-}
 
 pub struct GraftWindow {
     pub(crate) repo_root: PathBuf,
@@ -410,9 +366,7 @@ pub struct GraftWindow {
     pub(crate) bg_rt: Arc<tokio::runtime::Runtime>,
     pub(crate) is_loading: bool,
     pub(crate) reload_pending: bool,
-    pub(crate) has_more_commits: bool,
-    pub(crate) is_loading_more_commits: bool,
-    pub(crate) commit_log_auto_load_watermark: usize,
+    pub(crate) commit_log_paging: crate::window_state::CommitLogPagingState,
     pub(crate) commit_log_filter: crate::window_state::CommitLogFilterState,
     pub(crate) active_toast: Option<ToastNotification>,
     pub(crate) toast_seq: u64,
@@ -425,8 +379,6 @@ pub struct GraftWindow {
     pub(crate) diff_opts: crate::window_state::DiffViewOptionsState,
     pub(crate) diff_viewport: crate::window_state::DiffViewportState,
     pub(crate) diff_data: crate::window_state::DiffContentState,
-    pub(crate) commit_log_render_cache:
-        std::cell::RefCell<Option<crate::views::commit_log::CommitLogRenderCache>>,
     pub(crate) file_viewer_scroll_handle: UniformListScrollHandle,
     pub(crate) welcome: crate::window_state::WelcomeState,
     pub(crate) repo_data: crate::window_state::RepoDataState,
@@ -439,12 +391,8 @@ pub struct GraftWindow {
     pub(crate) blame_hover: crate::window_state::BlameHoverState,
 
     pub(crate) windows: crate::window_state::WindowHandlesState,
-    pub(crate) open_diff_tabs: Vec<CenterDiffTab>,
-    pub(crate) diff_tab_access_seq: u64,
-    pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
-    pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
+    pub(crate) center_tabs: crate::window_state::CenterTabsState,
     pub(crate) terminal_launcher: crate::window_state::TerminalLauncherState,
-    pub(crate) active_center_tab: CenterTab,
     pub(crate) project_tree: crate::window_state::ProjectTreeState,
     pub(crate) file_find: crate::window_state::FileViewerFindState,
     pub(crate) last_window_title: String,
@@ -474,14 +422,12 @@ pub struct GraftWindow {
     pub(crate) settings_overlay: crate::window_state::SettingsOverlayState,
     pub(crate) diagnostics: crate::window_state::DiagnosticsState,
     pub(crate) update_state: AppUpdateState,
-    pub(crate) commit_log_scroll_handle: UniformListScrollHandle,
 
     // Focus, keyboard & text input entities
     pub(crate) focus_handle: FocusHandle,
     pub(crate) double_shift: DoubleShiftTracker,
     pub(crate) last_shift_down: bool,
-    pub(crate) worktree_branch_input: Entity<InputState>,
-    pub(crate) worktree_template_input: Entity<InputState>,
+    pub(crate) worktree_inputs: crate::window_state::WorktreeInputsState,
 
     // Isolated GPUI child view entities (pane-local repaints never invalidate GraftWindow)
     pub(crate) commit_log_view: Entity<crate::views::commit_log::CommitLogView>,
@@ -490,9 +436,7 @@ pub struct GraftWindow {
     pub(crate) file_editor_pane: Entity<crate::views::project_files::FileEditorPane>,
 
     // Event-driven filesystem watcher (zero idle polling)
-    pub(crate) auto_refresh_flag: Arc<AtomicBool>,
-    pub(crate) fs_tx: UnboundedSender<FsWatchKind>,
-    pub(crate) _fs_watcher: Option<RecommendedWatcher>,
+    pub(crate) fs_watcher: crate::window_state::FsWatcherState,
     pub(crate) _subscriptions: Vec<Subscription>,
 }
 
@@ -846,9 +790,7 @@ impl GraftWindow {
             bg_rt,
             is_loading: false,
             reload_pending: false,
-            has_more_commits: false,
-            is_loading_more_commits: false,
-            commit_log_auto_load_watermark: 0,
+            commit_log_paging: crate::window_state::CommitLogPagingState::default(),
             commit_log_filter: crate::window_state::CommitLogFilterState::new(
                 commit_log_filter_input,
                 initial_log_search_history,
@@ -866,7 +808,6 @@ impl GraftWindow {
             diff_opts: crate::window_state::DiffViewOptionsState::default(),
             diff_viewport: crate::window_state::DiffViewportState::new(initial_diff_split_ratio),
             diff_data: crate::window_state::DiffContentState::default(),
-            commit_log_render_cache: std::cell::RefCell::new(None),
             file_viewer_scroll_handle: UniformListScrollHandle::new(),
             welcome: crate::window_state::WelcomeState::new(welcome_search_input),
             repo_data: crate::window_state::RepoDataState::default(),
@@ -877,12 +818,8 @@ impl GraftWindow {
             blame_hover: crate::window_state::BlameHoverState::default(),
 
             windows: crate::window_state::WindowHandlesState::new(Some(window.window_handle())),
-            open_diff_tabs: Vec::new(),
-            diff_tab_access_seq: 0,
-            open_file_tabs: Vec::new(),
-            open_terminal_tabs: Vec::new(),
+            center_tabs: crate::window_state::CenterTabsState::default(),
             terminal_launcher: crate::window_state::TerminalLauncherState::default(),
-            active_center_tab: CenterTab::GitLog,
             project_tree: crate::window_state::ProjectTreeState::default(),
             file_find: crate::window_state::FileViewerFindState::new(
                 file_viewer_find_input,
@@ -912,19 +849,22 @@ impl GraftWindow {
             settings_overlay: crate::window_state::SettingsOverlayState::new(settings_search_input),
             diagnostics: crate::window_state::DiagnosticsState::default(),
             update_state: AppUpdateState::Idle,
-            commit_log_scroll_handle: UniformListScrollHandle::new(),
             focus_handle,
             double_shift: DoubleShiftTracker::default(),
             last_shift_down: false,
-            worktree_branch_input,
-            worktree_template_input,
+            worktree_inputs: crate::window_state::WorktreeInputsState::new(
+                worktree_branch_input,
+                worktree_template_input,
+            ),
             commit_log_view,
             diff_viewer_pane,
             diff_only_viewer_pane,
             file_editor_pane,
-            auto_refresh_flag,
-            fs_tx,
-            _fs_watcher: fs_watcher,
+            fs_watcher: crate::window_state::FsWatcherState::new(
+                auto_refresh_flag,
+                fs_tx,
+                fs_watcher,
+            ),
             _subscriptions: vec![
                 palette_sub,
                 picker_sub,
@@ -1049,15 +989,15 @@ impl GraftWindow {
 
     pub(crate) fn retarget_fs_watcher(&mut self) {
         if !self.has_valid_repo {
-            self._fs_watcher = None;
+            self.fs_watcher.watcher = None;
             return;
         }
         let active_wt = self.active_repo_path();
-        self._fs_watcher = Self::start_fs_watcher(
+        self.fs_watcher.watcher = Self::start_fs_watcher(
             &self.repo_root,
             &active_wt,
-            self.fs_tx.clone(),
-            Arc::clone(&self.auto_refresh_flag),
+            self.fs_watcher.tx.clone(),
+            Arc::clone(&self.fs_watcher.auto_refresh_flag),
         );
     }
 
@@ -1119,12 +1059,14 @@ impl GraftWindow {
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .worktree_branch_input
+                .worktree_inputs
+                .branch_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .worktree_template_input
+                .worktree_inputs
+                .template_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1189,7 +1131,8 @@ impl GraftWindow {
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .open_terminal_tabs
+                .center_tabs
+                .terminals
                 .iter()
                 .any(|tab| tab.view.read(cx).focus_handle.is_focused(window))
     }
@@ -1268,7 +1211,7 @@ impl GraftWindow {
             1 + u32::from(self.windows.diff.is_some()) + self.windows.dialogs.len() as u32;
         graft_observability::set_open_windows(open_windows);
         graft_observability::set_active_ptys(
-            (self.open_terminal_tabs.len() + self.agents.handles.len()) as u32,
+            (self.center_tabs.terminals.len() + self.agents.handles.len()) as u32,
         );
         let status_entries = self
             .workbench
@@ -1282,8 +1225,8 @@ impl GraftWindow {
                 status_entries,
                 changes_cache_kb: (self.changes_tree.flat_cache.estimated_heap_bytes() / 1024)
                     as u32,
-                diff_tabs: self.open_diff_tabs.len() as u32,
-                file_tabs: self.open_file_tabs.len() as u32,
+                diff_tabs: self.center_tabs.diffs.len() as u32,
+                file_tabs: self.center_tabs.files.len() as u32,
                 project_dir_entries: project_dir_entries as u32,
             },
         );
@@ -1849,7 +1792,7 @@ impl GraftWindow {
                 }
                 view.load_repo_op_and_remotes(cx);
                 view.refresh_continuous_diff_after_reload(cx);
-                if let CenterTab::File(active_file) = view.active_center_tab.clone() {
+                if let CenterTab::File(active_file) = view.center_tabs.active.clone() {
                     view.load_file_tab_git_gutter(active_file, cx);
                 }
                 view.sync_status_after_worktree_change();
@@ -1895,8 +1838,8 @@ impl GraftWindow {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
-                view.has_more_commits = total_emitted >= reload_commit_limit;
-                view.commit_log_auto_load_watermark = 0;
+                view.commit_log_paging.has_more = total_emitted >= reload_commit_limit;
+                view.commit_log_paging.auto_load_watermark = 0;
                 view.is_loading = false;
                 graft_observability::mark_first_repo_ready_now();
                 let status_count = view
@@ -1937,16 +1880,19 @@ impl GraftWindow {
     }
 
     pub(crate) fn load_more_commits(&mut self, cx: &mut Context<Self>) {
-        if !self.has_valid_repo || self.is_loading_more_commits || !self.has_more_commits {
+        if !self.has_valid_repo
+            || self.commit_log_paging.is_loading_more
+            || !self.commit_log_paging.has_more
+        {
             return;
         }
-        self.is_loading_more_commits = true;
+        self.commit_log_paging.is_loading_more = true;
         let req_gen = self.repo_generation;
         let repo = self.repo_root.clone();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         let offset = self.workbench.commits.len();
-        self.commit_log_auto_load_watermark = offset;
+        self.commit_log_paging.auto_load_watermark = offset;
         // When a branch filter is active, rendering rebuilds the filtered BFS + DAG
         // layout on every `dag_generation` bump. Batch the full page into a single
         // update instead of emitting 5 intermediate chunks of 200 commits.
@@ -1999,8 +1945,8 @@ impl GraftWindow {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
-                view.is_loading_more_commits = false;
-                view.has_more_commits = total_emitted >= COMMIT_LOG_PAGE_SIZE;
+                view.commit_log_paging.is_loading_more = false;
+                view.commit_log_paging.has_more = total_emitted >= COMMIT_LOG_PAGE_SIZE;
                 view.notify_commit_log(cx);
             });
         })
@@ -2099,7 +2045,7 @@ impl GraftWindow {
                         }
                     }
                 }
-                if let CenterTab::File(active_file) = view.active_center_tab.clone() {
+                if let CenterTab::File(active_file) = view.center_tabs.active.clone() {
                     view.load_file_tab_git_gutter(active_file, cx);
                 }
                 cx.notify();
@@ -2691,14 +2637,14 @@ impl GraftWindow {
 
     /// Deduplicated center Diff tab opener: activates an already-open tab for `key` instead of duplicating it.
     pub(crate) fn open_center_diff_tab(&mut self, key: DiffTabKey, cx: &mut Context<Self>) {
-        if self.open_diff_tabs.iter().any(|t| t.key == key) {
+        if self.center_tabs.diffs.iter().any(|t| t.key == key) {
             self.evict_excess_diff_tab_caches(&key);
             self.activate_center_diff_tab(key, cx);
             return;
         }
         let (fname, _) = crate::views::changes::split_file_dir_name(key.path());
         let last_used_seq = self.next_diff_tab_seq();
-        self.open_diff_tabs.push(CenterDiffTab {
+        self.center_tabs.diffs.push(CenterDiffTab {
             key: key.clone(),
             title: fname.to_string(),
             source: DiffSource::None,
@@ -2710,7 +2656,7 @@ impl GraftWindow {
         self.evict_excess_diff_tab_caches(&key);
         self.diff_data.compare_labels = None;
         self.clear_diff_hunk_status();
-        self.active_center_tab = CenterTab::Diff(key);
+        self.center_tabs.active = CenterTab::Diff(key);
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
         cx.notify();
     }
@@ -2741,13 +2687,19 @@ impl GraftWindow {
     /// Switch the main center tab bar to an already-open Diff tab and restore its cached diff.
     pub(crate) fn activate_center_diff_tab(&mut self, key: DiffTabKey, cx: &mut Context<Self>) {
         let next_seq = self.next_diff_tab_seq();
-        if let Some(tab) = self.open_diff_tabs.iter_mut().find(|t| t.key == key) {
+        if let Some(tab) = self.center_tabs.diffs.iter_mut().find(|t| t.key == key) {
             tab.last_used_seq = next_seq;
         }
-        if let Some(tab) = self.open_diff_tabs.iter().find(|t| t.key == key).cloned() {
+        if let Some(tab) = self
+            .center_tabs
+            .diffs
+            .iter()
+            .find(|t| t.key == key)
+            .cloned()
+        {
             self.diff_data.compare_labels = None;
             self.clear_diff_hunk_status();
-            self.active_center_tab = CenterTab::Diff(key.clone());
+            self.center_tabs.active = CenterTab::Diff(key.clone());
             self.shell.set_active_pane(ActivePane::DiffOrMerge);
             match &key {
                 DiffTabKey::WorkingFile { path } => {
@@ -2840,23 +2792,27 @@ impl GraftWindow {
 
     /// Close a closable Diff tab; if it was active, switch to the adjacent tab or back to pinned `Git Log`.
     pub(crate) fn close_center_diff_tab(&mut self, key: &DiffTabKey, cx: &mut Context<Self>) {
-        let Some(idx) = self.open_diff_tabs.iter().position(|t| &t.key == key) else {
+        let Some(idx) = self.center_tabs.diffs.iter().position(|t| &t.key == key) else {
             return;
         };
-        self.open_diff_tabs.remove(idx);
-        if self.active_center_tab == CenterTab::Diff(key.clone()) {
+        self.center_tabs.diffs.remove(idx);
+        if self.center_tabs.active == CenterTab::Diff(key.clone()) {
             self.diff_data.compare_labels = None;
             self.clear_diff_hunk_status();
             if let Some(next_tab) = self
-                .open_diff_tabs
+                .center_tabs
+                .diffs
                 .get(idx)
-                .or_else(|| idx.checked_sub(1).and_then(|i| self.open_diff_tabs.get(i)))
+                .or_else(|| {
+                    idx.checked_sub(1)
+                        .and_then(|i| self.center_tabs.diffs.get(i))
+                })
                 .cloned()
             {
                 self.activate_center_diff_tab(next_tab.key, cx);
                 return;
             } else {
-                self.active_center_tab = CenterTab::GitLog;
+                self.center_tabs.active = CenterTab::GitLog;
                 self.shell
                     .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
             }
@@ -2966,8 +2922,13 @@ impl GraftWindow {
 
     /// Open a deduplicated read-only syntax-highlighted file tab in the center editor tab bar.
     pub(crate) fn open_project_file_tab(&mut self, rel_path: String, cx: &mut Context<Self>) {
-        if self.open_file_tabs.iter().any(|t| t.rel_path == rel_path) {
-            self.active_center_tab = CenterTab::File(rel_path.clone());
+        if self
+            .center_tabs
+            .files
+            .iter()
+            .any(|t| t.rel_path == rel_path)
+        {
+            self.center_tabs.active = CenterTab::File(rel_path.clone());
             self.shell.set_active_pane(ActivePane::DiffOrMerge);
             self.load_file_tab_git_gutter(rel_path, cx);
             cx.notify();
@@ -2988,25 +2949,30 @@ impl GraftWindow {
                     return;
                 }
                 if let Some(tab) = tab {
-                    if !view.open_file_tabs.iter().any(|t| t.rel_path == rel_path) {
+                    if !view
+                        .center_tabs
+                        .files
+                        .iter()
+                        .any(|t| t.rel_path == rel_path)
+                    {
                         const MAX_OPEN_FILE_TABS: usize = 24;
-                        while view.open_file_tabs.len() >= MAX_OPEN_FILE_TABS {
-                            let evict_idx = view.open_file_tabs.iter().position(|t| {
+                        while view.center_tabs.files.len() >= MAX_OPEN_FILE_TABS {
+                            let evict_idx = view.center_tabs.files.iter().position(|t| {
                                 let is_active_editor = view.file_editor.path.as_deref()
                                     == Some(t.rel_path.as_str())
                                     && view.file_editor.dirty;
                                 !is_active_editor
                             });
                             if let Some(idx) = evict_idx {
-                                view.open_file_tabs.remove(idx);
+                                view.center_tabs.files.remove(idx);
                             } else {
                                 break;
                             }
                         }
-                        view.open_file_tabs.push(tab);
+                        view.center_tabs.files.push(tab);
                     }
                     crate::logging::record_breadcrumb("open_project_file_tab");
-                    view.active_center_tab = CenterTab::File(rel_path.clone());
+                    view.center_tabs.active = CenterTab::File(rel_path.clone());
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
                     view.load_file_tab_git_gutter(rel_path, cx);
                     view.sync_observability_counters();
@@ -3031,13 +2997,14 @@ impl GraftWindow {
 
     pub(crate) fn force_close_center_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
         let Some(idx) = self
-            .open_file_tabs
+            .center_tabs
+            .files
             .iter()
             .position(|t| t.rel_path == rel_path)
         else {
             return;
         };
-        self.open_file_tabs.remove(idx);
+        self.center_tabs.files.remove(idx);
         if self.file_editor.path.as_deref() == Some(rel_path) {
             self.file_editor.path = None;
             self.file_editor.dirty = false;
@@ -3046,19 +3013,18 @@ impl GraftWindow {
         if self.file_editor.loaded_path.as_deref() == Some(rel_path) {
             self.file_editor.loaded_path = None;
         }
-        if self.active_center_tab == CenterTab::File(rel_path.to_string()) {
-            if let Some(next_file) = self
-                .open_file_tabs
-                .get(idx)
-                .or_else(|| idx.checked_sub(1).and_then(|i| self.open_file_tabs.get(i)))
-            {
-                self.active_center_tab = CenterTab::File(next_file.rel_path.clone());
+        if self.center_tabs.active == CenterTab::File(rel_path.to_string()) {
+            if let Some(next_file) = self.center_tabs.files.get(idx).or_else(|| {
+                idx.checked_sub(1)
+                    .and_then(|i| self.center_tabs.files.get(i))
+            }) {
+                self.center_tabs.active = CenterTab::File(next_file.rel_path.clone());
                 self.shell.set_active_pane(ActivePane::DiffOrMerge);
-            } else if let Some(last_diff) = self.open_diff_tabs.last().cloned() {
+            } else if let Some(last_diff) = self.center_tabs.diffs.last().cloned() {
                 self.activate_center_diff_tab(last_diff.key, cx);
                 return;
             } else {
-                self.active_center_tab = CenterTab::GitLog;
+                self.center_tabs.active = CenterTab::GitLog;
                 self.shell
                     .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
             }
@@ -3070,13 +3036,14 @@ impl GraftWindow {
     pub(crate) fn close_other_center_tabs(&mut self, keep: &CenterTab, cx: &mut Context<Self>) {
         match keep {
             CenterTab::Diff(keep_key) => {
-                self.open_diff_tabs.retain(|t| &t.key == keep_key);
+                self.center_tabs.diffs.retain(|t| &t.key == keep_key);
                 let dirty_path = if self.file_editor.dirty {
                     self.file_editor.path.clone()
                 } else {
                     None
                 };
-                self.open_file_tabs
+                self.center_tabs
+                    .files
                     .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
                 if dirty_path.is_none() {
                     self.file_editor.path = None;
@@ -3088,7 +3055,7 @@ impl GraftWindow {
                 }
             }
             CenterTab::File(keep_path) => {
-                self.open_diff_tabs.clear();
+                self.center_tabs.diffs.clear();
                 let dirty_other = if self.file_editor.dirty
                     && self.file_editor.path.as_deref() != Some(keep_path.as_str())
                 {
@@ -3096,10 +3063,10 @@ impl GraftWindow {
                 } else {
                     None
                 };
-                self.open_file_tabs.retain(|t| {
+                self.center_tabs.files.retain(|t| {
                     t.rel_path == *keep_path || dirty_other.as_deref() == Some(t.rel_path.as_str())
                 });
-                self.active_center_tab = CenterTab::File(keep_path.clone());
+                self.center_tabs.active = CenterTab::File(keep_path.clone());
                 self.shell.set_active_pane(ActivePane::DiffOrMerge);
                 cx.notify();
                 if let Some(dirty) = dirty_other {
@@ -3107,15 +3074,15 @@ impl GraftWindow {
                 }
             }
             CenterTab::Terminal(keep_id) => {
-                self.open_diff_tabs.clear();
-                self.open_file_tabs.clear();
-                for tab in &self.open_terminal_tabs {
+                self.center_tabs.diffs.clear();
+                self.center_tabs.files.clear();
+                for tab in &self.center_tabs.terminals {
                     if &tab.id != keep_id {
                         tab.detach(cx);
                     }
                 }
-                self.open_terminal_tabs.retain(|t| &t.id == keep_id);
-                self.active_center_tab = CenterTab::Terminal(keep_id.clone());
+                self.center_tabs.terminals.retain(|t| &t.id == keep_id);
+                self.center_tabs.active = CenterTab::Terminal(keep_id.clone());
                 self.shell.set_active_pane(ActivePane::DiffOrMerge);
                 cx.notify();
             }
@@ -3128,20 +3095,25 @@ impl GraftWindow {
     /// Ordered list of all closable center tabs in exact visual left-to-right order.
     pub(crate) fn ordered_closable_center_tabs(&self) -> Vec<CenterTab> {
         let mut tabs = Vec::with_capacity(
-            self.open_diff_tabs.len() + self.open_file_tabs.len() + self.open_terminal_tabs.len(),
+            self.center_tabs.diffs.len()
+                + self.center_tabs.files.len()
+                + self.center_tabs.terminals.len(),
         );
         tabs.extend(
-            self.open_diff_tabs
+            self.center_tabs
+                .diffs
                 .iter()
                 .map(|t| CenterTab::Diff(t.key.clone())),
         );
         tabs.extend(
-            self.open_file_tabs
+            self.center_tabs
+                .files
                 .iter()
                 .map(|t| CenterTab::File(t.rel_path.clone())),
         );
         tabs.extend(
-            self.open_terminal_tabs
+            self.center_tabs
+                .terminals
                 .iter()
                 .map(|t| CenterTab::Terminal(t.id.clone())),
         );
@@ -3187,14 +3159,16 @@ impl GraftWindow {
             }
         }
 
-        self.open_diff_tabs
+        self.center_tabs
+            .diffs
             .retain(|t| !close_diffs.contains(&t.key));
-        for tab in &self.open_terminal_tabs {
+        for tab in &self.center_tabs.terminals {
             if close_terms.contains(&tab.id) {
                 tab.detach(cx);
             }
         }
-        self.open_terminal_tabs
+        self.center_tabs
+            .terminals
             .retain(|t| !close_terms.contains(&t.id));
 
         let dirty_to_prompt = if self.file_editor.dirty
@@ -3205,7 +3179,7 @@ impl GraftWindow {
         } else {
             None
         };
-        self.open_file_tabs.retain(|t| {
+        self.center_tabs.files.retain(|t| {
             !close_files.contains(&t.rel_path)
                 || dirty_to_prompt.as_deref() == Some(t.rel_path.as_str())
         });
@@ -3220,22 +3194,22 @@ impl GraftWindow {
             self.file_editor.loaded_path = None;
         }
 
-        let active_was_closed = to_close.iter().any(|t| t == &self.active_center_tab);
+        let active_was_closed = to_close.iter().any(|t| t == &self.center_tabs.active);
         if active_was_closed {
             match fallback_tab {
                 CenterTab::Diff(key) => {
                     self.activate_center_diff_tab(key.clone(), cx);
                 }
                 CenterTab::File(path) => {
-                    self.active_center_tab = CenterTab::File(path.clone());
+                    self.center_tabs.active = CenterTab::File(path.clone());
                     self.shell.set_active_pane(ActivePane::DiffOrMerge);
                 }
                 CenterTab::Terminal(id) => {
-                    self.active_center_tab = CenterTab::Terminal(id.clone());
+                    self.center_tabs.active = CenterTab::Terminal(id.clone());
                     self.shell.set_active_pane(ActivePane::DiffOrMerge);
                 }
                 CenterTab::GitLog => {
-                    self.active_center_tab = CenterTab::GitLog;
+                    self.center_tabs.active = CenterTab::GitLog;
                     self.shell
                         .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
                 }
@@ -3279,22 +3253,23 @@ impl GraftWindow {
 
     /// Close all closable center Diff and File tabs, returning focus to pinned `Git Log`.
     pub(crate) fn close_all_center_tabs(&mut self, cx: &mut Context<Self>) {
-        self.open_diff_tabs.clear();
-        for tab in &self.open_terminal_tabs {
+        self.center_tabs.diffs.clear();
+        for tab in &self.center_tabs.terminals {
             tab.detach(cx);
         }
-        self.open_terminal_tabs.clear();
+        self.center_tabs.terminals.clear();
         let dirty_path = if self.file_editor.dirty {
             self.file_editor.path.clone()
         } else {
             None
         };
-        self.open_file_tabs
+        self.center_tabs
+            .files
             .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
         if dirty_path.is_none() {
             self.file_editor.path = None;
             self.file_editor.loaded_path = None;
-            self.active_center_tab = CenterTab::GitLog;
+            self.center_tabs.active = CenterTab::GitLog;
             self.shell
                 .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
         }
@@ -3354,15 +3329,16 @@ impl GraftWindow {
     }
 
     fn next_diff_tab_seq(&mut self) -> u64 {
-        self.diff_tab_access_seq = self.diff_tab_access_seq.wrapping_add(1);
-        self.diff_tab_access_seq
+        self.center_tabs.diff_access_seq = self.center_tabs.diff_access_seq.wrapping_add(1);
+        self.center_tabs.diff_access_seq
     }
 
     /// Evict heavy diff payloads (raw bytes, parsed hunks, syntax/render caches) from
     /// the least-recently-used inactive tabs once more than `MAX_CACHED_DIFF_TABS` remain cached.
     fn evict_excess_diff_tab_caches(&mut self, active_key: &DiffTabKey) {
         let mut cached: Vec<(usize, u64)> = self
-            .open_diff_tabs
+            .center_tabs
+            .diffs
             .iter()
             .enumerate()
             .filter(|(_, t)| &t.key != active_key && !matches!(t.source, DiffSource::None))
@@ -3375,7 +3351,7 @@ impl GraftWindow {
         cached.sort_by_key(|&(_, seq)| seq);
         let to_evict = cached.len() - keep_inactive;
         for (idx, _) in cached.into_iter().take(to_evict) {
-            if let Some(tab) = self.open_diff_tabs.get_mut(idx) {
+            if let Some(tab) = self.center_tabs.diffs.get_mut(idx) {
                 tab.source = DiffSource::None;
                 tab.content = DiffContent::Empty;
                 tab.syntax_cache = None;
@@ -3387,7 +3363,7 @@ impl GraftWindow {
     /// Persist the current diff state into the matching open center Diff tab cache.
     pub(crate) fn sync_diff_tab_cache(&mut self, key: &DiffTabKey) {
         let next_seq = self.next_diff_tab_seq();
-        if let Some(tab) = self.open_diff_tabs.iter_mut().find(|t| &t.key == key) {
+        if let Some(tab) = self.center_tabs.diffs.iter_mut().find(|t| &t.key == key) {
             tab.source = self.diff_data.source.clone();
             tab.content = self.diff_data.content.clone();
             tab.syntax_cache = self.diff_data.syntax_cache.clone();
@@ -3400,11 +3376,11 @@ impl GraftWindow {
     /// Open (or focus & refresh) the dedicated IntelliJ-style separate Diff window,
     /// closing the in-window Diff tab so the detached window is the single active Diff view.
     pub(crate) fn open_diff_in_separate_window(&mut self, cx: &mut Context<Self>) {
-        if let CenterTab::Diff(key) = self.active_center_tab.clone() {
-            if let Some(idx) = self.open_diff_tabs.iter().position(|t| t.key == key) {
-                self.open_diff_tabs.remove(idx);
+        if let CenterTab::Diff(key) = self.center_tabs.active.clone() {
+            if let Some(idx) = self.center_tabs.diffs.iter().position(|t| t.key == key) {
+                self.center_tabs.diffs.remove(idx);
             }
-            self.active_center_tab = CenterTab::GitLog;
+            self.center_tabs.active = CenterTab::GitLog;
             self.shell
                 .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
             cx.notify();
@@ -3516,7 +3492,7 @@ impl GraftWindow {
             true,
             Some((old_bytes.len() + new_bytes.len()) as u64),
         );
-        if let CenterTab::Diff(active_key) = self.active_center_tab.clone() {
+        if let CenterTab::Diff(active_key) = self.center_tabs.active.clone() {
             self.sync_diff_tab_cache(&active_key);
         }
     }
@@ -3543,7 +3519,7 @@ impl GraftWindow {
         let mut exited_ids = Vec::new();
         let mut terminal_actions = Vec::new();
         for id in ids {
-            if let Some(tab) = self.open_terminal_tabs.iter_mut().find(|t| t.id == *id) {
+            if let Some(tab) = self.center_tabs.terminals.iter_mut().find(|t| t.id == *id) {
                 let outcome = tab
                     .view
                     .update(cx, |pane, pane_cx| pane.drain_stream(pane_cx));
@@ -3599,8 +3575,11 @@ impl GraftWindow {
                     if repo_root.join(&rel).is_file() {
                         self.open_project_file_tab(rel.clone(), cx);
                         if let Some(ln) = line
-                            && let Some(tab) =
-                                self.open_file_tabs.iter_mut().find(|t| t.rel_path == rel)
+                            && let Some(tab) = self
+                                .center_tabs
+                                .files
+                                .iter_mut()
+                                .find(|t| t.rel_path == rel)
                         {
                             tab.selected_line = Some(ln);
                         }
@@ -3792,7 +3771,7 @@ impl GraftWindow {
         self.branches_tree.search_input.update(cx, |input, cx| {
             input.set_placeholder(translate("branches.search_placeholder"), window, cx);
         });
-        self.worktree_branch_input.update(cx, |input, cx| {
+        self.worktree_inputs.branch_input.update(cx, |input, cx| {
             input.set_placeholder(translate("worktree.branch_placeholder"), window, cx);
         });
         self.agents.input.update(cx, |input, cx| {
@@ -4138,9 +4117,9 @@ impl GraftWindow {
         self.is_loading = false;
         self.reload_pending = false;
         self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
-        self.has_more_commits = false;
-        self.is_loading_more_commits = false;
-        self.commit_log_auto_load_watermark = 0;
+        self.commit_log_paging.has_more = false;
+        self.commit_log_paging.is_loading_more = false;
+        self.commit_log_paging.auto_load_watermark = 0;
         self.commit_selection.selected_oid = None;
         self.commit_selection.selected_oids.clear();
         self.commit_selection.anchor_oid = None;
@@ -4157,7 +4136,7 @@ impl GraftWindow {
         self.diff_data.syntax_cache = None;
         self.diff_data.render_cache = None;
         self.invalidate_continuous_diff_state();
-        *self.commit_log_render_cache.borrow_mut() = None;
+        *self.commit_log_paging.render_cache.borrow_mut() = None;
         self.diff_data.active_hunk_idx = 0;
         self.diff_data.blame_lines.clear();
         self.diff_data.blame_loaded_for = None;
@@ -4177,8 +4156,8 @@ impl GraftWindow {
         self.repo_data.op_state = None;
         self.repo_data.remotes.clear();
         self.modals.revision_browser = None;
-        self.open_diff_tabs.clear();
-        self.open_file_tabs.clear();
+        self.center_tabs.diffs.clear();
+        self.center_tabs.files.clear();
         self.file_editor.path = None;
         self.file_editor.loaded_path = None;
         self.file_editor.dirty = false;
@@ -4198,7 +4177,7 @@ impl GraftWindow {
         self.project_tree.git_tint_files.clear();
         self.project_tree.git_tint_dirs.clear();
         self.project_tree.selected_path = None;
-        self.active_center_tab = CenterTab::GitLog;
+        self.center_tabs.active = CenterTab::GitLog;
         self.merge.active = None;
         self.merge.active_chunk_id = None;
         self.merge.syntax_cache = None;
@@ -4274,7 +4253,7 @@ impl GraftWindow {
     pub(crate) fn close_repository(&mut self, cx: &mut Context<Self>) {
         self.repo_root = PathBuf::new();
         self.has_valid_repo = false;
-        self._fs_watcher = None;
+        self.fs_watcher.watcher = None;
         self.reset_repo_session_state();
         self.state.last_repo_path = None;
         self.status_message = translate("project.no_repo");
@@ -4558,7 +4537,7 @@ impl GraftWindow {
                 )
             }
             ActivePane::DiffOrMerge | ActivePane::RightDock(RightPanel::Diff) => {
-                let path = match &self.active_center_tab {
+                let path = match &self.center_tabs.active {
                     CenterTab::File(p) => Some(p.as_str()),
                     _ => match &self.diff_data.source {
                         DiffSource::WorkingFile { path, .. }
@@ -4602,10 +4581,10 @@ impl GraftWindow {
 
     /// Return the working-tree path of the active center editor/diff tab if it appears in `status_entries`.
     pub(crate) fn opened_file_in_changes_path(&self) -> Option<String> {
-        let candidate = match &self.active_center_tab {
+        let candidate = match &self.center_tabs.active {
             CenterTab::File(path) => path.as_str(),
             CenterTab::Diff(key) => {
-                if let Some(tab) = self.open_diff_tabs.iter().find(|t| t.key == *key)
+                if let Some(tab) = self.center_tabs.diffs.iter().find(|t| t.key == *key)
                     && let DiffSource::WorkingFile { path, .. } = &tab.source
                 {
                     path.as_str()
@@ -4965,7 +4944,7 @@ impl GraftWindow {
             } else {
                 0.0
             };
-            if matches!(self.active_center_tab, CenterTab::Diff(_))
+            if matches!(self.center_tabs.active, CenterTab::Diff(_))
                 || self.shell.git_log_placement == GitLogPlacement::BottomDock
             {
                 (vp_w - left_w - right_w - 116.0).max(240.0)
@@ -5076,7 +5055,8 @@ impl GraftWindow {
             } else {
                 GitLogPlacement::MainCenter
             });
-        self.auto_refresh_flag
+        self.fs_watcher
+            .auto_refresh_flag
             .store(target.auto_refresh, Ordering::Relaxed);
         if let Some(window) = window {
             self.commit_composer.input.update(cx, |input, cx| {
@@ -5088,7 +5068,7 @@ impl GraftWindow {
             self.branch_picker.input.update(cx, |input, cx| {
                 input.set_placeholder(translate("toolbar.picker_search"), window, cx);
             });
-            self.worktree_branch_input.update(cx, |input, cx| {
+            self.worktree_inputs.branch_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("worktree.branch_placeholder"), window, cx);
             });
             self.agents.input.update(cx, |input, cx| {
@@ -5180,7 +5160,7 @@ impl GraftWindow {
         self.settings_overlay.search_query.clear();
         if let Some(win) = window {
             let tpl = committed.worktree_path_template.clone();
-            self.worktree_template_input.update(cx, |input, cx| {
+            self.worktree_inputs.template_input.update(cx, |input, cx| {
                 input.set_value(tpl, win, cx);
             });
             self.settings_overlay.search_input.update(cx, |input, cx| {
@@ -5200,7 +5180,7 @@ impl GraftWindow {
     ) {
         let defaults = AppSettings::default();
         let tpl = defaults.worktree_path_template.clone();
-        self.worktree_template_input.update(cx, |input, cx| {
+        self.worktree_inputs.template_input.update(cx, |input, cx| {
             input.set_value(tpl, window, cx);
         });
         self.apply_settings_runtime(&defaults, Some(window), cx);
@@ -5920,7 +5900,8 @@ impl GraftWindow {
 
     pub(crate) fn action_create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let branch = self
-            .worktree_branch_input
+            .worktree_inputs
+            .branch_input
             .read(cx)
             .value()
             .trim()
@@ -5933,7 +5914,7 @@ impl GraftWindow {
         let repo = self.repo_root.clone();
         let template = self.settings.worktree_path_template.clone();
         let target_path = worktree::resolve_worktree_path(&repo, &template, &branch);
-        self.worktree_branch_input.update(cx, |input, cx| {
+        self.worktree_inputs.branch_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
         let branch_exists = self.workbench.branches.iter().any(|b| b.name == branch);
@@ -6191,9 +6172,9 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let moved = match kind {
-            CenterTabKind::Diff => reorder_vec_item(&mut self.open_diff_tabs, from, to),
-            CenterTabKind::File => reorder_vec_item(&mut self.open_file_tabs, from, to),
-            CenterTabKind::Terminal => reorder_vec_item(&mut self.open_terminal_tabs, from, to),
+            CenterTabKind::Diff => reorder_vec_item(&mut self.center_tabs.diffs, from, to),
+            CenterTabKind::File => reorder_vec_item(&mut self.center_tabs.files, from, to),
+            CenterTabKind::Terminal => reorder_vec_item(&mut self.center_tabs.terminals, from, to),
         };
         if moved {
             cx.notify();
@@ -6851,7 +6832,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_filter_log_by_branch(&mut self, branch: String, cx: &mut Context<Self>) {
-        self.active_center_tab = CenterTab::GitLog;
+        self.center_tabs.active = CenterTab::GitLog;
         self.clear_diff_hunk_status();
         self.set_commit_log_branch_filter(Some(branch), cx);
     }
@@ -6865,7 +6846,7 @@ impl GraftWindow {
         self.shell.active_left_panel = Some(ToolPanel::Worktrees);
         self.shell
             .set_active_pane(ActivePane::LeftDock(ToolPanel::Worktrees));
-        self.worktree_branch_input.update(cx, |inp, cx| {
+        self.worktree_inputs.branch_input.update(cx, |inp, cx| {
             inp.set_value(branch, window, cx);
         });
         self.action_create_worktree(window, cx);
@@ -7688,7 +7669,8 @@ impl GraftWindow {
                         Ok(()) => {
                             if !is_dir {
                                 if let Some(tab) = self
-                                    .open_file_tabs
+                                    .center_tabs
+                                    .files
                                     .iter_mut()
                                     .find(|t| t.rel_path == old_rel)
                                 {
@@ -7696,8 +7678,8 @@ impl GraftWindow {
                                         &repo, &value,
                                     );
                                 }
-                                if self.active_center_tab == CenterTab::File(old_rel.clone()) {
-                                    self.active_center_tab = CenterTab::File(value.clone());
+                                if self.center_tabs.active == CenterTab::File(old_rel.clone()) {
+                                    self.center_tabs.active = CenterTab::File(value.clone());
                                 }
                                 if self.file_editor.path.as_deref() == Some(old_rel.as_str()) {
                                     self.file_editor.path = Some(value.clone());
@@ -9591,7 +9573,7 @@ impl GraftWindow {
             return;
         }
         if primary && !mods.shift && !mods.alt && key == "s" {
-            if let CenterTab::File(ref active_path) = self.active_center_tab
+            if let CenterTab::File(ref active_path) = self.center_tabs.active
                 && self.file_editor.path.as_deref() == Some(active_path.as_str())
             {
                 self.save_active_file_editor(cx);
@@ -9608,7 +9590,7 @@ impl GraftWindow {
             && !mods.shift
             && !mods.alt
             && matches!(key, "f" | "h" | "g")
-            && matches!(self.active_center_tab, CenterTab::File(_))
+            && matches!(self.center_tabs.active, CenterTab::File(_))
         {
             match key {
                 "f" => self.open_file_viewer_find(false, window, cx),
@@ -9791,7 +9773,7 @@ impl GraftWindow {
         };
         let focused = self.shell.active_pane == ActivePane::RightDock(panel);
         let center_showing_diff = self.shell.git_log_placement == GitLogPlacement::MainCenter
-            && matches!(self.active_center_tab, CenterTab::Diff(_));
+            && matches!(self.center_tabs.active, CenterTab::Diff(_));
         let inner = match panel {
             RightPanel::Diff
                 if center_showing_diff || !self.commit_details_ui.show_diff_preview =>
@@ -9898,7 +9880,7 @@ impl GraftWindow {
         } else {
             t.island_tab_inactive_border
         };
-        let git_log_active = self.active_center_tab == CenterTab::GitLog;
+        let git_log_active = self.center_tabs.active == CenterTab::GitLog;
         let git_log_ctx_target = matches!(
             self.context_menu.as_ref().map(|m| &m.target),
             Some(ContextMenuTarget::EditorTab {
@@ -9908,7 +9890,7 @@ impl GraftWindow {
 
         // Count duplicate file titles so we only append a short qualifier when needed.
         let mut title_counts: HashMap<&str, usize> = HashMap::new();
-        for tab in &self.open_diff_tabs {
+        for tab in &self.center_tabs.diffs {
             *title_counts.entry(tab.title.as_str()).or_insert(0) += 1;
         }
 
@@ -9945,7 +9927,7 @@ impl GraftWindow {
                 }),
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.active_center_tab = CenterTab::GitLog;
+                this.center_tabs.active = CenterTab::GitLog;
                 this.diff_data.compare_labels = None;
                 this.clear_diff_hunk_status();
                 this.shell
@@ -9992,8 +9974,8 @@ impl GraftWindow {
                     .child(translate("panel.git_log")),
             );
 
-        let diff_tabs = self.open_diff_tabs.iter().enumerate().map(|(idx, tab)| {
-            let is_active = self.active_center_tab == CenterTab::Diff(tab.key.clone());
+        let diff_tabs = self.center_tabs.diffs.iter().enumerate().map(|(idx, tab)| {
+            let is_active = self.center_tabs.active == CenterTab::Diff(tab.key.clone());
             let is_ctx_target = matches!(
                 self.context_menu.as_ref().map(|m| &m.target),
                 Some(ContextMenuTarget::EditorTab {
@@ -10176,11 +10158,11 @@ impl GraftWindow {
         });
 
         let mut file_title_counts: HashMap<&str, usize> = HashMap::new();
-        for tab in &self.open_file_tabs {
+        for tab in &self.center_tabs.files {
             *file_title_counts.entry(tab.title.as_str()).or_insert(0) += 1;
         }
-        let file_tabs = self.open_file_tabs.iter().enumerate().map(|(idx, tab)| {
-            let is_active = self.active_center_tab == CenterTab::File(tab.rel_path.clone());
+        let file_tabs = self.center_tabs.files.iter().enumerate().map(|(idx, tab)| {
+            let is_active = self.center_tabs.active == CenterTab::File(tab.rel_path.clone());
             let is_ctx_target = matches!(
                 self.context_menu.as_ref().map(|m| &m.target),
                 Some(ContextMenuTarget::EditorTab {
@@ -10262,7 +10244,7 @@ impl GraftWindow {
                     }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_center_tab = CenterTab::File(path_activate.clone());
+                    this.center_tabs.active = CenterTab::File(path_activate.clone());
                     this.shell.set_active_pane(ActivePane::DiffOrMerge);
                     cx.notify();
                 }))
@@ -10355,11 +10337,12 @@ impl GraftWindow {
         });
 
         let terminal_tabs = self
-            .open_terminal_tabs
+            .center_tabs
+            .terminals
             .iter()
             .enumerate()
             .map(|(idx, tab)| {
-                let is_active = self.active_center_tab == CenterTab::Terminal(tab.id.clone());
+                let is_active = self.center_tabs.active == CenterTab::Terminal(tab.id.clone());
                 let is_ctx_target = matches!(
                     self.context_menu.as_ref().map(|m| &m.target),
                     Some(ContextMenuTarget::EditorTab {
@@ -10425,10 +10408,11 @@ impl GraftWindow {
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.active_center_tab = CenterTab::Terminal(tab_id_activate.clone());
+                        this.center_tabs.active = CenterTab::Terminal(tab_id_activate.clone());
                         this.shell.set_active_pane(ActivePane::DiffOrMerge);
                         if let Some(t) = this
-                            .open_terminal_tabs
+                            .center_tabs
+                            .terminals
                             .iter()
                             .find(|t| t.id == tab_id_activate)
                         {
@@ -10546,7 +10530,7 @@ impl GraftWindow {
     ) -> AnyElement {
         let (focused, inner) = match self.shell.git_log_placement {
             GitLogPlacement::MainCenter => {
-                let focused = match self.active_center_tab {
+                let focused = match self.center_tabs.active {
                     CenterTab::GitLog => {
                         self.shell.active_pane
                             == commit_log_pane_id_for(self.shell.git_log_placement)
@@ -10555,7 +10539,7 @@ impl GraftWindow {
                         self.shell.active_pane == ActivePane::DiffOrMerge
                     }
                 };
-                let body = match &self.active_center_tab {
+                let body = match &self.center_tabs.active {
                     CenterTab::GitLog => self.commit_log_view.clone().into_any_element(),
                     CenterTab::Diff(_) => self.diff_only_viewer_pane.clone().into_any_element(),
                     CenterTab::File(_) => self.file_editor_pane.clone().into_any_element(),
@@ -10572,7 +10556,7 @@ impl GraftWindow {
                 (focused, tabbed)
             }
             GitLogPlacement::BottomDock => {
-                if let CenterTab::Terminal(id) = &self.active_center_tab {
+                if let CenterTab::Terminal(id) = &self.center_tabs.active {
                     let tabbed = div()
                         .size_full()
                         .flex()
@@ -10653,7 +10637,7 @@ impl Render for GraftWindow {
         } else if self.windows.diff.is_some() {
             "diff_detached".to_string()
         } else {
-            let center = match self.active_center_tab {
+            let center = match self.center_tabs.active {
                 CenterTab::GitLog => "git_log",
                 CenterTab::Diff(_) => "diff",
                 CenterTab::File(_) => "file_editor",
@@ -10770,7 +10754,7 @@ impl Render for GraftWindow {
 
         if has_repo
             && self.shell.workspace_mode == WorkspaceMode::Workbench
-            && let CenterTab::File(active_file_path) = self.active_center_tab.clone()
+            && let CenterTab::File(active_file_path) = self.center_tabs.active.clone()
             && self.file_editor.loaded_path.as_deref() != Some(active_file_path.as_str())
             && !self.file_editor.dirty
         {

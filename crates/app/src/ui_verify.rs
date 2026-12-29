@@ -1326,8 +1326,8 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             settle(100, cx).await;
                             let found = handle.update(cx, |_, _, cx| {
                                 view_task.read_with(cx, |v, _| {
-                                    v.open_terminal_tabs.last().map(|t| {
-                                        (t.id.clone(), v.active_center_tab.clone())
+                                    v.center_tabs.terminals.last().map(|t| {
+                                        (t.id.clone(), v.center_tabs.active.clone())
                                     })
                                 })
                             })?;
@@ -1350,7 +1350,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 if let Some(tab) = v
-                                    .open_terminal_tabs
+                                    .center_tabs.terminals
                                     .iter()
                                     .find(|t| t.id == launched_tab_id)
                                 {
@@ -1368,12 +1368,12 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             view_task.update(cx, |v, cx| {
                                 v.set_git_log_placement(GitLogPlacement::MainCenter, cx);
                                 v.close_center_terminal_tab(&launched_tab_id, cx);
-                                if !v.open_terminal_tabs.is_empty() {
+                                if !v.center_tabs.terminals.is_empty() {
                                     return Err(anyhow!(
                                         "expected open_terminal_tabs to be empty after close"
                                     ));
                                 }
-                                if v.active_center_tab != crate::workbench::CenterTab::GitLog {
+                                if v.center_tabs.active != crate::workbench::CenterTab::GitLog {
                                     return Err(anyhow!(
                                         "expected active_center_tab to return to GitLog after closing last terminal"
                                     ));
@@ -2132,7 +2132,7 @@ pub fn max_workers() -> usize {
                         // Release OS file-watcher handle so Windows allows deleting the temp repo dir
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, _| {
-                                v._fs_watcher = None;
+                                v.fs_watcher.watcher = None;
                             });
                         })?;
                         settle(120, cx).await;
@@ -2454,7 +2454,7 @@ pub fn max_workers() -> usize {
                         })?;
                         for _ in 0..30 {
                             let ready =
-                                view_task.read_with(cx, |v, _| !v.open_terminal_tabs.is_empty());
+                                view_task.read_with(cx, |v, _| !v.center_tabs.terminals.is_empty());
                             if ready {
                                 break;
                             }
@@ -2464,7 +2464,7 @@ pub fn max_workers() -> usize {
                         let term_id = handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 let tab = v
-                                    .open_terminal_tabs
+                                    .center_tabs.terminals
                                     .first()
                                     .ok_or_else(|| anyhow!("Terminal tab failed to launch"))?;
                                 let id = tab.id.clone();
@@ -2525,7 +2525,7 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.close_center_terminal_tab(&term_id, cx);
-                                if !v.open_terminal_tabs.is_empty() {
+                                if !v.center_tabs.terminals.is_empty() {
                                     return Err(anyhow!(
                                         "close_center_terminal_tab did not remove terminal tab"
                                     ));

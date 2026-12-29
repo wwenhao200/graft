@@ -16,11 +16,13 @@ use graft_diff_engine::{DiffHunk, DiffOptions};
 use graft_git_core::ops::{self, ReflogEntry};
 use graft_git_core::pool::{ChangeKind, CommitDetails};
 use graft_git_core::worktree::WorktreeRemovalGuard;
-use std::cell::Cell;
+use notify::RecommendedWatcher;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1256,4 +1258,129 @@ pub(crate) struct RepoDataState {
     pub(crate) remotes: Vec<(String, String)>,
     pub(crate) reflog_entries: Vec<ReflogEntry>,
     pub(crate) console_logs: VecDeque<GitCommandLogEntry>,
+}
+
+/// Unique identity key for an open Diff tab in the main center editor tab bar.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum DiffTabKey {
+    WorkingFile { path: String },
+    CommitFile { oid: String, path: String },
+}
+
+impl DiffTabKey {
+    pub(crate) fn path(&self) -> &str {
+        match self {
+            Self::WorkingFile { path } | Self::CommitFile { path, .. } => path,
+        }
+    }
+}
+
+/// Kind of filesystem change emitted by the multi-worktree watcher so pure
+/// working-tree edits only refresh `status` instead of reloading `git log`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FsWatchKind {
+    WorkingTree,
+    GitMeta,
+}
+
+/// An open, closable Diff tab in the main center tab bar (deduplicated by `DiffTabKey`).
+#[derive(Debug, Clone)]
+pub(crate) struct CenterDiffTab {
+    pub key: DiffTabKey,
+    pub title: String,
+    pub source: DiffSource,
+    pub content: DiffContent,
+    pub syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
+    pub render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
+    pub last_used_seq: u64,
+}
+
+/// Active tab in the main center island: pinned `GitLog` (non-closable) or an open Diff/File/Terminal tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CenterTab {
+    GitLog,
+    Diff(DiffTabKey),
+    File(String),
+    Terminal(String),
+}
+
+/// Open center tabs (Diff, File, Terminal) and active tab selection.
+pub(crate) struct CenterTabsState {
+    pub(crate) active: CenterTab,
+    pub(crate) diffs: Vec<CenterDiffTab>,
+    pub(crate) diff_access_seq: u64,
+    pub(crate) files: Vec<crate::views::project_files::CenterFileTab>,
+    pub(crate) terminals: Vec<crate::views::terminal::OpenTerminalTab>,
+}
+
+impl Default for CenterTabsState {
+    fn default() -> Self {
+        Self {
+            active: CenterTab::GitLog,
+            diffs: Vec::new(),
+            diff_access_seq: 0,
+            files: Vec::new(),
+            terminals: Vec::new(),
+        }
+    }
+}
+
+/// Commit log pagination, render cache, and virtualized scroll handle.
+pub(crate) struct CommitLogPagingState {
+    pub(crate) has_more: bool,
+    pub(crate) is_loading_more: bool,
+    pub(crate) auto_load_watermark: usize,
+    pub(crate) render_cache: RefCell<Option<crate::views::commit_log::CommitLogRenderCache>>,
+    pub(crate) scroll_handle: UniformListScrollHandle,
+}
+
+impl Default for CommitLogPagingState {
+    fn default() -> Self {
+        Self {
+            has_more: false,
+            is_loading_more: false,
+            auto_load_watermark: 0,
+            render_cache: RefCell::new(None),
+            scroll_handle: UniformListScrollHandle::new(),
+        }
+    }
+}
+
+/// Event-driven filesystem watcher state (zero idle polling).
+pub(crate) struct FsWatcherState {
+    pub(crate) auto_refresh_flag: Arc<AtomicBool>,
+    pub(crate) tx: UnboundedSender<FsWatchKind>,
+    pub(crate) watcher: Option<RecommendedWatcher>,
+}
+
+impl FsWatcherState {
+    pub(crate) fn new(
+        auto_refresh_flag: Arc<AtomicBool>,
+        tx: UnboundedSender<FsWatchKind>,
+        watcher: Option<RecommendedWatcher>,
+    ) -> Self {
+        Self {
+            auto_refresh_flag,
+            tx,
+            watcher,
+        }
+    }
+}
+
+/// Worktree creation and path-template text inputs.
+pub(crate) struct WorktreeInputsState {
+    pub(crate) branch_input: Entity<InputState>,
+    pub(crate) template_input: Entity<InputState>,
+}
+
+impl WorktreeInputsState {
+    pub(crate) fn new(
+        branch_input: Entity<InputState>,
+        template_input: Entity<InputState>,
+    ) -> Self {
+        Self {
+            branch_input,
+            template_input,
+        }
+    }
 }

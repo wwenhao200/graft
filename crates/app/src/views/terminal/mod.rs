@@ -1885,7 +1885,7 @@ impl GraftWindow {
                         let _ = window_handle.update(cx, |_, window, cx| {
                             fh_focus.focus(window, cx);
                         });
-                        this.open_terminal_tabs.push(OpenTerminalTab {
+                        this.center_tabs.terminals.push(OpenTerminalTab {
                             id: tab_id.clone(),
                             title: title.clone(),
                             preset,
@@ -1895,7 +1895,7 @@ impl GraftWindow {
                             started_at: std::time::Instant::now(),
                             view,
                         });
-                        this.active_center_tab = CenterTab::Terminal(tab_id);
+                        this.center_tabs.active = CenterTab::Terminal(tab_id);
                         this.shell.set_active_pane(ActivePane::DiffOrMerge);
                         this.status_message =
                             translate("terminal.status.started").replace("{title}", &title);
@@ -1913,15 +1913,15 @@ impl GraftWindow {
     }
 
     pub(crate) fn close_center_terminal_tab(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(pos) = self.open_terminal_tabs.iter().position(|t| t.id == id) {
-            let removed = self.open_terminal_tabs.remove(pos);
+        if let Some(pos) = self.center_tabs.terminals.iter().position(|t| t.id == id) {
+            let removed = self.center_tabs.terminals.remove(pos);
             removed.detach(cx);
         }
-        if self.active_center_tab == CenterTab::Terminal(id.to_string()) {
-            if let Some(last) = self.open_terminal_tabs.last() {
-                self.active_center_tab = CenterTab::Terminal(last.id.clone());
+        if self.center_tabs.active == CenterTab::Terminal(id.to_string()) {
+            if let Some(last) = self.center_tabs.terminals.last() {
+                self.center_tabs.active = CenterTab::Terminal(last.id.clone());
             } else {
-                self.active_center_tab = CenterTab::GitLog;
+                self.center_tabs.active = CenterTab::GitLog;
             }
         }
         cx.notify();
@@ -1935,7 +1935,8 @@ impl GraftWindow {
         }
         let repo_root = self.active_repo_path();
         let existing_ids: std::collections::HashSet<String> = self
-            .open_terminal_tabs
+            .center_tabs
+            .terminals
             .iter()
             .map(|t| t.id.clone())
             .collect();
@@ -1985,7 +1986,7 @@ impl GraftWindow {
             }
             let _ = this.update(cx, |this, cx| {
                 for (info, attach) in attached {
-                    if this.open_terminal_tabs.iter().any(|t| t.id == info.id) {
+                    if this.center_tabs.terminals.iter().any(|t| t.id == info.id) {
                         continue;
                     }
                     let wake_tx_pane = this.agents.wake_tx.clone();
@@ -2028,7 +2029,7 @@ impl GraftWindow {
                         info.name.clone()
                     };
                     let preset = Self::infer_agent_preset(&title, info.command.as_deref());
-                    this.open_terminal_tabs.push(OpenTerminalTab {
+                    this.center_tabs.terminals.push(OpenTerminalTab {
                         id: info.id,
                         title,
                         preset,
@@ -2047,12 +2048,12 @@ impl GraftWindow {
 
     /// Restart an exited terminal tab with its original preset & worktree path.
     pub(crate) fn restart_terminal_tab(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(pos) = self.open_terminal_tabs.iter().position(|t| t.id == id) else {
+        let Some(pos) = self.center_tabs.terminals.iter().position(|t| t.id == id) else {
             return;
         };
-        let preset = self.open_terminal_tabs[pos].preset;
-        let wt_path = self.open_terminal_tabs[pos].worktree_path.clone();
-        let removed = self.open_terminal_tabs.remove(pos);
+        let preset = self.center_tabs.terminals[pos].preset;
+        let wt_path = self.center_tabs.terminals[pos].worktree_path.clone();
+        let removed = self.center_tabs.terminals.remove(pos);
         removed.detach(cx);
 
         let spec = preset.launch_spec(&wt_path, Vec::new());
@@ -2139,7 +2140,7 @@ impl GraftWindow {
                         wake_tx: wake_tx_pane,
                         detached: false,
                     });
-                    this.open_terminal_tabs.push(OpenTerminalTab {
+                    this.center_tabs.terminals.push(OpenTerminalTab {
                         id: tab_id.clone(),
                         title: title.clone(),
                         preset,
@@ -2149,7 +2150,7 @@ impl GraftWindow {
                         started_at: std::time::Instant::now(),
                         view,
                     });
-                    this.active_center_tab = CenterTab::Terminal(tab_id);
+                    this.center_tabs.active = CenterTab::Terminal(tab_id);
                     this.status_message =
                         translate("terminal.status.restarted").replace("{title}", &title);
                     cx.notify();
@@ -2409,7 +2410,7 @@ impl GraftWindow {
 
     /// Embed the isolated GPUI `Entity<TerminalPaneView>` for the active terminal tab.
     pub(crate) fn render_terminal_tab_pane(&self, tab_id: &str) -> AnyElement {
-        let Some(tab) = self.open_terminal_tabs.iter().find(|t| t.id == tab_id) else {
+        let Some(tab) = self.center_tabs.terminals.iter().find(|t| t.id == tab_id) else {
             return div().size_full().into_any_element();
         };
         tab.view.clone().into_any_element()

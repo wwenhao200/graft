@@ -1327,11 +1327,12 @@ impl GraftWindow {
                 .child(
                     IntTextField::new("set-wt-template-field", p)
                         .focused(
-                            self.worktree_template_input
+                            self.worktree_inputs
+                                .template_input
                                 .focus_handle(cx)
                                 .is_focused(window),
                         )
-                        .input(&self.worktree_template_input),
+                        .input(&self.worktree_inputs.template_input),
                 )
                 .child(
                     div()
@@ -5895,9 +5896,9 @@ impl GraftWindow {
                 ]
             }
             ContextMenuTarget::EditorTab { tab } => {
-                let total_closable = self.open_diff_tabs.len()
-                    + self.open_file_tabs.len()
-                    + self.open_terminal_tabs.len();
+                let total_closable = self.center_tabs.diffs.len()
+                    + self.center_tabs.files.len()
+                    + self.center_tabs.terminals.len();
                 let is_closable = !matches!(tab, crate::workbench::CenterTab::GitLog);
                 let has_other_closable = if is_closable {
                     total_closable > 1
@@ -5972,7 +5973,7 @@ impl GraftWindow {
                         .with_icon("icons/ui/external.svg")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            if this.active_center_tab
+                            if this.center_tabs.active
                                 != crate::workbench::CenterTab::Diff(key_separate.clone())
                             {
                                 this.activate_center_diff_tab(key_separate.clone(), cx);
@@ -5997,7 +5998,7 @@ impl GraftWindow {
 
                 let rel_path_opt: Option<String> = match tab {
                     crate::workbench::CenterTab::Diff(key) => {
-                        if self.active_center_tab == *tab {
+                        if self.center_tabs.active == *tab {
                             match &self.diff_data.source {
                                 crate::workbench::DiffSource::WorkingFile { path, .. }
                                 | crate::workbench::DiffSource::CommitFile { path, .. } => {

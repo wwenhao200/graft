@@ -577,7 +577,7 @@ impl GraftWindow {
                                 cx.stop_propagation();
                                 if let Some(path) = this.commit_selection.selected_file.clone() {
                                     this.set_commit_log_path_filter(Some(path.clone()), cx);
-                                    this.active_center_tab = crate::workbench::CenterTab::GitLog;
+                                    this.center_tabs.active = crate::workbench::CenterTab::GitLog;
                                     this.show_balloon_toast(
                                         IntBannerKind::Info,
                                         "File History",

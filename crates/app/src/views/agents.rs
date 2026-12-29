@@ -81,9 +81,10 @@ impl GraftWindow {
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
 
-        let total = self.open_terminal_tabs.len();
+        let total = self.center_tabs.terminals.len();
         let filtered: Vec<&OpenTerminalTab> = self
-            .open_terminal_tabs
+            .center_tabs
+            .terminals
             .iter()
             .filter(|tab| !speed_active || self.shell.speed_search.matches(&tab.title))
             .collect();
@@ -213,7 +214,7 @@ impl GraftWindow {
                                             let id_activate = tab.id.clone();
                                             let id_restart = tab.id.clone();
                                             let id_close = tab.id.clone();
-                                            let selected = self.active_center_tab
+                                            let selected = self.center_tabs.active
                                                 == CenterTab::Terminal(tab.id.clone());
                                             let (icon_path, icon_color) =
                                                 Self::agent_preset_icon(tab.preset, p);
@@ -257,7 +258,7 @@ impl GraftWindow {
                                                 })
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
-                                                        this.active_center_tab =
+                                                        this.center_tabs.active =
                                                             CenterTab::Terminal(
                                                                 id_activate.clone(),
                                                             );
@@ -265,7 +266,8 @@ impl GraftWindow {
                                                             ActivePane::DiffOrMerge,
                                                         );
                                                         if let Some(target) = this
-                                                            .open_terminal_tabs
+                                                            .center_tabs
+                                                            .terminals
                                                             .iter()
                                                             .find(|t| t.id == id_activate)
                                                         {

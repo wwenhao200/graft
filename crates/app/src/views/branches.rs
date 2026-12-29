@@ -658,7 +658,7 @@ impl GraftWindow {
                                             this.commit_log_filter.branch_filter = None;
                                             this.commit_log_filter.multi_branch_filter.clear();
                                             this.commit_log_filter.current_branch_only = true;
-                                            this.active_center_tab =
+                                            this.center_tabs.active =
                                                 crate::workbench::CenterTab::GitLog;
                                             this.clear_diff_hunk_status();
                                         }
@@ -874,7 +874,7 @@ impl GraftWindow {
                                                             move |this, ev: &ClickEvent, _, cx| {
                                                                 this.shell.set_active_pane(pane_id);
                                                                 if ev.click_count() >= 2 {
-                                                                    this.active_center_tab =
+                                                                    this.center_tabs.active =
                                                                         crate::workbench::CenterTab::GitLog;
                                                                     this.clear_diff_hunk_status();
                                                                     this.set_commit_log_branch_filter(
@@ -1237,7 +1237,7 @@ impl GraftWindow {
                                 if ev.click_count() >= 2 {
                                     // IntelliJ IDEA parity: double-click filters Git Log to the branch
                                     // without checking it out (checkout is via context menu).
-                                    this.active_center_tab = crate::workbench::CenterTab::GitLog;
+                                    this.center_tabs.active = crate::workbench::CenterTab::GitLog;
                                     this.clear_diff_hunk_status();
                                     this.set_commit_log_branch_filter(
                                         Some(branch_name.clone()),

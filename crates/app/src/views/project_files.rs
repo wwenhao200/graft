@@ -79,7 +79,7 @@ impl Render for FileEditorPane {
         let Some(host) = self.host.upgrade() else {
             return div().size_full().into_any_element();
         };
-        let active_path = match &host.read(cx).active_center_tab {
+        let active_path = match &host.read(cx).center_tabs.active {
             CenterTab::File(path) => path.clone(),
             _ => return div().size_full().into_any_element(),
         };
@@ -751,7 +751,7 @@ pub(crate) fn build_git_status_kind_maps(
 impl GraftWindow {
     /// Syncs the active file tab's `selected_line` to the current in-file find match.
     pub(crate) fn sync_file_viewer_find_selection(&mut self) {
-        let crate::workbench::CenterTab::File(active_path) = &self.active_center_tab else {
+        let crate::workbench::CenterTab::File(active_path) = &self.center_tabs.active else {
             return;
         };
         let active_path = active_path.clone();
@@ -760,7 +760,8 @@ impl GraftWindow {
         let use_regex = self.file_find.regex;
         let mut target_line = None;
         if let Some(tab) = self
-            .open_file_tabs
+            .center_tabs
+            .files
             .iter_mut()
             .find(|t| t.rel_path == active_path)
             && let FileViewerContent::Text { lines, .. } = &tab.content
@@ -785,7 +786,7 @@ impl GraftWindow {
 
     /// Steps forward (`delta > 0`) or backward (`delta < 0`) through in-file find matches.
     pub(crate) fn step_file_viewer_find(&mut self, delta: isize) {
-        let crate::workbench::CenterTab::File(active_path) = &self.active_center_tab else {
+        let crate::workbench::CenterTab::File(active_path) = &self.center_tabs.active else {
             return;
         };
         let active_path = active_path.clone();
@@ -794,7 +795,8 @@ impl GraftWindow {
         let use_regex = self.file_find.regex;
         let mut target_line = None;
         if let Some(tab) = self
-            .open_file_tabs
+            .center_tabs
+            .files
             .iter_mut()
             .find(|t| t.rel_path == active_path)
             && let FileViewerContent::Text { lines, .. } = &tab.content
@@ -843,8 +845,9 @@ impl GraftWindow {
     /// Open the compact Go-to-Line (`Ctrl+G`) bar for the active File Editor tab.
     pub(crate) fn open_file_viewer_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_find.goto_open = true;
-        let prefill = if let crate::workbench::CenterTab::File(ref path) = self.active_center_tab {
-            self.open_file_tabs
+        let prefill = if let crate::workbench::CenterTab::File(ref path) = self.center_tabs.active {
+            self.center_tabs
+                .files
                 .iter()
                 .find(|t| t.rel_path == *path)
                 .and_then(|t| t.selected_line)
@@ -866,7 +869,7 @@ impl GraftWindow {
 
     /// Jump to the parsed line number from `file_viewer_goto_input` and close the Go-to-Line bar.
     pub(crate) fn submit_file_viewer_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let crate::workbench::CenterTab::File(active_path) = self.active_center_tab.clone() else {
+        let crate::workbench::CenterTab::File(active_path) = self.center_tabs.active.clone() else {
             self.file_find.goto_open = false;
             cx.notify();
             return;
@@ -874,7 +877,8 @@ impl GraftWindow {
         let raw = self.file_find.goto_input.read(cx).value().to_string();
         let mut jumped = None;
         if let Some(tab) = self
-            .open_file_tabs
+            .center_tabs
+            .files
             .iter_mut()
             .find(|t| t.rel_path == active_path)
             && let FileViewerContent::Text { total_lines, .. } = &tab.content
@@ -905,7 +909,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let crate::workbench::CenterTab::File(active_path) = self.active_center_tab.clone() else {
+        let crate::workbench::CenterTab::File(active_path) = self.center_tabs.active.clone() else {
             return;
         };
         let query = self.file_find.query.clone();
@@ -916,7 +920,8 @@ impl GraftWindow {
         let case_sensitive = self.file_find.case_sensitive;
         let use_regex = self.file_find.regex;
         let target_line = self
-            .open_file_tabs
+            .center_tabs
+            .files
             .iter()
             .find(|t| t.rel_path == active_path)
             .and_then(|t| t.selected_line);
@@ -948,7 +953,8 @@ impl GraftWindow {
 
                 // Keep the tab's line vector synchronized for match counting and Go-to-Line.
                 if let Some(tab) = self
-                    .open_file_tabs
+                    .center_tabs
+                    .files
                     .iter_mut()
                     .find(|t| t.rel_path == active_path)
                     && let FileViewerContent::Text {
@@ -1021,7 +1027,8 @@ impl GraftWindow {
                 }
                 if let Some(marks) = marks
                     && let Some(tab) = view
-                        .open_file_tabs
+                        .center_tabs
+                        .files
                         .iter_mut()
                         .find(|t| t.rel_path == rel_path)
                 {
@@ -1060,7 +1067,7 @@ impl GraftWindow {
             self.project_tree
                 .selected_path
                 .as_deref()
-                .or(match &self.active_center_tab {
+                .or(match &self.center_tabs.active {
                     crate::workbench::CenterTab::File(path) => Some(path.as_str()),
                     _ => None,
                 });
@@ -1161,7 +1168,7 @@ impl GraftWindow {
             .as_deref()
             .unwrap_or(self.project_tree.flat_rows.as_slice());
 
-        let active_file_path = match &self.active_center_tab {
+        let active_file_path = match &self.center_tabs.active {
             crate::workbench::CenterTab::File(path) => Some(path.as_str()),
             _ => None,
         };
@@ -1573,10 +1580,10 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_text_tab = self
-            .open_file_tabs
-            .iter()
-            .any(|t| t.rel_path == rel_path && matches!(t.content, FileViewerContent::Text { .. }));
+        let is_text_tab =
+            self.center_tabs.files.iter().any(|t| {
+                t.rel_path == rel_path && matches!(t.content, FileViewerContent::Text { .. })
+            });
         if !is_text_tab {
             return;
         }
@@ -1684,7 +1691,8 @@ impl GraftWindow {
                             view.file_editor.dirty = false;
                         }
                         if let Some(entry) = view
-                            .open_file_tabs
+                            .center_tabs
+                            .files
                             .iter_mut()
                             .find(|f| f.rel_path == rel_path)
                         {
@@ -1746,7 +1754,12 @@ impl GraftWindow {
     ) -> AnyElement {
         let t = p.tokens;
         let theme = Theme::global(cx);
-        let Some(tab) = self.open_file_tabs.iter().find(|f| f.rel_path == rel_path) else {
+        let Some(tab) = self
+            .center_tabs
+            .files
+            .iter()
+            .find(|f| f.rel_path == rel_path)
+        else {
             return div().size_full().into_any_element();
         };
 
@@ -1963,7 +1976,8 @@ impl GraftWindow {
                                 move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if let Some(entry) = this
-                                        .open_file_tabs
+                                        .center_tabs
+                                        .files
                                         .iter_mut()
                                         .find(|f| f.rel_path == path_wrap)
                                     {
@@ -2001,7 +2015,8 @@ impl GraftWindow {
                                         }
                                         if let Some(mut reloaded) = reloaded
                                             && let Some(entry) = view
-                                                .open_file_tabs
+                                                .center_tabs
+                                                .files
                                                 .iter_mut()
                                                 .find(|f| f.rel_path == rel_ui)
                                         {
@@ -2184,7 +2199,7 @@ impl GraftWindow {
                                             let theme = Theme::global(cx);
                                             let t = p_vlist.tokens;
                                             let Some(cur_tab) = this
-                                                .open_file_tabs
+                                                .center_tabs.files
                                                 .iter()
                                                 .find(|f| f.rel_path == tab_rel_path)
                                             else {
@@ -2292,7 +2307,7 @@ impl GraftWindow {
                                                                     return;
                                                                 }
                                                                 if let Some(entry) = this
-                                                                    .open_file_tabs
+                                                                    .center_tabs.files
                                                                     .iter_mut()
                                                                     .find(|f| {
                                                                         f.rel_path == path_for_line
@@ -2432,7 +2447,8 @@ impl GraftWindow {
                                         return;
                                     }
                                     if let Some(entry) = this
-                                        .open_file_tabs
+                                        .center_tabs
+                                        .files
                                         .iter_mut()
                                         .find(|f| f.rel_path == path_for_line)
                                     {

@@ -90,11 +90,12 @@ impl GraftWindow {
                             IntTextField::new("worktree-branch-field", p)
                                 .compact()
                                 .focused(
-                                    self.worktree_branch_input
+                                    self.worktree_inputs
+                                        .branch_input
                                         .focus_handle(cx)
                                         .is_focused(window),
                                 )
-                                .input(&self.worktree_branch_input),
+                                .input(&self.worktree_inputs.branch_input),
                         ),
                     )
                     .child(
