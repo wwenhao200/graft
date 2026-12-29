@@ -27,6 +27,7 @@ pub enum LanguageId {
     Bash,
     Vue,
     Kotlin,
+    Sql,
     PlainText,
 }
 
@@ -50,6 +51,7 @@ impl LanguageId {
             LanguageId::Bash => "Shell",
             LanguageId::Vue => "Vue",
             LanguageId::Kotlin => "Kotlin",
+            LanguageId::Sql => "SQL",
             LanguageId::PlainText => "Text",
         }
     }
@@ -74,6 +76,7 @@ impl LanguageId {
             LanguageId::Bash => Some("bash"),
             LanguageId::Vue => Some("html"),
             LanguageId::Kotlin => Some("kotlin"),
+            LanguageId::Sql => Some("sql"),
             LanguageId::PlainText => None,
         }
     }
@@ -112,6 +115,7 @@ pub fn detect_language(path: &Path, first_line: Option<&str>) -> LanguageId {
             }
             "vue" => LanguageId::Vue,
             "kt" | "kts" => LanguageId::Kotlin,
+            "sql" => LanguageId::Sql,
             _ => LanguageId::PlainText,
         };
     }
@@ -177,5 +181,15 @@ mod tests {
         );
         assert_eq!(LanguageId::Kotlin.gpui_language_name(), Some("kotlin"));
         assert_eq!(LanguageId::PlainText.gpui_language_name(), None);
+    }
+
+    #[test]
+    fn detects_sql_and_maps_to_tree_sitter_name() {
+        assert_eq!(
+            detect_language(Path::new("V2__add_internal_contact_table.sql"), None),
+            LanguageId::Sql
+        );
+        assert_eq!(LanguageId::Sql.display_name(), "SQL");
+        assert_eq!(LanguageId::Sql.gpui_language_name(), Some("sql"));
     }
 }
