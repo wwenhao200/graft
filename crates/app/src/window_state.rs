@@ -133,30 +133,20 @@ pub(crate) struct ActiveBlamePopover {
     pub summary: String,
 }
 
-/// 3-way merge session and inline editor state.
+/// 3-way merge session and inline editor state (editor allocated lazily on first merge).
+#[derive(Default)]
 pub(crate) struct MergeState {
     pub(crate) active: Option<(String, MergeSession)>,
     pub(crate) active_chunk_id: Option<usize>,
     pub(crate) syntax_cache: Option<MergeSyntaxCache>,
-    pub(crate) editor: Entity<EditorState>,
+    pub(crate) editor: Option<Entity<EditorState>>,
     pub(crate) editor_syncing: bool,
 }
 
-impl MergeState {
-    pub(crate) fn new(editor: Entity<EditorState>) -> Self {
-        Self {
-            active: None,
-            active_chunk_id: None,
-            syntax_cache: None,
-            editor,
-            editor_syncing: false,
-        }
-    }
-}
-
-/// Center file viewer click-to-edit state.
+/// Center file viewer click-to-edit state (editor allocated lazily on first text view/edit).
+#[derive(Default)]
 pub(crate) struct FileEditorState {
-    pub(crate) editor: Entity<EditorState>,
+    pub(crate) editor: Option<Entity<EditorState>>,
     pub(crate) syncing: bool,
     pub(crate) path: Option<String>,
     pub(crate) loaded_path: Option<String>,
@@ -164,38 +154,14 @@ pub(crate) struct FileEditorState {
     pub(crate) crlf: bool,
 }
 
-impl FileEditorState {
-    pub(crate) fn new(editor: Entity<EditorState>) -> Self {
-        Self {
-            editor,
-            syncing: false,
-            path: None,
-            loaded_path: None,
-            dirty: false,
-            crlf: false,
-        }
-    }
-}
-
-/// Side-by-Side Diff right-pane inline editor state.
+/// Side-by-Side Diff right-pane inline editor state (editor allocated lazily on first edit).
+#[derive(Default)]
 pub(crate) struct DiffRightEditorState {
-    pub(crate) editor: Entity<EditorState>,
+    pub(crate) editor: Option<Entity<EditorState>>,
     pub(crate) syncing: bool,
     pub(crate) path: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) crlf: bool,
-}
-
-impl DiffRightEditorState {
-    pub(crate) fn new(editor: Entity<EditorState>) -> Self {
-        Self {
-            editor,
-            syncing: false,
-            path: None,
-            dirty: false,
-            crlf: false,
-        }
-    }
 }
 
 /// File viewer Find / Replace / Go-to-Line overlay state.
@@ -1168,8 +1134,8 @@ impl Default for CommitSelectionState {
             anchor_oid: None,
             details: None,
             selected_file: None,
-            details_cache: VecDeque::with_capacity(32),
-            file_pair_cache: VecDeque::with_capacity(16),
+            details_cache: VecDeque::with_capacity(16),
+            file_pair_cache: VecDeque::with_capacity(8),
         }
     }
 }

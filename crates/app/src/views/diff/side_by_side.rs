@@ -1291,12 +1291,14 @@ impl GraftWindow {
                     .bg(rgb(t.editor_bg))
                     .text_size(p.code_font(12.0))
                     .line_height(px(line_h))
-                    .child(
-                        IntCodeEditor::new(&self.diff_right_editor.editor)
-                            .bordered(false)
-                            .readonly(false)
-                            .h_full(),
-                    ),
+                    .when_some(self.diff_right_editor.editor.as_ref(), |this, editor| {
+                        this.child(
+                            IntCodeEditor::new(editor)
+                                .bordered(false)
+                                .readonly(false)
+                                .h_full(),
+                        )
+                    }),
             )
     }
 

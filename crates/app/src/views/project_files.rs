@@ -425,6 +425,47 @@ pub(crate) struct FlattenedProjectRow {
     pub(crate) expanded: bool,
 }
 
+/// Normalize a repository-relative path to forward slashes without leading `./` or `/`.
+pub(crate) fn normalize_project_rel_path(rel_path: &str) -> String {
+    let replaced = rel_path.replace('\\', "/");
+    replaced
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
+}
+
+/// Return ancestor relative directory paths for `rel_path` from repository root (`""`)
+/// down to its immediate parent directory.
+pub(crate) fn ancestor_dirs_for_path(rel_path: &str) -> Vec<String> {
+    let norm = normalize_project_rel_path(rel_path);
+    if norm.is_empty() {
+        return Vec::new();
+    }
+    let mut dirs = vec![String::new()];
+    let mut acc = String::new();
+    let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    for seg in segments.iter().take(segments.len().saturating_sub(1)) {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        dirs.push(acc.clone());
+    }
+    dirs
+}
+
+/// Resolve the `uniform_list` virtual row index for `target_rel_path` in `flat_rows`
+/// (offset by `+1` because virtual index `0` is the repository root row).
+pub(crate) fn project_row_virtual_index(
+    flat_rows: &[FlattenedProjectRow],
+    target_rel_path: &str,
+) -> Option<usize> {
+    flat_rows
+        .iter()
+        .position(|row| !row.is_loading && row.rel_path == target_rel_path)
+        .map(|idx| idx + 1)
+}
+
 pub(crate) fn flatten_project_tree(
     dir_cache: &HashMap<String, Vec<ProjectFsEntry>>,
     expanded_dirs: &HashSet<String>,
@@ -891,12 +932,10 @@ impl GraftWindow {
         if let Some(ln) = jumped {
             self.file_viewer_scroll_handle
                 .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
-            if self.file_editor.path.as_deref() == Some(active_path.as_str()) {
-                self.file_editor
-                    .editor
-                    .read(cx)
-                    .focus_handle(cx)
-                    .focus(window, cx);
+            if self.file_editor.path.as_deref() == Some(active_path.as_str())
+                && let Some(editor) = self.file_editor.editor.as_ref()
+            {
+                editor.read(cx).focus_handle(cx).focus(window, cx);
             }
         }
         self.file_find.goto_open = false;
@@ -934,7 +973,8 @@ impl GraftWindow {
             }
         }
 
-        let current_text = self.file_editor.editor.read(cx).value().to_string();
+        let file_editor = self.ensure_file_editor(window, cx);
+        let current_text = file_editor.read(cx).value().to_string();
         match replace_in_text(
             &current_text,
             &query,
@@ -946,7 +986,7 @@ impl GraftWindow {
         ) {
             Ok((new_text, count)) if count > 0 => {
                 self.file_editor.syncing = true;
-                self.file_editor.editor.update(cx, |ed, cx| {
+                file_editor.update(cx, |ed, cx| {
                     ed.set_value(new_text.clone(), window, cx);
                 });
                 self.file_editor.syncing = false;
@@ -1185,6 +1225,8 @@ impl GraftWindow {
         };
         let row_h = p.s(self.shell.row_height_px as f32);
 
+        let locate_enabled = self.opened_file_in_project_path().is_some();
+
         let header = div()
             .h(p.s(PANEL_HEADER_HEIGHT_PX as f32))
             .w_full()
@@ -1212,8 +1254,19 @@ impl GraftWindow {
                     .items_center()
                     .gap(p.s(TOOLBAR_ICON_GAP_PX as f32))
                     .child(
+                        IntIconButton::new("btn-project-locate", "icons/ui/locate.svg", p)
+                            .compact()
+                            .disabled(!locate_enabled)
+                            .tooltip(translate("changes.locate_opened_file"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.select_opened_file_in_project(cx);
+                            })),
+                    )
+                    .child(
                         IntIconButton::new("btn-project-refresh", "icons/ui/refresh.svg", p)
                             .compact()
+                            .tooltip(translate("toolbar.refresh"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.refresh_project_tree(cx);
@@ -1226,6 +1279,7 @@ impl GraftWindow {
                             p,
                         )
                         .compact()
+                        .tooltip(translate("changes.collapse_all"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
                             this.project_tree.expanded_dirs.clear();
@@ -1595,8 +1649,9 @@ impl GraftWindow {
         let lang = detect_language(Path::new(rel_path), text.lines().next())
             .gpui_language_name()
             .unwrap_or("text");
+        let file_editor = self.ensure_file_editor(window, cx);
         self.file_editor.syncing = true;
-        self.file_editor.editor.update(cx, |ed, cx| {
+        file_editor.update(cx, |ed, cx| {
             ed.set_value(text, window, cx);
             ed.set_highlighter(lang, cx);
         });
@@ -1614,11 +1669,8 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         if self.file_editor.path.as_deref() == Some(rel_path) {
-            self.file_editor
-                .editor
-                .read(cx)
-                .focus_handle(cx)
-                .focus(window, cx);
+            let file_editor = self.ensure_file_editor(window, cx);
+            file_editor.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
         if self.file_editor.path.is_some() && self.file_editor.dirty {
@@ -1642,8 +1694,9 @@ impl GraftWindow {
             let lang = detect_language(Path::new(rel_path), text.lines().next())
                 .gpui_language_name()
                 .unwrap_or("text");
+            let file_editor = self.ensure_file_editor(window, cx);
             self.file_editor.syncing = true;
-            self.file_editor.editor.update(cx, |ed, cx| {
+            file_editor.update(cx, |ed, cx| {
                 ed.set_value(text, window, cx);
                 ed.set_highlighter(lang, cx);
             });
@@ -1651,14 +1704,11 @@ impl GraftWindow {
             self.file_editor.loaded_path = Some(rel_path.to_string());
             self.file_editor.crlf = uses_crlf;
         }
+        let file_editor = self.ensure_file_editor(window, cx);
         self.file_editor.path = Some(rel_path.to_string());
         self.file_editor.dirty = false;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
-        self.file_editor
-            .editor
-            .read(cx)
-            .focus_handle(cx)
-            .focus(window, cx);
+        file_editor.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
@@ -1666,7 +1716,10 @@ impl GraftWindow {
         let Some(rel_path) = self.file_editor.path.clone() else {
             return false;
         };
-        let content = self.file_editor.editor.read(cx).value().to_string();
+        let Some(editor) = self.file_editor.editor.as_ref() else {
+            return false;
+        };
+        let content = editor.read(cx).value().to_string();
         let root = self.active_repo_path();
         let crlf = self.file_editor.crlf;
         let req_gen = self.repo_generation;
@@ -1791,11 +1844,15 @@ impl GraftWindow {
                 let live_lines: Vec<String> = self
                     .file_editor
                     .editor
-                    .read(cx)
-                    .value()
-                    .lines()
-                    .map(|l| l.trim_end_matches('\r').to_string())
-                    .collect();
+                    .as_ref()
+                    .map(|ed| {
+                        ed.read(cx)
+                            .value()
+                            .lines()
+                            .map(|l| l.trim_end_matches('\r').to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 match find_matching_line_numbers_with_options(
                     &live_lines,
                     &self.file_find.query,
@@ -2119,12 +2176,14 @@ impl GraftWindow {
                 .bg(rgb(t.editor_bg))
                 .text_size(p.code_font(12.0))
                 .line_height(p.s(VIEWER_LINE_HEIGHT_PX))
-                .child(
-                    IntCodeEditor::new(&self.file_editor.editor)
-                        .bordered(false)
-                        .readonly(!is_editing)
-                        .h_full(),
-                )
+                .when_some(self.file_editor.editor.as_ref(), |this, editor| {
+                    this.child(
+                        IntCodeEditor::new(editor)
+                            .bordered(false)
+                            .readonly(!is_editing)
+                            .h_full(),
+                    )
+                })
                 .into_any_element()
         } else {
             match &tab.content {
@@ -3080,5 +3139,55 @@ mod tests {
             }
             other => panic!("expected Text content, got {other:?}"),
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn ancestor_dirs_and_virtual_row_index_resolve_nested_opened_files() {
+        assert_eq!(ancestor_dirs_for_path("README.md"), vec![""]);
+        assert_eq!(
+            ancestor_dirs_for_path("crates/app/src/views/stripes.rs"),
+            vec![
+                "",
+                "crates",
+                "crates/app",
+                "crates/app/src",
+                "crates/app/src/views"
+            ]
+        );
+        assert_eq!(
+            ancestor_dirs_for_path(r".\crates\app\Cargo.toml"),
+            vec!["", "crates", "crates/app"]
+        );
+        assert!(ancestor_dirs_for_path("").is_empty());
+
+        let rows = vec![
+            FlattenedProjectRow {
+                name: "src".to_string(),
+                rel_path: "src".to_string(),
+                is_dir: true,
+                is_loading: false,
+                depth: 1,
+                expanded: true,
+            },
+            FlattenedProjectRow {
+                name: String::new(),
+                rel_path: "src/__loading__".to_string(),
+                is_dir: false,
+                is_loading: true,
+                depth: 2,
+                expanded: false,
+            },
+            FlattenedProjectRow {
+                name: "main.rs".to_string(),
+                rel_path: "src/main.rs".to_string(),
+                is_dir: false,
+                is_loading: false,
+                depth: 2,
+                expanded: false,
+            },
+        ];
+        assert_eq!(project_row_virtual_index(&rows, "src/main.rs"), Some(3));
+        assert_eq!(project_row_virtual_index(&rows, "src/__loading__"), None);
+        assert_eq!(project_row_virtual_index(&rows, "missing.rs"), None);
     }
 }

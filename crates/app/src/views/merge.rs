@@ -1077,11 +1077,11 @@ impl GraftWindow {
                                         .text_size(p.code_font(13.0))
                                         .line_height(px(line_h))
                                         .bg(rgb(t.island_bg))
-                                        .child(
-                                            IntCodeEditor::new(&self.merge.editor)
-                                                .bordered(false)
-                                                .h_full(),
-                                        ),
+                                        .when_some(self.merge.editor.as_ref(), |this, editor| {
+                                            this.child(
+                                                IntCodeEditor::new(editor).bordered(false).h_full(),
+                                            )
+                                        }),
                                 )
                                 // Track 4: Right Gutter Canvas + << / + action overlays
                                 .child(

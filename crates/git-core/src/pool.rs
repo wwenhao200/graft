@@ -15,7 +15,7 @@ use tokio::sync::{Semaphore, mpsc};
 pub const MAX_GIT_READ_WORKERS: usize = 4;
 
 /// Default chunk size for streaming incremental `git log` reads.
-pub const COMMIT_LOG_STREAM_CHUNK_SIZE: usize = 500;
+pub const COMMIT_LOG_STREAM_CHUNK_SIZE: usize = 200;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BranchInfo {

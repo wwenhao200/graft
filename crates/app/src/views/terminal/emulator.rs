@@ -95,7 +95,7 @@ impl TerminalEmulator {
         let cols = cols.max(20);
         let rows = rows.max(4);
         let config = Config {
-            scrolling_history: 2000,
+            scrolling_history: 1000,
             ..Config::default()
         };
         let dims = TermDimensions { cols, rows };

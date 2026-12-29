@@ -11,9 +11,18 @@ use graft_ui_shell::{
     ActivePane, BottomPanel, RightPanel, STATUS_BAR_HEIGHT_PX, STRIPE_WIDTH_PX, ToolPanel,
 };
 
+/// Ordered top-cluster tool panels on the left 40px IntelliJ Islands stripe.
+pub(crate) const LEFT_STRIPE_TOP_PANELS: [ToolPanel; 5] = [
+    ToolPanel::Branches,
+    ToolPanel::Project,
+    ToolPanel::Commit,
+    ToolPanel::Worktrees,
+    ToolPanel::Agents,
+];
+
 impl GraftWindow {
     /// Left 40px IntelliJ Islands Tool Window Stripe:
-    /// Top cluster (`Commit`, `Worktrees`, `Branches`, `Agents`) + centered `16×1px`
+    /// Top cluster (`Branches`, `Project`, `Commit`, `Worktrees`, `Agents`) + centered `16×1px`
     /// divider + bottom-anchored Git dock triggers (`Console`, `Reflog`, `Git Log`).
     pub(crate) fn render_left_stripe(
         &self,
@@ -21,48 +30,51 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let top_items = [
-            (
-                ToolPanel::Project,
-                "proj",
-                "icons/ui/stripe/project_20x20.svg",
-                translate("panel.project"),
-                false,
-                t.accent,
-            ),
-            (
-                ToolPanel::Commit,
-                "cm",
-                "icons/ui/stripe/commit_20x20.svg",
-                translate("panel.commit"),
-                self.shell.status.dirty_files > 0,
-                t.accent,
-            ),
-            (
-                ToolPanel::Worktrees,
-                "wt",
-                "icons/ui/stripe/worktree_20x20.svg",
-                translate("panel.worktrees"),
-                false,
-                t.accent,
-            ),
-            (
-                ToolPanel::Branches,
+        let top_items = LEFT_STRIPE_TOP_PANELS.map(|panel| match panel {
+            ToolPanel::Branches => (
+                panel,
                 "br",
                 "icons/ui/stripe/branch_20x20.svg",
                 translate("panel.branches"),
                 false,
                 t.accent,
             ),
-            (
-                ToolPanel::Agents,
+            ToolPanel::Project => (
+                panel,
+                "proj",
+                "icons/ui/stripe/project_20x20.svg",
+                translate("panel.project"),
+                false,
+                t.accent,
+            ),
+            ToolPanel::Commit => (
+                panel,
+                "cm",
+                "icons/ui/stripe/commit_20x20.svg",
+                translate("panel.commit"),
+                self.shell.status.dirty_files > 0,
+                t.accent,
+            ),
+            ToolPanel::Worktrees => (
+                panel,
+                "wt",
+                "icons/ui/stripe/worktree_20x20.svg",
+                translate("panel.worktrees"),
+                false,
+                t.accent,
+            ),
+            ToolPanel::Agents => (
+                panel,
                 "ag",
                 "icons/ui/stripe/agent_20x20.svg",
                 translate("panel.agents"),
                 self.shell.status.blocked_agents > 0,
                 t.agent_blocked,
             ),
-        ];
+            ToolPanel::GitLog | ToolPanel::Console | ToolPanel::Reflog => {
+                unreachable!("LEFT_STRIPE_TOP_PANELS only contains left-stripe panels")
+            }
+        });
 
         let bottom_open = self.shell.active_bottom_panel.is_some();
         let bottom_focused = matches!(self.shell.active_pane, ActivePane::BottomDock(_));
@@ -498,5 +510,25 @@ impl GraftWindow {
                     }),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LEFT_STRIPE_TOP_PANELS;
+    use graft_ui_shell::ToolPanel;
+
+    #[core::prelude::v1::test]
+    fn left_stripe_places_branches_first() {
+        assert_eq!(
+            LEFT_STRIPE_TOP_PANELS,
+            [
+                ToolPanel::Branches,
+                ToolPanel::Project,
+                ToolPanel::Commit,
+                ToolPanel::Worktrees,
+                ToolPanel::Agents,
+            ]
+        );
     }
 }

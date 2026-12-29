@@ -1722,7 +1722,14 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 if session.remaining_conflicts() == 0 {
                                     return Err(anyhow!("expected unresolved conflict in demo file"));
                                 }
-                                let editor_text = v.merge.editor.read(cx).value().to_string();
+                                let editor_text = v
+                                    .merge
+                                    .editor
+                                    .as_ref()
+                                    .ok_or_else(|| anyhow!("merge_editor missing"))?
+                                    .read(cx)
+                                    .value()
+                                    .to_string();
                                 if !editor_text.contains("DEFAULT_PORT") {
                                     return Err(anyhow!("merge_editor did not load 3-way preview"));
                                 }
@@ -1762,7 +1769,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 };
 
                                 // Sync auto-resolved text into editor, then perform a manual edit via EditorState
-                                let editor = v.merge.editor.clone();
+                                let editor = v.ensure_merge_editor(window, cx);
                                 v.merge.editor_syncing = true;
                                 editor.update(cx, |ed, cx| {
                                     ed.set_value(preview_after_auto, window, cx);
@@ -1881,7 +1888,10 @@ pub fn max_workers() -> usize {
                                 if v.file_editor.path.as_deref() != Some("src/new_panel.rs") {
                                     return Err(anyhow!("File Editor failed to enter edit mode"));
                                 }
-                                Ok(v.file_editor.editor.clone())
+                                v.file_editor
+                                    .editor
+                                    .clone()
+                                    .ok_or_else(|| anyhow!("file_editor missing"))
                             })
                         })??;
                         settle(60, cx).await;

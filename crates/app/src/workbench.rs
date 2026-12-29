@@ -349,7 +349,9 @@ pub(crate) struct ActiveContextMenu {
 
 /// Maximum number of inactive center Diff tabs that retain full raw bytes,
 /// parsed hunks, syntax cache, and render cache in memory.
-const MAX_CACHED_DIFF_TABS: usize = 8;
+const MAX_CACHED_DIFF_TABS: usize = 3;
+/// Raw byte limit above which an inactive Diff tab drops its cached buffers immediately.
+const MAX_INACTIVE_DIFF_TAB_BYTES: usize = 512 * 1024;
 
 pub struct GraftWindow {
     pub(crate) repo_root: PathBuf,
@@ -506,9 +508,6 @@ impl GraftWindow {
         let commit_author_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(translate("changes.opt_author_placeholder"))
         });
-        let merge_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
-        let file_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
-        let diff_right_editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
 
         let prompt_sub = cx.subscribe(
             &prompt_input,
@@ -644,45 +643,6 @@ impl GraftWindow {
                 if matches!(event, InputEvent::Change) {
                     this.welcome.search_query = input.read(cx).value().to_string();
                     cx.notify();
-                }
-            },
-        );
-        let merge_sub = cx.subscribe(
-            &merge_editor,
-            |this: &mut Self, editor, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) && !this.merge.editor_syncing {
-                    let current = editor.read(cx).value().to_string();
-                    if let Some((_, session)) = this.merge.active.as_mut()
-                        && session.sync_manual_document(&current)
-                    {
-                        cx.notify();
-                    }
-                }
-            },
-        );
-        let file_editor_sub = cx.subscribe(
-            &file_editor,
-            |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change)
-                    && !this.file_editor.syncing
-                    && this.file_editor.path.is_some()
-                    && !this.file_editor.dirty
-                {
-                    this.file_editor.dirty = true;
-                    cx.notify();
-                }
-            },
-        );
-        let diff_right_editor_sub = cx.subscribe(
-            &diff_right_editor,
-            |this: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change)
-                    && !this.diff_right_editor.syncing
-                    && this.diff_right_editor.path.is_some()
-                    && !this.diff_right_editor.dirty
-                {
-                    this.diff_right_editor.dirty = true;
-                    this.notify_diff_viewer(cx);
                 }
             },
         );
@@ -840,9 +800,9 @@ impl GraftWindow {
                 Arc::new(graft_agent_manager::runtime::LocalProcessRuntime::new()),
                 agent_input,
             ),
-            merge: crate::window_state::MergeState::new(merge_editor),
-            file_editor: crate::window_state::FileEditorState::new(file_editor),
-            diff_right_editor: crate::window_state::DiffRightEditorState::new(diff_right_editor),
+            merge: crate::window_state::MergeState::default(),
+            file_editor: crate::window_state::FileEditorState::default(),
+            diff_right_editor: crate::window_state::DiffRightEditorState::default(),
             project_picker: crate::window_state::ProjectPickerState::default(),
             branch_picker: crate::window_state::BranchPickerState::new(branch_picker_input),
             palette: crate::window_state::PaletteOverlayState::new(palette_input),
@@ -878,9 +838,6 @@ impl GraftWindow {
                 file_viewer_goto_sub,
                 prompt_sub,
                 commit_author_sub,
-                merge_sub,
-                file_editor_sub,
-                diff_right_editor_sub,
             ],
         };
         apply_intui_typography(
@@ -1115,21 +1072,18 @@ impl GraftWindow {
             || self
                 .merge
                 .editor
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+                .as_ref()
+                .is_some_and(|ed| ed.read(cx).focus_handle(cx).is_focused(window))
             || self
                 .file_editor
                 .editor
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+                .as_ref()
+                .is_some_and(|ed| ed.read(cx).focus_handle(cx).is_focused(window))
             || self
                 .diff_right_editor
                 .editor
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window)
+                .as_ref()
+                .is_some_and(|ed| ed.read(cx).focus_handle(cx).is_focused(window))
             || self
                 .center_tabs
                 .terminals
@@ -2144,7 +2098,7 @@ impl GraftWindow {
         {
             self.commit_selection.details_cache.remove(pos);
         }
-        if self.commit_selection.details_cache.len() >= 32 {
+        if self.commit_selection.details_cache.len() >= 16 {
             self.commit_selection.details_cache.pop_front();
         }
         self.commit_selection
@@ -2154,7 +2108,7 @@ impl GraftWindow {
 
     fn cache_commit_file_pair(&mut self, key: (String, String), pair: (Vec<u8>, Vec<u8>)) {
         const MAX_ENTRY_BYTES: usize = 512 * 1024;
-        const MAX_COMMIT_FILE_PAIR_CACHE_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_COMMIT_FILE_PAIR_CACHE_BYTES: usize = 2 * 1024 * 1024;
         let incoming_bytes = pair.0.len() + pair.1.len();
         // Respect the <100 MB RSS budget by skipping oversized blobs from the LRU cache.
         if incoming_bytes > MAX_ENTRY_BYTES {
@@ -2174,7 +2128,7 @@ impl GraftWindow {
             .iter()
             .map(|(_, (a, b))| a.len() + b.len())
             .sum();
-        while self.commit_selection.file_pair_cache.len() >= 16
+        while self.commit_selection.file_pair_cache.len() >= 8
             || (total_bytes + incoming_bytes > MAX_COMMIT_FILE_PAIR_CACHE_BYTES
                 && !self.commit_selection.file_pair_cache.is_empty())
         {
@@ -2561,15 +2515,28 @@ impl GraftWindow {
                     view.merge.active = Some((path.clone(), session));
                     view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
-                    let editor = view.merge.editor.clone();
                     let display = preview.strip_suffix('\n').unwrap_or(&preview).to_string();
+                    let existing = view.merge.editor.clone();
+                    let mut created_editor = None;
                     view.merge.editor_syncing = true;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        editor.update(cx, |ed, cx| {
+                    let _ = window_handle.update(cx, |_, window, app_cx| {
+                        let editor = match existing {
+                            Some(ed) => ed,
+                            None => {
+                                let ed =
+                                    app_cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+                                created_editor = Some(ed.clone());
+                                ed
+                            }
+                        };
+                        editor.update(app_cx, |ed, cx| {
                             ed.set_value(display, window, cx);
                             ed.set_highlighter(lang, cx);
                         });
                     });
+                    if let Some(editor) = created_editor {
+                        view.attach_merge_editor(editor, cx);
+                    }
                     view.merge.editor_syncing = false;
                 } else {
                     let new_text = String::from_utf8_lossy(&new_bytes);
@@ -2588,16 +2555,30 @@ impl GraftWindow {
                             view.merge.active = Some((path.clone(), session));
                             view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                             view.shell.set_active_pane(ActivePane::DiffOrMerge);
-                            let editor = view.merge.editor.clone();
                             let display =
                                 preview.strip_suffix('\n').unwrap_or(&preview).to_string();
+                            let existing = view.merge.editor.clone();
+                            let mut created_editor = None;
                             view.merge.editor_syncing = true;
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                editor.update(cx, |ed, cx| {
+                            let _ = window_handle.update(cx, |_, window, app_cx| {
+                                let editor = match existing {
+                                    Some(ed) => ed,
+                                    None => {
+                                        let ed = app_cx.new(|cx| {
+                                            EditorState::new(window, cx).soft_wrap(false)
+                                        });
+                                        created_editor = Some(ed.clone());
+                                        ed
+                                    }
+                                };
+                                editor.update(app_cx, |ed, cx| {
                                     ed.set_value(display, window, cx);
                                     ed.set_highlighter(lang, cx);
                                 });
                             });
+                            if let Some(editor) = created_editor {
+                                view.attach_merge_editor(editor, cx);
+                            }
                             view.merge.editor_syncing = false;
                         }
                     }
@@ -2866,7 +2847,7 @@ impl GraftWindow {
     /// Bound `project_dir_cache` memory in large monorepos by evicting collapsed
     /// directories once cached directory count exceeds 256 (always keeping root and expanded dirs).
     fn evict_collapsed_project_dir_cache(&mut self) {
-        const MAX_PROJECT_DIR_CACHE_ENTRIES: usize = 256;
+        const MAX_PROJECT_DIR_CACHE_ENTRIES: usize = 128;
         if self.project_tree.dir_cache.len() <= MAX_PROJECT_DIR_CACHE_ENTRIES {
             return;
         }
@@ -2920,6 +2901,106 @@ impl GraftWindow {
         }
     }
 
+    /// Return the normalized repository-relative path of the active center File or Diff tab.
+    pub(crate) fn opened_file_in_project_path(&self) -> Option<String> {
+        let raw = match &self.center_tabs.active {
+            CenterTab::File(path) => path.as_str(),
+            CenterTab::Diff(key) => key.path(),
+            CenterTab::GitLog | CenterTab::Terminal(_) => return None,
+        };
+        let norm = crate::views::project_files::normalize_project_rel_path(raw);
+        (!norm.is_empty()).then_some(norm)
+    }
+
+    /// Reveal, select, and scroll to the currently opened center file in the Project tree.
+    pub(crate) fn select_opened_file_in_project(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.has_valid_repo {
+            return false;
+        }
+        let Some(target_path) = self.opened_file_in_project_path() else {
+            return false;
+        };
+        let pane_id = ActivePane::LeftDock(ToolPanel::Project);
+        if self.shell.speed_search.is_active_for(pane_id) {
+            self.shell.speed_search.clear();
+        }
+        self.project_tree.root_expanded = true;
+        self.project_tree.selected_path = Some(target_path.clone());
+        self.shell.set_active_pane(pane_id);
+
+        let ancestors = crate::views::project_files::ancestor_dirs_for_path(&target_path);
+        for dir in &ancestors {
+            if !dir.is_empty() {
+                self.project_tree.expanded_dirs.insert(dir.clone());
+            }
+        }
+
+        let missing_dirs: Vec<String> = ancestors
+            .into_iter()
+            .filter(|dir| !self.project_tree.dir_cache.contains_key(dir))
+            .collect();
+
+        if missing_dirs.is_empty() {
+            self.rebuild_project_flat_rows();
+            if let Some(virtual_idx) = crate::views::project_files::project_row_virtual_index(
+                &self.project_tree.flat_rows,
+                &target_path,
+            ) {
+                self.project_tree
+                    .scroll_handle
+                    .scroll_to_item(virtual_idx, ScrollStrategy::Center);
+            }
+            cx.notify();
+            return true;
+        }
+
+        for dir in &missing_dirs {
+            self.project_tree.loading_dirs.insert(dir.clone());
+        }
+        self.rebuild_project_flat_rows();
+        cx.notify();
+
+        let root = self.active_repo_path();
+        let req_gen = self.repo_generation;
+        let bg_rt = Arc::clone(&self.bg_rt);
+        cx.spawn(async move |this, cx| {
+            let scanned = run_bg(&bg_rt, async move {
+                missing_dirs
+                    .into_iter()
+                    .map(|dir| {
+                        let entries = crate::views::project_files::scan_project_dir(&root, &dir);
+                        (dir, entries)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                for (dir, entries) in scanned {
+                    view.project_tree.loading_dirs.remove(&dir);
+                    view.project_tree.dir_cache.insert(dir, entries);
+                }
+                view.evict_collapsed_project_dir_cache();
+                view.rebuild_project_flat_rows();
+                if let Some(virtual_idx) = crate::views::project_files::project_row_virtual_index(
+                    &view.project_tree.flat_rows,
+                    &target_path,
+                ) {
+                    view.project_tree
+                        .scroll_handle
+                        .scroll_to_item(virtual_idx, ScrollStrategy::Center);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
     /// Open a deduplicated read-only syntax-highlighted file tab in the center editor tab bar.
     pub(crate) fn open_project_file_tab(&mut self, rel_path: String, cx: &mut Context<Self>) {
         if self
@@ -2955,7 +3036,7 @@ impl GraftWindow {
                         .iter()
                         .any(|t| t.rel_path == rel_path)
                     {
-                        const MAX_OPEN_FILE_TABS: usize = 24;
+                        const MAX_OPEN_FILE_TABS: usize = 12;
                         while view.center_tabs.files.len() >= MAX_OPEN_FILE_TABS {
                             let evict_idx = view.center_tabs.files.iter().position(|t| {
                                 let is_active_editor = view.file_editor.path.as_deref()
@@ -3334,16 +3415,36 @@ impl GraftWindow {
     }
 
     /// Evict heavy diff payloads (raw bytes, parsed hunks, syntax/render caches) from
-    /// the least-recently-used inactive tabs once more than `MAX_CACHED_DIFF_TABS` remain cached.
+    /// oversized inactive tabs immediately and from least-recently-used inactive tabs
+    /// once more than `MAX_CACHED_DIFF_TABS` remain cached.
     fn evict_excess_diff_tab_caches(&mut self, active_key: &DiffTabKey) {
-        let mut cached: Vec<(usize, u64)> = self
-            .center_tabs
-            .diffs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| &t.key != active_key && !matches!(t.source, DiffSource::None))
-            .map(|(idx, t)| (idx, t.last_used_seq))
-            .collect();
+        let mut cached: Vec<(usize, u64)> = Vec::new();
+        for (idx, tab) in self.center_tabs.diffs.iter_mut().enumerate() {
+            if &tab.key == active_key || matches!(tab.source, DiffSource::None) {
+                continue;
+            }
+            let raw_bytes = match &tab.source {
+                DiffSource::WorkingFile {
+                    old_bytes,
+                    new_bytes,
+                    ..
+                }
+                | DiffSource::CommitFile {
+                    old_bytes,
+                    new_bytes,
+                    ..
+                } => old_bytes.len() + new_bytes.len(),
+                DiffSource::None => 0,
+            };
+            if raw_bytes > MAX_INACTIVE_DIFF_TAB_BYTES {
+                tab.source = DiffSource::None;
+                tab.content = DiffContent::Empty;
+                tab.syntax_cache = None;
+                tab.render_cache = None;
+            } else {
+                cached.push((idx, tab.last_used_seq));
+            }
+        }
         let keep_inactive = MAX_CACHED_DIFF_TABS.saturating_sub(1);
         if cached.len() <= keep_inactive {
             return;
@@ -3507,11 +3608,95 @@ impl GraftWindow {
         };
         let preview = session.render_preview_text();
         let display = preview.strip_suffix('\n').unwrap_or(&preview).to_string();
+        let editor = self.ensure_merge_editor(window, cx);
         self.merge.editor_syncing = true;
-        self.merge.editor.update(cx, |ed, cx| {
+        editor.update(cx, |ed, cx| {
             ed.set_value(display, window, cx);
         });
         self.merge.editor_syncing = false;
+    }
+
+    pub(crate) fn attach_merge_editor(
+        &mut self,
+        editor: Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) {
+        let sub = cx.subscribe(
+            &editor,
+            |this: &mut Self, editor, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && !this.merge.editor_syncing {
+                    let current = editor.read(cx).value().to_string();
+                    if let Some((_, session)) = this.merge.active.as_mut()
+                        && session.sync_manual_document(&current)
+                    {
+                        cx.notify();
+                    }
+                }
+            },
+        );
+        self._subscriptions.push(sub);
+        self.merge.editor = Some(editor);
+    }
+
+    pub(crate) fn ensure_merge_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        if let Some(editor) = self.merge.editor.as_ref() {
+            return editor.clone();
+        }
+        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+        self.attach_merge_editor(editor.clone(), cx);
+        editor
+    }
+
+    pub(crate) fn ensure_file_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        if let Some(editor) = self.file_editor.editor.as_ref() {
+            return editor.clone();
+        }
+        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+        let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && !this.file_editor.syncing
+                && this.file_editor.path.is_some()
+                && !this.file_editor.dirty
+            {
+                this.file_editor.dirty = true;
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(sub);
+        self.file_editor.editor = Some(editor.clone());
+        editor
+    }
+
+    pub(crate) fn ensure_diff_right_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorState> {
+        if let Some(editor) = self.diff_right_editor.editor.as_ref() {
+            return editor.clone();
+        }
+        let editor = cx.new(|cx| EditorState::new(window, cx).soft_wrap(false));
+        let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && !this.diff_right_editor.syncing
+                && this.diff_right_editor.path.is_some()
+                && !this.diff_right_editor.dirty
+            {
+                this.diff_right_editor.dirty = true;
+                this.notify_diff_viewer(cx);
+            }
+        });
+        self._subscriptions.push(sub);
+        self.diff_right_editor.editor = Some(editor.clone());
+        editor
     }
 
     pub(crate) fn drain_agent_events(&mut self, ids: &[String], cx: &mut Context<Self>) {
@@ -8409,8 +8594,9 @@ impl GraftWindow {
         let lang = graft_syntax::detect_language(Path::new(rel_path), text.lines().next())
             .gpui_language_name()
             .unwrap_or("text");
+        let diff_right_editor = self.ensure_diff_right_editor(window, cx);
         self.diff_right_editor.syncing = true;
-        self.diff_right_editor.editor.update(cx, |ed, cx| {
+        diff_right_editor.update(cx, |ed, cx| {
             ed.set_value(text, window, cx);
             ed.set_highlighter(lang, cx);
         });
@@ -8420,8 +8606,7 @@ impl GraftWindow {
         self.diff_right_editor.crlf = uses_crlf;
         self.diff_opts.view_mode = DiffViewMode::SideBySide;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
-        self.diff_right_editor
-            .editor
+        diff_right_editor
             .read(cx)
             .focus_handle(cx)
             .focus(window, cx);
@@ -8432,7 +8617,10 @@ impl GraftWindow {
         let Some(rel_path) = self.diff_right_editor.path.clone() else {
             return false;
         };
-        let content = self.diff_right_editor.editor.read(cx).value().to_string();
+        let Some(editor) = self.diff_right_editor.editor.as_ref() else {
+            return false;
+        };
+        let content = editor.read(cx).value().to_string();
         let root = self.active_repo_path();
         if let Err(err) = crate::views::project_files::write_editable_file(
             &root,
