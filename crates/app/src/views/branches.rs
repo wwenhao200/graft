@@ -651,9 +651,9 @@ impl GraftWindow {
                                         this.branches_tree.head_selected = true;
                                         this.branches_tree.selected_branch = None;
                                         if ev.click_count() >= 2 {
-                                            this.commit_log_branch_filter = None;
-                                            this.commit_log_multi_branch_filter.clear();
-                                            this.commit_log_current_branch_only = true;
+                                            this.commit_log_filter.branch_filter = None;
+                                            this.commit_log_filter.multi_branch_filter.clear();
+                                            this.commit_log_filter.current_branch_only = true;
                                             this.active_center_tab =
                                                 crate::workbench::CenterTab::GitLog;
                                             this.clear_diff_hunk_status();

@@ -4629,9 +4629,9 @@ impl GraftWindow {
                                             let mut chosen: Vec<String> =
                                                 m.selected.into_iter().collect();
                                             chosen.sort();
-                                            this.commit_log_current_branch_only = false;
-                                            this.commit_log_branch_filter = None;
-                                            this.commit_log_multi_branch_filter = chosen;
+                                            this.commit_log_filter.current_branch_only = false;
+                                            this.commit_log_filter.branch_filter = None;
+                                            this.commit_log_filter.multi_branch_filter = chosen;
                                             cx.notify();
                                         }
                                     },
@@ -6213,7 +6213,7 @@ impl GraftWindow {
         let desired_bottom = p.s_f32(graft_ui_shell::STATUS_BAR_HEIGHT_PX as f32 + 12.0);
         let max_h = (vp_h - desired_bottom - margin).clamp(p.s_f32(220.0), p.s_f32(460.0));
 
-        let signoff_state = if self.commit_signoff {
+        let signoff_state = if self.commit_composer.signoff {
             CheckState::Checked
         } else {
             CheckState::Unchecked
@@ -6223,7 +6223,7 @@ impl GraftWindow {
         } else {
             CheckState::Unchecked
         };
-        let run_hooks_state = if !self.commit_no_verify {
+        let run_hooks_state = if !self.commit_composer.no_verify {
             CheckState::Checked
         } else {
             CheckState::Unchecked
@@ -6238,7 +6238,13 @@ impl GraftWindow {
         } else {
             CheckState::Unchecked
         };
-        let author_has_text = !self.commit_author_input.read(cx).value().trim().is_empty();
+        let author_has_text = !self
+            .commit_composer
+            .author_input
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
 
         let section_header = |title: String| {
             div()
@@ -6304,14 +6310,15 @@ impl GraftWindow {
                                             IntTextField::new("input-commit-author", p)
                                                 .compact()
                                                 .focused(
-                                                    self.commit_author_input
+                                                    self.commit_composer
+                                                        .author_input
                                                         .focus_handle(cx)
                                                         .is_focused(window),
                                                 )
                                                 .clearable(
                                                     author_has_text,
                                                     cx.listener(|this, _, window, cx| {
-                                                        this.commit_author_input.update(
+                                                        this.commit_composer.author_input.update(
                                                             cx,
                                                             |input, cx| {
                                                                 input.set_value("", window, cx);
@@ -6320,7 +6327,7 @@ impl GraftWindow {
                                                         cx.notify();
                                                     }),
                                                 )
-                                                .input(&self.commit_author_input),
+                                                .input(&self.commit_composer.author_input),
                                         ),
                                     ),
                             )
@@ -6328,7 +6335,8 @@ impl GraftWindow {
                                 IntCheckbox::new("chk-opt-signoff", signoff_state, p)
                                     .label(translate("changes.commit_signoff"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.commit_signoff = !this.commit_signoff;
+                                        this.commit_composer.signoff =
+                                            !this.commit_composer.signoff;
                                         cx.notify();
                                     })),
                             )
@@ -6346,7 +6354,8 @@ impl GraftWindow {
                                 IntCheckbox::new("chk-opt-run-hooks", run_hooks_state, p)
                                     .label(translate("changes.opt_run_hooks"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.commit_no_verify = !this.commit_no_verify;
+                                        this.commit_composer.no_verify =
+                                            !this.commit_composer.no_verify;
                                         cx.notify();
                                     })),
                             ),
@@ -6393,7 +6402,7 @@ impl GraftWindow {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.commit_options_open = false;
+                                        this.commit_composer.options_open = false;
                                         this.open_settings_at(SettingsCategory::Git, cx);
                                     },
                                 )),
@@ -6405,7 +6414,7 @@ impl GraftWindow {
         deferred(
             IntPopoverBackdrop::new("commit-options-popover-backdrop")
                 .on_dismiss(cx.listener(|this, _, _, cx| {
-                    this.commit_options_open = false;
+                    this.commit_composer.options_open = false;
                     cx.notify();
                 }))
                 .child(

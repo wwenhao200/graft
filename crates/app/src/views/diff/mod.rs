@@ -434,11 +434,11 @@ impl GraftWindow {
         // Top IDEA toolbar: Show Diff | Rollback | History | View Options ... Expand All | Collapse All
         let oid_for_show_diff = commit_oid.clone();
         // View Options floating dropdown matching IntelliJ IDEA (Group By / Layout)
-        let view_options_popup = self.commit_details_view_menu_open.then(|| {
-            let group_dir = self.commit_files_group_by_dir;
-            let group_mod = self.commit_files_group_by_module;
-            let show_desc = self.commit_details_show_description;
-            let show_preview = self.commit_details_show_diff_preview;
+        let view_options_popup = self.commit_details_ui.view_menu_open.then(|| {
+            let group_dir = self.commit_details_ui.files_group_by_dir;
+            let group_mod = self.commit_details_ui.files_group_by_module;
+            let show_desc = self.commit_details_ui.show_description;
+            let show_preview = self.commit_details_ui.show_diff_preview;
 
             IntDropdown::menu_panel("commit-view-options-popover", 212.0, p)
                 .w(p.s(212.0))
@@ -458,8 +458,9 @@ impl GraftWindow {
                     p,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.commit_files_group_by_dir = !this.commit_files_group_by_dir;
-                        this.commit_details_view_menu_open = false;
+                        this.commit_details_ui.files_group_by_dir =
+                            !this.commit_details_ui.files_group_by_dir;
+                        this.commit_details_ui.view_menu_open = false;
                         cx.notify();
                     }),
                 ))
@@ -471,8 +472,9 @@ impl GraftWindow {
                     p,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.commit_files_group_by_module = !this.commit_files_group_by_module;
-                        this.commit_details_view_menu_open = false;
+                        this.commit_details_ui.files_group_by_module =
+                            !this.commit_details_ui.files_group_by_module;
+                        this.commit_details_ui.view_menu_open = false;
                         cx.notify();
                     }),
                 ))
@@ -499,9 +501,9 @@ impl GraftWindow {
                     p,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.commit_details_show_description =
-                            !this.commit_details_show_description;
-                        this.commit_details_view_menu_open = false;
+                        this.commit_details_ui.show_description =
+                            !this.commit_details_ui.show_description;
+                        this.commit_details_ui.view_menu_open = false;
                         cx.notify();
                     }),
                 ))
@@ -513,9 +515,9 @@ impl GraftWindow {
                     p,
                     cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        this.commit_details_show_diff_preview =
-                            !this.commit_details_show_diff_preview;
-                        this.commit_details_view_menu_open = false;
+                        this.commit_details_ui.show_diff_preview =
+                            !this.commit_details_ui.show_diff_preview;
+                        this.commit_details_ui.view_menu_open = false;
                         cx.notify();
                     }),
                 ))
@@ -595,12 +597,12 @@ impl GraftWindow {
                                 )
                                 .compact()
                                 .has_dropdown()
-                                .active(self.commit_details_view_menu_open)
+                                .active(self.commit_details_ui.view_menu_open)
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.commit_details_view_menu_open =
-                                            !this.commit_details_view_menu_open;
+                                        this.commit_details_ui.view_menu_open =
+                                            !this.commit_details_ui.view_menu_open;
                                         cx.notify();
                                     },
                                 )),
@@ -630,7 +632,7 @@ impl GraftWindow {
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.collapsed_commit_file_dirs.clear();
+                                this.commit_details_ui.collapsed_file_dirs.clear();
                                 cx.notify();
                             })),
                     )
@@ -643,7 +645,7 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.collapsed_commit_file_dirs =
+                            this.commit_details_ui.collapsed_file_dirs =
                                 all_dir_keys.iter().cloned().collect();
                             cx.notify();
                         })),
@@ -651,14 +653,22 @@ impl GraftWindow {
             );
 
         // Upper pane: Changed Files tree (grouped by Module or Directory) or flat list
-        let files_pane = if self.commit_files_group_by_dir || self.commit_files_group_by_module {
-            let tree = if self.commit_files_group_by_module {
+        let files_pane = if self.commit_details_ui.files_group_by_dir
+            || self.commit_details_ui.files_group_by_module
+        {
+            let tree = if self.commit_details_ui.files_group_by_module {
                 build_commit_file_module_tree(&details.files)
             } else {
                 build_commit_file_tree(&details.files)
             };
             let mut rows = Vec::new();
-            flatten_commit_file_tree(&tree, "", 0, &self.collapsed_commit_file_dirs, &mut rows);
+            flatten_commit_file_tree(
+                &tree,
+                "",
+                0,
+                &self.commit_details_ui.collapsed_file_dirs,
+                &mut rows,
+            );
 
             div()
                 .id("commit-files-tree-scroll")
@@ -692,8 +702,10 @@ impl GraftWindow {
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.shell.set_active_pane(pane_id);
-                                if !this.collapsed_commit_file_dirs.remove(&key) {
-                                    this.collapsed_commit_file_dirs.insert(key.clone());
+                                if !this.commit_details_ui.collapsed_file_dirs.remove(&key) {
+                                    this.commit_details_ui
+                                        .collapsed_file_dirs
+                                        .insert(key.clone());
                                 }
                                 cx.notify();
                             }))
@@ -836,7 +848,7 @@ impl GraftWindow {
         };
 
         // Draggable horizontal splitter between Changed Files (top) and Commit Description (bottom)
-        let dragging = self.commit_details_drag.is_some();
+        let dragging = self.commit_details_ui.drag.is_some();
         let splitter = div()
             .id("commit-details-splitter")
             .w_full()
@@ -866,12 +878,12 @@ impl GraftWindow {
         // Bottom pane: Commit Description (NO avatar, independent scroll, smart Git trailer folding)
         let (main_body, trailers) = split_commit_body_and_trailers(&details.body);
         let fold_trailers = trailers.len() >= 2;
-        let trailers_expanded = self.commit_trailers_expanded;
+        let trailers_expanded = self.commit_details_ui.trailers_expanded;
         let trailer_count = trailers.len();
         let copy_oid = details.oid.clone();
         let description_pane = div()
             .w_full()
-            .h(p.s(self.commit_details_height_px))
+            .h(p.s(self.commit_details_ui.height_px))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -930,8 +942,8 @@ impl GraftWindow {
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.commit_trailers_expanded =
-                                                !this.commit_trailers_expanded;
+                                            this.commit_details_ui.trailers_expanded =
+                                                !this.commit_details_ui.trailers_expanded;
                                             cx.notify();
                                         }))
                                         .child(p.icon(
@@ -1058,12 +1070,12 @@ impl GraftWindow {
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
-                this.commit_details_view_menu_open = false;
+                this.commit_details_ui.view_menu_open = false;
                 cx.notify();
             }))
             .child(toolbar)
             .child(files_pane)
-            .when(self.commit_details_show_description, |el| {
+            .when(self.commit_details_ui.show_description, |el| {
                 el.child(splitter).child(description_pane)
             })
             .into_any_element()
@@ -2773,7 +2785,7 @@ impl GraftWindow {
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.commit_details_show_diff_preview = false;
+                                        this.commit_details_ui.show_diff_preview = false;
                                         cx.notify();
                                     },
                                 )),

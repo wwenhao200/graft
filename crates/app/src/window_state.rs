@@ -8,11 +8,13 @@
 use crate::config::AppSettings;
 use gpui_kit::Entity;
 use gpui_kit::UniformListScrollHandle;
-use gpui_kit::component::input::{EditorState, InputState};
+use gpui_kit::component::input::{EditorState, InputState, TextareaState};
+use gpui_kit::{Pixels, Point};
 use graft_diff_engine::merge::MergeSession;
 use graft_git_core::ops;
 use graft_git_core::pool::ChangeKind;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SearchEverywhereScope {
@@ -396,4 +398,255 @@ pub(crate) struct BlameHoverState {
     pub(crate) popover: Option<ActiveBlamePopover>,
     pub(crate) hover_gen: u64,
     pub(crate) hover_pending: Option<ActiveBlamePopover>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LogColumn {
+    Author,
+    Date,
+    Hash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CommitDateFilter {
+    #[default]
+    All,
+    Last24Hours,
+    Last7Days,
+    Last30Days,
+    LastYear,
+}
+
+impl CommitDateFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Last24Hours,
+        Self::Last7Days,
+        Self::Last30Days,
+        Self::LastYear,
+    ];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::All => "commit_log.filter_date_all",
+            Self::Last24Hours => "commit_log.filter_date_24h",
+            Self::Last7Days => "commit_log.filter_date_7d",
+            Self::Last30Days => "commit_log.filter_date_30d",
+            Self::LastYear => "commit_log.filter_date_year",
+        }
+    }
+
+    pub fn cutoff_timestamp(self, now_ts: i64) -> Option<i64> {
+        let secs = match self {
+            Self::All => return None,
+            Self::Last24Hours => 86_400,
+            Self::Last7Days => 86_400 * 7,
+            Self::Last30Days => 86_400 * 30,
+            Self::LastYear => 86_400 * 365,
+        };
+        Some(now_ts.saturating_sub(secs))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChangesGroupKind {
+    Changes,
+    Unversioned,
+    Ignored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChangesSelection {
+    Group(ChangesGroupKind),
+    Dir {
+        group: ChangesGroupKind,
+        key: String,
+    },
+    File(String),
+}
+
+/// Commit log filters, column toggles, popovers, search history, and column drag state.
+pub(crate) struct CommitLogFilterState {
+    pub(crate) current_branch_only: bool,
+    pub(crate) branch_filter: Option<String>,
+    pub(crate) branch_filter_tip: Option<String>,
+    pub(crate) query: String,
+    pub(crate) regex: bool,
+    pub(crate) case_sensitive: bool,
+    pub(crate) author_filter: Option<String>,
+    pub(crate) date_filter: CommitDateFilter,
+    pub(crate) path_filter: Option<String>,
+    pub(crate) path_filter_oids: Option<HashSet<String>>,
+    pub(crate) multi_branch_filter: Vec<String>,
+    pub(crate) input: Entity<InputState>,
+    pub(crate) branch_menu_open: bool,
+    pub(crate) branch_submenu: Option<String>,
+    pub(crate) author_menu_open: bool,
+    pub(crate) date_menu_open: bool,
+    pub(crate) presentation_menu_open: bool,
+    pub(crate) compact_refs: bool,
+    pub(crate) show_author_col: bool,
+    pub(crate) show_date_col: bool,
+    pub(crate) show_hash_col: bool,
+    pub(crate) overflow_open: bool,
+    pub(crate) search_history_open: bool,
+    pub(crate) search_history: Vec<String>,
+    pub(crate) ref_overflow_oid: Option<String>,
+    pub(crate) ref_overflow_pos: Option<Point<Pixels>>,
+    pub(crate) col_drag: Option<(LogColumn, f32, u32)>,
+}
+
+impl CommitLogFilterState {
+    pub(crate) fn new(input: Entity<InputState>, search_history: Vec<String>) -> Self {
+        Self {
+            current_branch_only: false,
+            branch_filter: None,
+            branch_filter_tip: None,
+            query: String::new(),
+            regex: false,
+            case_sensitive: false,
+            author_filter: None,
+            date_filter: CommitDateFilter::All,
+            path_filter: None,
+            path_filter_oids: None,
+            multi_branch_filter: Vec::new(),
+            input,
+            branch_menu_open: false,
+            branch_submenu: None,
+            author_menu_open: false,
+            date_menu_open: false,
+            presentation_menu_open: false,
+            compact_refs: false,
+            show_author_col: true,
+            show_date_col: true,
+            show_hash_col: true,
+            overflow_open: false,
+            search_history_open: false,
+            search_history,
+            ref_overflow_oid: None,
+            ref_overflow_pos: None,
+            col_drag: None,
+        }
+    }
+}
+
+/// Commit details pane layout, view options, and changed-file tree grouping state.
+pub(crate) struct CommitDetailsUiState {
+    pub(crate) height_px: f32,
+    pub(crate) drag: Option<(f32, f32)>,
+    pub(crate) show_description: bool,
+    pub(crate) show_diff_preview: bool,
+    pub(crate) view_menu_open: bool,
+    pub(crate) files_group_by_dir: bool,
+    pub(crate) files_group_by_module: bool,
+    pub(crate) collapsed_file_dirs: HashSet<String>,
+    pub(crate) trailers_expanded: bool,
+}
+
+impl Default for CommitDetailsUiState {
+    fn default() -> Self {
+        Self {
+            height_px: 200.0,
+            drag: None,
+            show_description: true,
+            show_diff_preview: false,
+            view_menu_open: false,
+            files_group_by_dir: true,
+            files_group_by_module: false,
+            collapsed_file_dirs: HashSet::new(),
+            trailers_expanded: false,
+        }
+    }
+}
+
+/// Changes sidebar tree expansion, selection, checked paths, and flat-row cache state.
+pub(crate) struct ChangesTreeState {
+    pub(crate) changes_group_expanded: bool,
+    pub(crate) unversioned_group_expanded: bool,
+    pub(crate) ignored_group_expanded: bool,
+    pub(crate) selected_node: Option<ChangesSelection>,
+    pub(crate) checked_paths: HashSet<String>,
+    pub(crate) known_status_paths: HashSet<String>,
+    pub(crate) collapsed_dirs: HashSet<String>,
+    pub(crate) status_rev: u64,
+    pub(crate) collapsed_dirs_rev: u64,
+    pub(crate) cache_key: Option<crate::views::changes::ChangesCacheKey>,
+    pub(crate) flat_cache: Arc<crate::views::changes::ChangesFlatCache>,
+    pub(crate) scroll_handle: UniformListScrollHandle,
+    pub(crate) view_options_open: bool,
+}
+
+impl Default for ChangesTreeState {
+    fn default() -> Self {
+        Self {
+            changes_group_expanded: true,
+            unversioned_group_expanded: true,
+            ignored_group_expanded: false,
+            selected_node: None,
+            checked_paths: HashSet::new(),
+            known_status_paths: HashSet::new(),
+            collapsed_dirs: HashSet::new(),
+            status_rev: 0,
+            collapsed_dirs_rev: 0,
+            cache_key: None,
+            flat_cache: Arc::new(crate::views::changes::ChangesFlatCache::default()),
+            scroll_handle: UniformListScrollHandle::new(),
+            view_options_open: false,
+        }
+    }
+}
+
+/// Commit composer panel tabs, menus, inputs, options, template, and hook output state.
+pub(crate) struct CommitComposerState {
+    pub(crate) panel_tab: u8,
+    pub(crate) more_menu_open: bool,
+    pub(crate) amend_target_open: bool,
+    pub(crate) msg_actions_open: bool,
+    pub(crate) options_open: bool,
+    pub(crate) history_open: bool,
+    pub(crate) split_menu_open: bool,
+    pub(crate) input: Entity<TextareaState>,
+    pub(crate) author_input: Entity<InputState>,
+    pub(crate) pending_input_clear: bool,
+    pub(crate) pending_input_replace: Option<String>,
+    pub(crate) pending_author_clear: bool,
+    pub(crate) drag_start: Option<(f32, u32, f32)>,
+    pub(crate) amend_commit: bool,
+    pub(crate) signoff: bool,
+    pub(crate) no_verify: bool,
+    pub(crate) template_text: Option<String>,
+    pub(crate) template_applied_once: bool,
+    pub(crate) pending_input_restore: Option<String>,
+    pub(crate) hook_output: Option<String>,
+    pub(crate) hook_failed: bool,
+    pub(crate) hook_output_expanded: bool,
+}
+
+impl CommitComposerState {
+    pub(crate) fn new(input: Entity<TextareaState>, author_input: Entity<InputState>) -> Self {
+        Self {
+            panel_tab: 0,
+            more_menu_open: false,
+            amend_target_open: false,
+            msg_actions_open: false,
+            options_open: false,
+            history_open: false,
+            split_menu_open: false,
+            input,
+            author_input,
+            pending_input_clear: false,
+            pending_input_replace: None,
+            pending_author_clear: false,
+            drag_start: None,
+            amend_commit: false,
+            signoff: false,
+            no_verify: false,
+            template_text: None,
+            template_applied_once: false,
+            pending_input_restore: None,
+            hook_output: None,
+            hook_failed: false,
+            hook_output_expanded: false,
+        }
+    }
 }

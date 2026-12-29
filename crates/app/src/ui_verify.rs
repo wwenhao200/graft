@@ -893,12 +893,12 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                         .active_context()
                                         .map(|c| c.status_entries.clone())
                                         .unwrap_or_default();
-                                    let saved_checked = v.commit_checked_paths.clone();
-                                    let saved_known = v.commit_known_status_paths.clone();
+                                    let saved_checked = v.changes_tree.checked_paths.clone();
+                                    let saved_known = v.changes_tree.known_status_paths.clone();
                                     let saved_tree_view = v.state.changes_tree_view;
                                     let saved_auto_refresh = v.settings.auto_refresh;
                                     let saved_commit_msg =
-                                        v.commit_input.read(cx).value().to_string();
+                                        v.commit_composer.input.read(cx).value().to_string();
 
                                     // Pause FS auto-refresh while synthetic 5,000 entries are mounted.
                                     v.settings.auto_refresh = false;
@@ -927,17 +927,17 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     }
 
                                     v.shell.active_left_panel = Some(ToolPanel::Commit);
-                                    v.commit_panel_tab = 0;
+                                    v.commit_composer.panel_tab = 0;
                                     v.state.changes_tree_view = true;
                                     v.workbench.update_worktree_status(wt_path.clone(), synth);
-                                    v.changes_status_rev = v.changes_status_rev.wrapping_add(1);
+                                    v.changes_tree.status_rev = v.changes_tree.status_rev.wrapping_add(1);
                                     v.sync_commit_checked_paths();
 
                                     let t_build = Instant::now();
                                     v.ensure_changes_flat_cache();
                                     let build_ms = t_build.elapsed().as_millis();
-                                    let row_count = v.changes_flat_cache.rows.len();
-                                    let heap_bytes = v.changes_flat_cache.estimated_heap_bytes();
+                                    let row_count = v.changes_tree.flat_cache.rows.len();
+                                    let heap_bytes = v.changes_tree.flat_cache.estimated_heap_bytes();
                                     if row_count <= 5_000 {
                                         return Err(anyhow!(
                                             "Commit perf gate: expected >5000 virtual rows in tree mode, got {row_count}"
@@ -953,8 +953,8 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                             "Commit perf gate: 5k-file ChangesFlatCache heap {heap_bytes} bytes (budget < 2 MiB)"
                                         ));
                                     }
-                                    let key_before = v.changes_cache_key.clone();
-                                    let cache_ptr = Arc::as_ptr(&v.changes_flat_cache) as usize;
+                                    let key_before = v.changes_tree.cache_key.clone();
+                                    let cache_ptr = Arc::as_ptr(&v.changes_tree.flat_cache) as usize;
                                     cx.notify();
                                     let _ = window;
                                     Ok((
@@ -1002,7 +1002,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                             burst % 5
                                         );
                                         v.toggle_commit_file_checked(target_path, cx);
-                                        v.commit_input.update(cx, |ed, cx| {
+                                        v.commit_composer.input.update(cx, |ed, cx| {
                                             ed.set_value(
                                                 format!("perf check burst {burst}"),
                                                 window,
@@ -1019,7 +1019,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             handle.update(cx, |_, window, cx| {
                                 view_task.update(cx, |v, cx| {
                                     let cache_ptr_after =
-                                        Arc::as_ptr(&v.changes_flat_cache) as usize;
+                                        Arc::as_ptr(&v.changes_tree.flat_cache) as usize;
                                     if cache_ptr_after != cache_ptr_before {
                                         let entries_len = v
                                             .workbench
@@ -1028,7 +1028,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                             .unwrap_or(0);
                                         return Err(anyhow!(
                                             "Commit perf gate: ChangesFlatCache was rebuilt during scroll/hover/checkbox/typing! before={key_before:?}, after={:?}, entries_len={entries_len}",
-                                            v.changes_cache_key
+                                            v.changes_tree.cache_key
                                         ));
                                     }
                                     if active_dispatch_ms >= 1_500 {
@@ -1040,16 +1040,16 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     // Verify Tree -> Flat switch invalidates cache cleanly and jumping to row 5000 works.
                                     v.toggle_changes_tree_view(cx);
                                     v.ensure_changes_flat_cache();
-                                    let flat_ptr = Arc::as_ptr(&v.changes_flat_cache) as usize;
+                                    let flat_ptr = Arc::as_ptr(&v.changes_tree.flat_cache) as usize;
                                     if flat_ptr == cache_ptr_before
-                                        || v.changes_flat_cache.rows.len() != 5_002
+                                        || v.changes_tree.flat_cache.rows.len() != 5_002
                                     {
                                         return Err(anyhow!(
                                             "Commit perf gate: toggling tree->flat did not rebuild 5002 flat rows (got {})",
-                                            v.changes_flat_cache.rows.len()
+                                            v.changes_tree.flat_cache.rows.len()
                                         ));
                                     }
-                                    v.changes_tree_scroll_handle
+                                    v.changes_tree.scroll_handle
                                         .scroll_to_item(5_000, ScrollStrategy::Center);
                                     let _ = window;
                                     Ok(())
@@ -1064,20 +1064,20 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     v.settings.auto_refresh = saved_auto_refresh;
                                     v.workbench
                                         .update_worktree_status(saved_wt_path, saved_entries);
-                                    v.commit_checked_paths = saved_checked;
-                                    v.commit_known_status_paths = saved_known;
-                                    v.commit_input.update(cx, |ed, cx| {
+                                    v.changes_tree.checked_paths = saved_checked;
+                                    v.changes_tree.known_status_paths = saved_known;
+                                    v.commit_composer.input.update(cx, |ed, cx| {
                                         ed.set_value(saved_commit_msg, window, cx);
                                     });
-                                    v.changes_status_rev = v.changes_status_rev.wrapping_add(1);
+                                    v.changes_tree.status_rev = v.changes_tree.status_rev.wrapping_add(1);
                                     v.ensure_changes_flat_cache();
-                                    v.changes_tree_scroll_handle
+                                    v.changes_tree.scroll_handle
                                         .scroll_to_item(0, ScrollStrategy::Top);
                                     cx.notify();
-                                    if v.changes_flat_cache.rows.len() >= 100 {
+                                    if v.changes_tree.flat_cache.rows.len() >= 100 {
                                         return Err(anyhow!(
                                             "Commit perf gate: fixture restore did not shrink cache (rows={})",
-                                            v.changes_flat_cache.rows.len()
+                                            v.changes_tree.flat_cache.rows.len()
                                         ));
                                     }
                                     Ok(())
@@ -1437,7 +1437,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 }
 
                                 // Focus Commit Textarea -> printable chars must NOT trigger Speed Search
-                                v.commit_input.read(cx).focus_handle(cx).focus(window, cx);
+                                v.commit_composer.input.read(cx).focus_handle(cx).focus(window, cx);
                                 v.handle_key_down(&synth_key("a", Some("a"), false, false), window, cx);
                                 if v.shell.speed_search.active {
                                     return Err(anyhow!(
@@ -1486,7 +1486,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     .ok_or_else(|| {
                                         anyhow!("expected a multi-ref commit in fixture")
                                     })?;
-                                v.log_ref_overflow_oid = Some(multi_ref_oid);
+                                v.commit_log_filter.ref_overflow_oid = Some(multi_ref_oid);
                                 cx.notify();
                                 Ok(())
                             })
@@ -1504,7 +1504,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.log_ref_overflow_oid.is_some() {
+                                if v.commit_log_filter.ref_overflow_oid.is_some() {
                                     return Err(anyhow!("Escape failed to close ref-overflow popover"));
                                 }
                                 Ok(())
@@ -2055,7 +2055,7 @@ pub fn max_workers() -> usize {
                                 v.repo_op_state = None;
                                 v.open_interactive_rebase_modal(rebase_base_oid.clone(), cx);
                                 // Also test Commit Amend autofill on empty textarea
-                                v.commit_input.update(cx, |ed, cx| ed.set_value("", window, cx));
+                                v.commit_composer.input.update(cx, |ed, cx| ed.set_value("", window, cx));
                                 v.toggle_amend_commit(window, cx);
                             });
                         })?;
@@ -2077,10 +2077,10 @@ pub fn max_workers() -> usize {
                                 if v.pending_rebase.is_some() {
                                     return Err(anyhow!("Escape failed to dismiss Interactive Rebase modal"));
                                 }
-                                if !v.amend_commit {
+                                if !v.commit_composer.amend_commit {
                                     return Err(anyhow!("expected amend_commit to be true"));
                                 }
-                                let amend_msg = v.commit_input.read(cx).value().to_string();
+                                let amend_msg = v.commit_composer.input.read(cx).value().to_string();
                                 if !amend_msg.contains("word-level inline diff") {
                                     return Err(anyhow!(
                                         "Amend autofill did not load HEAD commit message, got: {amend_msg:?}"
@@ -2624,14 +2624,14 @@ pub fn max_workers() -> usize {
                                 v.shell.active_left_panel = Some(ToolPanel::Commit);
                                 v.shell
                                     .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
-                                v.commit_panel_tab = 0;
-                                v.changes_selected_node = Some(
+                                v.commit_composer.panel_tab = 0;
+                                v.changes_tree.selected_node = Some(
                                     crate::workbench::ChangesSelection::Group(
                                         crate::workbench::ChangesGroupKind::Changes,
                                     ),
                                 );
                                 // Open `⋮` More Options menu, settle, then verify switching to Shelf -> Stash -> Commit
-                                v.commit_more_menu_open = true;
+                                v.commit_composer.more_menu_open = true;
                                 cx.notify();
                                 let _ = window;
                             });
@@ -2657,9 +2657,9 @@ pub fn max_workers() -> usize {
                         settle(60, cx).await;
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                v.commit_more_menu_open = false;
+                                v.commit_composer.more_menu_open = false;
                                 // Open `👁▾` View Options popover and toggle Ignored Files + Directory grouping
-                                v.changes_view_options_open = true;
+                                v.changes_tree.view_options_open = true;
                                 cx.notify();
                                 let _ = window;
                             });
@@ -2669,7 +2669,7 @@ pub fn max_workers() -> usize {
                             dispatch_move(window, cx, 180.0, 130.0);
                             dispatch_move(window, cx, 180.0, 170.0);
                             view_task.update(cx, |v, cx| {
-                                v.changes_view_options_open = false;
+                                v.changes_tree.view_options_open = false;
                                 v.toggle_changes_show_ignored(cx);
                                 if !v.state.changes_show_ignored {
                                     return Err(anyhow!(
@@ -2678,7 +2678,7 @@ pub fn max_workers() -> usize {
                                 }
                                 v.toggle_changes_tree_view(cx);
                                 // Select Unversioned Files group & verify IDEA-style in-memory checkbox does not auto-stage
-                                v.changes_selected_node = Some(
+                                v.changes_tree.selected_node = Some(
                                     crate::workbench::ChangesSelection::Group(
                                         crate::workbench::ChangesGroupKind::Unversioned,
                                     ),
@@ -2696,14 +2696,14 @@ pub fn max_workers() -> usize {
                                     .map(|e| e.path.clone())
                                 {
                                     v.toggle_commit_file_checked(untracked_path.clone(), cx);
-                                    if !v.commit_checked_paths.contains(&untracked_path) {
+                                    if !v.changes_tree.checked_paths.contains(&untracked_path) {
                                         return Err(anyhow!(
                                             "toggle_commit_file_checked did not record untracked file in commit_checked_paths"
                                         ));
                                     }
                                     // Unchecking removes cleanly without invoking git add
                                     v.toggle_commit_file_checked(untracked_path.clone(), cx);
-                                    if v.commit_checked_paths.contains(&untracked_path) {
+                                    if v.changes_tree.checked_paths.contains(&untracked_path) {
                                         return Err(anyhow!(
                                             "second toggle_commit_file_checked did not uncheck file"
                                         ));
@@ -2722,7 +2722,7 @@ pub fn max_workers() -> usize {
                                     ));
                                 }
                                 // Open `last commit ⌄` and message-actions popovers sequentially
-                                v.commit_amend_target_open = true;
+                                v.commit_composer.amend_target_open = true;
                                 cx.notify();
                                 let _ = window;
                                 Ok(())
@@ -2732,8 +2732,8 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, window, cx| {
                             dispatch_move(window, cx, 150.0, 560.0);
                             view_task.update(cx, |v, cx| {
-                                v.commit_amend_target_open = false;
-                                v.commit_msg_actions_open = true;
+                                v.commit_composer.amend_target_open = false;
+                                v.commit_composer.msg_actions_open = true;
                                 cx.notify();
                                 let _ = window;
                             });
@@ -2742,9 +2742,9 @@ pub fn max_workers() -> usize {
                         // Open `⚙` Commit Options popover, sweep hover, type Author, toggle checks, and dismiss with outside click
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                v.commit_msg_actions_open = false;
-                                v.commit_options_open = true;
-                                v.commit_author_input.update(cx, |ed, cx| {
+                                v.commit_composer.msg_actions_open = false;
+                                v.commit_composer.options_open = true;
+                                v.commit_composer.author_input.update(cx, |ed, cx| {
                                     ed.set_value("Jane Doe <jane@example.com>", window, cx);
                                 });
                                 v.settings.commit_check_line_length = true;
@@ -2761,7 +2761,7 @@ pub fn max_workers() -> usize {
                         })?;
                         settle(80, cx).await;
                         handle.update(cx, |_, window, cx| {
-                            if view_task.read(cx).commit_options_open {
+                            if view_task.read(cx).commit_composer.options_open {
                                 return Err(anyhow!(
                                     "Commit Options popover was not dismissed by outside click"
                                 ));
@@ -2789,7 +2789,7 @@ pub fn max_workers() -> usize {
                                 v.toggle_changes_show_ignored(cx);
                                 v.toggle_changes_tree_view(cx);
                                 v.settings.commit_check_line_length = false;
-                                v.commit_author_input.update(cx, |ed, cx| {
+                                v.commit_composer.author_input.update(cx, |ed, cx| {
                                     ed.set_value("", window, cx);
                                 });
                                 cx.notify();
@@ -3038,8 +3038,8 @@ mod tests {
             "Commit panel regression: changes.rs must virtualize rows with `uniform_list(\"changes-tree-vlist\", ...)`"
         );
         assert!(
-            changes_code.contains("IntScrollbar::vertical(&self.changes_tree_scroll_handle)"),
-            "Commit panel regression: changes.rs must attach `IntScrollbar::vertical(&self.changes_tree_scroll_handle)` to the virtualized list"
+            changes_code.contains("IntScrollbar::vertical(&self.changes_tree.scroll_handle)"),
+            "Commit panel regression: changes.rs must attach `IntScrollbar::vertical(&self.changes_tree.scroll_handle)` to the virtualized list"
         );
         let workbench_rs = fs::read_to_string(workspace_root.join("crates/app/src/workbench.rs"))
             .expect("read workbench.rs");

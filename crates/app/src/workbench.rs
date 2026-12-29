@@ -9,8 +9,8 @@ use crate::config::{
     AppSettings, AppState, UI_ZOOM_DEFAULT_PERCENT, UI_ZOOM_PRESETS, save_json_atomic,
 };
 pub(crate) use crate::window_state::{
-    ActiveBlamePopover, DiagnosticsTab, MergeSyntaxCache, SearchEverywhereScope, SettingsCategory,
-    SettingsDropdown,
+    ActiveBlamePopover, ChangesGroupKind, ChangesSelection, CommitDateFilter, DiagnosticsTab,
+    LogColumn, MergeSyntaxCache, SearchEverywhereScope, SettingsCategory, SettingsDropdown,
 };
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::Root;
@@ -238,23 +238,6 @@ pub(crate) struct GitCommandLogEntry {
     pub command: String,
     pub output: String,
     pub ok: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChangesGroupKind {
-    Changes,
-    Unversioned,
-    Ignored,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ChangesSelection {
-    Group(ChangesGroupKind),
-    Dir {
-        group: ChangesGroupKind,
-        key: String,
-    },
-    File(String),
 }
 
 /// Count dirty working-tree files for status bar display, strictly excluding `ChangeKind::Ignored`.
@@ -573,54 +556,6 @@ pub(crate) enum WelcomeNav {
     Customize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LogColumn {
-    Author,
-    Date,
-    Hash,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum CommitDateFilter {
-    #[default]
-    All,
-    Last24Hours,
-    Last7Days,
-    Last30Days,
-    LastYear,
-}
-
-impl CommitDateFilter {
-    pub const ALL: [Self; 5] = [
-        Self::All,
-        Self::Last24Hours,
-        Self::Last7Days,
-        Self::Last30Days,
-        Self::LastYear,
-    ];
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::All => "commit_log.filter_date_all",
-            Self::Last24Hours => "commit_log.filter_date_24h",
-            Self::Last7Days => "commit_log.filter_date_7d",
-            Self::Last30Days => "commit_log.filter_date_30d",
-            Self::LastYear => "commit_log.filter_date_year",
-        }
-    }
-
-    pub fn cutoff_timestamp(self, now_ts: i64) -> Option<i64> {
-        let secs = match self {
-            Self::All => return None,
-            Self::Last24Hours => 86_400,
-            Self::Last7Days => 86_400 * 7,
-            Self::Last30Days => 86_400 * 30,
-            Self::LastYear => 86_400 * 365,
-        };
-        Some(now_ts.saturating_sub(secs))
-    }
-}
-
 /// Active bottom-right Int UI notification balloon.
 #[derive(Debug, Clone)]
 pub(crate) struct ToastNotification {
@@ -803,33 +738,8 @@ pub struct GraftWindow {
     pub(crate) has_more_commits: bool,
     pub(crate) is_loading_more_commits: bool,
     pub(crate) commit_log_auto_load_watermark: usize,
-    pub(crate) commit_log_current_branch_only: bool,
-    pub(crate) commit_log_branch_filter: Option<String>,
-    pub(crate) commit_log_branch_filter_tip: Option<String>,
     pub(crate) diff_compare_labels: Option<(String, String)>,
-    pub(crate) commit_log_filter_query: String,
-    pub(crate) commit_log_filter_regex: bool,
-    pub(crate) commit_log_filter_case: bool,
-    pub(crate) commit_log_author_filter: Option<String>,
-    pub(crate) commit_log_date_filter: CommitDateFilter,
-    pub(crate) commit_log_path_filter: Option<String>,
-    pub(crate) commit_log_path_filter_oids: Option<HashSet<String>>,
-    pub(crate) commit_log_multi_branch_filter: Vec<String>,
-    pub(crate) log_branch_menu_open: bool,
-    pub(crate) log_branch_submenu: Option<String>,
-    pub(crate) log_author_menu_open: bool,
-    pub(crate) log_date_menu_open: bool,
-    pub(crate) log_presentation_menu_open: bool,
-    pub(crate) log_compact_refs: bool,
-    pub(crate) log_show_author_col: bool,
-    pub(crate) log_show_date_col: bool,
-    pub(crate) log_show_hash_col: bool,
-    pub(crate) log_filter_overflow_open: bool,
-    pub(crate) log_search_history_open: bool,
-    pub(crate) log_search_history: Vec<String>,
-    pub(crate) log_ref_overflow_oid: Option<String>,
-    pub(crate) log_ref_overflow_pos: Option<Point<Pixels>>,
-    pub(crate) log_col_drag: Option<(LogColumn, f32, u32)>,
+    pub(crate) commit_log_filter: crate::window_state::CommitLogFilterState,
     pub(crate) active_toast: Option<ToastNotification>,
     pub(crate) toast_seq: u64,
     pub(crate) context_menu: Option<ActiveContextMenu>,
@@ -894,8 +804,7 @@ pub struct GraftWindow {
     pub(crate) diff_settings_menu_open: bool,
     pub(crate) diff_active_hunk_idx: usize,
     pub(crate) diff_body_scroll_handle: ScrollHandle,
-    pub(crate) commit_details_height_px: f32,
-    pub(crate) commit_details_drag: Option<(f32, f32)>,
+    pub(crate) commit_details_ui: crate::window_state::CommitDetailsUiState,
     /// Left pane share in Side-by-Side Diff (`0.18..=0.82`, default `0.5`).
     pub(crate) diff_split_ratio: f32,
     /// Active drag state for the Side-by-Side Diff center divider: `(start_x, start_ratio, pane_width_px)`.
@@ -921,13 +830,7 @@ pub struct GraftWindow {
     pub(crate) diff_selected_header_text: Option<String>,
     /// Debounced Git Blame hover popover state.
     pub(crate) blame_hover: crate::window_state::BlameHoverState,
-    pub(crate) commit_details_show_description: bool,
-    pub(crate) commit_details_show_diff_preview: bool,
-    pub(crate) commit_details_view_menu_open: bool,
-    pub(crate) commit_files_group_by_dir: bool,
-    pub(crate) commit_files_group_by_module: bool,
-    pub(crate) collapsed_commit_file_dirs: HashSet<String>,
-    pub(crate) commit_trailers_expanded: bool,
+
     pub(crate) main_window_handle: Option<AnyWindowHandle>,
     pub(crate) diff_window_handle: Option<AnyWindowHandle>,
     pub(crate) dialog_windows: HashMap<DialogWindowKind, AnyWindowHandle>,
@@ -946,43 +849,11 @@ pub struct GraftWindow {
     pub(crate) last_active_view_label: String,
 
     // Tree collapse toggles (Branches & Commit Tree)
-    pub(crate) commit_panel_tab: u8,
     pub(crate) branches_tree: crate::window_state::BranchesTreeState,
-    pub(crate) changes_group_expanded: bool,
-    pub(crate) unversioned_group_expanded: bool,
-    pub(crate) ignored_group_expanded: bool,
-    pub(crate) changes_selected_node: Option<ChangesSelection>,
-    pub(crate) commit_checked_paths: HashSet<String>,
-    pub(crate) commit_known_status_paths: HashSet<String>,
-    pub(crate) collapsed_change_dirs: HashSet<String>,
-    pub(crate) changes_status_rev: u64,
-    pub(crate) changes_collapsed_dirs_rev: u64,
-    pub(crate) changes_cache_key: Option<crate::views::changes::ChangesCacheKey>,
-    pub(crate) changes_flat_cache: Arc<crate::views::changes::ChangesFlatCache>,
-    pub(crate) changes_tree_scroll_handle: UniformListScrollHandle,
-    pub(crate) commit_more_menu_open: bool,
-    pub(crate) changes_view_options_open: bool,
-    pub(crate) commit_amend_target_open: bool,
-    pub(crate) commit_msg_actions_open: bool,
-    pub(crate) commit_options_open: bool,
-    pub(crate) commit_history_open: bool,
-    pub(crate) commit_split_menu_open: bool,
-    pub(crate) commit_author_input: Entity<InputState>,
-    pub(crate) pending_commit_input_clear: bool,
-    pub(crate) pending_commit_input_replace: Option<String>,
-    pub(crate) pending_commit_author_clear: bool,
-    pub(crate) commit_composer_drag_start: Option<(f32, u32, f32)>,
+    pub(crate) changes_tree: crate::window_state::ChangesTreeState,
+    pub(crate) commit_composer: crate::window_state::CommitComposerState,
 
-    // Commit / Agents / Console / Reflog state
-    pub(crate) amend_commit: bool,
-    pub(crate) commit_signoff: bool,
-    pub(crate) commit_no_verify: bool,
-    pub(crate) commit_template_text: Option<String>,
-    pub(crate) commit_template_applied_once: bool,
-    pub(crate) pending_commit_input_restore: Option<String>,
-    pub(crate) commit_hook_output: Option<String>,
-    pub(crate) commit_hook_failed: bool,
-    pub(crate) commit_hook_output_expanded: bool,
+    // Agents / Console / Reflog state
     pub(crate) next_agent_seq: usize,
     pub(crate) agent_handles: HashMap<String, AgentProcessHandle>,
     pub(crate) agent_wake_tx: UnboundedSender<String>,
@@ -1014,11 +885,9 @@ pub struct GraftWindow {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) double_shift: DoubleShiftTracker,
     pub(crate) last_shift_down: bool,
-    pub(crate) commit_input: Entity<TextareaState>,
     pub(crate) worktree_branch_input: Entity<InputState>,
     pub(crate) worktree_template_input: Entity<InputState>,
     pub(crate) agent_input: Entity<InputState>,
-    pub(crate) commit_log_filter_input: Entity<InputState>,
     pub(crate) welcome_search_input: Entity<InputState>,
     pub(crate) prompt_input: Entity<InputState>,
 
@@ -1172,14 +1041,14 @@ impl GraftWindow {
             &commit_log_filter_input,
             |this: &mut Self, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    this.commit_log_filter_query = input.read(cx).value().to_string();
+                    this.commit_log_filter.query = input.read(cx).value().to_string();
                     this.notify_commit_log(cx);
                 }
                 InputEvent::PressEnter { .. } => {
                     let q = input.read(cx).value().to_string();
-                    this.commit_log_filter_query = q.clone();
+                    this.commit_log_filter.query = q.clone();
                     this.record_log_search_query(&q);
-                    this.log_search_history_open = false;
+                    this.commit_log_filter.search_history_open = false;
                     this.notify_commit_log(cx);
                 }
                 _ => {}
@@ -1389,33 +1258,11 @@ impl GraftWindow {
             has_more_commits: false,
             is_loading_more_commits: false,
             commit_log_auto_load_watermark: 0,
-            commit_log_current_branch_only: false,
-            commit_log_branch_filter: None,
-            commit_log_branch_filter_tip: None,
             diff_compare_labels: None,
-            commit_log_filter_query: String::new(),
-            commit_log_filter_regex: false,
-            commit_log_filter_case: false,
-            commit_log_author_filter: None,
-            commit_log_date_filter: CommitDateFilter::All,
-            commit_log_path_filter: None,
-            commit_log_path_filter_oids: None,
-            commit_log_multi_branch_filter: Vec::new(),
-            log_branch_menu_open: false,
-            log_branch_submenu: None,
-            log_author_menu_open: false,
-            log_date_menu_open: false,
-            log_presentation_menu_open: false,
-            log_compact_refs: false,
-            log_show_author_col: true,
-            log_show_date_col: true,
-            log_show_hash_col: true,
-            log_filter_overflow_open: false,
-            log_search_history_open: false,
-            log_search_history: initial_log_search_history,
-            log_ref_overflow_oid: None,
-            log_ref_overflow_pos: None,
-            log_col_drag: None,
+            commit_log_filter: crate::window_state::CommitLogFilterState::new(
+                commit_log_filter_input,
+                initial_log_search_history,
+            ),
             active_toast: None,
             toast_seq: 0,
             context_menu: None,
@@ -1483,8 +1330,7 @@ impl GraftWindow {
             diff_settings_menu_open: false,
             diff_active_hunk_idx: 0,
             diff_body_scroll_handle: ScrollHandle::new(),
-            commit_details_height_px: 200.0,
-            commit_details_drag: None,
+            commit_details_ui: crate::window_state::CommitDetailsUiState::default(),
             diff_split_ratio: initial_diff_split_ratio,
             diff_split_drag: None,
             push_split_drag: None,
@@ -1499,13 +1345,7 @@ impl GraftWindow {
             diff_unified_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             diff_selected_header_text: None,
             blame_hover: crate::window_state::BlameHoverState::default(),
-            commit_details_show_description: true,
-            commit_details_show_diff_preview: false,
-            commit_details_view_menu_open: false,
-            commit_files_group_by_dir: true,
-            commit_files_group_by_module: false,
-            collapsed_commit_file_dirs: HashSet::new(),
-            commit_trailers_expanded: false,
+
             main_window_handle: Some(window.window_handle()),
             diff_window_handle: None,
             dialog_windows: HashMap::new(),
@@ -1526,41 +1366,12 @@ impl GraftWindow {
             ),
             last_window_title: String::new(),
             last_active_view_label: String::new(),
-            commit_panel_tab: 0,
             branches_tree: crate::window_state::BranchesTreeState::new(branches_search_input),
-            changes_group_expanded: true,
-            unversioned_group_expanded: true,
-            ignored_group_expanded: false,
-            changes_selected_node: None,
-            commit_checked_paths: HashSet::new(),
-            commit_known_status_paths: HashSet::new(),
-            collapsed_change_dirs: HashSet::new(),
-            changes_status_rev: 0,
-            changes_collapsed_dirs_rev: 0,
-            changes_cache_key: None,
-            changes_flat_cache: Arc::new(crate::views::changes::ChangesFlatCache::default()),
-            changes_tree_scroll_handle: UniformListScrollHandle::new(),
-            commit_more_menu_open: false,
-            changes_view_options_open: false,
-            commit_amend_target_open: false,
-            commit_msg_actions_open: false,
-            commit_options_open: false,
-            commit_history_open: false,
-            commit_split_menu_open: false,
-            commit_author_input,
-            pending_commit_input_clear: false,
-            pending_commit_input_replace: None,
-            pending_commit_author_clear: false,
-            commit_composer_drag_start: None,
-            amend_commit: false,
-            commit_signoff: false,
-            commit_no_verify: false,
-            commit_template_text: None,
-            commit_template_applied_once: false,
-            pending_commit_input_restore: None,
-            commit_hook_output: None,
-            commit_hook_failed: false,
-            commit_hook_output_expanded: false,
+            changes_tree: crate::window_state::ChangesTreeState::default(),
+            commit_composer: crate::window_state::CommitComposerState::new(
+                commit_input,
+                commit_author_input,
+            ),
             next_agent_seq: 1,
             agent_handles: HashMap::new(),
             agent_wake_tx,
@@ -1582,11 +1393,9 @@ impl GraftWindow {
             focus_handle,
             double_shift: DoubleShiftTracker::default(),
             last_shift_down: false,
-            commit_input,
             worktree_branch_input,
             worktree_template_input,
             agent_input,
-            commit_log_filter_input,
             welcome_search_input,
             prompt_input,
             commit_log_view,
@@ -1760,12 +1569,14 @@ impl GraftWindow {
     }
 
     pub(crate) fn any_text_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.commit_input
+        self.commit_composer
+            .input
             .read(cx)
             .focus_handle(cx)
             .is_focused(window)
             || self
-                .commit_author_input
+                .commit_composer
+                .author_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1803,7 +1614,8 @@ impl GraftWindow {
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .commit_log_filter_input
+                .commit_log_filter
+                .input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1889,7 +1701,7 @@ impl GraftWindow {
         self.state.left_dock_width_px = self.shell.docks.left_width_px;
         self.state.right_dock_width_px = self.shell.docks.right_width_px;
         self.state.bottom_dock_height_px = self.shell.docks.bottom_height_px;
-        self.state.log_search_history = self.log_search_history.clone();
+        self.state.log_search_history = self.commit_log_filter.search_history.clone();
         self.state.set_diff_split_ratio(self.diff_split_ratio);
         let _ = save_json_atomic(&self.state_path, &self.state);
     }
@@ -1900,7 +1712,7 @@ impl GraftWindow {
             return;
         }
         self.state.record_log_search_history(trimmed);
-        self.log_search_history = self.state.log_search_history.clone();
+        self.commit_log_filter.search_history = self.state.log_search_history.clone();
         self.persist_state();
     }
 
@@ -1945,7 +1757,8 @@ impl GraftWindow {
             graft_observability::schema::MemoryAttribution {
                 commits: self.workbench.commits.len() as u32,
                 status_entries,
-                changes_cache_kb: (self.changes_flat_cache.estimated_heap_bytes() / 1024) as u32,
+                changes_cache_kb: (self.changes_tree.flat_cache.estimated_heap_bytes() / 1024)
+                    as u32,
                 diff_tabs: self.open_diff_tabs.len() as u32,
                 file_tabs: self.open_file_tabs.len() as u32,
                 project_dir_entries: project_dir_entries as u32,
@@ -1955,7 +1768,7 @@ impl GraftWindow {
 
     /// Refresh Commit panel caches, project Git tint cache, and status bar after worktree Git status changes.
     pub(crate) fn sync_status_after_worktree_change(&mut self) {
-        self.changes_status_rev = self.changes_status_rev.wrapping_add(1);
+        self.changes_tree.status_rev = self.changes_tree.status_rev.wrapping_add(1);
         self.sync_commit_checked_paths();
         self.rebuild_project_git_tint_cache();
         self.sync_status_bar();
@@ -1968,13 +1781,13 @@ impl GraftWindow {
             .map(|c| c.status_entries.as_slice())
             .unwrap_or(&[]);
         sync_commit_checked_set(
-            &mut self.commit_checked_paths,
-            &mut self.commit_known_status_paths,
+            &mut self.changes_tree.checked_paths,
+            &mut self.changes_tree.known_status_paths,
             entries,
         );
     }
 
-    /// Ensure `self.changes_flat_cache` is synchronized with current status, tree/group state,
+    /// Ensure `self.changes_tree.flat_cache` is synchronized with current status, tree/group state,
     /// and Speed Search query. `O(1)` no-op on scroll, hover, focus, checkbox toggle, or typing.
     pub(crate) fn ensure_changes_flat_cache(&mut self) {
         let pane_id = ActivePane::LeftDock(ToolPanel::Commit);
@@ -1984,16 +1797,16 @@ impl GraftWindow {
             None
         };
         let key = crate::views::changes::ChangesCacheKey {
-            status_rev: self.changes_status_rev,
+            status_rev: self.changes_tree.status_rev,
             tree_mode: self.state.changes_tree_view,
             show_ignored: self.state.changes_show_ignored,
-            changes_expanded: self.changes_group_expanded,
-            unversioned_expanded: self.unversioned_group_expanded,
-            ignored_expanded: self.ignored_group_expanded,
-            collapsed_dirs_rev: self.changes_collapsed_dirs_rev,
+            changes_expanded: self.changes_tree.changes_group_expanded,
+            unversioned_expanded: self.changes_tree.unversioned_group_expanded,
+            ignored_expanded: self.changes_tree.ignored_group_expanded,
+            collapsed_dirs_rev: self.changes_tree.collapsed_dirs_rev,
             speed_query,
         };
-        if self.changes_cache_key.as_ref() == Some(&key) {
+        if self.changes_tree.cache_key.as_ref() == Some(&key) {
             return;
         }
         let entries = self
@@ -2009,7 +1822,7 @@ impl GraftWindow {
             key.changes_expanded,
             key.unversioned_expanded,
             key.ignored_expanded,
-            &self.collapsed_change_dirs,
+            &self.changes_tree.collapsed_dirs,
             key.speed_query.as_deref(),
         );
         graft_observability::record_op(
@@ -2019,8 +1832,8 @@ impl GraftWindow {
             true,
             Some(entries.len() as u64),
         );
-        self.changes_flat_cache = Arc::new(cache);
-        self.changes_cache_key = Some(key);
+        self.changes_tree.flat_cache = Arc::new(cache);
+        self.changes_tree.cache_key = Some(key);
         self.sync_observability_counters();
     }
 
@@ -2034,7 +1847,7 @@ impl GraftWindow {
         entries
             .iter()
             .filter(|e| {
-                self.commit_checked_paths.contains(&e.path)
+                self.changes_tree.checked_paths.contains(&e.path)
                     && e.staged != Some(ChangeKind::Conflicted)
                     && e.unstaged != Some(ChangeKind::Ignored)
             })
@@ -2044,8 +1857,8 @@ impl GraftWindow {
 
     /// Toggle a single file in the in-memory IDEA Commit selection without invoking `git add`.
     pub(crate) fn toggle_commit_file_checked(&mut self, path: String, cx: &mut Context<Self>) {
-        if !self.commit_checked_paths.remove(&path) {
-            self.commit_checked_paths.insert(path);
+        if !self.changes_tree.checked_paths.remove(&path) {
+            self.changes_tree.checked_paths.insert(path);
         }
         cx.notify();
     }
@@ -2059,11 +1872,11 @@ impl GraftWindow {
     ) {
         if checked {
             for p in paths {
-                self.commit_checked_paths.insert(p);
+                self.changes_tree.checked_paths.insert(p);
             }
         } else {
             for p in paths {
-                self.commit_checked_paths.remove(&p);
+                self.changes_tree.checked_paths.remove(&p);
             }
         }
         cx.notify();
@@ -2501,10 +2314,10 @@ impl GraftWindow {
                         }
                     }
                 }
-                if view.commit_panel_tab == 1 {
+                if view.commit_composer.panel_tab == 1 {
                     view.load_shelves(cx);
                 }
-                if view.commit_panel_tab == 2 {
+                if view.commit_composer.panel_tab == 2 {
                     view.load_stashes(cx);
                 }
                 if view.branch_picker.open || !view.tags.is_empty() {
@@ -2614,9 +2427,9 @@ impl GraftWindow {
         // When a branch filter is active, rendering rebuilds the filtered BFS + DAG
         // layout on every `dag_generation` bump. Batch the full page into a single
         // update instead of emitting 5 intermediate chunks of 200 commits.
-        let batch_full_page = self.commit_log_current_branch_only
-            || self.commit_log_branch_filter.is_some()
-            || !self.commit_log_multi_branch_filter.is_empty();
+        let batch_full_page = self.commit_log_filter.current_branch_only
+            || self.commit_log_filter.branch_filter.is_some()
+            || !self.commit_log_filter.multi_branch_filter.is_empty();
         let stream_chunk_size = if batch_full_page {
             COMMIT_LOG_PAGE_SIZE
         } else {
@@ -3076,8 +2889,8 @@ impl GraftWindow {
         let req_seq = self.diff_request_seq;
         self.selected_commit_oid = Some(oid.clone());
         self.selected_file_path = None;
-        self.commit_trailers_expanded = false;
-        self.collapsed_commit_file_dirs.clear();
+        self.commit_details_ui.trailers_expanded = false;
+        self.commit_details_ui.collapsed_file_dirs.clear();
         self.shell
             .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
         if self.shell.git_log_placement == GitLogPlacement::MainCenter {
@@ -4427,10 +4240,10 @@ impl GraftWindow {
         self.settings.locale = locale;
         apply_intui_locale(locale);
         crate::app_menu::refresh_app_menus(locale, cx);
-        self.commit_input.update(cx, |input, cx| {
+        self.commit_composer.input.update(cx, |input, cx| {
             input.set_placeholder(translate("changes.commit_placeholder"), window, cx);
         });
-        self.commit_author_input.update(cx, |input, cx| {
+        self.commit_composer.author_input.update(cx, |input, cx| {
             input.set_placeholder(translate("changes.opt_author_placeholder"), window, cx);
         });
         self.palette.input.update(cx, |input, cx| {
@@ -4448,7 +4261,7 @@ impl GraftWindow {
         self.agent_input.update(cx, |input, cx| {
             input.set_placeholder(translate("agent.input_placeholder"), window, cx);
         });
-        self.commit_log_filter_input.update(cx, |input, cx| {
+        self.commit_log_filter.input.update(cx, |input, cx| {
             input.set_placeholder(translate("commit_log.filter_placeholder"), window, cx);
         });
         self.settings_overlay.search_input.update(cx, |input, cx| {
@@ -4855,49 +4668,49 @@ impl GraftWindow {
         self.console_logs.clear();
         self.reflog_entries.clear();
         self.pending_confirm = None;
-        self.changes_selected_node = None;
-        self.commit_checked_paths.clear();
-        self.commit_known_status_paths.clear();
-        self.changes_cache_key = None;
-        self.changes_flat_cache = Arc::new(crate::views::changes::ChangesFlatCache::default());
-        self.changes_status_rev = self.changes_status_rev.wrapping_add(1);
-        self.changes_collapsed_dirs_rev = self.changes_collapsed_dirs_rev.wrapping_add(1);
-        self.ignored_group_expanded = false;
-        self.commit_more_menu_open = false;
-        self.changes_view_options_open = false;
-        self.commit_amend_target_open = false;
-        self.commit_msg_actions_open = false;
-        self.commit_options_open = false;
-        self.pending_commit_input_clear = false;
-        self.pending_commit_input_replace = None;
-        self.pending_commit_author_clear = true;
-        self.commit_composer_drag_start = None;
-        self.amend_commit = false;
-        self.commit_signoff = false;
-        self.commit_no_verify = false;
-        self.commit_template_text = None;
-        self.commit_template_applied_once = false;
-        self.pending_commit_input_restore = None;
-        self.commit_hook_output = None;
-        self.commit_hook_failed = false;
-        self.commit_hook_output_expanded = false;
-        self.commit_log_current_branch_only = false;
-        self.commit_log_branch_filter = None;
-        self.commit_log_branch_filter_tip = None;
+        self.changes_tree.selected_node = None;
+        self.changes_tree.checked_paths.clear();
+        self.changes_tree.known_status_paths.clear();
+        self.changes_tree.cache_key = None;
+        self.changes_tree.flat_cache = Arc::new(crate::views::changes::ChangesFlatCache::default());
+        self.changes_tree.status_rev = self.changes_tree.status_rev.wrapping_add(1);
+        self.changes_tree.collapsed_dirs_rev = self.changes_tree.collapsed_dirs_rev.wrapping_add(1);
+        self.changes_tree.ignored_group_expanded = false;
+        self.commit_composer.more_menu_open = false;
+        self.changes_tree.view_options_open = false;
+        self.commit_composer.amend_target_open = false;
+        self.commit_composer.msg_actions_open = false;
+        self.commit_composer.options_open = false;
+        self.commit_composer.pending_input_clear = false;
+        self.commit_composer.pending_input_replace = None;
+        self.commit_composer.pending_author_clear = true;
+        self.commit_composer.drag_start = None;
+        self.commit_composer.amend_commit = false;
+        self.commit_composer.signoff = false;
+        self.commit_composer.no_verify = false;
+        self.commit_composer.template_text = None;
+        self.commit_composer.template_applied_once = false;
+        self.commit_composer.pending_input_restore = None;
+        self.commit_composer.hook_output = None;
+        self.commit_composer.hook_failed = false;
+        self.commit_composer.hook_output_expanded = false;
+        self.commit_log_filter.current_branch_only = false;
+        self.commit_log_filter.branch_filter = None;
+        self.commit_log_filter.branch_filter_tip = None;
         self.diff_compare_labels = None;
-        self.commit_log_filter_query.clear();
-        self.commit_log_author_filter = None;
-        self.commit_log_date_filter = CommitDateFilter::All;
-        self.commit_log_path_filter = None;
-        self.commit_log_path_filter_oids = None;
-        self.commit_log_multi_branch_filter.clear();
-        self.collapsed_change_dirs.clear();
+        self.commit_log_filter.query.clear();
+        self.commit_log_filter.author_filter = None;
+        self.commit_log_filter.date_filter = CommitDateFilter::All;
+        self.commit_log_filter.path_filter = None;
+        self.commit_log_filter.path_filter_oids = None;
+        self.commit_log_filter.multi_branch_filter.clear();
+        self.changes_tree.collapsed_dirs.clear();
         self.branches_tree.collapsed_dirs.clear();
         self.branches_tree.favorites.clear();
-        self.collapsed_commit_file_dirs.clear();
-        self.commit_trailers_expanded = false;
-        self.log_col_drag = None;
-        self.commit_details_drag = None;
+        self.commit_details_ui.collapsed_file_dirs.clear();
+        self.commit_details_ui.trailers_expanded = false;
+        self.commit_log_filter.col_drag = None;
+        self.commit_details_ui.drag = None;
         self.diff_split_drag = None;
         self.close_transient_popovers();
         self.project_picker.open = false;
@@ -4979,48 +4792,48 @@ impl GraftWindow {
     }
 
     pub(crate) fn close_transient_popovers(&mut self) -> bool {
-        let had_any = self.commit_history_open
-            || self.commit_split_menu_open
-            || self.commit_more_menu_open
-            || self.changes_view_options_open
-            || self.commit_amend_target_open
-            || self.commit_msg_actions_open
-            || self.commit_options_open
-            || self.log_branch_menu_open
-            || self.log_branch_submenu.is_some()
-            || self.log_author_menu_open
-            || self.log_date_menu_open
-            || self.log_presentation_menu_open
-            || self.log_filter_overflow_open
-            || self.log_search_history_open
-            || self.commit_details_view_menu_open
+        let had_any = self.commit_composer.history_open
+            || self.commit_composer.split_menu_open
+            || self.commit_composer.more_menu_open
+            || self.changes_tree.view_options_open
+            || self.commit_composer.amend_target_open
+            || self.commit_composer.msg_actions_open
+            || self.commit_composer.options_open
+            || self.commit_log_filter.branch_menu_open
+            || self.commit_log_filter.branch_submenu.is_some()
+            || self.commit_log_filter.author_menu_open
+            || self.commit_log_filter.date_menu_open
+            || self.commit_log_filter.presentation_menu_open
+            || self.commit_log_filter.overflow_open
+            || self.commit_log_filter.search_history_open
+            || self.commit_details_ui.view_menu_open
             || self.diff_highlight_menu_open
             || self.diff_scope_menu_open
             || self.diff_settings_menu_open
             || self.welcome_open_dropdown.is_some()
-            || self.log_ref_overflow_oid.is_some()
+            || self.commit_log_filter.ref_overflow_oid.is_some()
             || self.context_menu.is_some();
-        self.commit_history_open = false;
-        self.commit_split_menu_open = false;
-        self.commit_more_menu_open = false;
-        self.changes_view_options_open = false;
-        self.commit_amend_target_open = false;
-        self.commit_msg_actions_open = false;
-        self.commit_options_open = false;
-        self.log_branch_menu_open = false;
-        self.log_branch_submenu = None;
-        self.log_author_menu_open = false;
-        self.log_date_menu_open = false;
-        self.log_presentation_menu_open = false;
-        self.log_filter_overflow_open = false;
-        self.log_search_history_open = false;
-        self.commit_details_view_menu_open = false;
+        self.commit_composer.history_open = false;
+        self.commit_composer.split_menu_open = false;
+        self.commit_composer.more_menu_open = false;
+        self.changes_tree.view_options_open = false;
+        self.commit_composer.amend_target_open = false;
+        self.commit_composer.msg_actions_open = false;
+        self.commit_composer.options_open = false;
+        self.commit_log_filter.branch_menu_open = false;
+        self.commit_log_filter.branch_submenu = None;
+        self.commit_log_filter.author_menu_open = false;
+        self.commit_log_filter.date_menu_open = false;
+        self.commit_log_filter.presentation_menu_open = false;
+        self.commit_log_filter.overflow_open = false;
+        self.commit_log_filter.search_history_open = false;
+        self.commit_details_ui.view_menu_open = false;
         self.diff_highlight_menu_open = false;
         self.diff_scope_menu_open = false;
         self.diff_settings_menu_open = false;
         self.welcome_open_dropdown = None;
-        self.log_ref_overflow_oid = None;
-        self.log_ref_overflow_pos = None;
+        self.commit_log_filter.ref_overflow_oid = None;
+        self.commit_log_filter.ref_overflow_pos = None;
         self.context_menu = None;
         had_any
     }
@@ -5171,7 +4984,7 @@ impl GraftWindow {
                     })
                 })
             }
-            ActivePane::LeftDock(ToolPanel::Commit) => match &self.changes_selected_node {
+            ActivePane::LeftDock(ToolPanel::Commit) => match &self.changes_tree.selected_node {
                 Some(ChangesSelection::File(path)) => {
                     Some(format_path_copy_text(&repo_root, path, extended))
                 }
@@ -5297,21 +5110,21 @@ impl GraftWindow {
                 e.staged.is_none() && e.unstaged == Some(graft_git_core::pool::ChangeKind::Ignored)
             });
         if is_ignored {
-            self.ignored_group_expanded = true;
+            self.changes_tree.ignored_group_expanded = true;
         } else if is_untracked {
-            self.unversioned_group_expanded = true;
+            self.changes_tree.unversioned_group_expanded = true;
         } else {
-            self.changes_group_expanded = true;
+            self.changes_tree.changes_group_expanded = true;
         }
-        self.collapsed_change_dirs.clear();
-        self.changes_collapsed_dirs_rev = self.changes_collapsed_dirs_rev.wrapping_add(1);
+        self.changes_tree.collapsed_dirs.clear();
+        self.changes_tree.collapsed_dirs_rev = self.changes_tree.collapsed_dirs_rev.wrapping_add(1);
         self.selected_file_path = Some(found_path.clone());
-        self.changes_selected_node = Some(ChangesSelection::File(found_path.clone()));
+        self.changes_tree.selected_node = Some(ChangesSelection::File(found_path.clone()));
         self.shell
             .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
         self.ensure_changes_flat_cache();
         let target_row_idx = self.workbench.active_context().and_then(|ctx| {
-            self.changes_flat_cache.rows.iter().position(|row| {
+            self.changes_tree.flat_cache.rows.iter().position(|row| {
                 matches!(
                     row,
                     crate::views::changes::FlattenedChangeRow::File { entry_idx, .. }
@@ -5323,7 +5136,8 @@ impl GraftWindow {
             })
         });
         if let Some(row_idx) = target_row_idx {
-            self.changes_tree_scroll_handle
+            self.changes_tree
+                .scroll_handle
                 .scroll_to_item(row_idx, ScrollStrategy::Center);
         }
         cx.notify();
@@ -5376,12 +5190,12 @@ impl GraftWindow {
             LogColumn::Date => self.state.log_col_date_px,
             LogColumn::Hash => self.state.log_col_hash_px,
         };
-        self.log_col_drag = Some((col, start_x, start_w));
+        self.commit_log_filter.col_drag = Some((col, start_x, start_w));
         cx.notify();
     }
 
     pub(crate) fn update_log_column_drag(&mut self, current_x: f32, cx: &mut Context<Self>) {
-        let Some((col, start_x, start_w)) = self.log_col_drag else {
+        let Some((col, start_x, start_w)) = self.commit_log_filter.col_drag else {
             return;
         };
         // Dragging the left separator of a right-aligned column leftward increases its width.
@@ -5410,16 +5224,16 @@ impl GraftWindow {
     }
 
     pub(crate) fn close_commit_anchored_popovers(&mut self) -> bool {
-        let had = self.commit_more_menu_open
-            || self.changes_view_options_open
-            || self.commit_amend_target_open
-            || self.commit_history_open
-            || self.commit_msg_actions_open;
-        self.commit_more_menu_open = false;
-        self.changes_view_options_open = false;
-        self.commit_amend_target_open = false;
-        self.commit_history_open = false;
-        self.commit_msg_actions_open = false;
+        let had = self.commit_composer.more_menu_open
+            || self.changes_tree.view_options_open
+            || self.commit_composer.amend_target_open
+            || self.commit_composer.history_open
+            || self.commit_composer.msg_actions_open;
+        self.commit_composer.more_menu_open = false;
+        self.changes_tree.view_options_open = false;
+        self.commit_composer.amend_target_open = false;
+        self.commit_composer.history_open = false;
+        self.commit_composer.msg_actions_open = false;
         had
     }
 
@@ -5429,7 +5243,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         if enable_amend {
-            self.amend_commit = true;
+            self.commit_composer.amend_commit = true;
         }
         if !self.has_valid_repo {
             cx.notify();
@@ -5450,7 +5264,7 @@ impl GraftWindow {
                     if view.repo_generation != req_gen || !view.has_valid_repo {
                         return;
                     }
-                    view.pending_commit_input_replace = Some(full_msg);
+                    view.commit_composer.pending_input_replace = Some(full_msg);
                     cx.notify();
                 });
             }
@@ -5466,12 +5280,12 @@ impl GraftWindow {
         scale: f32,
         cx: &mut Context<Self>,
     ) {
-        self.commit_composer_drag_start = Some((start_y, effective_start_h, scale.max(0.5)));
+        self.commit_composer.drag_start = Some((start_y, effective_start_h, scale.max(0.5)));
         cx.notify();
     }
 
     pub(crate) fn update_commit_composer_drag(&mut self, current_y: f32, cx: &mut Context<Self>) {
-        let Some((start_y, start_h, scale)) = self.commit_composer_drag_start else {
+        let Some((start_y, start_h, scale)) = self.commit_composer.drag_start else {
             return;
         };
         // Dragging upward (smaller Y) expands the Commit Message composer height (1:1 in logical pixels).
@@ -5487,23 +5301,23 @@ impl GraftWindow {
     }
 
     pub(crate) fn finish_commit_composer_drag(&mut self, cx: &mut Context<Self>) {
-        if self.commit_composer_drag_start.take().is_some() {
+        if self.commit_composer.drag_start.take().is_some() {
             self.persist_state();
             cx.notify();
         }
     }
 
     pub(crate) fn finish_log_column_drag(&mut self, cx: &mut Context<Self>) {
-        if self.log_col_drag.take().is_some() {
+        if self.commit_log_filter.col_drag.take().is_some() {
             self.persist_state();
             cx.notify();
         }
     }
 
     pub(crate) fn is_any_drag_active(&self) -> bool {
-        self.log_col_drag.is_some()
-            || self.commit_details_drag.is_some()
-            || self.commit_composer_drag_start.is_some()
+        self.commit_log_filter.col_drag.is_some()
+            || self.commit_details_ui.drag.is_some()
+            || self.commit_composer.drag_start.is_some()
             || self.diff_split_drag.is_some()
             || self.push_split_drag.is_some()
             || self.diff_hscroll_drag.is_some()
@@ -5571,24 +5385,24 @@ impl GraftWindow {
 
     pub(crate) fn begin_commit_details_drag(&mut self, start_y: f32, cx: &mut Context<Self>) {
         self.dismiss_blame_popover(cx);
-        self.commit_details_drag = Some((start_y, self.commit_details_height_px));
+        self.commit_details_ui.drag = Some((start_y, self.commit_details_ui.height_px));
         cx.notify();
     }
 
     pub(crate) fn update_commit_details_drag(&mut self, current_y: f32, cx: &mut Context<Self>) {
-        let Some((start_y, start_h)) = self.commit_details_drag else {
+        let Some((start_y, start_h)) = self.commit_details_ui.drag else {
             return;
         };
         // Dragging the horizontal splitter upward increases the bottom Commit Details pane height.
         let next = (start_h + (start_y - current_y)).clamp(84.0, 560.0);
-        if (next - self.commit_details_height_px).abs() >= 0.5 {
-            self.commit_details_height_px = next;
+        if (next - self.commit_details_ui.height_px).abs() >= 0.5 {
+            self.commit_details_ui.height_px = next;
             cx.notify();
         }
     }
 
     pub(crate) fn finish_commit_details_drag(&mut self, cx: &mut Context<Self>) {
-        if self.commit_details_drag.take().is_some() {
+        if self.commit_details_ui.drag.take().is_some() {
             cx.notify();
         }
     }
@@ -5728,7 +5542,7 @@ impl GraftWindow {
         self.auto_refresh_flag
             .store(target.auto_refresh, Ordering::Relaxed);
         if let Some(window) = window {
-            self.commit_input.update(cx, |input, cx| {
+            self.commit_composer.input.update(cx, |input, cx| {
                 input.set_placeholder(translate("changes.commit_placeholder"), window, cx);
             });
             self.palette.input.update(cx, |input, cx| {
@@ -5743,7 +5557,7 @@ impl GraftWindow {
             self.agent_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("agent.input_placeholder"), window, cx);
             });
-            self.commit_log_filter_input.update(cx, |input, cx| {
+            self.commit_log_filter.input.update(cx, |input, cx| {
                 input.set_placeholder(translate("commit_log.filter_placeholder"), window, cx);
             });
             self.settings_overlay.search_input.update(cx, |input, cx| {
@@ -5752,7 +5566,7 @@ impl GraftWindow {
             self.welcome_search_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("welcome.search_recent"), window, cx);
             });
-            self.commit_author_input.update(cx, |input, cx| {
+            self.commit_composer.author_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("changes.opt_author_placeholder"), window, cx);
             });
         }
@@ -6410,14 +6224,20 @@ impl GraftWindow {
                 if let Ok((op, remotes, template)) = res {
                     view.repo_op_state = op;
                     view.remotes = remotes;
-                    view.commit_template_text = template;
-                    if !view.commit_template_applied_once
-                        && let Some(tpl) = view.commit_template_text.clone()
-                        && view.commit_input.read(cx).value().trim().is_empty()
-                        && view.pending_commit_input_restore.is_none()
+                    view.commit_composer.template_text = template;
+                    if !view.commit_composer.template_applied_once
+                        && let Some(tpl) = view.commit_composer.template_text.clone()
+                        && view
+                            .commit_composer
+                            .input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty()
+                        && view.commit_composer.pending_input_restore.is_none()
                     {
-                        view.commit_template_applied_once = true;
-                        view.pending_commit_input_restore = Some(tpl);
+                        view.commit_composer.template_applied_once = true;
+                        view.commit_composer.pending_input_restore = Some(tpl);
                     }
                     cx.notify();
                 }
@@ -7433,10 +7253,10 @@ impl GraftWindow {
         branch: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.commit_log_current_branch_only = false;
-        self.commit_log_multi_branch_filter.clear();
-        self.commit_log_branch_filter = branch.clone();
-        self.commit_log_branch_filter_tip = None;
+        self.commit_log_filter.current_branch_only = false;
+        self.commit_log_filter.multi_branch_filter.clear();
+        self.commit_log_filter.branch_filter = branch.clone();
+        self.commit_log_filter.branch_filter_tip = None;
 
         if let Some(ref ref_name) = branch
             && self.has_valid_repo
@@ -7468,12 +7288,13 @@ impl GraftWindow {
                     .and_then(|r| r);
                     let _ = this.update(cx, |view, cx| {
                         if view.repo_generation != req_gen
-                            || view.commit_log_branch_filter.as_deref() != Some(rev_check.as_str())
+                            || view.commit_log_filter.branch_filter.as_deref()
+                                != Some(rev_check.as_str())
                         {
                             return;
                         }
                         if let Ok(commits) = res {
-                            view.commit_log_branch_filter_tip =
+                            view.commit_log_filter.branch_filter_tip =
                                 commits.first().map(|c| c.oid.clone());
                             if !commits.is_empty() {
                                 view.workbench.append_shared_commits(commits);
@@ -8106,10 +7927,14 @@ impl GraftWindow {
             PendingTextPrompt::CloneRepository => translate("project.clone_url_placeholder"),
         };
         let initial_value = match &prompt {
-            PendingTextPrompt::FilterByPath => {
-                self.commit_log_path_filter.clone().unwrap_or_default()
+            PendingTextPrompt::FilterByPath => self
+                .commit_log_filter
+                .path_filter
+                .clone()
+                .unwrap_or_default(),
+            PendingTextPrompt::FilterByBranches => {
+                self.commit_log_filter.multi_branch_filter.join(", ")
             }
-            PendingTextPrompt::FilterByBranches => self.commit_log_multi_branch_filter.join(", "),
             PendingTextPrompt::EditCommitMessage { current_summary } => current_summary.clone(),
             PendingTextPrompt::RenameBranch { old_name } => old_name.clone(),
             PendingTextPrompt::RenameProjectEntry { old_rel, .. } => old_rel.clone(),
@@ -8133,13 +7958,13 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let Some(path) = path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-            self.commit_log_path_filter = None;
-            self.commit_log_path_filter_oids = None;
+            self.commit_log_filter.path_filter = None;
+            self.commit_log_filter.path_filter_oids = None;
             cx.notify();
             return;
         };
-        self.commit_log_path_filter = Some(path.clone());
-        self.commit_log_path_filter_oids = Some(HashSet::new());
+        self.commit_log_filter.path_filter = Some(path.clone());
+        self.commit_log_filter.path_filter_oids = Some(HashSet::new());
         cx.notify();
         if !self.has_valid_repo {
             return;
@@ -8156,17 +7981,17 @@ impl GraftWindow {
             .and_then(|r| r);
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen
-                    || view.commit_log_path_filter.as_deref() != Some(expected_path.as_str())
+                    || view.commit_log_filter.path_filter.as_deref() != Some(expected_path.as_str())
                 {
                     return;
                 }
                 match res {
                     Ok(oids) => {
-                        view.commit_log_path_filter_oids = Some(oids.into_iter().collect());
+                        view.commit_log_filter.path_filter_oids = Some(oids.into_iter().collect());
                     }
                     Err(err) => {
-                        view.commit_log_path_filter = None;
-                        view.commit_log_path_filter_oids = None;
+                        view.commit_log_filter.path_filter = None;
+                        view.commit_log_filter.path_filter_oids = None;
                         view.push_toast(
                             translate("commit_log.filter_paths"),
                             err.to_string(),
@@ -8258,9 +8083,9 @@ impl GraftWindow {
                     .filter(|s| !s.is_empty())
                     .map(ToString::to_string)
                     .collect();
-                self.commit_log_current_branch_only = false;
-                self.commit_log_branch_filter = None;
-                self.commit_log_multi_branch_filter = branches;
+                self.commit_log_filter.current_branch_only = false;
+                self.commit_log_filter.branch_filter = None;
+                self.commit_log_filter.multi_branch_filter = branches;
                 cx.notify();
             }
             PendingTextPrompt::ShelveChanges { paths } => {
@@ -8682,12 +8507,13 @@ impl GraftWindow {
 
     pub(crate) fn open_branch_filter_modal(&mut self, cx: &mut Context<Self>) {
         let mut selected: HashSet<String> = self
-            .commit_log_multi_branch_filter
+            .commit_log_filter
+            .multi_branch_filter
             .iter()
             .cloned()
             .collect();
         if selected.is_empty()
-            && let Some(single) = self.commit_log_branch_filter.clone()
+            && let Some(single) = self.commit_log_filter.branch_filter.clone()
         {
             selected.insert(single);
         }
@@ -9165,7 +8991,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_stage_file(&mut self, path: String, cx: &mut Context<Self>) {
-        self.commit_checked_paths.insert(path.clone());
+        self.changes_tree.checked_paths.insert(path.clone());
         let repo = self.active_repo_path();
         self.run_git_write_action(
             format!("git add -- {path}"),
@@ -9179,7 +9005,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_unstage_file(&mut self, path: String, cx: &mut Context<Self>) {
-        self.commit_checked_paths.remove(&path);
+        self.changes_tree.checked_paths.remove(&path);
         let repo = self.active_repo_path();
         self.run_git_write_action(
             format!("git restore --staged -- {path}"),
@@ -9204,15 +9030,21 @@ impl GraftWindow {
     }
 
     pub(crate) fn toggle_amend_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.amend_commit = !self.amend_commit;
-        if self.amend_commit
+        self.commit_composer.amend_commit = !self.commit_composer.amend_commit;
+        if self.commit_composer.amend_commit
             && self.has_valid_repo
-            && self.commit_input.read(cx).value().trim().is_empty()
+            && self
+                .commit_composer
+                .input
+                .read(cx)
+                .value()
+                .trim()
+                .is_empty()
         {
             let repo = self.active_repo_path();
             let req_gen = self.repo_generation;
             let bg_rt = Arc::clone(&self.bg_rt);
-            let commit_input = self.commit_input.clone();
+            let commit_input = self.commit_composer.input.clone();
             let win_handle = window.window_handle();
             cx.spawn(async move |this, cx| {
                 let res = run_bg(
@@ -9225,10 +9057,17 @@ impl GraftWindow {
                     && !msg.trim().is_empty()
                 {
                     let _ = this.update(cx, |view, cx| {
-                        if view.repo_generation != req_gen || !view.amend_commit {
+                        if view.repo_generation != req_gen || !view.commit_composer.amend_commit {
                             return;
                         }
-                        if view.commit_input.read(cx).value().trim().is_empty() {
+                        if view
+                            .commit_composer
+                            .input
+                            .read(cx)
+                            .value()
+                            .trim()
+                            .is_empty()
+                        {
                             let _ = cx.update_window(win_handle, |_, win, cx| {
                                 commit_input.update(cx, |inp, cx| {
                                     inp.set_value(msg.clone(), win, cx);
@@ -9362,7 +9201,7 @@ impl GraftWindow {
         let mut tracked_selected = Vec::new();
         let mut untracked_selected = Vec::new();
         for entry in entries {
-            if !self.commit_checked_paths.contains(&entry.path) {
+            if !self.changes_tree.checked_paths.contains(&entry.path) {
                 continue;
             }
             let is_conflicted = entry.staged == Some(ChangeKind::Conflicted)
@@ -9396,7 +9235,7 @@ impl GraftWindow {
         }
         let (selected_paths, tracked_selected, untracked_selected) =
             self.collect_checked_commit_paths();
-        if !self.amend_commit && selected_paths.is_empty() {
+        if !self.commit_composer.amend_commit && selected_paths.is_empty() {
             self.status_message = translate("changes.select_files_to_commit");
             self.show_toast(
                 graft_ui_shell::components::IntBannerKind::Warning,
@@ -9407,8 +9246,8 @@ impl GraftWindow {
             cx.notify();
             return;
         }
-        let msg = self.commit_input.read(cx).value().to_string();
-        if !self.amend_commit && msg.trim().is_empty() {
+        let msg = self.commit_composer.input.read(cx).value().to_string();
+        if !self.commit_composer.amend_commit && msg.trim().is_empty() {
             self.status_message = "Enter a commit message before committing".to_string();
             cx.notify();
             return;
@@ -9497,9 +9336,9 @@ impl GraftWindow {
             return;
         }
         let repo = self.active_repo_path();
-        let amend = self.amend_commit;
-        let signoff = self.commit_signoff;
-        let no_verify = self.commit_no_verify;
+        let amend = self.commit_composer.amend_commit;
+        let signoff = self.commit_composer.signoff;
+        let no_verify = self.commit_composer.no_verify;
         let gpg_sign = self.settings.commit_gpg_sign;
         let (selected_paths, _, untracked_selected) = self.collect_checked_commit_paths();
         if !amend && selected_paths.is_empty() {
@@ -9512,23 +9351,28 @@ impl GraftWindow {
             selected_paths.len()
         ));
         let author = {
-            let raw = self.commit_author_input.read(cx).value().to_string();
+            let raw = self
+                .commit_composer
+                .author_input
+                .read(cx)
+                .value()
+                .to_string();
             let trimmed = raw.trim().to_string();
             (!trimmed.is_empty()).then_some(trimmed)
         };
-        let msg = self.commit_input.read(cx).value().to_string();
+        let msg = self.commit_composer.input.read(cx).value().to_string();
         if !amend && msg.trim().is_empty() {
             self.status_message = "Enter a commit message before committing".to_string();
             cx.notify();
             return;
         }
-        let commit_input = self.commit_input.clone();
+        let commit_input = self.commit_composer.input.clone();
         if let Some(win) = window {
             commit_input.update(cx, |input, cx| {
                 input.set_value("", win, cx);
             });
         } else {
-            self.pending_commit_input_clear = true;
+            self.commit_composer.pending_input_clear = true;
         }
 
         let mut flags = Vec::new();
@@ -9563,8 +9407,8 @@ impl GraftWindow {
             "Creating commit...".to_string()
         };
 
-        self.commit_hook_output = None;
-        self.commit_hook_failed = false;
+        self.commit_composer.hook_output = None;
+        self.commit_composer.hook_failed = false;
         self.status_message = progress;
         cx.notify();
 
@@ -9606,13 +9450,19 @@ impl GraftWindow {
                             } else {
                                 commit_res.combined.clone()
                             };
-                            view.commit_hook_output = Some(detail.clone());
-                            view.commit_hook_failed = true;
-                            view.commit_hook_output_expanded = true;
+                            view.commit_composer.hook_output = Some(detail.clone());
+                            view.commit_composer.hook_failed = true;
+                            view.commit_composer.hook_output_expanded = true;
                             if !saved_msg.trim().is_empty()
-                                && view.commit_input.read(cx).value().trim().is_empty()
+                                && view
+                                    .commit_composer
+                                    .input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .is_empty()
                             {
-                                view.pending_commit_input_restore = Some(saved_msg);
+                                view.commit_composer.pending_input_restore = Some(saved_msg);
                             }
                             view.record_console_log(cmd_label, detail.clone(), false);
                             view.status_message = format!("Error: {detail}");
@@ -9628,17 +9478,17 @@ impl GraftWindow {
 
                         // Clear committed paths and one-shot custom author after a successful commit.
                         for p in &committed_paths {
-                            view.commit_checked_paths.remove(p);
+                            view.changes_tree.checked_paths.remove(p);
                         }
-                        view.amend_commit = false;
-                        view.pending_commit_author_clear = true;
+                        view.commit_composer.amend_commit = false;
+                        view.commit_composer.pending_author_clear = true;
 
                         // Surface hook output drawer if hooks printed stderr or multi-line logs.
                         let has_stderr = !commit_res.stderr.trim().is_empty();
                         if has_stderr || commit_res.combined.lines().count() > 2 {
-                            view.commit_hook_output = Some(commit_res.combined.clone());
-                            view.commit_hook_failed = false;
-                            view.commit_hook_output_expanded = has_stderr;
+                            view.commit_composer.hook_output = Some(commit_res.combined.clone());
+                            view.commit_composer.hook_failed = false;
+                            view.commit_composer.hook_output_expanded = has_stderr;
                         }
 
                         let summary = commit_res
@@ -9664,9 +9514,15 @@ impl GraftWindow {
                     Err(err) => {
                         let err_text = format!("{err}");
                         if !saved_msg.trim().is_empty()
-                            && view.commit_input.read(cx).value().trim().is_empty()
+                            && view
+                                .commit_composer
+                                .input
+                                .read(cx)
+                                .value()
+                                .trim()
+                                .is_empty()
                         {
-                            view.pending_commit_input_restore = Some(saved_msg);
+                            view.commit_composer.pending_input_restore = Some(saved_msg);
                         }
                         view.record_console_log(cmd_label, err_text.clone(), false);
                         view.status_message = format!("Error: {err_text}");
@@ -9701,14 +9557,15 @@ impl GraftWindow {
                 self.shell.active_left_panel = Some(ToolPanel::Commit);
                 self.shell
                     .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
-                self.commit_input
+                self.commit_composer
+                    .input
                     .read(cx)
                     .focus_handle(cx)
                     .focus(window, cx);
                 cx.notify();
             }
             CommandId::AmendCommit => {
-                self.amend_commit = !self.amend_commit;
+                self.commit_composer.amend_commit = !self.commit_composer.amend_commit;
                 self.shell.active_left_panel = Some(ToolPanel::Commit);
                 self.shell
                     .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
@@ -10246,7 +10103,7 @@ impl GraftWindow {
             || self.pending_remotes.is_some()
             || self.revision_browser.is_some()
             || self.patch_preview.is_some()
-            || self.commit_options_open;
+            || self.commit_composer.options_open;
 
         if !input_focused
             && primary
@@ -10394,7 +10251,9 @@ impl GraftWindow {
         let center_showing_diff = self.shell.git_log_placement == GitLogPlacement::MainCenter
             && matches!(self.active_center_tab, CenterTab::Diff(_));
         let inner = match panel {
-            RightPanel::Diff if center_showing_diff || !self.commit_details_show_diff_preview => {
+            RightPanel::Diff
+                if center_showing_diff || !self.commit_details_ui.show_diff_preview =>
+            {
                 self.render_commit_details_only_pane(p, cx)
             }
             RightPanel::Diff => self.diff_viewer_pane.clone().into_any_element(),
@@ -11335,28 +11194,34 @@ impl Render for GraftWindow {
             self.last_window_title = desired_title;
         }
 
-        if self.pending_commit_input_clear {
-            self.pending_commit_input_clear = false;
-            self.commit_input.update(cx, |input, cx| {
+        if self.commit_composer.pending_input_clear {
+            self.commit_composer.pending_input_clear = false;
+            self.commit_composer.input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
             });
         }
-        if let Some(replace_text) = self.pending_commit_input_replace.take() {
-            self.commit_input.update(cx, |input, cx| {
+        if let Some(replace_text) = self.commit_composer.pending_input_replace.take() {
+            self.commit_composer.input.update(cx, |input, cx| {
                 input.set_value(replace_text, window, cx);
             });
         }
-        if self.pending_commit_author_clear {
-            self.pending_commit_author_clear = false;
-            self.commit_author_input.update(cx, |input, cx| {
+        if self.commit_composer.pending_author_clear {
+            self.commit_composer.pending_author_clear = false;
+            self.commit_composer.author_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
             });
         }
         if has_repo
-            && let Some(restore_text) = self.pending_commit_input_restore.take()
-            && self.commit_input.read(cx).value().trim().is_empty()
+            && let Some(restore_text) = self.commit_composer.pending_input_restore.take()
+            && self
+                .commit_composer
+                .input
+                .read(cx)
+                .value()
+                .trim()
+                .is_empty()
         {
-            self.commit_input.update(cx, |input, cx| {
+            self.commit_composer.input.update(cx, |input, cx| {
                 input.set_value(restore_text, window, cx);
             });
         }
@@ -11649,13 +11514,13 @@ impl Render for GraftWindow {
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if ev.pressed_button != Some(MouseButton::Left) {
-                    if this.log_col_drag.is_some() {
+                    if this.commit_log_filter.col_drag.is_some() {
                         this.finish_log_column_drag(cx);
                     }
-                    if this.commit_details_drag.is_some() {
+                    if this.commit_details_ui.drag.is_some() {
                         this.finish_commit_details_drag(cx);
                     }
-                    if this.commit_composer_drag_start.is_some() {
+                    if this.commit_composer.drag_start.is_some() {
                         this.finish_commit_composer_drag(cx);
                     }
                     if this.diff_split_drag.is_some() {
@@ -11672,13 +11537,13 @@ impl Render for GraftWindow {
                     }
                     return;
                 }
-                if this.log_col_drag.is_some() {
+                if this.commit_log_filter.col_drag.is_some() {
                     this.update_log_column_drag(f32::from(ev.position.x), cx);
                 }
-                if this.commit_details_drag.is_some() {
+                if this.commit_details_ui.drag.is_some() {
                     this.update_commit_details_drag(f32::from(ev.position.y), cx);
                 }
-                if this.commit_composer_drag_start.is_some() {
+                if this.commit_composer.drag_start.is_some() {
                     this.update_commit_composer_drag(f32::from(ev.position.y), cx);
                 }
                 if this.diff_split_drag.is_some() {
@@ -11714,7 +11579,7 @@ impl Render for GraftWindow {
             .when(self.active_toast.is_some(), |el| {
                 el.child(self.render_toast_overlay(&p, cx))
             })
-            .when(self.commit_options_open, |el| {
+            .when(self.commit_composer.options_open, |el| {
                 el.child(self.render_commit_options_popover(&p, window, cx))
             })
             .when(self.project_picker.open, |el| {
@@ -11729,7 +11594,7 @@ impl Render for GraftWindow {
             .when(self.pending_confirm.is_some(), |el| {
                 el.child(self.render_confirm_modal(&p, cx))
             })
-            .when(self.log_ref_overflow_oid.is_some(), |el| {
+            .when(self.commit_log_filter.ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))
             })
             .when(self.blame_hover.popover.is_some(), |el| {

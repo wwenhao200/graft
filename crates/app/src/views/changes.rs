@@ -971,19 +971,20 @@ impl GraftWindow {
             .unwrap_or(&[]);
 
         // Read pre-computed flat row cache (`O(1)` Arc clone; zero tree rebuilds on scroll/hover/typing).
-        let cache = Arc::clone(&self.changes_flat_cache);
+        let cache = Arc::clone(&self.changes_tree.flat_cache);
         let tracked_total = cache.tracked_total;
         let total = cache.tracked_total + cache.untracked_total;
         let matched = cache.matched_file_count;
         let effective_sel = self
-            .changes_selected_node
+            .changes_tree
+            .selected_node
             .clone()
             .or_else(|| self.selected_file_path.clone().map(ChangesSelection::File));
         let rollback_enabled = has_rollback_target(effective_sel.as_ref(), entries);
         let has_diff_target = total > 0 || self.selected_file_path.is_some();
         let locate_enabled = self.opened_file_in_changes_path().is_some();
 
-        let amend_state = if self.amend_commit {
+        let amend_state = if self.commit_composer.amend_commit {
             CheckState::Checked
         } else {
             CheckState::Unchecked
@@ -1000,29 +1001,36 @@ impl GraftWindow {
             self.state.commit_composer_height_px,
             Some(avail_panel_h_logical),
         );
-        let recent_commits_for_amend: Vec<(String, String)> = if self.commit_amend_target_open {
-            self.workbench
-                .commits
-                .iter()
-                .take(10)
-                .map(|c| {
-                    let short: String = c.oid.chars().take(7).collect();
-                    (short, c.summary.trim().to_string())
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let composer_has_text = !self.commit_input.read(cx).value().trim().is_empty();
-        let is_dragging_composer = self.commit_composer_drag_start.is_some();
+        let recent_commits_for_amend: Vec<(String, String)> =
+            if self.commit_composer.amend_target_open {
+                self.workbench
+                    .commits
+                    .iter()
+                    .take(10)
+                    .map(|c| {
+                        let short: String = c.oid.chars().take(7).collect();
+                        (short, c.summary.trim().to_string())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        let composer_has_text = !self
+            .commit_composer
+            .input
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
+        let is_dragging_composer = self.commit_composer.drag_start.is_some();
 
-        let commit_history_items = if self.commit_history_open {
+        let commit_history_items = if self.commit_composer.history_open {
             self.recent_commit_messages()
         } else {
             Vec::new()
         };
 
-        let show_dynamic_tabs = !self.shelves.is_empty() || self.commit_panel_tab != 0;
+        let show_dynamic_tabs = !self.shelves.is_empty() || self.commit_composer.panel_tab != 0;
         let shelf_count = self.shelves.len();
         let stash_count = self.stashes.len();
         let more_menu_btn = IntDropdown::anchored_popover(
@@ -1031,23 +1039,23 @@ impl GraftWindow {
                 .child(
                     IntIconButton::new("btn-commit-more", "icons/ui/more-vertical.svg", p)
                         .toolbar()
-                        .active(self.commit_more_menu_open)
+                        .active(self.commit_composer.more_menu_open)
                         .tooltip(translate("changes.more_options"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            let next = !this.commit_more_menu_open;
+                            let next = !this.commit_composer.more_menu_open;
                             this.close_transient_popovers();
-                            this.commit_more_menu_open = next;
+                            this.commit_composer.more_menu_open = next;
                             cx.notify();
                         })),
                 ),
-            self.commit_more_menu_open,
+            self.commit_composer.more_menu_open,
             true,
             30.0,
             4,
             p,
             || {
-                let active_tab = self.commit_panel_tab;
+                let active_tab = self.commit_composer.panel_tab;
                 let check_slot = |checked: bool| {
                     div()
                         .w(p.s(14.0))
@@ -1076,8 +1084,8 @@ impl GraftWindow {
                             .leading(check_slot(active_tab == 0))
                             .label(translate("changes.tab_commit"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_panel_tab = 0;
-                                this.commit_more_menu_open = false;
+                                this.commit_composer.panel_tab = 0;
+                                this.commit_composer.more_menu_open = false;
                                 cx.notify();
                             })),
                     )
@@ -1087,8 +1095,8 @@ impl GraftWindow {
                             .leading(check_slot(active_tab == 1))
                             .label(shelf_label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_panel_tab = 1;
-                                this.commit_more_menu_open = false;
+                                this.commit_composer.panel_tab = 1;
+                                this.commit_composer.more_menu_open = false;
                                 this.load_shelves(cx);
                                 cx.notify();
                             })),
@@ -1099,8 +1107,8 @@ impl GraftWindow {
                             .leading(check_slot(active_tab == 2))
                             .label(stash_label)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_panel_tab = 2;
-                                this.commit_more_menu_open = false;
+                                this.commit_composer.panel_tab = 2;
+                                this.commit_composer.more_menu_open = false;
                                 this.load_stashes(cx);
                                 cx.notify();
                             })),
@@ -1119,7 +1127,7 @@ impl GraftWindow {
                             .label(translate("changes.shelve_or_stash"))
                             .disabled(tracked_total == 0)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.commit_more_menu_open = false;
+                                this.commit_composer.more_menu_open = false;
                                 let paths = this.checked_paths_for_shelve();
                                 this.open_text_prompt(
                                     crate::workbench::PendingTextPrompt::ShelveChanges { paths },
@@ -1135,7 +1143,7 @@ impl GraftWindow {
                             .label(translate("toolbar.stash"))
                             .disabled(total == 0)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.commit_more_menu_open = false;
+                                this.commit_composer.more_menu_open = false;
                                 this.action_stash(cx);
                             })),
                     )
@@ -1159,36 +1167,36 @@ impl GraftWindow {
                 IntPanelTab::new(
                     "commit-tab-commit",
                     translate("changes.tab_commit"),
-                    self.commit_panel_tab == 0,
+                    self.commit_composer.panel_tab == 0,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.commit_panel_tab = 0;
+                    this.commit_composer.panel_tab = 0;
                     cx.notify();
                 })),
             );
-            if !self.shelves.is_empty() || self.commit_panel_tab == 1 {
+            if !self.shelves.is_empty() || self.commit_composer.panel_tab == 1 {
                 panel_header = panel_header.tab(
                     IntPanelTab::new(
                         "commit-tab-shelf",
                         translate("changes.tab_shelf"),
-                        self.commit_panel_tab == 1,
+                        self.commit_composer.panel_tab == 1,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.commit_panel_tab = 1;
+                        this.commit_composer.panel_tab = 1;
                         this.load_shelves(cx);
                         cx.notify();
                     })),
                 );
             }
-            if self.commit_panel_tab == 2 {
+            if self.commit_composer.panel_tab == 2 {
                 panel_header = panel_header.tab(
                     IntPanelTab::new(
                         "commit-tab-stash",
                         translate("changes.tab_stash"),
-                        self.commit_panel_tab == 2,
+                        self.commit_composer.panel_tab == 2,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.commit_panel_tab = 2;
+                        this.commit_composer.panel_tab = 2;
                         this.load_stashes(cx);
                         cx.notify();
                     })),
@@ -1208,17 +1216,17 @@ impl GraftWindow {
                     IntIconButton::new("btn-changes-view-options", "icons/ui/eye.svg", p)
                         .toolbar()
                         .has_dropdown()
-                        .active(self.changes_view_options_open)
+                        .active(self.changes_tree.view_options_open)
                         .tooltip(translate("changes.view_options"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            let next = !this.changes_view_options_open;
+                            let next = !this.changes_tree.view_options_open;
                             this.close_transient_popovers();
-                            this.changes_view_options_open = next;
+                            this.changes_tree.view_options_open = next;
                             cx.notify();
                         })),
                 ),
-            self.changes_view_options_open,
+            self.changes_tree.view_options_open,
             false,
             30.0,
             4,
@@ -1257,7 +1265,7 @@ impl GraftWindow {
                                     .child(dir_shortcut),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.changes_view_options_open = false;
+                                this.changes_tree.view_options_open = false;
                                 this.toggle_changes_tree_view(cx);
                             })),
                     )
@@ -1283,7 +1291,7 @@ impl GraftWindow {
                             .leading(check_slot(show_ignored))
                             .label(translate("changes.show_ignored"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.changes_view_options_open = false;
+                                this.changes_tree.view_options_open = false;
                                 this.toggle_changes_show_ignored(cx);
                             })),
                     )
@@ -1334,7 +1342,7 @@ impl GraftWindow {
                                     .active_context()
                                     .map(|c| c.status_entries.as_slice())
                                     .unwrap_or(&[]);
-                                let sel = this.changes_selected_node.clone().or_else(|| {
+                                let sel = this.changes_tree.selected_node.clone().or_else(|| {
                                     this.selected_file_path
                                         .clone()
                                         .map(ChangesSelection::File)
@@ -1355,7 +1363,7 @@ impl GraftWindow {
                             .disabled(!has_diff_target)
                             .tooltip(translate("diff.title"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let target = match &this.changes_selected_node {
+                                let target = match &this.changes_tree.selected_node {
                                     Some(ChangesSelection::File(p)) => Some(p.clone()),
                                     _ => this.selected_file_path.clone().or_else(|| {
                                         this.workbench.active_context().and_then(|c| {
@@ -1416,15 +1424,15 @@ impl GraftWindow {
                             .toolbar()
                             .tooltip(translate("changes.expand_all"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.changes_group_expanded = true;
-                                this.unversioned_group_expanded = true;
+                                this.changes_tree.changes_group_expanded = true;
+                                this.changes_tree.unversioned_group_expanded = true;
                                 if this.state.changes_show_ignored {
-                                    this.ignored_group_expanded = true;
+                                    this.changes_tree.ignored_group_expanded = true;
                                 }
-                                if !this.collapsed_change_dirs.is_empty() {
-                                    this.collapsed_change_dirs.clear();
-                                    this.changes_collapsed_dirs_rev =
-                                        this.changes_collapsed_dirs_rev.wrapping_add(1);
+                                if !this.changes_tree.collapsed_dirs.is_empty() {
+                                    this.changes_tree.collapsed_dirs.clear();
+                                    this.changes_tree.collapsed_dirs_rev =
+                                        this.changes_tree.collapsed_dirs_rev.wrapping_add(1);
                                 }
                                 cx.notify();
                             })),
@@ -1438,30 +1446,30 @@ impl GraftWindow {
                         .toolbar()
                         .tooltip(translate("changes.collapse_all"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let all_keys = &this.changes_flat_cache.all_dir_keys;
+                            let all_keys = &this.changes_tree.flat_cache.all_dir_keys;
                             let had_open_dirs = tree_mode
                                 && all_keys
                                     .iter()
-                                    .any(|k| !this.collapsed_change_dirs.contains(k));
+                                    .any(|k| !this.changes_tree.collapsed_dirs.contains(k));
                             if had_open_dirs {
                                 for k in all_keys.clone() {
-                                    this.collapsed_change_dirs.insert(k);
+                                    this.changes_tree.collapsed_dirs.insert(k);
                                 }
-                                this.changes_collapsed_dirs_rev =
-                                    this.changes_collapsed_dirs_rev.wrapping_add(1);
+                                this.changes_tree.collapsed_dirs_rev =
+                                    this.changes_tree.collapsed_dirs_rev.wrapping_add(1);
                             } else {
-                                this.changes_group_expanded = false;
-                                this.unversioned_group_expanded = false;
-                                this.ignored_group_expanded = false;
+                                this.changes_tree.changes_group_expanded = false;
+                                this.changes_tree.unversioned_group_expanded = false;
+                                this.changes_tree.ignored_group_expanded = false;
                             }
                             cx.notify();
                         })),
                     ),
             )
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
-            .when(self.commit_panel_tab == 1, |el| {
+            .when(self.commit_composer.panel_tab == 1, |el| {
                 let shelves = self.shelves.clone();
-                let checked_count = self.commit_checked_paths.len();
+                let checked_count = self.changes_tree.checked_paths.len();
                 el.child(
                     div().flex_1().min_h_0().child(
                         div()
@@ -1634,7 +1642,7 @@ impl GraftWindow {
                     ),
                 )
             })
-            .when(self.commit_panel_tab == 2, |el| {
+            .when(self.commit_composer.panel_tab == 2, |el| {
                 let stashes = self.stashes.clone();
                 el.child(
                     div()
@@ -1774,7 +1782,7 @@ impl GraftWindow {
                 )
             })
             .when(
-                (self.commit_panel_tab == 1 || self.commit_panel_tab == 2)
+                (self.commit_composer.panel_tab == 1 || self.commit_composer.panel_tab == 2)
                     && self.patch_preview.is_some(),
                 |el| {
                     let preview = self.patch_preview.clone().unwrap();
@@ -1875,7 +1883,7 @@ impl GraftWindow {
                     )
                 },
             )
-            .when(self.commit_panel_tab == 0, |el| {
+            .when(self.commit_composer.panel_tab == 0, |el| {
                 let total_virtual_rows = cache.rows.len();
                 let cache_for_list = Arc::clone(&cache);
                 let p_list = p.clone();
@@ -1941,22 +1949,22 @@ impl GraftWindow {
                                     .size_full()
                                     .px(p.s(PANEL_PADDING_X_PX as f32))
                                     .py(p.s(PANEL_PADDING_Y_PX as f32))
-                                    .track_scroll(&self.changes_tree_scroll_handle),
+                                    .track_scroll(&self.changes_tree.scroll_handle),
                                 )
-                                .child(IntScrollbar::vertical(&self.changes_tree_scroll_handle))
+                                .child(IntScrollbar::vertical(&self.changes_tree.scroll_handle))
                         }),
                 )
             })
             // Resizable horizontal splitter + IntelliJ IDEA Commit Message Composer
-            .when(self.commit_panel_tab == 0, |el| {
+            .when(self.commit_composer.panel_tab == 0, |el| {
                 let head_summary_for_actions = self
                     .workbench
                     .commits
                     .first()
                     .map(|c| c.summary.trim().to_string())
                     .filter(|s| !s.is_empty());
-                let commit_tpl_for_actions = self.commit_template_text.clone();
-                let can_commit = self.amend_commit || self.shell.status.dirty_files > 0;
+                let commit_tpl_for_actions = self.commit_composer.template_text.clone();
+                let can_commit = self.commit_composer.amend_commit || self.shell.status.dirty_files > 0;
                 let commit_btn_variant = if pane_active && can_commit {
                     IntButtonVariant::Primary
                 } else {
@@ -2041,9 +2049,9 @@ impl GraftWindow {
                                             })
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                let next = !this.commit_amend_target_open;
+                                                let next = !this.commit_composer.amend_target_open;
                                                 this.close_transient_popovers();
-                                                this.commit_amend_target_open = next;
+                                                this.commit_composer.amend_target_open = next;
                                                 cx.notify();
                                             }))
                                             .child(
@@ -2059,7 +2067,7 @@ impl GraftWindow {
                                                 t.text_secondary,
                                             )),
                                     )
-                                    .when(self.commit_amend_target_open, |el| {
+                                    .when(self.commit_composer.amend_target_open, |el| {
                                         let list = div()
                                             .id("commit-amend-target-scroll")
                                             .w(p.s(272.0))
@@ -2118,7 +2126,7 @@ impl GraftWindow {
                                                         .label(summary)
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
-                                                                this.commit_amend_target_open =
+                                                                this.commit_composer.amend_target_open =
                                                                     false;
                                                                 if i == 0 {
                                                                     this.load_head_commit_message_into_composer(
@@ -2126,7 +2134,7 @@ impl GraftWindow {
                                                                     );
                                                                 } else {
                                                                     let val = fill_msg.clone();
-                                                                    this.commit_input.update(
+                                                                    this.commit_composer.input.update(
                                                                         cx,
                                                                         |input, cx| {
                                                                             input.set_value(
@@ -2180,18 +2188,18 @@ impl GraftWindow {
                                                     p,
                                                 )
                                                 .compact()
-                                                .active(self.commit_history_open)
+                                                .active(self.commit_composer.history_open)
                                                 .tooltip(translate("changes.commit_history"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    let next = !this.commit_history_open;
+                                                    let next = !this.commit_composer.history_open;
                                                     this.close_transient_popovers();
-                                                    this.commit_history_open = next;
+                                                    this.commit_composer.history_open = next;
                                                     cx.notify();
                                                 })),
                                             ),
                                     )
-                                    .when(self.commit_history_open, |el| {
+                                    .when(self.commit_composer.history_open, |el| {
                                         let list = div()
                                             .id("commit-history-popover-scroll")
                                             .w(p.s(260.0))
@@ -2226,7 +2234,7 @@ impl GraftWindow {
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
                                                                 let val = fill_msg.clone();
-                                                                this.commit_input.update(
+                                                                this.commit_composer.input.update(
                                                                     cx,
                                                                     |input, cx| {
                                                                         input.set_value(
@@ -2234,7 +2242,7 @@ impl GraftWindow {
                                                                         );
                                                                     },
                                                                 );
-                                                                this.commit_history_open = false;
+                                                                this.commit_composer.history_open = false;
                                                                 cx.notify();
                                                             },
                                                         ))
@@ -2281,18 +2289,18 @@ impl GraftWindow {
                                                 )
                                                 .compact()
                                                 .has_dropdown()
-                                                .active(self.commit_msg_actions_open)
+                                                .active(self.commit_composer.msg_actions_open)
                                                 .tooltip(translate("changes.message_actions"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    let next = !this.commit_msg_actions_open;
+                                                    let next = !this.commit_composer.msg_actions_open;
                                                     this.close_transient_popovers();
-                                                    this.commit_msg_actions_open = next;
+                                                    this.commit_composer.msg_actions_open = next;
                                                     cx.notify();
                                                 })),
                                             ),
                                     )
-                                    .when(self.commit_msg_actions_open, |el| {
+                                    .when(self.commit_composer.msg_actions_open, |el| {
                                         let tpl_opt = commit_tpl_for_actions.clone();
                                         let has_tpl = tpl_opt.is_some();
                                         let last_opt = head_summary_for_actions.clone();
@@ -2309,9 +2317,9 @@ impl GraftWindow {
                                                 .disabled(!has_tpl)
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
-                                                        this.commit_msg_actions_open = false;
+                                                        this.commit_composer.msg_actions_open = false;
                                                         if let Some(tpl) = tpl_opt.clone() {
-                                                            this.commit_input.update(
+                                                            this.commit_composer.input.update(
                                                                 cx,
                                                                 |input, cx| {
                                                                     input.set_value(
@@ -2332,7 +2340,7 @@ impl GraftWindow {
                                                 ))
                                                 .disabled(!has_last)
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.commit_msg_actions_open = false;
+                                                    this.commit_composer.msg_actions_open = false;
                                                     this.load_head_commit_message_into_composer(
                                                         false, cx,
                                                     );
@@ -2344,8 +2352,8 @@ impl GraftWindow {
                                                 .label(translate("changes.clear_commit_message"))
                                                 .disabled(!composer_has_text)
                                                 .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.commit_msg_actions_open = false;
-                                                    this.commit_input.update(cx, |input, cx| {
+                                                    this.commit_composer.msg_actions_open = false;
+                                                    this.commit_composer.input.update(cx, |input, cx| {
                                                         input.set_value("", window, cx);
                                                     });
                                                     cx.notify();
@@ -2373,9 +2381,9 @@ impl GraftWindow {
                         IntTextArea::new("commit-message-area", p)
                             .flex_fill()
                             .monospace(true)
-                            .focused(self.commit_input.focus_handle(cx).is_focused(window))
+                            .focused(self.commit_composer.input.focus_handle(cx).is_focused(window))
                             .column_guide(72)
-                            .textarea(&self.commit_input),
+                            .textarea(&self.commit_composer.input),
                     )
                     .child(
                         div()
@@ -2427,20 +2435,20 @@ impl GraftWindow {
                                     p,
                                 )
                                 .toolbar()
-                                .active(self.commit_options_open)
+                                .active(self.commit_composer.options_open)
                                 .tooltip(translate("changes.commit_options"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    let next = !this.commit_options_open;
+                                    let next = !this.commit_composer.options_open;
                                     this.close_transient_popovers();
-                                    this.commit_options_open = next;
+                                    this.commit_composer.options_open = next;
                                     cx.notify();
                                 })),
                             ),
                     )
-                    .when_some(self.commit_hook_output.clone(), |el, hook_out| {
-                        let failed = self.commit_hook_failed;
-                        let expanded = self.commit_hook_output_expanded;
+                    .when_some(self.commit_composer.hook_output.clone(), |el, hook_out| {
+                        let failed = self.commit_composer.hook_failed;
+                        let expanded = self.commit_composer.hook_output_expanded;
                         let border_col = if failed {
                             t.danger
                         } else {
@@ -2489,8 +2497,8 @@ impl GraftWindow {
                                                 .gap(p.s(4.0))
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.commit_hook_output_expanded =
-                                                        !this.commit_hook_output_expanded;
+                                                    this.commit_composer.hook_output_expanded =
+                                                        !this.commit_composer.hook_output_expanded;
                                                     cx.notify();
                                                 }))
                                                 .child(p.icon(chevron, IconSize::Xs, label_col))
@@ -2513,9 +2521,9 @@ impl GraftWindow {
                                                 .text_size(p.font(11.0))
                                                 .text_color(rgb(t.text_muted))
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.commit_hook_output = None;
-                                                    this.commit_hook_failed = false;
-                                                    this.commit_hook_output_expanded = false;
+                                                    this.commit_composer.hook_output = None;
+                                                    this.commit_composer.hook_failed = false;
+                                                    this.commit_composer.hook_output_expanded = false;
                                                     cx.notify();
                                                 }))
                                                 .child("×"),
@@ -2578,12 +2586,12 @@ impl GraftWindow {
             FlattenedChangeRow::Group { kind, count } => {
                 let kind = *kind;
                 let expanded = match kind {
-                    ChangesGroupKind::Changes => self.changes_group_expanded,
-                    ChangesGroupKind::Unversioned => self.unversioned_group_expanded,
-                    ChangesGroupKind::Ignored => self.ignored_group_expanded,
+                    ChangesGroupKind::Changes => self.changes_tree.changes_group_expanded,
+                    ChangesGroupKind::Unversioned => self.changes_tree.unversioned_group_expanded,
+                    ChangesGroupKind::Ignored => self.changes_tree.ignored_group_expanded,
                 };
                 let selected = matches!(
-                    self.changes_selected_node,
+                    self.changes_tree.selected_node,
                     Some(ChangesSelection::Group(g)) if g == kind
                 );
                 let (row_id, toggle_id, chk_id, label_text, label_weight, label_col) = match kind {
@@ -2625,12 +2633,12 @@ impl GraftWindow {
                     ChangesGroupKind::Changes => dir_leaf_check_state(
                         &cache.tracked_selectable_indices,
                         entries,
-                        &self.commit_checked_paths,
+                        &self.changes_tree.checked_paths,
                     ),
                     ChangesGroupKind::Unversioned => dir_leaf_check_state(
                         &cache.untracked_indices,
                         entries,
-                        &self.commit_checked_paths,
+                        &self.changes_tree.checked_paths,
                     ),
                     ChangesGroupKind::Ignored => CheckState::Unchecked,
                 };
@@ -2661,16 +2669,16 @@ impl GraftWindow {
                                         cx.stop_propagation();
                                         match kind {
                                             ChangesGroupKind::Changes => {
-                                                this.changes_group_expanded =
-                                                    !this.changes_group_expanded;
+                                                this.changes_tree.changes_group_expanded =
+                                                    !this.changes_tree.changes_group_expanded;
                                             }
                                             ChangesGroupKind::Unversioned => {
-                                                this.unversioned_group_expanded =
-                                                    !this.unversioned_group_expanded;
+                                                this.changes_tree.unversioned_group_expanded =
+                                                    !this.changes_tree.unversioned_group_expanded;
                                             }
                                             ChangesGroupKind::Ignored => {
-                                                this.ignored_group_expanded =
-                                                    !this.ignored_group_expanded;
+                                                this.changes_tree.ignored_group_expanded =
+                                                    !this.changes_tree.ignored_group_expanded;
                                             }
                                         }
                                         cx.notify();
@@ -2694,11 +2702,12 @@ impl GraftWindow {
                                             let indices = match kind {
                                                 ChangesGroupKind::Changes => {
                                                     &this
-                                                        .changes_flat_cache
+                                                        .changes_tree
+                                                        .flat_cache
                                                         .tracked_selectable_indices
                                                 }
                                                 ChangesGroupKind::Unversioned => {
-                                                    &this.changes_flat_cache.untracked_indices
+                                                    &this.changes_tree.flat_cache.untracked_indices
                                                 }
                                                 ChangesGroupKind::Ignored => return,
                                             };
@@ -2730,18 +2739,20 @@ impl GraftWindow {
                     .secondary(format_file_count(*count as usize))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.shell.set_active_pane(pane_id);
-                        this.changes_selected_node = Some(ChangesSelection::Group(kind));
+                        this.changes_tree.selected_node = Some(ChangesSelection::Group(kind));
                         if ev.click_count() >= 2 {
                             match kind {
                                 ChangesGroupKind::Changes => {
-                                    this.changes_group_expanded = !this.changes_group_expanded;
+                                    this.changes_tree.changes_group_expanded =
+                                        !this.changes_tree.changes_group_expanded;
                                 }
                                 ChangesGroupKind::Unversioned => {
-                                    this.unversioned_group_expanded =
-                                        !this.unversioned_group_expanded;
+                                    this.changes_tree.unversioned_group_expanded =
+                                        !this.changes_tree.unversioned_group_expanded;
                                 }
                                 ChangesGroupKind::Ignored => {
-                                    this.ignored_group_expanded = !this.ignored_group_expanded;
+                                    this.changes_tree.ignored_group_expanded =
+                                        !this.changes_tree.ignored_group_expanded;
                                 }
                             }
                         }
@@ -2763,15 +2774,15 @@ impl GraftWindow {
                 let file_count = dir_meta.file_count;
                 let leaf_range = &dir_meta.leaf_range;
                 let is_ignored_group = group == ChangesGroupKind::Ignored;
-                let expanded = !self.collapsed_change_dirs.contains(key.as_ref());
+                let expanded = !self.changes_tree.collapsed_dirs.contains(key.as_ref());
                 let dir_check = dir_leaf_check_state(
                     &cache.dir_leaf_entries[leaf_range.clone()],
                     entries,
-                    &self.commit_checked_paths,
+                    &self.changes_tree.checked_paths,
                 );
                 let dir_disabled = leaf_range.is_empty();
                 let dir_selected = matches!(
-                    self.changes_selected_node.as_ref(),
+                    self.changes_tree.selected_node.as_ref(),
                     Some(ChangesSelection::Dir { group: g, key: k })
                         if *g == group && k.as_str() == key.as_ref()
                 );
@@ -2800,13 +2811,13 @@ impl GraftWindow {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         let key_str = toggle_key.to_string();
-                                        if this.collapsed_change_dirs.contains(&key_str) {
-                                            this.collapsed_change_dirs.remove(&key_str);
+                                        if this.changes_tree.collapsed_dirs.contains(&key_str) {
+                                            this.changes_tree.collapsed_dirs.remove(&key_str);
                                         } else {
-                                            this.collapsed_change_dirs.insert(key_str);
+                                            this.changes_tree.collapsed_dirs.insert(key_str);
                                         }
-                                        this.changes_collapsed_dirs_rev =
-                                            this.changes_collapsed_dirs_rev.wrapping_add(1);
+                                        this.changes_tree.collapsed_dirs_rev =
+                                            this.changes_tree.collapsed_dirs_rev.wrapping_add(1);
                                         cx.notify();
                                     }))
                                     .child(p.icon(
@@ -2829,7 +2840,7 @@ impl GraftWindow {
                                                 .workbench
                                                 .active_context()
                                                 .map(|c| {
-                                                    this.changes_flat_cache.dir_leaf_entries
+                                                    this.changes_tree.flat_cache.dir_leaf_entries
                                                         [click_leaf_range.clone()]
                                                     .iter()
                                                     .filter_map(|&idx| {
@@ -2855,18 +2866,18 @@ impl GraftWindow {
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.shell.set_active_pane(pane_id);
                         let key_str = select_key.to_string();
-                        this.changes_selected_node = Some(ChangesSelection::Dir {
+                        this.changes_tree.selected_node = Some(ChangesSelection::Dir {
                             group,
                             key: key_str.clone(),
                         });
                         if ev.click_count() >= 2 {
-                            if this.collapsed_change_dirs.contains(&key_str) {
-                                this.collapsed_change_dirs.remove(&key_str);
+                            if this.changes_tree.collapsed_dirs.contains(&key_str) {
+                                this.changes_tree.collapsed_dirs.remove(&key_str);
                             } else {
-                                this.collapsed_change_dirs.insert(key_str);
+                                this.changes_tree.collapsed_dirs.insert(key_str);
                             }
-                            this.changes_collapsed_dirs_rev =
-                                this.changes_collapsed_dirs_rev.wrapping_add(1);
+                            this.changes_tree.collapsed_dirs_rev =
+                                this.changes_tree.collapsed_dirs_rev.wrapping_add(1);
                         }
                         cx.notify();
                     }))
@@ -2886,11 +2897,11 @@ impl GraftWindow {
                 let is_ignored = e.staged.is_none() && e.unstaged == Some(ChangeKind::Ignored);
                 let is_conflicted = e.staged == Some(ChangeKind::Conflicted)
                     || e.unstaged == Some(ChangeKind::Conflicted);
-                let check = file_check_state(e, &self.commit_checked_paths);
+                let check = file_check_state(e, &self.changes_tree.checked_paths);
                 let selected = matches!(
-                    self.changes_selected_node.as_ref(),
+                    self.changes_tree.selected_node.as_ref(),
                     Some(ChangesSelection::File(sel_p)) if sel_p == &e.path
-                ) || (self.changes_selected_node.is_none()
+                ) || (self.changes_tree.selected_node.is_none()
                     && self.selected_file_path.as_deref() == Some(e.path.as_str()));
                 let is_ctx_target = matches!(
                     self.context_menu.as_ref().map(|m| &m.target),
@@ -2963,7 +2974,8 @@ impl GraftWindow {
                         else {
                             return;
                         };
-                        this.changes_selected_node = Some(ChangesSelection::File(path.clone()));
+                        this.changes_tree.selected_node =
+                            Some(ChangesSelection::File(path.clone()));
                         if !is_ignored {
                             this.select_working_file(
                                 path.clone(),
@@ -3004,7 +3016,7 @@ impl GraftWindow {
                                 else {
                                     return;
                                 };
-                                this.changes_selected_node =
+                                this.changes_tree.selected_node =
                                     Some(ChangesSelection::File(ctx_path.clone()));
                                 this.open_context_menu(
                                     f32::from(ev.position.x),

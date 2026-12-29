@@ -414,20 +414,20 @@ impl GraftWindow {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let filter_q = self.commit_log_filter_query.trim();
-        let current_only = self.commit_log_current_branch_only;
-        let branch_filter = self.commit_log_branch_filter.as_deref();
-        let multi_branches = &self.commit_log_multi_branch_filter;
-        let path_filter_oids = self.commit_log_path_filter_oids.as_ref();
-        let author_filter = self.commit_log_author_filter.as_deref();
-        let date_filter = self.commit_log_date_filter;
+        let filter_q = self.commit_log_filter.query.trim();
+        let current_only = self.commit_log_filter.current_branch_only;
+        let branch_filter = self.commit_log_filter.branch_filter.as_deref();
+        let multi_branches = &self.commit_log_filter.multi_branch_filter;
+        let path_filter_oids = self.commit_log_filter.path_filter_oids.as_ref();
+        let author_filter = self.commit_log_filter.author_filter.as_deref();
+        let date_filter = self.commit_log_filter.date_filter;
         let has_active_filters = !filter_q.is_empty()
             || current_only
             || branch_filter.is_some()
             || !multi_branches.is_empty()
             || author_filter.is_some()
             || date_filter != crate::workbench::CommitDateFilter::All
-            || self.commit_log_path_filter.is_some();
+            || self.commit_log_filter.path_filter.is_some();
 
         let cache_key = CommitLogCacheKey {
             repo_generation: self.repo_generation,
@@ -463,15 +463,15 @@ impl GraftWindow {
             active_branch: active_branch.map(ToOwned::to_owned),
             current_only,
             branch_filter: branch_filter.map(ToOwned::to_owned),
-            branch_filter_tip: self.commit_log_branch_filter_tip.clone(),
+            branch_filter_tip: self.commit_log_filter.branch_filter_tip.clone(),
             multi_branches: multi_branches.clone(),
             author_filter: author_filter.map(ToOwned::to_owned),
             date_filter,
-            path_filter: self.commit_log_path_filter.clone(),
+            path_filter: self.commit_log_filter.path_filter.clone(),
             path_filter_oids_len: path_filter_oids.map(|s| s.len()).unwrap_or(0),
             filter_query: filter_q.to_string(),
-            filter_regex: self.commit_log_filter_regex,
-            filter_case: self.commit_log_filter_case,
+            filter_regex: self.commit_log_filter.regex,
+            filter_case: self.commit_log_filter.case_sensitive,
             speed_active,
             speed_query: if speed_active {
                 speed_query.clone()
@@ -576,7 +576,7 @@ impl GraftWindow {
                     .filter(|s| !s.is_empty())
                     .or_else(|| {
                         (branch_filter == Some(ref_name))
-                            .then_some(self.commit_log_branch_filter_tip.as_deref())
+                            .then_some(self.commit_log_filter.branch_filter_tip.as_deref())
                             .flatten()
                     })
             };
@@ -648,10 +648,10 @@ impl GraftWindow {
                 HashSet::new()
             };
             let date_cutoff = date_filter.cutoff_timestamp(now_ts);
-            let compiled_regex = if self.commit_log_filter_regex && !filter_q.is_empty() {
+            let compiled_regex = if self.commit_log_filter.regex && !filter_q.is_empty() {
                 Some(
                     regex::RegexBuilder::new(filter_q)
-                        .case_insensitive(!self.commit_log_filter_case)
+                        .case_insensitive(!self.commit_log_filter.case_sensitive)
                         .build(),
                 )
             } else {
@@ -688,8 +688,8 @@ impl GraftWindow {
                     if !filter_q.is_empty() {
                         let matched = commit_matches_query(
                             filter_q,
-                            self.commit_log_filter_regex,
-                            self.commit_log_filter_case,
+                            self.commit_log_filter.regex,
+                            self.commit_log_filter.case_sensitive,
                             valid_regex,
                             &c.summary,
                             &c.author,
@@ -883,7 +883,7 @@ impl GraftWindow {
                                                 let has_wt_badge = raw_badges
                                                     .iter()
                                                     .any(|b| b.worktree_folder.is_some());
-                                                let max_inline = if this.log_compact_refs
+                                                let max_inline = if this.commit_log_filter.compact_refs
                                                     || (has_wt_badge && raw_badges.len() > 1)
                                                 {
                                                     1
@@ -978,10 +978,10 @@ impl GraftWindow {
                                             std::rc::Rc::clone(&idx_for_list);
                                         cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                             this.shell.set_active_pane(pane_id);
-                                            this.log_branch_menu_open = false;
-                                            this.log_author_menu_open = false;
-                                            this.log_date_menu_open = false;
-                                            this.log_ref_overflow_oid = None;
+                                            this.commit_log_filter.branch_menu_open = false;
+                                            this.commit_log_filter.author_menu_open = false;
+                                            this.commit_log_filter.date_menu_open = false;
+                                            this.commit_log_filter.ref_overflow_oid = None;
                                             this.context_menu = None;
                                             let mods = ev.modifiers();
                                             let ctrl_or_cmd = mods.control || mods.platform;
@@ -1067,24 +1067,24 @@ impl GraftWindow {
                                                         .on_click(cx.listener(
                                                             move |this, ev: &ClickEvent, _, cx| {
                                                                 cx.stop_propagation();
-                                                                this.log_branch_menu_open = false;
-                                                                this.log_branch_submenu = None;
-                                                                this.log_author_menu_open = false;
-                                                                this.log_date_menu_open = false;
-                                                                this.log_search_history_open = false;
+                                                                this.commit_log_filter.branch_menu_open = false;
+                                                                this.commit_log_filter.branch_submenu = None;
+                                                                this.commit_log_filter.author_menu_open = false;
+                                                                this.commit_log_filter.date_menu_open = false;
+                                                                this.commit_log_filter.search_history_open = false;
                                                                 if this
-                                                                    .log_ref_overflow_oid
+                                                                    .commit_log_filter.ref_overflow_oid
                                                                     .as_deref()
                                                                     == Some(overflow_oid.as_str())
                                                                 {
-                                                                    this.log_ref_overflow_oid =
+                                                                    this.commit_log_filter.ref_overflow_oid =
                                                                         None;
-                                                                    this.log_ref_overflow_pos =
+                                                                    this.commit_log_filter.ref_overflow_pos =
                                                                         None;
                                                                 } else {
-                                                                    this.log_ref_overflow_oid =
+                                                                    this.commit_log_filter.ref_overflow_oid =
                                                                         Some(overflow_oid.clone());
-                                                                    this.log_ref_overflow_pos =
+                                                                    this.commit_log_filter.ref_overflow_pos =
                                                                         Some(ev.position());
                                                                 }
                                                                 cx.notify();
@@ -1136,7 +1136,7 @@ impl GraftWindow {
                                                 )
                                             })
                                     })
-                                    .when(this.log_show_author_col, |el| {
+                                    .when(this.commit_log_filter.show_author_col, |el| {
                                         el.child(
                                             div()
                                                 .w(px(author_col_px + 6.0))
@@ -1150,7 +1150,7 @@ impl GraftWindow {
                                                 .child(commit.author.clone()),
                                         )
                                     })
-                                    .when(this.log_show_date_col, |el| {
+                                    .when(this.commit_log_filter.show_date_col, |el| {
                                         el.child(
                                             div()
                                                 .w(px(date_col_px + 6.0))
@@ -1164,7 +1164,7 @@ impl GraftWindow {
                                                 .child(rel_date),
                                         )
                                     })
-                                    .when(this.log_show_hash_col, |el| {
+                                    .when(this.commit_log_filter.show_hash_col, |el| {
                                         el.child(
                                             div()
                                                 .w(px(hash_col_px + 6.0))
@@ -1196,20 +1196,20 @@ impl GraftWindow {
         let in_bottom_dock = self.shell.git_log_placement == GitLogPlacement::BottomDock;
         let grouped_branches = in_bottom_dock.then(|| self.workbench.grouped_branches());
         let active_branch_owned = self.shell.status.active_branch.clone();
-        let author_options = if self.log_author_menu_open {
+        let author_options = if self.commit_log_filter.author_menu_open {
             self.distinct_commit_authors()
         } else {
             Vec::new()
         };
 
-        let branch_filter_label = if let Some(ref b) = self.commit_log_branch_filter {
+        let branch_filter_label = if let Some(ref b) = self.commit_log_filter.branch_filter {
             b.clone()
-        } else if self.commit_log_current_branch_only {
+        } else if self.commit_log_filter.current_branch_only {
             translate("commit_log.filter_branch_current")
         } else {
             translate("commit_log.filter_branch_all")
         };
-        let author_filter_label = match &self.commit_log_author_filter {
+        let author_filter_label = match &self.commit_log_filter.author_filter {
             Some(name) => name.clone(),
             None => translate("commit_log.filter_author_all"),
         };
@@ -1232,10 +1232,12 @@ impl GraftWindow {
         let log_avail_w =
             (viewport_w / p.ui_scale() - 80.0 - left_dock_w - right_dock_w - bottom_rail_w)
                 .max(0.0);
-        let show_author_inline = log_avail_w >= 580.0 || self.commit_log_author_filter.is_some();
+        let show_author_inline =
+            log_avail_w >= 580.0 || self.commit_log_filter.author_filter.is_some();
         let show_date_inline =
             log_avail_w >= 650.0 || date_filter != crate::workbench::CommitDateFilter::All;
-        let show_paths_inline = log_avail_w >= 710.0 || self.commit_log_path_filter.is_some();
+        let show_paths_inline =
+            log_avail_w >= 710.0 || self.commit_log_filter.path_filter.is_some();
         let has_overflow_filters = !show_author_inline || !show_date_inline || !show_paths_inline;
 
         // Exact X offset of the Branch filter pill (immediately right of the fixed 236px search field).
@@ -1346,9 +1348,10 @@ impl GraftWindow {
                 )
         });
 
-        let dragging_col = self.log_col_drag.map(|(c, _, _)| c);
+        let dragging_col = self.commit_log_filter.col_drag.map(|(c, _, _)| c);
         let log_filter_focused = self
-            .commit_log_filter_input
+            .commit_log_filter
+            .input
             .focus_handle(cx)
             .is_focused(window);
         let col_resize_grip = |id: &'static str, col: LogColumn, cx: &mut Context<Self>| {
@@ -1434,7 +1437,7 @@ impl GraftWindow {
                             .flex_shrink_0()
                             .child(
                                 IntTextField::new("log-filter-field", p)
-                                .focused(log_filter_focused || self.log_search_history_open)
+                                .focused(log_filter_focused || self.commit_log_filter.search_history_open)
                                 .compact()
                                 .leading_widget(
                                     div()
@@ -1447,29 +1450,29 @@ impl GraftWindow {
                                         .gap(px(1.0))
                                         .flex_shrink_0()
                                         .cursor_pointer()
-                                        .when(self.log_search_history_open, |s| {
+                                        .when(self.commit_log_filter.search_history_open, |s| {
                                             s.bg(rgb(t.hover_surface))
                                         })
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            let q = this.commit_log_filter_query.trim().to_string();
+                                            let q = this.commit_log_filter.query.trim().to_string();
                                             if !q.is_empty() {
                                                 this.record_log_search_query(&q);
                                             }
-                                            this.log_search_history_open =
-                                                !this.log_search_history_open;
-                                            this.log_branch_menu_open = false;
-                                            this.log_branch_submenu = None;
-                                            this.log_author_menu_open = false;
-                                            this.log_date_menu_open = false;
-                                            this.log_filter_overflow_open = false;
+                                            this.commit_log_filter.search_history_open =
+                                                !this.commit_log_filter.search_history_open;
+                                            this.commit_log_filter.branch_menu_open = false;
+                                            this.commit_log_filter.branch_submenu = None;
+                                            this.commit_log_filter.author_menu_open = false;
+                                            this.commit_log_filter.date_menu_open = false;
+                                            this.commit_log_filter.overflow_open = false;
                                             cx.notify();
                                         }))
                                         .child(p.icon(
                                             "icons/ui/search.svg",
                                             IconSize::Sm,
-                                            if self.log_search_history_open || log_filter_focused {
+                                            if self.commit_log_filter.search_history_open || log_filter_focused {
                                                 t.text_primary
                                             } else {
                                                 t.text_secondary
@@ -1482,10 +1485,10 @@ impl GraftWindow {
                                         )),
                                 )
                                 .clearable(
-                                    !self.commit_log_filter_query.is_empty(),
+                                    !self.commit_log_filter.query.is_empty(),
                                     cx.listener(|this, _, window, cx| {
-                                        this.commit_log_filter_query.clear();
-                                        this.commit_log_filter_input.update(cx, |inp, cx| {
+                                        this.commit_log_filter.query.clear();
+                                        this.commit_log_filter.input.update(cx, |inp, cx| {
                                             inp.set_value("", window, cx);
                                         });
                                         cx.notify();
@@ -1510,25 +1513,25 @@ impl GraftWindow {
                                                 .text_size(p.font(11.0))
                                                 .text_color(rgb(if regex_invalid {
                                                     t.danger
-                                                } else if self.commit_log_filter_regex {
+                                                } else if self.commit_log_filter.regex {
                                                     t.text_bright
                                                 } else {
                                                     t.text_secondary
                                                 }))
-                                                .when(self.commit_log_filter_regex, |d| {
+                                                .when(self.commit_log_filter.regex, |d| {
                                                     d.bg(rgb(if regex_invalid {
                                                         t.hover_surface
                                                     } else {
                                                         t.selected_active
                                                     }))
                                                 })
-                                                .when(!self.commit_log_filter_regex, |d| {
+                                                .when(!self.commit_log_filter.regex, |d| {
                                                     d.hover(move |s| s.bg(rgb(t.hover_surface)))
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.commit_log_filter_regex =
-                                                        !this.commit_log_filter_regex;
+                                                    this.commit_log_filter.regex =
+                                                        !this.commit_log_filter.regex;
                                                     cx.notify();
                                                 }))
                                                 .child(".*"),
@@ -1544,31 +1547,31 @@ impl GraftWindow {
                                                 .justify_center()
                                                 .cursor_pointer()
                                                 .text_size(p.font(11.0))
-                                                .text_color(rgb(if self.commit_log_filter_case {
+                                                .text_color(rgb(if self.commit_log_filter.case_sensitive {
                                                     t.text_bright
                                                 } else {
                                                     t.text_secondary
                                                 }))
-                                                .when(self.commit_log_filter_case, |d| {
+                                                .when(self.commit_log_filter.case_sensitive, |d| {
                                                     d.bg(rgb(t.selected_active))
                                                 })
-                                                .when(!self.commit_log_filter_case, |d| {
+                                                .when(!self.commit_log_filter.case_sensitive, |d| {
                                                     d.hover(move |s| s.bg(rgb(t.hover_surface)))
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.commit_log_filter_case =
-                                                        !this.commit_log_filter_case;
+                                                    this.commit_log_filter.case_sensitive =
+                                                        !this.commit_log_filter.case_sensitive;
                                                     cx.notify();
                                                 }))
                                                 .child("Cc"),
                                         ),
                                 )
-                                .input(&self.commit_log_filter_input),
+                                .input(&self.commit_log_filter.input),
                         )
-                        .when(self.log_search_history_open, |wrap| {
-                            let history = self.log_search_history.clone();
-                            let query_empty = self.commit_log_filter_query.is_empty();
+                        .when(self.commit_log_filter.search_history_open, |wrap| {
+                            let history = self.commit_log_filter.search_history.clone();
+                            let query_empty = self.commit_log_filter.query.is_empty();
                             let scroll_h =
                                 (history.len().max(1) as f32 * 28.0 + 4.0).min(228.0);
                             let panel =
@@ -1595,7 +1598,7 @@ impl GraftWindow {
                                             .children(history.into_iter().enumerate().map(
                                                 |(idx, item)| {
                                                     let q = item.clone();
-                                                    let active = self.commit_log_filter_query
+                                                    let active = self.commit_log_filter.query
                                                         == item
                                                         || (query_empty && idx == 0);
                                                     div()
@@ -1618,9 +1621,9 @@ impl GraftWindow {
                                                         .on_click(cx.listener(
                                                             move |this, _, window, cx| {
                                                                 cx.stop_propagation();
-                                                                this.commit_log_filter_query =
+                                                                this.commit_log_filter.query =
                                                                     q.clone();
-                                                                this.commit_log_filter_input
+                                                                this.commit_log_filter.input
                                                                     .update(cx, |inp, cx| {
                                                                         inp.set_value(
                                                                             q.clone(),
@@ -1628,7 +1631,7 @@ impl GraftWindow {
                                                                             cx,
                                                                         );
                                                                     });
-                                                                this.log_search_history_open =
+                                                                this.commit_log_filter.search_history_open =
                                                                     false;
                                                                 cx.notify();
                                                             },
@@ -1665,21 +1668,21 @@ impl GraftWindow {
                     )
                     // Borderless IntelliJ IDEA inline filter pills (`Branch: master ×` / `User ⌄` / `Date ⌄`)
                     .child(
-                        if self.commit_log_current_branch_only
-                            || self.commit_log_branch_filter.is_some()
-                            || !self.commit_log_multi_branch_filter.is_empty()
+                        if self.commit_log_filter.current_branch_only
+                            || self.commit_log_filter.branch_filter.is_some()
+                            || !self.commit_log_filter.multi_branch_filter.is_empty()
                         {
-                            let active_label = if !self.commit_log_multi_branch_filter.is_empty() {
-                                if self.commit_log_multi_branch_filter.len() == 1 {
-                                    self.commit_log_multi_branch_filter[0].clone()
+                            let active_label = if !self.commit_log_filter.multi_branch_filter.is_empty() {
+                                if self.commit_log_filter.multi_branch_filter.len() == 1 {
+                                    self.commit_log_filter.multi_branch_filter[0].clone()
                                 } else {
                                     translate("commit_log.branches_count").replace(
                                         "{count}",
-                                        &self.commit_log_multi_branch_filter.len().to_string(),
+                                        &self.commit_log_filter.multi_branch_filter.len().to_string(),
                                     )
                                 }
                             } else {
-                                self.commit_log_branch_filter
+                                self.commit_log_filter.branch_filter
                                     .clone()
                                     .unwrap_or(active_branch_name)
                             };
@@ -1696,15 +1699,15 @@ impl GraftWindow {
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.log_branch_menu_open = !this.log_branch_menu_open;
-                                    if !this.log_branch_menu_open {
-                                        this.log_branch_submenu = None;
+                                    this.commit_log_filter.branch_menu_open = !this.commit_log_filter.branch_menu_open;
+                                    if !this.commit_log_filter.branch_menu_open {
+                                        this.commit_log_filter.branch_submenu = None;
                                     }
-                                    this.log_author_menu_open = false;
-                                    this.log_date_menu_open = false;
-                                    this.log_filter_overflow_open = false;
-                                    this.log_ref_overflow_oid = None;
-                                    this.log_ref_overflow_pos = None;
+                                    this.commit_log_filter.author_menu_open = false;
+                                    this.commit_log_filter.date_menu_open = false;
+                                    this.commit_log_filter.overflow_open = false;
+                                    this.commit_log_filter.ref_overflow_oid = None;
+                                    this.commit_log_filter.ref_overflow_pos = None;
                                     cx.notify();
                                 }))
                                 .child(
@@ -1733,11 +1736,11 @@ impl GraftWindow {
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.commit_log_current_branch_only = false;
-                                            this.commit_log_branch_filter = None;
-                                            this.commit_log_multi_branch_filter.clear();
-                                            this.log_branch_menu_open = false;
-                                            this.log_branch_submenu = None;
+                                            this.commit_log_filter.current_branch_only = false;
+                                            this.commit_log_filter.branch_filter = None;
+                                            this.commit_log_filter.multi_branch_filter.clear();
+                                            this.commit_log_filter.branch_menu_open = false;
+                                            this.commit_log_filter.branch_submenu = None;
                                             cx.notify();
                                         }))
                                         .child(p.icon(
@@ -1751,15 +1754,15 @@ impl GraftWindow {
                             inline_filter_pill(
                                 "dd-log-branch",
                                 branch_filter_label.clone(),
-                                self.log_branch_menu_open,
+                                self.commit_log_filter.branch_menu_open,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.log_branch_menu_open = !this.log_branch_menu_open;
-                                this.log_author_menu_open = false;
-                                this.log_date_menu_open = false;
-                                this.log_filter_overflow_open = false;
-                                this.log_ref_overflow_oid = None;
+                                this.commit_log_filter.branch_menu_open = !this.commit_log_filter.branch_menu_open;
+                                this.commit_log_filter.author_menu_open = false;
+                                this.commit_log_filter.date_menu_open = false;
+                                this.commit_log_filter.overflow_open = false;
+                                this.commit_log_filter.ref_overflow_oid = None;
                                 cx.notify();
                             }))
                             .into_any_element()
@@ -1785,7 +1788,7 @@ impl GraftWindow {
                         )
                     })
                     .when(show_author_inline, |el| {
-                        let inline_author_options = if self.log_author_menu_open {
+                        let inline_author_options = if self.commit_log_filter.author_menu_open {
                             author_options.clone()
                         } else {
                             Vec::new()
@@ -1798,25 +1801,25 @@ impl GraftWindow {
                                     inline_filter_pill(
                                         "dd-log-author",
                                         author_filter_label.clone(),
-                                        self.log_author_menu_open,
+                                        self.commit_log_filter.author_menu_open,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.log_author_menu_open = !this.log_author_menu_open;
-                                        this.log_branch_menu_open = false;
-                                        this.log_date_menu_open = false;
-                                        this.log_filter_overflow_open = false;
-                                        this.log_presentation_menu_open = false;
-                                        this.log_search_history_open = false;
-                                        this.log_ref_overflow_oid = None;
+                                        this.commit_log_filter.author_menu_open = !this.commit_log_filter.author_menu_open;
+                                        this.commit_log_filter.branch_menu_open = false;
+                                        this.commit_log_filter.date_menu_open = false;
+                                        this.commit_log_filter.overflow_open = false;
+                                        this.commit_log_filter.presentation_menu_open = false;
+                                        this.commit_log_filter.search_history_open = false;
+                                        this.commit_log_filter.ref_overflow_oid = None;
                                         this.notify_commit_log(cx);
                                     })),
                                 )
-                                .when(self.log_author_menu_open, |wrap| {
+                                .when(self.commit_log_filter.author_menu_open, |wrap| {
                                     let opt_all = IntDropdownOption::new(
                                         "opt-log-auth-all",
                                         translate("commit_log.filter_author_all"),
-                                        self.commit_log_author_filter.is_none(),
+                                        self.commit_log_filter.author_filter.is_none(),
                                     );
                                     let author_scroll_h =
                                         ((inline_author_options.len() + 1) as f32 * 28.0 + 4.0)
@@ -1840,8 +1843,8 @@ impl GraftWindow {
                                                 p,
                                                 cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.commit_log_author_filter = None;
-                                                    this.log_author_menu_open = false;
+                                                    this.commit_log_filter.author_filter = None;
+                                                    this.commit_log_filter.author_menu_open = false;
                                                     this.notify_commit_log(cx);
                                                 }),
                                             ))
@@ -1849,7 +1852,7 @@ impl GraftWindow {
                                                 inline_author_options.into_iter().enumerate().map(
                                                     |(i, author)| {
                                                         let selected = self
-                                                            .commit_log_author_filter
+                                                            .commit_log_filter.author_filter
                                                             .as_deref()
                                                             .is_some_and(|a| {
                                                                 a.eq_ignore_ascii_case(&author)
@@ -1865,9 +1868,9 @@ impl GraftWindow {
                                                             p,
                                                             cx.listener(move |this, _, _, cx| {
                                                                 cx.stop_propagation();
-                                                                this.commit_log_author_filter =
+                                                                this.commit_log_filter.author_filter =
                                                                     Some(chosen.clone());
-                                                                this.log_author_menu_open = false;
+                                                                this.commit_log_filter.author_menu_open = false;
                                                                 this.notify_commit_log(cx);
                                                             }),
                                                         )
@@ -1908,23 +1911,23 @@ impl GraftWindow {
                                     inline_filter_pill(
                                         "dd-log-date",
                                         date_label,
-                                        self.log_date_menu_open
+                                        self.commit_log_filter.date_menu_open
                                             || date_filter
                                                 != crate::workbench::CommitDateFilter::All,
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.log_date_menu_open = !this.log_date_menu_open;
-                                        this.log_branch_menu_open = false;
-                                        this.log_author_menu_open = false;
-                                        this.log_filter_overflow_open = false;
-                                        this.log_presentation_menu_open = false;
-                                        this.log_search_history_open = false;
-                                        this.log_ref_overflow_oid = None;
+                                        this.commit_log_filter.date_menu_open = !this.commit_log_filter.date_menu_open;
+                                        this.commit_log_filter.branch_menu_open = false;
+                                        this.commit_log_filter.author_menu_open = false;
+                                        this.commit_log_filter.overflow_open = false;
+                                        this.commit_log_filter.presentation_menu_open = false;
+                                        this.commit_log_filter.search_history_open = false;
+                                        this.commit_log_filter.ref_overflow_oid = None;
                                         this.notify_commit_log(cx);
                                     })),
                                 )
-                                .when(self.log_date_menu_open, |wrap| {
+                                .when(self.commit_log_filter.date_menu_open, |wrap| {
                                     let panel = IntDropdown::menu_panel(
                                         "log-date-dropdown-menu",
                                         176.0,
@@ -1940,15 +1943,15 @@ impl GraftWindow {
                                                 let opt = IntDropdownOption::new(
                                                     format!("opt-log-date-{i}"),
                                                     translate(preset.label_key()),
-                                                    self.commit_log_date_filter == preset,
+                                                    self.commit_log_filter.date_filter == preset,
                                                 );
                                                 IntDropdown::option_row(
                                                     &opt,
                                                     p,
                                                     cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.commit_log_date_filter = preset;
-                                                        this.log_date_menu_open = false;
+                                                        this.commit_log_filter.date_filter = preset;
+                                                        this.commit_log_filter.date_menu_open = false;
                                                         this.notify_commit_log(cx);
                                                     }),
                                                 )
@@ -1969,7 +1972,7 @@ impl GraftWindow {
                         )
                     })
                     .when(show_paths_inline, |el| {
-                        if let Some(path_label) = self.commit_log_path_filter.clone() {
+                        if let Some(path_label) = self.commit_log_filter.path_filter.clone() {
                             el.child(
                                 div()
                                     .id("dd-log-path-active")
@@ -2062,20 +2065,20 @@ impl GraftWindow {
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.commit_log_filter_query.clear();
-                                    this.commit_log_current_branch_only = false;
-                                    this.commit_log_branch_filter = None;
-                                    this.commit_log_multi_branch_filter.clear();
-                                    this.commit_log_author_filter = None;
-                                    this.commit_log_date_filter =
+                                    this.commit_log_filter.query.clear();
+                                    this.commit_log_filter.current_branch_only = false;
+                                    this.commit_log_filter.branch_filter = None;
+                                    this.commit_log_filter.multi_branch_filter.clear();
+                                    this.commit_log_filter.author_filter = None;
+                                    this.commit_log_filter.date_filter =
                                         crate::workbench::CommitDateFilter::All;
-                                    this.commit_log_path_filter = None;
-                                    this.commit_log_path_filter_oids = None;
-                                    this.log_branch_menu_open = false;
-                                    this.log_author_menu_open = false;
-                                    this.log_date_menu_open = false;
-                                    this.log_filter_overflow_open = false;
-                                    this.commit_log_filter_input.update(cx, |inp, cx| {
+                                    this.commit_log_filter.path_filter = None;
+                                    this.commit_log_filter.path_filter_oids = None;
+                                    this.commit_log_filter.branch_menu_open = false;
+                                    this.commit_log_filter.author_menu_open = false;
+                                    this.commit_log_filter.date_menu_open = false;
+                                    this.commit_log_filter.overflow_open = false;
+                                    this.commit_log_filter.input.update(cx, |inp, cx| {
                                         inp.set_value("", window, cx);
                                     });
                                     this.notify_commit_log(cx);
@@ -2088,7 +2091,7 @@ impl GraftWindow {
                     // Popover is anchored directly below the trigger button (right-aligned) via `deferred(...)`.
                     .when(has_overflow_filters, |el| {
                         let overflow_author_label = author_filter_label.clone();
-                        let overflow_author_options = if !show_author_inline && self.log_author_menu_open {
+                        let overflow_author_options = if !show_author_inline && self.commit_log_filter.author_menu_open {
                             author_options.clone()
                         } else {
                             Vec::new()
@@ -2105,25 +2108,25 @@ impl GraftWindow {
                                     )
                                     .toolbar()
                                     .active(
-                                        self.log_filter_overflow_open
-                                            || (!show_author_inline && self.log_author_menu_open)
-                                            || (!show_date_inline && self.log_date_menu_open),
+                                        self.commit_log_filter.overflow_open
+                                            || (!show_author_inline && self.commit_log_filter.author_menu_open)
+                                            || (!show_date_inline && self.commit_log_filter.date_menu_open),
                                     )
                                     .tooltip(translate("commit_log.more_filters"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.log_filter_overflow_open =
-                                            !this.log_filter_overflow_open;
-                                        this.log_branch_menu_open = false;
-                                        this.log_author_menu_open = false;
-                                        this.log_date_menu_open = false;
-                                        this.log_presentation_menu_open = false;
-                                        this.log_search_history_open = false;
-                                        this.log_ref_overflow_oid = None;
+                                        this.commit_log_filter.overflow_open =
+                                            !this.commit_log_filter.overflow_open;
+                                        this.commit_log_filter.branch_menu_open = false;
+                                        this.commit_log_filter.author_menu_open = false;
+                                        this.commit_log_filter.date_menu_open = false;
+                                        this.commit_log_filter.presentation_menu_open = false;
+                                        this.commit_log_filter.search_history_open = false;
+                                        this.commit_log_filter.ref_overflow_oid = None;
                                         this.notify_commit_log(cx);
                                     })),
                                 )
-                                .when(self.log_filter_overflow_open, |wrap| {
+                                .when(self.commit_log_filter.overflow_open, |wrap| {
                                     let mut panel = IntDropdown::menu_panel(
                                         "log-filter-overflow-bar",
                                         180.0,
@@ -2135,15 +2138,15 @@ impl GraftWindow {
                                         let opt = IntDropdownOption::new(
                                             "ov-log-author",
                                             overflow_author_label,
-                                            self.commit_log_author_filter.is_some(),
+                                            self.commit_log_filter.author_filter.is_some(),
                                         );
                                         panel = panel.child(IntDropdown::option_row(
                                             &opt,
                                             p,
                                             cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.log_filter_overflow_open = false;
-                                                this.log_author_menu_open = true;
+                                                this.commit_log_filter.overflow_open = false;
+                                                this.commit_log_filter.author_menu_open = true;
                                                 this.notify_commit_log(cx);
                                             }),
                                         ));
@@ -2159,8 +2162,8 @@ impl GraftWindow {
                                             p,
                                             cx.listener(|this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.log_filter_overflow_open = false;
-                                                this.log_date_menu_open = true;
+                                                this.commit_log_filter.overflow_open = false;
+                                                this.commit_log_filter.date_menu_open = true;
                                                 this.notify_commit_log(cx);
                                             }),
                                         ));
@@ -2169,14 +2172,14 @@ impl GraftWindow {
                                         let opt = IntDropdownOption::new(
                                             "ov-log-paths",
                                             translate("commit_log.filter_paths"),
-                                            self.commit_log_path_filter.is_some(),
+                                            self.commit_log_filter.path_filter.is_some(),
                                         );
                                         panel = panel.child(IntDropdown::option_row(
                                             &opt,
                                             p,
                                             cx.listener(|this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.log_filter_overflow_open = false;
+                                                this.commit_log_filter.overflow_open = false;
                                                 this.open_text_prompt(
                                                     crate::workbench::PendingTextPrompt::FilterByPath,
                                                     window,
@@ -2197,11 +2200,11 @@ impl GraftWindow {
                                         .with_priority(2),
                                     )
                                 })
-                                .when(!show_author_inline && self.log_author_menu_open, |wrap| {
+                                .when(!show_author_inline && self.commit_log_filter.author_menu_open, |wrap| {
                                     let opt_all = IntDropdownOption::new(
                                         "opt-log-auth-all",
                                         translate("commit_log.filter_author_all"),
-                                        self.commit_log_author_filter.is_none(),
+                                        self.commit_log_filter.author_filter.is_none(),
                                     );
                                     let author_scroll_h =
                                         ((overflow_author_options.len() + 1) as f32 * 28.0 + 4.0)
@@ -2225,8 +2228,8 @@ impl GraftWindow {
                                                 p,
                                                 cx.listener(|this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.commit_log_author_filter = None;
-                                                    this.log_author_menu_open = false;
+                                                    this.commit_log_filter.author_filter = None;
+                                                    this.commit_log_filter.author_menu_open = false;
                                                     this.notify_commit_log(cx);
                                                 }),
                                             ))
@@ -2234,7 +2237,7 @@ impl GraftWindow {
                                                 overflow_author_options.into_iter().enumerate().map(
                                                     |(i, author)| {
                                                         let selected = self
-                                                            .commit_log_author_filter
+                                                            .commit_log_filter.author_filter
                                                             .as_deref()
                                                             .is_some_and(|a| {
                                                                 a.eq_ignore_ascii_case(&author)
@@ -2250,9 +2253,9 @@ impl GraftWindow {
                                                             p,
                                                             cx.listener(move |this, _, _, cx| {
                                                                 cx.stop_propagation();
-                                                                this.commit_log_author_filter =
+                                                                this.commit_log_filter.author_filter =
                                                                     Some(chosen.clone());
-                                                                this.log_author_menu_open = false;
+                                                                this.commit_log_filter.author_menu_open = false;
                                                                 this.notify_commit_log(cx);
                                                             }),
                                                         )
@@ -2273,7 +2276,7 @@ impl GraftWindow {
                                         .with_priority(2),
                                     )
                                 })
-                                .when(!show_date_inline && self.log_date_menu_open, |wrap| {
+                                .when(!show_date_inline && self.commit_log_filter.date_menu_open, |wrap| {
                                     let panel = IntDropdown::menu_panel(
                                         "log-date-dropdown-menu",
                                         176.0,
@@ -2289,15 +2292,15 @@ impl GraftWindow {
                                                 let opt = IntDropdownOption::new(
                                                     format!("opt-log-date-{i}"),
                                                     translate(preset.label_key()),
-                                                    self.commit_log_date_filter == preset,
+                                                    self.commit_log_filter.date_filter == preset,
                                                 );
                                                 IntDropdown::option_row(
                                                     &opt,
                                                     p,
                                                     cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.commit_log_date_filter = preset;
-                                                        this.log_date_menu_open = false;
+                                                        this.commit_log_filter.date_filter = preset;
+                                                        this.commit_log_filter.date_menu_open = false;
                                                         this.notify_commit_log(cx);
                                                     }),
                                                 )
@@ -2353,20 +2356,20 @@ impl GraftWindow {
                                 )
                                 .toolbar()
                                 .has_dropdown()
-                                .active(self.log_presentation_menu_open)
+                                .active(self.commit_log_filter.presentation_menu_open)
                                 .tooltip(translate("commit_log.presentation_settings"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.log_presentation_menu_open =
-                                        !this.log_presentation_menu_open;
-                                    this.log_branch_menu_open = false;
-                                    this.log_author_menu_open = false;
-                                    this.log_date_menu_open = false;
-                                    this.log_filter_overflow_open = false;
+                                    this.commit_log_filter.presentation_menu_open =
+                                        !this.commit_log_filter.presentation_menu_open;
+                                    this.commit_log_filter.branch_menu_open = false;
+                                    this.commit_log_filter.author_menu_open = false;
+                                    this.commit_log_filter.date_menu_open = false;
+                                    this.commit_log_filter.overflow_open = false;
                                     cx.notify();
                                 })),
                             )
-                            .when(self.log_presentation_menu_open, |wrap| {
+                            .when(self.commit_log_filter.presentation_menu_open, |wrap| {
                                 let panel = IntDropdown::menu_panel(
                                     "log-presentation-dropdown-menu",
                                     220.0,
@@ -2377,40 +2380,40 @@ impl GraftWindow {
                                 .child(IntDropdown::check_row(
                                     "opt-log-pres-compact",
                                     translate("commit_log.presentation.compact_refs"),
-                                    self.log_compact_refs,
+                                    self.commit_log_filter.compact_refs,
                                     p,
                                     cx.listener(|this, _, _, cx| {
-                                        this.log_compact_refs = !this.log_compact_refs;
+                                        this.commit_log_filter.compact_refs = !this.commit_log_filter.compact_refs;
                                         cx.notify();
                                     }),
                                 ))
                                 .child(IntDropdown::check_row(
                                     "opt-log-pres-author",
                                     translate("commit_log.presentation.show_author"),
-                                    self.log_show_author_col,
+                                    self.commit_log_filter.show_author_col,
                                     p,
                                     cx.listener(|this, _, _, cx| {
-                                        this.log_show_author_col = !this.log_show_author_col;
+                                        this.commit_log_filter.show_author_col = !this.commit_log_filter.show_author_col;
                                         cx.notify();
                                     }),
                                 ))
                                 .child(IntDropdown::check_row(
                                     "opt-log-pres-date",
                                     translate("commit_log.presentation.show_date"),
-                                    self.log_show_date_col,
+                                    self.commit_log_filter.show_date_col,
                                     p,
                                     cx.listener(|this, _, _, cx| {
-                                        this.log_show_date_col = !this.log_show_date_col;
+                                        this.commit_log_filter.show_date_col = !this.commit_log_filter.show_date_col;
                                         cx.notify();
                                     }),
                                 ))
                                 .child(IntDropdown::check_row(
                                     "opt-log-pres-hash",
                                     translate("commit_log.presentation.show_hash"),
-                                    self.log_show_hash_col,
+                                    self.commit_log_filter.show_hash_col,
                                     p,
                                     cx.listener(|this, _, _, cx| {
-                                        this.log_show_hash_col = !this.log_show_hash_col;
+                                        this.commit_log_filter.show_hash_col = !this.commit_log_filter.show_hash_col;
                                         cx.notify();
                                     }),
                                 ));
@@ -2446,7 +2449,7 @@ impl GraftWindow {
                         .text_color(rgb(t.text_muted))
                         .flex_shrink_0()
                         .child(div().flex_1().child(translate("commit_log.column.message")))
-                        .when(self.log_show_author_col, |el| {
+                        .when(self.commit_log_filter.show_author_col, |el| {
                             el.child(col_resize_grip("grip-col-author", LogColumn::Author, cx))
                                 .child(
                                     div()
@@ -2459,7 +2462,7 @@ impl GraftWindow {
                                         .child(translate("commit_log.column.author")),
                                 )
                         })
-                        .when(self.log_show_date_col, |el| {
+                        .when(self.commit_log_filter.show_date_col, |el| {
                             el.child(col_resize_grip("grip-col-date", LogColumn::Date, cx))
                                 .child(
                                     div()
@@ -2472,7 +2475,7 @@ impl GraftWindow {
                                         .child(translate("commit_log.column.date")),
                                 )
                         })
-                        .when(self.log_show_hash_col, |el| {
+                        .when(self.commit_log_filter.show_hash_col, |el| {
                             el.child(col_resize_grip("grip-col-hash", LogColumn::Hash, cx))
                                 .child(
                                     div()
@@ -2496,7 +2499,7 @@ impl GraftWindow {
                     .child(list_el),
             )
             // Floating IntelliJ IDEA Branch filter dropdown menu (Select..., Favorites, Local >, <remote>/... >)
-            .when(self.log_branch_menu_open, |el| {
+            .when(self.commit_log_filter.branch_menu_open, |el| {
                 let cur_branch = self
                     .shell
                     .status
@@ -2544,8 +2547,8 @@ impl GraftWindow {
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.log_branch_menu_open = false;
-                                    this.log_branch_submenu = None;
+                                    this.commit_log_filter.branch_menu_open = false;
+                                    this.commit_log_filter.branch_submenu = None;
                                     this.open_branch_filter_modal(cx);
                                 }))
                                 .child(
@@ -2581,18 +2584,18 @@ impl GraftWindow {
                                 .gap(p.s(6.0))
                                 .cursor_pointer()
                                 .when(
-                                    self.commit_log_current_branch_only
-                                        && self.commit_log_branch_filter.is_none(),
+                                    self.commit_log_filter.current_branch_only
+                                        && self.commit_log_filter.branch_filter.is_none(),
                                     |s| s.bg(rgb(t.selected_active)),
                                 )
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.commit_log_current_branch_only = true;
-                                    this.commit_log_branch_filter = None;
-                                    this.commit_log_multi_branch_filter.clear();
-                                    this.log_branch_menu_open = false;
-                                    this.log_branch_submenu = None;
+                                    this.commit_log_filter.current_branch_only = true;
+                                    this.commit_log_filter.branch_filter = None;
+                                    this.commit_log_filter.multi_branch_filter.clear();
+                                    this.commit_log_filter.branch_menu_open = false;
+                                    this.commit_log_filter.branch_submenu = None;
                                     cx.notify();
                                 }))
                                 .child(
@@ -2622,18 +2625,18 @@ impl GraftWindow {
                                 .gap(p.s(6.0))
                                 .cursor_pointer()
                                 .when(
-                                    self.commit_log_branch_filter.as_deref()
+                                    self.commit_log_filter.branch_filter.as_deref()
                                         == Some(cur_branch_for_row.as_str()),
                                     |s| s.bg(rgb(t.selected_active)),
                                 )
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.commit_log_current_branch_only = true;
-                                    this.commit_log_branch_filter = None;
-                                    this.commit_log_multi_branch_filter.clear();
-                                    this.log_branch_menu_open = false;
-                                    this.log_branch_submenu = None;
+                                    this.commit_log_filter.current_branch_only = true;
+                                    this.commit_log_filter.branch_filter = None;
+                                    this.commit_log_filter.multi_branch_filter.clear();
+                                    this.commit_log_filter.branch_menu_open = false;
+                                    this.commit_log_filter.branch_submenu = None;
                                     cx.notify();
                                 }))
                                 .child(
@@ -2654,7 +2657,7 @@ impl GraftWindow {
                         // ★ <origin>/<active_branch>
                         .when_some(tracking_remote, |menu, remote_ref| {
                             let r_select = remote_ref.clone();
-                            let is_active = self.commit_log_branch_filter.as_deref()
+                            let is_active = self.commit_log_filter.branch_filter.as_deref()
                                 == Some(remote_ref.as_str());
                             menu.child(
                                 div()
@@ -2671,8 +2674,8 @@ impl GraftWindow {
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.log_branch_menu_open = false;
-                                        this.log_branch_submenu = None;
+                                        this.commit_log_filter.branch_menu_open = false;
+                                        this.commit_log_filter.branch_submenu = None;
                                         this.set_commit_log_branch_filter(
                                             Some(r_select.clone()),
                                             cx,
@@ -2714,16 +2717,16 @@ impl GraftWindow {
                                 .items_center()
                                 .justify_between()
                                 .cursor_pointer()
-                                .when(self.log_branch_submenu.as_deref() == Some("local"), |s| {
+                                .when(self.commit_log_filter.branch_submenu.as_deref() == Some("local"), |s| {
                                     s.bg(rgb(t.selected_active))
                                 })
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    if this.log_branch_submenu.as_deref() == Some("local") {
-                                        this.log_branch_submenu = None;
+                                    if this.commit_log_filter.branch_submenu.as_deref() == Some("local") {
+                                        this.commit_log_filter.branch_submenu = None;
                                     } else {
-                                        this.log_branch_submenu = Some("local".to_string());
+                                        this.commit_log_filter.branch_submenu = Some("local".to_string());
                                     }
                                     cx.notify();
                                 }))
@@ -2742,7 +2745,7 @@ impl GraftWindow {
                         // Remote groups (`github/... >`, `origin/... >`)
                         .children(remote_groups.into_iter().enumerate().map(|(ri, rem)| {
                             let r_name = rem.clone();
-                            let sub_open = self.log_branch_submenu.as_deref() == Some(rem.as_str());
+                            let sub_open = self.commit_log_filter.branch_submenu.as_deref() == Some(rem.as_str());
                             div()
                                 .id(SharedString::from(format!("opt-log-br-rem-{ri}")))
                                 .w_full()
@@ -2758,10 +2761,10 @@ impl GraftWindow {
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    if this.log_branch_submenu.as_deref() == Some(r_name.as_str()) {
-                                        this.log_branch_submenu = None;
+                                    if this.commit_log_filter.branch_submenu.as_deref() == Some(r_name.as_str()) {
+                                        this.commit_log_filter.branch_submenu = None;
                                     } else {
-                                        this.log_branch_submenu = Some(r_name.clone());
+                                        this.commit_log_filter.branch_submenu = Some(r_name.clone());
                                     }
                                     cx.notify();
                                 }))
@@ -2797,18 +2800,18 @@ impl GraftWindow {
                                 .items_center()
                                 .cursor_pointer()
                                 .when(
-                                    !self.commit_log_current_branch_only
-                                        && self.commit_log_branch_filter.is_none(),
+                                    !self.commit_log_filter.current_branch_only
+                                        && self.commit_log_filter.branch_filter.is_none(),
                                     |s| s.bg(rgb(t.selected_active)),
                                 )
                                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.commit_log_current_branch_only = false;
-                                    this.commit_log_branch_filter = None;
-                                    this.commit_log_multi_branch_filter.clear();
-                                    this.log_branch_menu_open = false;
-                                    this.log_branch_submenu = None;
+                                    this.commit_log_filter.current_branch_only = false;
+                                    this.commit_log_filter.branch_filter = None;
+                                    this.commit_log_filter.multi_branch_filter.clear();
+                                    this.commit_log_filter.branch_menu_open = false;
+                                    this.commit_log_filter.branch_submenu = None;
                                     cx.notify();
                                 }))
                                 .child(
@@ -2821,7 +2824,7 @@ impl GraftWindow {
                     )
                     .with_priority(2),
                 )
-                .when_some(self.log_branch_submenu.clone(), |el2, sub_group| {
+                .when_some(self.commit_log_filter.branch_submenu.clone(), |el2, sub_group| {
                     let items: Vec<String> = if sub_group == "local" {
                         self.workbench
                             .branches
@@ -2864,7 +2867,7 @@ impl GraftWindow {
                                         .flex()
                                         .flex_col()
                                         .children(items.into_iter().enumerate().map(|(bi, bname)| {
-                                            let active = self.commit_log_branch_filter.as_deref()
+                                            let active = self.commit_log_filter.branch_filter.as_deref()
                                                 == Some(bname.as_str());
                                             let select_name = bname.clone();
                                             div()
@@ -2891,8 +2894,8 @@ impl GraftWindow {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    this.log_branch_menu_open = false;
-                                                    this.log_branch_submenu = None;
+                                                    this.commit_log_filter.branch_menu_open = false;
+                                                    this.commit_log_filter.branch_submenu = None;
                                                     this.set_commit_log_branch_filter(
                                                         Some(select_name.clone()),
                                                         cx,
@@ -2931,15 +2934,15 @@ impl GraftWindow {
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
-                this.log_branch_menu_open = false;
-                this.log_branch_submenu = None;
-                this.log_author_menu_open = false;
-                this.log_date_menu_open = false;
-                this.log_presentation_menu_open = false;
-                this.log_filter_overflow_open = false;
-                this.log_search_history_open = false;
-                this.log_ref_overflow_oid = None;
-                this.log_ref_overflow_pos = None;
+                this.commit_log_filter.branch_menu_open = false;
+                this.commit_log_filter.branch_submenu = None;
+                this.commit_log_filter.author_menu_open = false;
+                this.commit_log_filter.date_menu_open = false;
+                this.commit_log_filter.presentation_menu_open = false;
+                this.commit_log_filter.overflow_open = false;
+                this.commit_log_filter.search_history_open = false;
+                this.commit_log_filter.ref_overflow_oid = None;
+                this.commit_log_filter.ref_overflow_pos = None;
                 cx.notify();
             }))
             .when_some(bottom_branch_rail, |el, rail| el.child(rail))
@@ -2965,7 +2968,7 @@ impl GraftWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(ref oid) = self.log_ref_overflow_oid else {
+        let Some(ref oid) = self.commit_log_filter.ref_overflow_oid else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -3015,7 +3018,7 @@ impl GraftWindow {
         let vp_h = f32::from(vp.height).max(280.0);
         let pop_w = 296.0_f32;
         let est_h = (46.0 + ordered.len() as f32 * 28.0).min(260.0);
-        let (left_px, top_px) = if let Some(pt) = self.log_ref_overflow_pos {
+        let (left_px, top_px) = if let Some(pt) = self.commit_log_filter.ref_overflow_pos {
             let raw_x = f32::from(pt.x) - 24.0;
             let raw_y = f32::from(pt.y) + 14.0;
             let x = raw_x.clamp(12.0, (vp_w - pop_w - 12.0).max(12.0));
@@ -3032,8 +3035,8 @@ impl GraftWindow {
 
         graft_ui_shell::components::IntPopoverBackdrop::new("log-ref-overflow-backdrop")
             .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.log_ref_overflow_oid = None;
-                this.log_ref_overflow_pos = None;
+                this.commit_log_filter.ref_overflow_oid = None;
+                this.commit_log_filter.ref_overflow_pos = None;
                 cx.notify();
             }))
             .child(
@@ -3077,8 +3080,8 @@ impl GraftWindow {
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.log_ref_overflow_oid = None;
-                                        this.log_ref_overflow_pos = None;
+                                        this.commit_log_filter.ref_overflow_oid = None;
+                                        this.commit_log_filter.ref_overflow_pos = None;
                                         cx.notify();
                                     },
                                 )),
@@ -3099,8 +3102,8 @@ impl GraftWindow {
                                     .leading(IntBranchPill::new(tag.name, tag.kind, p))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.log_ref_overflow_oid = None;
-                                        this.log_ref_overflow_pos = None;
+                                        this.commit_log_filter.ref_overflow_oid = None;
+                                        this.commit_log_filter.ref_overflow_pos = None;
                                         this.action_click_branch(bname.clone(), cx);
                                     }))
                             }))
