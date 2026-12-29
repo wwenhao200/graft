@@ -1603,7 +1603,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.settings_open {
+                                if v.settings_overlay.open {
                                     return Err(anyhow!("Escape failed to close Settings modal"));
                                 }
                                 // === Light-mode Overlay Parity Captures (Settings + Search Everywhere) ===
@@ -1878,10 +1878,10 @@ pub fn max_workers() -> usize {
                             view_task.update(cx, |v, cx| {
                                 v.open_project_file_tab("src/new_panel.rs".to_string(), cx);
                                 v.enter_file_edit_mode("src/new_panel.rs", window, cx);
-                                if v.file_editor_state.path.as_deref() != Some("src/new_panel.rs") {
+                                if v.file_editor.path.as_deref() != Some("src/new_panel.rs") {
                                     return Err(anyhow!("File Editor failed to enter edit mode"));
                                 }
-                                Ok(v.file_editor_state.editor.clone())
+                                Ok(v.file_editor.editor.clone())
                             })
                         })??;
                         settle(60, cx).await;
@@ -1901,7 +1901,7 @@ pub fn max_workers() -> usize {
 
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                if !v.file_editor_state.dirty {
+                                if !v.file_editor.dirty {
                                     return Err(anyhow!("expected file_editor_dirty after edit"));
                                 }
                                 v.close_center_file_tab("src/new_panel.rs", cx);
@@ -1920,7 +1920,7 @@ pub fn max_workers() -> usize {
                                 if !v.save_active_file_editor(cx) {
                                     return Err(anyhow!("save_active_file_editor returned false"));
                                 }
-                                if v.file_editor_state.dirty {
+                                if v.file_editor.dirty {
                                     return Err(anyhow!("file_editor_dirty should clear after save"));
                                 }
                                 v.close_center_file_tab("src/new_panel.rs", cx);
@@ -2307,12 +2307,12 @@ pub fn max_workers() -> usize {
                             dispatch_move(window, cx, 660.0, 220.0);
                             view_task.update(cx, |v, cx| {
                                 v.exit_file_edit_mode(cx);
-                                if v.file_editor_state.path.is_some() {
+                                if v.file_editor.path.is_some() {
                                     return Err(anyhow!(
                                         "exit_file_edit_mode did not clear file_editor_path"
                                     ));
                                 }
-                                if v.file_editor_state.loaded_path.as_deref() != Some("src/new_panel.rs")
+                                if v.file_editor.loaded_path.as_deref() != Some("src/new_panel.rs")
                                 {
                                     return Err(anyhow!(
                                         "clean Done must keep file_editor_loaded_path to preserve scroll"
@@ -2769,8 +2769,8 @@ pub fn max_workers() -> usize {
                             view_task.update(cx, |v, cx| {
                                 // Open Settings directly on SettingsCategory::Git (as `Open in Settings...` does)
                                 v.open_settings_at(crate::workbench::SettingsCategory::Git, cx);
-                                if !v.settings_open
-                                    || v.settings_category
+                                if !v.settings_overlay.open
+                                    || v.settings_overlay.category
                                         != crate::workbench::SettingsCategory::Git
                                 {
                                     return Err(anyhow!(

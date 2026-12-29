@@ -1285,7 +1285,7 @@ impl GraftWindow {
                     .text_size(p.code_font(12.0))
                     .line_height(px(line_h))
                     .child(
-                        IntCodeEditor::new(&self.diff_right_edit.editor)
+                        IntCodeEditor::new(&self.diff_right_editor.editor)
                             .bordered(false)
                             .readonly(false)
                             .h_full(),

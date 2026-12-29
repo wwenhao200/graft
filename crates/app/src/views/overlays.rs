@@ -540,12 +540,13 @@ impl GraftWindow {
                                     !self.palette.query.is_empty(),
                                     cx.listener(|this, _, window, cx| {
                                         this.palette.query.clear();
-                                        this.palette_input
+                                        this.palette
+                                            .input
                                             .update(cx, |inp, cx| inp.set_value("", window, cx));
                                         cx.notify();
                                     }),
                                 )
-                                .input(&self.palette_input),
+                                .input(&self.palette.input),
                         ),
                     ),
             )
@@ -616,7 +617,11 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let draft: &AppSettings = self.settings_draft.as_ref().unwrap_or(&self.settings);
+        let draft: &AppSettings = self
+            .settings_overlay
+            .draft
+            .as_ref()
+            .unwrap_or(&self.settings);
         let has_changes = self.settings_has_pending_changes();
         let is_dark = draft.theme_mode == IntUiMode::Dark;
         let is_en = draft.locale == AppLocale::En;
@@ -657,10 +662,10 @@ impl GraftWindow {
 
         let visible_categories: Vec<SettingsCategory> = SettingsCategory::ALL
             .into_iter()
-            .filter(|&cat| category_matches_query(cat, &self.settings_search_query))
+            .filter(|&cat| category_matches_query(cat, &self.settings_overlay.search_query))
             .collect();
-        let active_cat = if visible_categories.contains(&self.settings_category) {
-            self.settings_category
+        let active_cat = if visible_categories.contains(&self.settings_overlay.category) {
+            self.settings_overlay.category
         } else {
             visible_categories
                 .first()
@@ -697,7 +702,7 @@ impl GraftWindow {
             IntDropdownOption,
             Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
         );
-        let open_dd = self.settings_open_dropdown;
+        let open_dd = self.settings_overlay.open_dropdown;
         let combo_box = |dd_kind: SettingsDropdown,
                          trigger_id: &'static str,
                          menu_id: &'static str,
@@ -711,8 +716,8 @@ impl GraftWindow {
                     .open(is_open)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.settings_open_dropdown =
-                            if this.settings_open_dropdown == Some(dd_kind) {
+                        this.settings_overlay.open_dropdown =
+                            if this.settings_overlay.open_dropdown == Some(dd_kind) {
                                 None
                             } else {
                                 Some(dd_kind)
@@ -766,7 +771,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.theme_mode = IntUiMode::Dark,
                                     Some(window),
@@ -782,7 +787,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.theme_mode = IntUiMode::Light,
                                     Some(window),
@@ -808,7 +813,7 @@ impl GraftWindow {
                             IntDropdownOption::new("set-lang-en", "English", is_en),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.locale = AppLocale::En,
                                     Some(window),
@@ -820,7 +825,7 @@ impl GraftWindow {
                             IntDropdownOption::new("set-lang-zh", "简体中文", !is_en),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.locale = AppLocale::ZhCn,
                                     Some(window),
@@ -850,7 +855,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.compact_density = false,
                                     Some(window),
@@ -866,7 +871,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.compact_density = true,
                                     Some(window),
@@ -894,7 +899,7 @@ impl GraftWindow {
                                 ),
                                 Box::new(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.settings_open_dropdown = None;
+                                    this.settings_overlay.open_dropdown = None;
                                     this.update_settings_draft(
                                         |d| d.ui_zoom_percent = pct,
                                         Some(window),
@@ -925,7 +930,7 @@ impl GraftWindow {
                                 ),
                                 Box::new(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.settings_open_dropdown = None;
+                                    this.settings_overlay.open_dropdown = None;
                                     let selected = fam_str.clone();
                                     this.update_settings_draft(
                                         move |d| d.ui_font_family = selected,
@@ -956,7 +961,7 @@ impl GraftWindow {
                                 ),
                                 Box::new(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.settings_open_dropdown = None;
+                                    this.settings_overlay.open_dropdown = None;
                                     this.update_settings_draft(
                                         |d| d.ui_font_size_px = sz,
                                         Some(window),
@@ -1074,7 +1079,7 @@ impl GraftWindow {
                                 ),
                                 Box::new(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.settings_open_dropdown = None;
+                                    this.settings_overlay.open_dropdown = None;
                                     let selected = fam_str.clone();
                                     this.update_settings_draft(
                                         move |d| d.editor_font_family = selected,
@@ -1105,7 +1110,7 @@ impl GraftWindow {
                                 ),
                                 Box::new(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.settings_open_dropdown = None;
+                                    this.settings_overlay.open_dropdown = None;
                                     this.update_settings_draft(
                                         |d| d.editor_font_size_px = sz,
                                         Some(window),
@@ -1208,7 +1213,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.git_log_placement_bottom = false,
                                     Some(window),
@@ -1224,7 +1229,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.settings_open_dropdown = None;
+                                this.settings_overlay.open_dropdown = None;
                                 this.update_settings_draft(
                                     |d| d.git_log_placement_bottom = true,
                                     Some(window),
@@ -1584,7 +1589,7 @@ impl GraftWindow {
             }
             SettingsCategory::Keymap => {
                 let platform = Self::current_platform();
-                let kq = self.settings_search_query.trim();
+                let kq = self.settings_overlay.search_query.trim();
                 let bindings: Vec<_> = filter_commands("")
                     .into_iter()
                     .filter(|kb| {
@@ -1798,8 +1803,8 @@ impl GraftWindow {
                 this.cancel_settings_draft(Some(window), cx);
             }))
             .on_card_click(cx.listener(|this, _, _, cx| {
-                if this.settings_open_dropdown.is_some() {
-                    this.settings_open_dropdown = None;
+                if this.settings_overlay.open_dropdown.is_some() {
+                    this.settings_overlay.open_dropdown = None;
                     cx.notify();
                 }
             }))
@@ -1834,23 +1839,25 @@ impl GraftWindow {
                                         IntTextField::new("settings-search-field", p)
                                             .compact()
                                             .focused(
-                                                self.settings_search_input
+                                                self.settings_overlay
+                                                    .search_input
                                                     .focus_handle(cx)
                                                     .is_focused(window),
                                             )
                                             .leading_icon("icons/ui/search.svg")
                                             .clearable(
-                                                !self.settings_search_query.is_empty(),
+                                                !self.settings_overlay.search_query.is_empty(),
                                                 cx.listener(|this, _, window, cx| {
-                                                    this.settings_search_query.clear();
-                                                    this.settings_search_input
+                                                    this.settings_overlay.search_query.clear();
+                                                    this.settings_overlay
+                                                        .search_input
                                                         .update(cx, |inp, cx| {
                                                             inp.set_value("", window, cx)
                                                         });
                                                     cx.notify();
                                                 }),
                                             )
-                                            .input(&self.settings_search_input),
+                                            .input(&self.settings_overlay.search_input),
                                     ),
                             )
                             .child(
@@ -1869,8 +1876,8 @@ impl GraftWindow {
                                                 .selected(selected, true)
                                                 .label(category_label(cat))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settings_category = cat;
-                                                    this.settings_open_dropdown = None;
+                                                    this.settings_overlay.category = cat;
+                                                    this.settings_overlay.open_dropdown = None;
                                                     cx.notify();
                                                 }))
                                         }))

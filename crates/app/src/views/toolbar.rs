@@ -424,7 +424,7 @@ impl GraftWindow {
                                 .child(
                                     IntIconButton::new("btn-settings", "icons/ui/settings.svg", p)
                                         .main_toolbar()
-                                        .active(self.settings_open)
+                                        .active(self.settings_overlay.open)
                                         .tooltip(translate("toolbar.settings"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_settings(cx);
@@ -551,11 +551,13 @@ impl GraftWindow {
             .collect();
 
         let show_actions = q.is_empty();
-        let recent_collapsed = self.branch_popup_collapsed.contains("recent") && q.is_empty();
-        let wt_collapsed = self.branch_popup_collapsed.contains("worktrees") && q.is_empty();
-        let local_collapsed = self.branch_popup_collapsed.contains("local") && q.is_empty();
-        let remote_collapsed = self.branch_popup_collapsed.contains("remote") && q.is_empty();
-        let tags_collapsed = self.branch_popup_collapsed.contains("tags") && q.is_empty();
+        let recent_collapsed =
+            self.branches_tree.popup_collapsed.contains("recent") && q.is_empty();
+        let wt_collapsed = self.branches_tree.popup_collapsed.contains("worktrees") && q.is_empty();
+        let local_collapsed = self.branches_tree.popup_collapsed.contains("local") && q.is_empty();
+        let remote_collapsed =
+            self.branches_tree.popup_collapsed.contains("remote") && q.is_empty();
+        let tags_collapsed = self.branches_tree.popup_collapsed.contains("tags") && q.is_empty();
 
         let mut items = Vec::new();
         if show_actions {
@@ -1174,8 +1176,8 @@ impl GraftWindow {
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.branch_popup_collapsed.remove(key) {
-                            this.branch_popup_collapsed.insert(key);
+                        if !this.branches_tree.popup_collapsed.remove(key) {
+                            this.branches_tree.popup_collapsed.insert(key);
                         }
                         cx.notify();
                     }))
@@ -1236,11 +1238,13 @@ impl GraftWindow {
         };
 
         let show_actions = q.is_empty();
-        let recent_collapsed = self.branch_popup_collapsed.contains("recent") && q.is_empty();
-        let wt_collapsed = self.branch_popup_collapsed.contains("worktrees") && q.is_empty();
-        let local_collapsed = self.branch_popup_collapsed.contains("local") && q.is_empty();
-        let remote_collapsed = self.branch_popup_collapsed.contains("remote") && q.is_empty();
-        let tags_collapsed = self.branch_popup_collapsed.contains("tags") && q.is_empty();
+        let recent_collapsed =
+            self.branches_tree.popup_collapsed.contains("recent") && q.is_empty();
+        let wt_collapsed = self.branches_tree.popup_collapsed.contains("worktrees") && q.is_empty();
+        let local_collapsed = self.branches_tree.popup_collapsed.contains("local") && q.is_empty();
+        let remote_collapsed =
+            self.branches_tree.popup_collapsed.contains("remote") && q.is_empty();
+        let tags_collapsed = self.branches_tree.popup_collapsed.contains("tags") && q.is_empty();
 
         // Recent section: HEAD branch + up to 4 recent local branches (grouped by slash folder like IDEA).
         let recent_branches: Vec<_> = filtered_local.iter().copied().take(5).collect();
@@ -1299,10 +1303,10 @@ impl GraftWindow {
                             IntTextField::new("branch-picker-search", p)
                                 .compact()
                                 .focused(
-                                    self.branch_picker_input.focus_handle(cx).is_focused(window),
+                                    self.branch_picker.input.focus_handle(cx).is_focused(window),
                                 )
                                 .leading_icon("icons/ui/search.svg")
-                                .input(&self.branch_picker_input),
+                                .input(&self.branch_picker.input),
                         ),
                     )
                     .child(
@@ -1320,7 +1324,7 @@ impl GraftWindow {
                             .tooltip(translate("settings.title"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.branch_picker.open = false;
-                                if !this.settings_open {
+                                if !this.settings_overlay.open {
                                     this.toggle_settings(cx);
                                 }
                             })),

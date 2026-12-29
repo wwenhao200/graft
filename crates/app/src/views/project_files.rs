@@ -831,7 +831,8 @@ impl GraftWindow {
             self.file_find.replace_open = true;
         }
         self.file_find.goto_open = false;
-        self.file_viewer_find_input
+        self.file_find
+            .find_input
             .read(cx)
             .focus_handle(cx)
             .focus(window, cx);
@@ -852,10 +853,11 @@ impl GraftWindow {
         } else {
             String::new()
         };
-        self.file_viewer_goto_input.update(cx, |inp, cx| {
+        self.file_find.goto_input.update(cx, |inp, cx| {
             inp.set_value(prefill, window, cx);
         });
-        self.file_viewer_goto_input
+        self.file_find
+            .goto_input
             .read(cx)
             .focus_handle(cx)
             .focus(window, cx);
@@ -869,7 +871,7 @@ impl GraftWindow {
             cx.notify();
             return;
         };
-        let raw = self.file_viewer_goto_input.read(cx).value().to_string();
+        let raw = self.file_find.goto_input.read(cx).value().to_string();
         let mut jumped = None;
         if let Some(tab) = self
             .open_file_tabs
@@ -884,8 +886,8 @@ impl GraftWindow {
         if let Some(ln) = jumped {
             self.file_viewer_scroll_handle
                 .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
-            if self.file_editor_state.path.as_deref() == Some(active_path.as_str()) {
-                self.file_editor_state
+            if self.file_editor.path.as_deref() == Some(active_path.as_str()) {
+                self.file_editor
                     .editor
                     .read(cx)
                     .focus_handle(cx)
@@ -919,14 +921,14 @@ impl GraftWindow {
             .find(|t| t.rel_path == active_path)
             .and_then(|t| t.selected_line);
 
-        if self.file_editor_state.path.as_deref() != Some(active_path.as_str()) {
+        if self.file_editor.path.as_deref() != Some(active_path.as_str()) {
             self.enter_file_edit_mode(&active_path, window, cx);
-            if self.file_editor_state.path.as_deref() != Some(active_path.as_str()) {
+            if self.file_editor.path.as_deref() != Some(active_path.as_str()) {
                 return;
             }
         }
 
-        let current_text = self.file_editor_state.editor.read(cx).value().to_string();
+        let current_text = self.file_editor.editor.read(cx).value().to_string();
         match replace_in_text(
             &current_text,
             &query,
@@ -937,12 +939,12 @@ impl GraftWindow {
             target_line,
         ) {
             Ok((new_text, count)) if count > 0 => {
-                self.file_editor_state.syncing = true;
-                self.file_editor_state.editor.update(cx, |ed, cx| {
+                self.file_editor.syncing = true;
+                self.file_editor.editor.update(cx, |ed, cx| {
                     ed.set_value(new_text.clone(), window, cx);
                 });
-                self.file_editor_state.syncing = false;
-                self.file_editor_state.dirty = true;
+                self.file_editor.syncing = false;
+                self.file_editor.dirty = true;
 
                 // Keep the tab's line vector synchronized for match counting and Go-to-Line.
                 if let Some(tab) = self
@@ -1038,11 +1040,11 @@ impl GraftWindow {
         let query_lower = speed_active.then(|| self.shell.speed_search.query.to_ascii_lowercase());
 
         let mut rows = Vec::new();
-        if self.project_root_expanded {
+        if self.project_tree.root_expanded {
             flatten_project_tree(
-                &self.project_dir_cache,
-                &self.project_expanded_dirs,
-                &self.project_loading_dirs,
+                &self.project_tree.dir_cache,
+                &self.project_tree.expanded_dirs,
+                &self.project_tree.loading_dirs,
                 "",
                 1,
                 query_lower.as_deref(),
@@ -1055,7 +1057,8 @@ impl GraftWindow {
         }
 
         let current_path =
-            self.project_selected_path
+            self.project_tree
+                .selected_path
                 .as_deref()
                 .or(match &self.active_center_tab {
                     crate::workbench::CenterTab::File(path) => Some(path.as_str()),
@@ -1068,13 +1071,13 @@ impl GraftWindow {
         match key {
             "down" => {
                 let next = (cur_idx + 1).min(rows.len() - 1);
-                self.project_selected_path = Some(rows[next].rel_path.clone());
+                self.project_tree.selected_path = Some(rows[next].rel_path.clone());
                 cx.notify();
                 true
             }
             "up" => {
                 let prev = cur_idx.saturating_sub(1);
-                self.project_selected_path = Some(rows[prev].rel_path.clone());
+                self.project_tree.selected_path = Some(rows[prev].rel_path.clone());
                 cx.notify();
                 true
             }
@@ -1085,7 +1088,7 @@ impl GraftWindow {
                         let rel = row.rel_path.clone();
                         self.toggle_project_dir(rel, cx);
                     } else if cur_idx + 1 < rows.len() {
-                        self.project_selected_path = Some(rows[cur_idx + 1].rel_path.clone());
+                        self.project_tree.selected_path = Some(rows[cur_idx + 1].rel_path.clone());
                         cx.notify();
                     }
                 }
@@ -1097,7 +1100,7 @@ impl GraftWindow {
                     let rel = row.rel_path.clone();
                     self.toggle_project_dir(rel, cx);
                 } else if let Some((parent, _)) = row.rel_path.rsplit_once('/') {
-                    self.project_selected_path = Some(parent.to_string());
+                    self.project_tree.selected_path = Some(parent.to_string());
                     cx.notify();
                 }
                 true
@@ -1108,7 +1111,7 @@ impl GraftWindow {
                 if row.is_dir {
                     self.toggle_project_dir(rel, cx);
                 } else {
-                    self.project_selected_path = Some(rel.clone());
+                    self.project_tree.selected_path = Some(rel.clone());
                     self.open_project_file_tab(rel, cx);
                 }
                 true
@@ -1139,11 +1142,11 @@ impl GraftWindow {
 
         let filtered_rows: Option<Vec<FlattenedProjectRow>> = if let Some(ref q) = query_lower {
             let mut out = Vec::new();
-            if self.project_root_expanded {
+            if self.project_tree.root_expanded {
                 flatten_project_tree(
-                    &self.project_dir_cache,
-                    &self.project_expanded_dirs,
-                    &self.project_loading_dirs,
+                    &self.project_tree.dir_cache,
+                    &self.project_tree.expanded_dirs,
+                    &self.project_tree.loading_dirs,
                     "",
                     1,
                     Some(q.as_str()),
@@ -1156,13 +1159,17 @@ impl GraftWindow {
         };
         let rows_slice: &[FlattenedProjectRow] = filtered_rows
             .as_deref()
-            .unwrap_or(self.project_flat_rows.as_slice());
+            .unwrap_or(self.project_tree.flat_rows.as_slice());
 
         let active_file_path = match &self.active_center_tab {
             crate::workbench::CenterTab::File(path) => Some(path.as_str()),
             _ => None,
         };
-        let selected_tree_path = self.project_selected_path.as_deref().or(active_file_path);
+        let selected_tree_path = self
+            .project_tree
+            .selected_path
+            .as_deref()
+            .or(active_file_path);
         let sel_bg = if pane_active {
             rgb(t.selected_active)
         } else {
@@ -1213,7 +1220,7 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.project_expanded_dirs.clear();
+                            this.project_tree.expanded_dirs.clear();
                             this.rebuild_project_flat_rows();
                             cx.notify();
                         })),
@@ -1225,7 +1232,7 @@ impl GraftWindow {
         let rows_for_list: Arc<Vec<FlattenedProjectRow>> = Arc::new(rows_slice.to_vec());
         let p_list = p.clone();
         let selected_owned = selected_tree_path.map(ToOwned::to_owned);
-        let root_expanded = self.project_root_expanded;
+        let root_expanded = self.project_tree.root_expanded;
 
         div()
             .id("project-tool-window")
@@ -1284,9 +1291,9 @@ impl GraftWindow {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.shell.set_active_pane(pane_id);
-                                                    this.project_root_expanded =
-                                                        !this.project_root_expanded;
-                                                    if this.project_root_expanded {
+                                                    this.project_tree.root_expanded =
+                                                        !this.project_tree.root_expanded;
+                                                    if this.project_tree.root_expanded {
                                                         this.ensure_project_dir_loaded_async(
                                                             String::new(),
                                                             cx,
@@ -1373,7 +1380,7 @@ impl GraftWindow {
                                             let indent = p_list.s(6.0 + row.depth as f32 * 14.0);
                                             let muted_dir = is_muted_project_dir(&row.name);
                                             let git_tint = this
-                                                .project_git_tint_dirs
+                                                .project_tree.git_tint_dirs
                                                 .get(&row.rel_path)
                                                 .copied()
                                                 .map(|k| change_kind_color(k, &p_list));
@@ -1408,7 +1415,7 @@ impl GraftWindow {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.shell.set_active_pane(pane_id);
-                                                    this.project_selected_path = Some(rel.clone());
+                                                    this.project_tree.selected_path = Some(rel.clone());
                                                     this.toggle_project_dir(rel.clone(), cx);
                                                 }))
                                                 .on_mouse_down(
@@ -1417,7 +1424,7 @@ impl GraftWindow {
                                                         move |this, ev: &MouseDownEvent, _, cx| {
                                                             cx.stop_propagation();
                                                             this.shell.set_active_pane(pane_id);
-                                                            this.project_selected_path =
+                                                            this.project_tree.selected_path =
                                                                 Some(ctx_rel.clone());
                                                             this.open_context_menu(
                                                                 f32::from(ev.position.x),
@@ -1461,7 +1468,7 @@ impl GraftWindow {
                                             let selected =
                                                 selected_owned.as_deref() == Some(row.rel_path.as_str());
                                             let file_git_color = this
-                                                .project_git_tint_files
+                                                .project_tree.git_tint_files
                                                 .get(&row.rel_path)
                                                 .copied()
                                                 .map(|k| change_kind_color(k, &p_list));
@@ -1492,7 +1499,7 @@ impl GraftWindow {
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.shell.set_active_pane(pane_id);
-                                                    this.project_selected_path = Some(rel.clone());
+                                                    this.project_tree.selected_path = Some(rel.clone());
                                                     this.open_project_file_tab(rel.clone(), cx);
                                                 }))
                                                 .on_mouse_down(
@@ -1501,7 +1508,7 @@ impl GraftWindow {
                                                         move |this, ev: &MouseDownEvent, _, cx| {
                                                             cx.stop_propagation();
                                                             this.shell.set_active_pane(pane_id);
-                                                            this.project_selected_path =
+                                                            this.project_tree.selected_path =
                                                                 Some(ctx_rel.clone());
                                                             this.open_context_menu(
                                                                 f32::from(ev.position.x),
@@ -1537,9 +1544,9 @@ impl GraftWindow {
                         )
                         .size_full()
                         .p(p.s(4.0))
-                        .track_scroll(&self.project_tree_scroll_handle),
+                        .track_scroll(&self.project_tree.scroll_handle),
                     )
-                    .child(IntScrollbar::vertical(&self.project_tree_scroll_handle)),
+                    .child(IntScrollbar::vertical(&self.project_tree.scroll_handle)),
             )
             .when(speed_active, |el| {
                 el.child(
@@ -1558,7 +1565,7 @@ impl GraftWindow {
             .into_any_element()
     }
 
-    /// Load a text file into `self.file_editor_state.editor` for read-only viewing (free text selection,
+    /// Load a text file into `self.file_editor.editor` for read-only viewing (free text selection,
     /// cursor navigation, and copy) without entering edit mode or jumping scroll on Edit/Done.
     pub(crate) fn sync_file_editor_for_view(
         &mut self,
@@ -1580,33 +1587,33 @@ impl GraftWindow {
         let lang = detect_language(Path::new(rel_path), text.lines().next())
             .gpui_language_name()
             .unwrap_or("text");
-        self.file_editor_state.syncing = true;
-        self.file_editor_state.editor.update(cx, |ed, cx| {
+        self.file_editor.syncing = true;
+        self.file_editor.editor.update(cx, |ed, cx| {
             ed.set_value(text, window, cx);
             ed.set_highlighter(lang, cx);
         });
-        self.file_editor_state.syncing = false;
-        self.file_editor_state.loaded_path = Some(rel_path.to_string());
-        self.file_editor_state.crlf = uses_crlf;
+        self.file_editor.syncing = false;
+        self.file_editor.loaded_path = Some(rel_path.to_string());
+        self.file_editor.crlf = uses_crlf;
     }
 
     /// Enter inline edit mode for an open `CenterTab::File(path)` tab, preserving scroll and
-    /// cursor position when the file is already loaded in `self.file_editor_state.editor`.
+    /// cursor position when the file is already loaded in `self.file_editor.editor`.
     pub(crate) fn enter_file_edit_mode(
         &mut self,
         rel_path: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_editor_state.path.as_deref() == Some(rel_path) {
-            self.file_editor_state
+        if self.file_editor.path.as_deref() == Some(rel_path) {
+            self.file_editor
                 .editor
                 .read(cx)
                 .focus_handle(cx)
                 .focus(window, cx);
             return;
         }
-        if self.file_editor_state.path.is_some() && self.file_editor_state.dirty {
+        if self.file_editor.path.is_some() && self.file_editor.dirty {
             self.push_toast(
                 translate("file_viewer.edit_failed"),
                 translate("file_viewer.unsaved_other"),
@@ -1615,7 +1622,7 @@ impl GraftWindow {
             );
             return;
         }
-        if self.file_editor_state.loaded_path.as_deref() != Some(rel_path) {
+        if self.file_editor.loaded_path.as_deref() != Some(rel_path) {
             let root = self.active_repo_path();
             let (text, uses_crlf) = match read_editable_file(&root, rel_path) {
                 Ok(res) => res,
@@ -1627,19 +1634,19 @@ impl GraftWindow {
             let lang = detect_language(Path::new(rel_path), text.lines().next())
                 .gpui_language_name()
                 .unwrap_or("text");
-            self.file_editor_state.syncing = true;
-            self.file_editor_state.editor.update(cx, |ed, cx| {
+            self.file_editor.syncing = true;
+            self.file_editor.editor.update(cx, |ed, cx| {
                 ed.set_value(text, window, cx);
                 ed.set_highlighter(lang, cx);
             });
-            self.file_editor_state.syncing = false;
-            self.file_editor_state.loaded_path = Some(rel_path.to_string());
-            self.file_editor_state.crlf = uses_crlf;
+            self.file_editor.syncing = false;
+            self.file_editor.loaded_path = Some(rel_path.to_string());
+            self.file_editor.crlf = uses_crlf;
         }
-        self.file_editor_state.path = Some(rel_path.to_string());
-        self.file_editor_state.dirty = false;
+        self.file_editor.path = Some(rel_path.to_string());
+        self.file_editor.dirty = false;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
-        self.file_editor_state
+        self.file_editor
             .editor
             .read(cx)
             .focus_handle(cx)
@@ -1648,12 +1655,12 @@ impl GraftWindow {
     }
 
     pub(crate) fn save_active_file_editor(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(rel_path) = self.file_editor_state.path.clone() else {
+        let Some(rel_path) = self.file_editor.path.clone() else {
             return false;
         };
-        let content = self.file_editor_state.editor.read(cx).value().to_string();
+        let content = self.file_editor.editor.read(cx).value().to_string();
         let root = self.active_repo_path();
-        let crlf = self.file_editor_state.crlf;
+        let crlf = self.file_editor.crlf;
         let req_gen = self.repo_generation;
         let bg_rt = std::sync::Arc::clone(&self.bg_rt);
         let rel_bg = rel_path.clone();
@@ -1673,8 +1680,8 @@ impl GraftWindow {
                 }
                 match result {
                     Ok(Ok(mut reloaded)) => {
-                        if view.file_editor_state.path.as_deref() == Some(rel_path.as_str()) {
-                            view.file_editor_state.dirty = false;
+                        if view.file_editor.path.as_deref() == Some(rel_path.as_str()) {
+                            view.file_editor.dirty = false;
                         }
                         if let Some(entry) = view
                             .open_file_tabs
@@ -1721,12 +1728,12 @@ impl GraftWindow {
     }
 
     pub(crate) fn exit_file_edit_mode(&mut self, cx: &mut Context<Self>) {
-        if self.file_editor_state.dirty {
+        if self.file_editor.dirty {
             // Discard unsaved edits by forcing a fresh reload from disk on the next frame.
-            self.file_editor_state.loaded_path = None;
+            self.file_editor.loaded_path = None;
         }
-        self.file_editor_state.path = None;
-        self.file_editor_state.dirty = false;
+        self.file_editor.path = None;
+        self.file_editor.dirty = false;
         cx.notify();
     }
 
@@ -1745,12 +1752,12 @@ impl GraftWindow {
 
         let selected_line = tab.selected_line;
         let soft_wrap = tab.soft_wrap;
-        let is_editing = self.file_editor_state.path.as_deref() == Some(tab.rel_path.as_str());
-        let is_dirty = is_editing && self.file_editor_state.dirty;
+        let is_editing = self.file_editor.path.as_deref() == Some(tab.rel_path.as_str());
+        let is_dirty = is_editing && self.file_editor.dirty;
         let can_edit = matches!(&tab.content, FileViewerContent::Text { .. });
         let editor_backed = can_edit
             && (is_editing
-                || self.file_editor_state.loaded_path.as_deref() == Some(tab.rel_path.as_str()));
+                || self.file_editor.loaded_path.as_deref() == Some(tab.rel_path.as_str()));
         let breadcrumb = tab.rel_path.split('/').collect::<Vec<_>>().join(" › ");
         let path_copy = tab.rel_path.clone();
         let path_wrap = tab.rel_path.clone();
@@ -1768,7 +1775,7 @@ impl GraftWindow {
         let (find_matches, find_regex_invalid): (Vec<usize>, bool) = if self.file_find.open {
             if is_editing {
                 let live_lines: Vec<String> = self
-                    .file_editor_state
+                    .file_editor
                     .editor
                     .read(cx)
                     .value()
@@ -2008,17 +2015,17 @@ impl GraftWindow {
                                                     .filter(|&ln| ln >= 1 && ln <= *total_lines);
                                             }
                                             *entry = reloaded;
-                                            if view.file_editor_state.path.as_deref()
+                                            if view.file_editor.path.as_deref()
                                                 == Some(rel_ui.as_str())
                                             {
-                                                view.file_editor_state.path = None;
-                                                view.file_editor_state.dirty = false;
-                                                view.file_editor_state.crlf = false;
+                                                view.file_editor.path = None;
+                                                view.file_editor.dirty = false;
+                                                view.file_editor.crlf = false;
                                             }
-                                            if view.file_editor_state.loaded_path.as_deref()
+                                            if view.file_editor.loaded_path.as_deref()
                                                 == Some(rel_ui.as_str())
                                             {
-                                                view.file_editor_state.loaded_path = None;
+                                                view.file_editor.loaded_path = None;
                                             }
                                             view.load_file_tab_git_gutter(rel_ui.clone(), cx);
                                             cx.notify();
@@ -2097,7 +2104,7 @@ impl GraftWindow {
                 .text_size(p.code_font(12.0))
                 .line_height(p.s(VIEWER_LINE_HEIGHT_PX))
                 .child(
-                    IntCodeEditor::new(&self.file_editor_state.editor)
+                    IntCodeEditor::new(&self.file_editor.editor)
                         .bordered(false)
                         .readonly(!is_editing)
                         .h_full(),
@@ -2527,12 +2534,14 @@ impl GraftWindow {
 
         let find_bar = self.file_find.open.then(|| {
             let find_focused = self
-                .file_viewer_find_input
+                .file_find
+                .find_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window);
             let replace_focused = self
-                .file_viewer_replace_input
+                .file_find
+                .replace_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window);
@@ -2585,7 +2594,8 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.file_find.replace_open = !this.file_find.replace_open;
                                     if this.file_find.replace_open {
-                                        this.file_viewer_replace_input
+                                        this.file_find
+                                            .replace_input
                                             .read(cx)
                                             .focus_handle(cx)
                                             .focus(window, cx);
@@ -2605,13 +2615,13 @@ impl GraftWindow {
                                         cx.listener(|this, _, window, cx| {
                                             this.file_find.query.clear();
                                             this.file_find.match_idx = 0;
-                                            this.file_viewer_find_input.update(cx, |inp, cx| {
+                                            this.file_find.find_input.update(cx, |inp, cx| {
                                                 inp.set_value("", window, cx);
                                             });
                                             this.notify_file_editor(cx);
                                         }),
                                     )
-                                    .input(&self.file_viewer_find_input),
+                                    .input(&self.file_find.find_input),
                             ),
                         )
                         .child(
@@ -2709,7 +2719,7 @@ impl GraftWindow {
                                     IntTextField::new("file-viewer-replace-field", p)
                                         .focused(replace_focused)
                                         .compact()
-                                        .input(&self.file_viewer_replace_input),
+                                        .input(&self.file_find.replace_input),
                                 ),
                             )
                             .child(
@@ -2750,7 +2760,8 @@ impl GraftWindow {
 
         let goto_bar = self.file_find.goto_open.then(|| {
             let goto_focused = self
-                .file_viewer_goto_input
+                .file_find
+                .goto_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window);
@@ -2779,7 +2790,7 @@ impl GraftWindow {
                         IntTextField::new("file-viewer-goto-field", p)
                             .focused(goto_focused)
                             .compact()
-                            .input(&self.file_viewer_goto_input),
+                            .input(&self.file_find.goto_input),
                     ),
                 )
                 .child(

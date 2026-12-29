@@ -323,7 +323,7 @@ impl GraftWindow {
         let pane_id = ActivePane::LeftDock(ToolPanel::Branches);
         let pane_active = self.shell.active_pane == pane_id;
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
-        let inline_query = self.branches_search_query.trim();
+        let inline_query = self.branches_tree.search_query.trim();
         let has_inline_query = !inline_query.is_empty();
         let active_query: String = if has_inline_query {
             inline_query.to_string()
@@ -344,7 +344,7 @@ impl GraftWindow {
             inline_ok && speed_ok
         };
 
-        let only_favorites = self.branches_only_favorites;
+        let only_favorites = self.branches_tree.only_favorites;
         let local_filtered: Vec<&BranchInfo> = grouped
             .local
             .iter()
@@ -365,20 +365,21 @@ impl GraftWindow {
         let tags_filtered: Vec<&String> =
             self.tags.iter().filter(|tag| matches_query(tag)).collect();
         let deletable_branch: Option<(String, bool)> = self
-            .branches_selected_branch
+            .branches_tree
+            .selected_branch
             .as_deref()
             .and_then(|sel| self.workbench.branches.iter().find(|b| b.name == sel))
             .filter(|b| b.is_remote || active_branch != Some(b.name.as_str()))
             .map(|b| (b.name.clone(), b.is_remote));
 
         let mut local_rows = Vec::new();
-        if self.local_branches_expanded || filter_active {
+        if self.branches_tree.local_expanded || filter_active {
             flatten_branch_rows(
                 &local_filtered,
                 "local",
-                &self.collapsed_branch_dirs,
-                &self.favorite_branches,
-                self.branches_group_by_directory,
+                &self.branches_tree.collapsed_dirs,
+                &self.branches_tree.favorites,
+                self.branches_tree.group_by_directory,
                 filter_active,
                 active_branch,
                 &mut local_rows,
@@ -386,20 +387,20 @@ impl GraftWindow {
         }
 
         let mut remote_rows = Vec::new();
-        if self.remote_branches_expanded || filter_active {
+        if self.branches_tree.remote_expanded || filter_active {
             flatten_branch_rows(
                 &remote_filtered,
                 "remote",
-                &self.collapsed_branch_dirs,
-                &self.favorite_branches,
-                self.branches_group_by_directory,
+                &self.branches_tree.collapsed_dirs,
+                &self.branches_tree.favorites,
+                self.branches_tree.group_by_directory,
                 filter_active,
                 None,
                 &mut remote_rows,
             );
         }
 
-        let head_filter_selected = self.branches_head_selected;
+        let head_filter_selected = self.branches_tree.head_selected;
         let sel_bg = if pane_active {
             rgb(t.selected_active)
         } else {
@@ -491,12 +492,12 @@ impl GraftWindow {
                     .child(
                         IntIconButton::new("btn-branches-group-dir", "icons/ui/folder.svg", p)
                             .compact()
-                            .active(self.branches_group_by_directory)
+                            .active(self.branches_tree.group_by_directory)
                             .tooltip(translate("branches.action.group_by_dir"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.branches_group_by_directory =
-                                    !this.branches_group_by_directory;
+                                this.branches_tree.group_by_directory =
+                                    !this.branches_tree.group_by_directory;
                                 cx.notify();
                             })),
                     )
@@ -546,7 +547,7 @@ impl GraftWindow {
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.branches_only_favorites = !this.branches_only_favorites;
+                                this.branches_tree.only_favorites = !this.branches_tree.only_favorites;
                                 cx.notify();
                             }))
                             .child(if only_favorites { "★" } else { "☆" }),
@@ -574,7 +575,7 @@ impl GraftWindow {
                             // Always-visible IntelliJ IDEA "Branch or tag" inline search bar with built-in × clear
                             .child({
                                 let search_focused =
-                                    self.branches_search_input.focus_handle(cx).is_focused(window);
+                                    self.branches_tree.search_input.focus_handle(cx).is_focused(window);
                                 div()
                                     .px(p.s(6.0))
                                     .py(p.s(5.0))
@@ -595,8 +596,8 @@ impl GraftWindow {
                                                 filter_active,
                                                 cx.listener(|this, _, window, cx| {
                                                     cx.stop_propagation();
-                                                    this.branches_search_query.clear();
-                                                    this.branches_search_input.update(
+                                                    this.branches_tree.search_query.clear();
+                                                    this.branches_tree.search_input.update(
                                                         cx,
                                                         |input, cx| {
                                                             input.set_value("", window, cx);
@@ -606,7 +607,7 @@ impl GraftWindow {
                                                     cx.notify();
                                                 }),
                                             )
-                                            .input(&self.branches_search_input),
+                                            .input(&self.branches_tree.search_input),
                                     )
                             })
                             .child(
@@ -647,8 +648,8 @@ impl GraftWindow {
                                     })
                                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                         this.shell.set_active_pane(pane_id);
-                                        this.branches_head_selected = true;
-                                        this.branches_selected_branch = None;
+                                        this.branches_tree.head_selected = true;
+                                        this.branches_tree.selected_branch = None;
                                         if ev.click_count() >= 2 {
                                             this.commit_log_branch_filter = None;
                                             this.commit_log_multi_branch_filter.clear();
@@ -682,12 +683,12 @@ impl GraftWindow {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.local_branches_expanded =
-                                            !this.local_branches_expanded;
+                                        this.branches_tree.local_expanded =
+                                            !this.branches_tree.local_expanded;
                                         cx.notify();
                                     }))
                                     .child(p.icon(
-                                        if self.local_branches_expanded || filter_active {
+                                        if self.branches_tree.local_expanded || filter_active {
                                             "icons/ui/chevron-down.svg"
                                         } else {
                                             "icons/ui/chevron-right.svg"
@@ -730,12 +731,12 @@ impl GraftWindow {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.remote_branches_expanded =
-                                            !this.remote_branches_expanded;
+                                        this.branches_tree.remote_expanded =
+                                            !this.branches_tree.remote_expanded;
                                         cx.notify();
                                     }))
                                     .child(p.icon(
-                                        if self.remote_branches_expanded || filter_active {
+                                        if self.branches_tree.remote_expanded || filter_active {
                                             "icons/ui/chevron-down.svg"
                                         } else {
                                             "icons/ui/chevron-right.svg"
@@ -778,11 +779,11 @@ impl GraftWindow {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.tags_branches_expanded = !this.tags_branches_expanded;
+                                        this.branches_tree.tags_expanded = !this.branches_tree.tags_expanded;
                                         cx.notify();
                                     }))
                                     .child(p.icon(
-                                        if self.tags_branches_expanded || filter_active {
+                                        if self.branches_tree.tags_expanded || filter_active {
                                             "icons/ui/chevron-down.svg"
                                         } else {
                                             "icons/ui/chevron-right.svg"
@@ -797,7 +798,7 @@ impl GraftWindow {
                                             .child(translate("branches.tags")),
                                     ),
                             )
-                            .when(self.tags_branches_expanded || filter_active, |el| {
+                            .when(self.branches_tree.tags_expanded || filter_active, |el| {
                                 if tags_filtered.is_empty() {
                                     el.child(
                                         div()
@@ -904,8 +905,8 @@ impl GraftWindow {
                                 }
                             })
                             // Submodules collapsible section (visible when repo has submodules)
-                            .when(!self.submodules.is_empty(), |el| {
-                                let subs = self.submodules.clone();
+                            .when(!self.branches_tree.submodules.is_empty(), |el| {
+                                let subs = self.branches_tree.submodules.clone();
                                 el.child(
                                     div()
                                         .id("branches-sec-submodules")
@@ -920,11 +921,11 @@ impl GraftWindow {
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.submodules_expanded = !this.submodules_expanded;
+                                            this.branches_tree.submodules_expanded = !this.branches_tree.submodules_expanded;
                                             cx.notify();
                                         }))
                                         .child(p.icon(
-                                            if self.submodules_expanded || filter_active {
+                                            if self.branches_tree.submodules_expanded || filter_active {
                                                 "icons/ui/chevron-down.svg"
                                             } else {
                                                 "icons/ui/chevron-right.svg"
@@ -960,7 +961,7 @@ impl GraftWindow {
                                                 })),
                                         ),
                                 )
-                                .when(self.submodules_expanded || filter_active, |list| {
+                                .when(self.branches_tree.submodules_expanded || filter_active, |list| {
                                     list.children(subs.into_iter().enumerate().map(|(idx, sub)| {
                                         let (state_label, state_color) = match sub.state {
                                             graft_git_core::ops::SubmoduleState::Clean => {
@@ -1114,8 +1115,8 @@ impl GraftWindow {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.shell.set_active_pane(pane_id);
-                        if !this.collapsed_branch_dirs.remove(&key) {
-                            this.collapsed_branch_dirs.insert(key.clone());
+                        if !this.branches_tree.collapsed_dirs.remove(&key) {
+                            this.branches_tree.collapsed_dirs.insert(key.clone());
                         }
                         cx.notify();
                     }))
@@ -1165,7 +1166,8 @@ impl GraftWindow {
                 };
 
                 let is_selected = self
-                    .branches_selected_branch
+                    .branches_tree
+                    .selected_branch
                     .as_deref()
                     .is_some_and(|b| b == branch_name);
                 let is_ctx_target = matches!(
@@ -1184,8 +1186,8 @@ impl GraftWindow {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             this.shell.set_active_pane(pane_id);
-                            this.branches_head_selected = false;
-                            this.branches_selected_branch = Some(ctx_branch.clone());
+                            this.branches_tree.head_selected = false;
+                            this.branches_tree.selected_branch = Some(ctx_branch.clone());
                             this.open_context_menu(
                                 f32::from(ev.position.x),
                                 f32::from(ev.position.y),
@@ -1226,8 +1228,8 @@ impl GraftWindow {
                             })
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 this.shell.set_active_pane(pane_id);
-                                this.branches_head_selected = false;
-                                this.branches_selected_branch = Some(branch_name.clone());
+                                this.branches_tree.head_selected = false;
+                                this.branches_tree.selected_branch = Some(branch_name.clone());
                                 if ev.click_count() >= 2 {
                                     // IntelliJ IDEA parity: double-click filters Git Log to the branch
                                     // without checking it out (checkout is via context menu).
