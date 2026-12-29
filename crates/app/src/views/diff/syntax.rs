@@ -3,9 +3,9 @@
 
 //! Syntax highlighting, word-diff highlight composition, whitespace visualization, and blame gutter helpers.
 
+use gpui_kit::base::input::HighlightStyleResolver;
 use gpui_kit::component::Rope;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::HighlightStyleResolver;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::*;
 use graft_diff_engine::InlineSpan;
@@ -105,7 +105,8 @@ pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCapt
         }
         // Binary-search the first line whose content ends after `span_range.start`
         // so out-of-order injected-language spans can never skip earlier lines.
-        let mut cur_line = line_bounds.partition_point(|&(_, line_end)| line_end <= span_range.start);
+        let mut cur_line =
+            line_bounds.partition_point(|&(_, line_end)| line_end <= span_range.start);
         while cur_line < line_bounds.len() {
             let (line_start, line_end) = line_bounds[cur_line];
             if line_start >= span_range.end {
