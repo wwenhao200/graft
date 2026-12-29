@@ -1188,7 +1188,7 @@ impl GraftWindow {
             parent_oid,
             self.diff_compare_labels.as_ref(),
         );
-        let unified_active = self.diff_view_mode == DiffViewMode::Unified;
+        let unified_active = self.diff_opts.view_mode == DiffViewMode::Unified;
         let ws_active = self.diff_options.ignore_whitespace;
 
         let commit_inspector = show_commit_inspector
@@ -1210,7 +1210,7 @@ impl GraftWindow {
         };
         let is_right_editing = active_working_path.is_some()
             && self.diff_right_editor.path == active_working_path
-            && self.diff_view_mode == DiffViewMode::SideBySide;
+            && self.diff_opts.view_mode == DiffViewMode::SideBySide;
         let is_right_edit_dirty = is_right_editing && self.diff_right_editor.dirty;
 
         let body = match &self.diff_content {
@@ -1301,7 +1301,7 @@ impl GraftWindow {
                     })
                     .into_any_element()
             }
-            DiffContent::Hunks(hunks) => match self.diff_view_mode {
+            DiffContent::Hunks(hunks) => match self.diff_opts.view_mode {
                 DiffViewMode::Unified => self.render_unified_hunks(hunks, p, cx).into_any_element(),
                 DiffViewMode::SideBySide => {
                     if is_right_editing {
@@ -1387,7 +1387,7 @@ impl GraftWindow {
                                         |this, _, _, cx| {
                                             this.diff_content = DiffContent::Empty;
                                             this.diff_source = DiffSource::None;
-                                            this.diff_settings_menu_open = false;
+                                            this.diff_opts.settings_menu_open = false;
                                             cx.notify();
                                         },
                                     )),
@@ -1398,7 +1398,7 @@ impl GraftWindow {
             .when_some(mm_scope_toggle, |el, (path, scope)| {
                 let p_un = path.clone();
                 let p_st = path;
-                let scope_open = self.diff_scope_menu_open;
+                let scope_open = self.diff_opts.scope_menu_open;
                 let scope_label = match scope {
                     DiffStagedScope::Unstaged => translate("diff.unstaged_tab"),
                     DiffStagedScope::Staged => translate("diff.staged_tab"),
@@ -1414,9 +1414,10 @@ impl GraftWindow {
                                 .open(scope_open)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.diff_scope_menu_open = !this.diff_scope_menu_open;
-                                    this.diff_highlight_menu_open = false;
-                                    this.diff_settings_menu_open = false;
+                                    this.diff_opts.scope_menu_open =
+                                        !this.diff_opts.scope_menu_open;
+                                    this.diff_opts.highlight_menu_open = false;
+                                    this.diff_opts.settings_menu_open = false;
                                     this.notify_diff_viewer(cx);
                                 })),
                         )
@@ -1438,7 +1439,7 @@ impl GraftWindow {
                                         &opt_un,
                                         p,
                                         cx.listener(move |this, _, window, cx| {
-                                            this.diff_scope_menu_open = false;
+                                            this.diff_opts.scope_menu_open = false;
                                             this.select_working_file(
                                                 p_un.clone(),
                                                 DiffStagedScope::Unstaged,
@@ -1451,7 +1452,7 @@ impl GraftWindow {
                                         &opt_st,
                                         p,
                                         cx.listener(move |this, _, window, cx| {
-                                            this.diff_scope_menu_open = false;
+                                            this.diff_opts.scope_menu_open = false;
                                             this.select_working_file(
                                                 p_st.clone(),
                                                 DiffStagedScope::Staged,
@@ -1481,16 +1482,16 @@ impl GraftWindow {
                         .icon_color(t.text_muted)
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.diff_settings_menu_open = !this.diff_settings_menu_open;
-                            this.diff_highlight_menu_open = false;
-                            this.diff_scope_menu_open = false;
+                            this.diff_opts.settings_menu_open = !this.diff_opts.settings_menu_open;
+                            this.diff_opts.highlight_menu_open = false;
+                            this.diff_opts.scope_menu_open = false;
                             cx.notify();
                         })),
                 )
             });
 
         // IntelliJ Diff Action Toolbar (`30px`): ↑/↓ nav, Collapse Unchanged, Viewer mode, Whitespace, Highlight words, Settings gear.
-        let diff_settings_popup = self.diff_settings_menu_open.then(|| {
+        let diff_settings_popup = self.diff_opts.settings_menu_open.then(|| {
             let menu_row = |id: &'static str,
                             label: SharedString,
                             checked: Option<bool>,
@@ -1552,13 +1553,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-blame",
                         translate("diff.settings.blame").into(),
-                        Some(self.diff_show_blame),
+                        Some(self.diff_opts.show_blame),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_show_blame = !this.diff_show_blame;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.show_blame = !this.diff_opts.show_blame;
+                        this.diff_opts.settings_menu_open = false;
                         this.load_diff_blame_if_needed(cx);
                         this.notify_diff_viewer(cx);
                     })),
@@ -1572,7 +1573,7 @@ impl GraftWindow {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.settings_menu_open = false;
                         this.open_diff_in_separate_window(cx);
                     })),
                 )
@@ -1580,12 +1581,12 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-all-files",
                         translate("diff.settings.all_files").into(),
-                        Some(self.diff_all_files_mode),
+                        Some(self.diff_opts.all_files_mode),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.settings_menu_open = false;
                         this.toggle_diff_all_files_mode(cx);
                     })),
                 )
@@ -1608,7 +1609,7 @@ impl GraftWindow {
                         this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
                         this.recompute_diff();
                         this.sync_continuous_diff_state(cx);
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1617,19 +1618,20 @@ impl GraftWindow {
                         "diff-opt-word-hl",
                         translate("diff.highlight_words").into(),
                         Some(
-                            self.diff_highlight_mode == crate::workbench::DiffHighlightMode::Words,
+                            self.diff_opts.highlight_mode
+                                == crate::workbench::DiffHighlightMode::Words,
                         ),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_highlight_mode = match this.diff_highlight_mode {
+                        this.diff_opts.highlight_mode = match this.diff_opts.highlight_mode {
                             crate::workbench::DiffHighlightMode::Words => {
                                 crate::workbench::DiffHighlightMode::Lines
                             }
                             _ => crate::workbench::DiffHighlightMode::Words,
                         };
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1644,13 +1646,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-whitespaces",
                         translate("diff.settings.show_whitespaces").into(),
-                        Some(self.diff_show_whitespaces),
+                        Some(self.diff_opts.show_whitespaces),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_show_whitespaces = !this.diff_show_whitespaces;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.show_whitespaces = !this.diff_opts.show_whitespaces;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1658,13 +1660,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-line-numbers",
                         translate("diff.settings.show_line_numbers").into(),
-                        Some(self.diff_show_line_numbers),
+                        Some(self.diff_opts.show_line_numbers),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_show_line_numbers = !this.diff_show_line_numbers;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.show_line_numbers = !this.diff_opts.show_line_numbers;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1672,13 +1674,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-indent-guides",
                         translate("diff.settings.indent_guides").into(),
-                        Some(self.diff_show_indent_guides),
+                        Some(self.diff_opts.show_indent_guides),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_show_indent_guides = !this.diff_show_indent_guides;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.show_indent_guides = !this.diff_opts.show_indent_guides;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1686,13 +1688,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-soft-wrap",
                         translate("diff.settings.soft_wrap").into(),
-                        Some(self.diff_soft_wrap),
+                        Some(self.diff_opts.soft_wrap),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_soft_wrap = !this.diff_soft_wrap;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.soft_wrap = !this.diff_opts.soft_wrap;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1700,13 +1702,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-highlighting",
                         translate("diff.settings.highlighting_level").into(),
-                        Some(self.diff_show_syntax),
+                        Some(self.diff_opts.show_syntax),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_show_syntax = !this.diff_show_syntax;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.show_syntax = !this.diff_opts.show_syntax;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1714,13 +1716,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-breadcrumbs",
                         translate("diff.settings.breadcrumbs").into(),
-                        Some(self.diff_show_breadcrumbs),
+                        Some(self.diff_opts.show_breadcrumbs),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.show_breadcrumbs = !this.diff_opts.show_breadcrumbs;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1728,13 +1730,13 @@ impl GraftWindow {
                     menu_row(
                         "diff-opt-align-changes",
                         translate("diff.settings.align_changes").into(),
-                        Some(self.diff_align_changes),
+                        Some(self.diff_opts.align_changes),
                         None,
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_align_changes = !this.diff_align_changes;
-                        this.diff_settings_menu_open = false;
+                        this.diff_opts.align_changes = !this.diff_opts.align_changes;
+                        this.diff_opts.settings_menu_open = false;
                         this.notify_diff_viewer(cx);
                     })),
                 )
@@ -1939,7 +1941,7 @@ impl GraftWindow {
                                 p,
                             )
                             .toolbar()
-                            .active(self.diff_collapse_unchanged)
+                            .active(self.diff_opts.collapse_unchanged)
                             .tooltip(translate("diff.collapse_unchanged"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_diff_collapse_unchanged(cx);
@@ -2051,7 +2053,7 @@ impl GraftWindow {
                                         .when(!unified_active, |el| el.bg(rgb(t.hover_surface)))
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.diff_view_mode = DiffViewMode::SideBySide;
+                                            this.diff_opts.view_mode = DiffViewMode::SideBySide;
                                             this.rebuild_continuous_diff_rows_for_mode();
                                             cx.notify();
                                         }))
@@ -2078,7 +2080,7 @@ impl GraftWindow {
                                         .when(unified_active, |el| el.bg(rgb(t.hover_surface)))
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.diff_view_mode = DiffViewMode::Unified;
+                                            this.diff_opts.view_mode = DiffViewMode::Unified;
                                             if !this.diff_right_editor.dirty {
                                                 this.diff_right_editor.path = None;
                                             }
@@ -2107,14 +2109,14 @@ impl GraftWindow {
                                     )
                                     .toolbar()
                                     .has_dropdown()
-                                    .active(self.diff_settings_menu_open)
+                                    .active(self.diff_opts.settings_menu_open)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.diff_settings_menu_open =
-                                                !this.diff_settings_menu_open;
-                                            this.diff_highlight_menu_open = false;
-                                            this.diff_scope_menu_open = false;
+                                            this.diff_opts.settings_menu_open =
+                                                !this.diff_opts.settings_menu_open;
+                                            this.diff_opts.highlight_menu_open = false;
+                                            this.diff_opts.scope_menu_open = false;
                                             cx.notify();
                                         },
                                     )),
@@ -2200,9 +2202,9 @@ impl GraftWindow {
                     .when_some(stat_pills, |el, pills| el.child(pills))
                     .into_any_element()
             } else {
-                let left_ratio = clamp_diff_split_ratio(self.diff_split_ratio);
+                let left_ratio = clamp_diff_split_ratio(self.diff_viewport.split_ratio);
                 let right_ratio = 1.0 - left_ratio;
-                let dragging_split = self.diff_split_drag.is_some();
+                let dragging_split = self.diff_viewport.split_drag.is_some();
                 div()
                     .h(p.s(24.0))
                     .w_full()
@@ -2214,11 +2216,11 @@ impl GraftWindow {
                     .text_size(p.font(11.0))
                     .flex_shrink_0()
                     .child({
-                        let left_rev_sel =
-                            self.diff_selected_header_text.as_deref() == Some(left_rev.as_str());
+                        let left_rev_sel = self.diff_viewport.selected_header_text.as_deref()
+                            == Some(left_rev.as_str());
                         let left_rev_click = left_rev.clone();
-                        let subtitle_sel =
-                            self.diff_selected_header_text.as_deref() == Some(subtitle.as_str());
+                        let subtitle_sel = self.diff_viewport.selected_header_text.as_deref()
+                            == Some(subtitle.as_str());
                         let subtitle_click = subtitle.clone();
                         with_split_flex(div(), left_ratio)
                             .min_w_0()
@@ -2248,8 +2250,8 @@ impl GraftWindow {
                                                 cx.listener(
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.diff_selection = None;
-                                                        this.diff_selected_header_text =
+                                                        this.diff_viewport.selection = None;
+                                                        this.diff_viewport.selected_header_text =
                                                             Some(left_rev_click.clone());
                                                         if ev.click_count >= 2 {
                                                             this.copy_to_clipboard_silent(
@@ -2286,8 +2288,8 @@ impl GraftWindow {
                                                 cx.listener(
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.diff_selection = None;
-                                                        this.diff_selected_header_text =
+                                                        this.diff_viewport.selection = None;
+                                                        this.diff_viewport.selected_header_text =
                                                             Some(subtitle_click.clone());
                                                         if ev.click_count >= 2 {
                                                             this.copy_to_clipboard_silent(
@@ -2334,14 +2336,14 @@ impl GraftWindow {
                             ),
                     )
                     .child({
-                        let right_rev_sel =
-                            self.diff_selected_header_text.as_deref() == Some(right_rev.as_str());
+                        let right_rev_sel = self.diff_viewport.selected_header_text.as_deref()
+                            == Some(right_rev.as_str());
                         let right_rev_click = right_rev.clone();
-                        let right_gutter_offset = (if self.diff_show_blame {
+                        let right_gutter_offset = (if self.diff_opts.show_blame {
                             p.code_s_f32(156.0)
                         } else {
                             0.0
-                        }) + (if self.diff_show_line_numbers {
+                        }) + (if self.diff_opts.show_line_numbers {
                             p.code_s_f32(34.0)
                         } else {
                             0.0
@@ -2376,8 +2378,8 @@ impl GraftWindow {
                                                 cx.listener(
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.diff_selection = None;
-                                                        this.diff_selected_header_text =
+                                                        this.diff_viewport.selection = None;
+                                                        this.diff_viewport.selected_header_text =
                                                             Some(right_rev_click.clone());
                                                         if ev.click_count >= 2 {
                                                             this.copy_to_clipboard_silent(
@@ -2398,7 +2400,7 @@ impl GraftWindow {
             }
         });
 
-        let breadcrumb_bar = if self.diff_show_breadcrumbs {
+        let breadcrumb_bar = if self.diff_opts.show_breadcrumbs {
             let path_opt = match &self.diff_source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                     Some(path.clone())
@@ -2466,7 +2468,7 @@ impl GraftWindow {
         };
         let is_continuous_active = continuous_body.is_some();
 
-        let all_files_strip = if self.diff_all_files_mode {
+        let all_files_strip = if self.diff_opts.all_files_mode {
             let active_path = match &self.diff_source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                     Some(path.as_str())
@@ -2631,9 +2633,9 @@ impl GraftWindow {
             .overflow_hidden()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.shell.set_active_pane(pane_id);
-                this.diff_settings_menu_open = false;
-                this.diff_highlight_menu_open = false;
-                this.diff_scope_menu_open = false;
+                this.diff_opts.settings_menu_open = false;
+                this.diff_opts.highlight_menu_open = false;
+                this.diff_opts.scope_menu_open = false;
                 cx.notify();
             }))
             .when_some(commit_inspector, |el, inspector| el.child(inspector))
@@ -2697,7 +2699,7 @@ impl GraftWindow {
                             ),
                     )
                     .when_some(
-                        if self.diff_view_mode == DiffViewMode::SideBySide
+                        if self.diff_opts.view_mode == DiffViewMode::SideBySide
                             && !is_right_editing
                             && !is_continuous_active
                         {
@@ -2868,7 +2870,7 @@ impl GraftWindow {
         let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
         let sep_h = f32::from(p.code_s(24.0));
         let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
-        let is_sbs = self.diff_view_mode == DiffViewMode::SideBySide;
+        let is_sbs = self.diff_opts.view_mode == DiffViewMode::SideBySide;
         let mut offsets = Vec::new();
         let mut y = 0.0f32;
         let mut total_rows = 0usize;
@@ -2928,10 +2930,10 @@ impl GraftWindow {
     /// Extract the currently selected Diff header text (commit hash / relative path)
     /// or selected character/line range from the active Diff viewer for `Ctrl+C` copy.
     pub(crate) fn extract_selected_diff_text(&self) -> Option<String> {
-        if let Some(header_text) = self.diff_selected_header_text.as_ref() {
+        if let Some(header_text) = self.diff_viewport.selected_header_text.as_ref() {
             return Some(header_text.clone());
         }
-        let sel = self.diff_selection?;
+        let sel = self.diff_viewport.selection?;
         if sel.is_empty() {
             return None;
         }
@@ -2965,7 +2967,7 @@ impl GraftWindow {
         };
         let mut lines_out = Vec::new();
         let mut global_idx = 0usize;
-        let is_sbs = self.diff_view_mode == DiffViewMode::SideBySide;
+        let is_sbs = self.diff_opts.view_mode == DiffViewMode::SideBySide;
         for hunk in hunks {
             if global_idx >= MAX_DIFF_LINES {
                 break;
@@ -3067,7 +3069,7 @@ impl GraftWindow {
                                 s.cursor_pointer()
                                     .hover(move |h| h.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.diff_collapse_unchanged {
+                                        if this.diff_opts.collapse_unchanged {
                                             this.toggle_diff_collapse_unchanged(cx);
                                         }
                                     }))

@@ -9,8 +9,12 @@ use crate::config::{
     AppSettings, AppState, UI_ZOOM_DEFAULT_PERCENT, UI_ZOOM_PRESETS, save_json_atomic,
 };
 pub(crate) use crate::window_state::{
-    ActiveBlamePopover, ChangesGroupKind, ChangesSelection, CommitDateFilter, DiagnosticsTab,
-    LogColumn, MergeSyntaxCache, SearchEverywhereScope, SettingsCategory, SettingsDropdown,
+    ActiveBlamePopover, ChangesGroupKind, ChangesSelection, CommitCompareModalState,
+    CommitDateFilter, DiagnosticsTab, DialogWindowKind, DiffHighlightMode, DiffTextSelection,
+    DiffViewMode, LogColumn, MergeSyntaxCache, PatchPreviewState, PendingBranchFilterModal,
+    PendingConfirm, PendingInteractiveRebaseModal, PendingPushModal, PendingRemotesModal,
+    PendingResetModal, PendingTextPrompt, RevisionBrowserState, SearchEverywhereScope,
+    SettingsCategory, SettingsDropdown, WelcomeNav,
 };
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::Root;
@@ -175,33 +179,6 @@ pub(crate) fn clamp_palette_index(idx: usize, count: usize) -> usize {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiffViewMode {
-    Unified,
-    SideBySide,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum DiffHighlightMode {
-    #[default]
-    Words,
-    Lines,
-    None,
-}
-
-#[allow(dead_code)]
-impl DiffHighlightMode {
-    pub const ALL: [Self; 3] = [Self::Words, Self::Lines, Self::None];
-
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Self::Words => "diff.highlight_words",
-            Self::Lines => "diff.highlight_lines",
-            Self::None => "diff.highlight_none",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffStagedScope {
     Unstaged,
     Staged,
@@ -260,56 +237,6 @@ pub(crate) fn check_subject_line_length(message: &str) -> Option<usize> {
         .map(|l| l.chars().count())
         .unwrap_or(0);
     (first_len > 72).then_some(first_len)
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum PendingConfirm {
-    DiscardFile {
-        path: String,
-        is_untracked: bool,
-    },
-    DiscardFiles {
-        targets: Vec<ops::RollbackTarget>,
-    },
-    CommitCheckWarnings {
-        open_push_after: bool,
-        warnings: Vec<String>,
-    },
-    ForceRemoveWorktree {
-        path: PathBuf,
-        guard: WorktreeRemovalGuard,
-    },
-    ResetHard {
-        target_ref: String,
-    },
-    DropCommit {
-        oid: String,
-    },
-    DropCommits {
-        oids: Vec<String>,
-    },
-    DeleteBranch {
-        name: String,
-    },
-    DeleteRemoteBranch {
-        remote: String,
-        branch: String,
-        full_name: String,
-    },
-    DeleteTag {
-        name: String,
-    },
-    CloseDirtyFileTab {
-        rel_path: String,
-    },
-    DeleteProjectEntry {
-        rel_path: String,
-        is_dir: bool,
-    },
-    ApplyPatchFile {
-        path: PathBuf,
-        files: Vec<String>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,38 +306,6 @@ pub(crate) fn reorder_vec_item<T>(items: &mut Vec<T>, from: usize, to: usize) ->
     true
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PatchPreviewState {
-    pub(crate) title: String,
-    pub(crate) files: Vec<String>,
-    pub(crate) patch: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct CommitCompareModalState {
-    pub(crate) old_oid: String,
-    pub(crate) old_short: String,
-    pub(crate) old_summary: String,
-    pub(crate) new_oid: String,
-    pub(crate) new_short: String,
-    pub(crate) new_summary: String,
-    pub(crate) compare_with_local: bool,
-    pub(crate) files: Vec<(String, String)>,
-    pub(crate) selected_file: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingBranchFilterModal {
-    pub(crate) selected: HashSet<String>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingResetModal {
-    pub(crate) target_ref: String,
-    pub(crate) summary: String,
-    pub(crate) mode: ops::ResetMode,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum AppUpdateState {
     #[default]
@@ -430,130 +325,6 @@ pub(crate) enum AppUpdateState {
         path: PathBuf,
     },
     Failed(String),
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingPushModal {
-    pub(crate) remote: String,
-    pub(crate) branch: String,
-    pub(crate) target_branch: String,
-    pub(crate) force_with_lease: bool,
-    pub(crate) push_tags: bool,
-    pub(crate) push_tags_all: bool,
-    pub(crate) is_loading: bool,
-    pub(crate) is_new_branch: bool,
-    pub(crate) commits: Vec<ops::OutgoingCommit>,
-    pub(crate) selected_commit_oid: Option<String>,
-    pub(crate) selected_file: Option<String>,
-    pub(crate) collapsed_dirs: HashSet<String>,
-    pub(crate) push_menu_open: bool,
-    pub(crate) push_tags_menu_open: bool,
-    pub(crate) remote_menu_open: bool,
-    pub(crate) target_branch_menu_open: bool,
-    pub(crate) target_branch_input: Option<Entity<InputState>>,
-    pub(crate) split_right_width_px: f32,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingInteractiveRebaseModal {
-    pub(crate) base_oid: String,
-    pub(crate) entries: Vec<ops::RebasePlanEntry>,
-    pub(crate) reword_inputs: HashMap<String, Entity<InputState>>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct PendingRemotesModal {
-    pub(crate) remotes: Vec<(String, String)>,
-    pub(crate) is_loading: bool,
-    pub(crate) selected_remote: Option<String>,
-    pub(crate) form_open: bool,
-    pub(crate) fetch_after_save: bool,
-    pub(crate) editing_original_name: Option<String>,
-    pub(crate) name_input: Entity<InputState>,
-    pub(crate) url_input: Entity<InputState>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct RevisionBrowserState {
-    pub(crate) oid: String,
-    pub(crate) short_oid: String,
-    pub(crate) files: Vec<String>,
-    pub(crate) selected_file: Option<String>,
-    pub(crate) preview_text: String,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum PendingTextPrompt {
-    NewBranch {
-        start_point: Option<String>,
-    },
-    NewTag {
-        target_oid: String,
-    },
-    CheckoutRevision,
-    FilterByPath,
-    #[allow(dead_code)]
-    FilterByBranches,
-    ShelveChanges {
-        paths: Vec<String>,
-    },
-    EditCommitMessage {
-        current_summary: String,
-    },
-    RenameBranch {
-        old_name: String,
-    },
-    NewProjectFile {
-        parent_dir: String,
-    },
-    NewProjectFolder {
-        parent_dir: String,
-    },
-    RenameProjectEntry {
-        old_rel: String,
-        is_dir: bool,
-    },
-    NewProjectGroup,
-    RenameProjectGroup {
-        old_name: String,
-    },
-    CloneRepository,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum DialogWindowKind {
-    Push,
-    Settings,
-    Diagnostics,
-    Remotes,
-    InteractiveRebase,
-    CommitCompare,
-    RevisionBrowser,
-    BranchFilter,
-    ResetMode,
-    TextPrompt,
-}
-
-impl DialogWindowKind {
-    pub const ALL: [Self; 10] = [
-        Self::Push,
-        Self::Settings,
-        Self::Diagnostics,
-        Self::Remotes,
-        Self::InteractiveRebase,
-        Self::CommitCompare,
-        Self::RevisionBrowser,
-        Self::BranchFilter,
-        Self::ResetMode,
-        Self::TextPrompt,
-    ];
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum WelcomeNav {
-    #[default]
-    Projects,
-    Customize,
 }
 
 /// Active bottom-right Int UI notification balloon.
@@ -612,63 +383,6 @@ pub(crate) struct ActiveContextMenu {
     pub left_px: f32,
     pub top_px: f32,
     pub target: ContextMenuTarget,
-}
-
-/// Character-level text selection in the Diff viewer (supports sub-line & multi-line drag selection).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DiffTextSelection {
-    pub is_right: bool,
-    pub anchor_row: usize,
-    pub anchor_col: usize,
-    pub head_row: usize,
-    pub head_col: usize,
-}
-
-impl DiffTextSelection {
-    pub fn ordered(self) -> ((usize, usize), (usize, usize)) {
-        if (self.anchor_row, self.anchor_col) <= (self.head_row, self.head_col) {
-            (
-                (self.anchor_row, self.anchor_col),
-                (self.head_row, self.head_col),
-            )
-        } else {
-            (
-                (self.head_row, self.head_col),
-                (self.anchor_row, self.anchor_col),
-            )
-        }
-    }
-
-    pub fn is_empty(self) -> bool {
-        self.anchor_row == self.head_row && self.anchor_col == self.head_col
-    }
-
-    /// Return the selected UTF-8 byte range within `row_idx` (for a line of length `line_len`), if any.
-    pub fn row_byte_range(
-        self,
-        is_right: bool,
-        row_idx: usize,
-        line_len: usize,
-    ) -> Option<std::ops::Range<usize>> {
-        if self.is_right != is_right || self.is_empty() {
-            return None;
-        }
-        let ((start_row, start_col), (end_row, end_col)) = self.ordered();
-        if row_idx < start_row || row_idx > end_row {
-            return None;
-        }
-        let s = if row_idx == start_row {
-            start_col.min(line_len)
-        } else {
-            0
-        };
-        let e = if row_idx == end_row {
-            end_col.min(line_len)
-        } else {
-            line_len
-        };
-        (e > s).then_some(s..e)
-    }
 }
 
 /// Unique identity key for an open Diff tab in the main center editor tab bar.
@@ -749,8 +463,6 @@ pub struct GraftWindow {
     pub(crate) selected_commit_oid: Option<String>,
     pub(crate) selected_commit_oids: Vec<String>,
     pub(crate) selected_commit_anchor_oid: Option<String>,
-    pub(crate) commit_compare: Option<CommitCompareModalState>,
-    pub(crate) branch_filter_modal: Option<PendingBranchFilterModal>,
     pub(crate) selected_commit_details: Option<CommitDetails>,
     pub(crate) selected_commit_file: Option<String>,
     pub(crate) commit_details_cache: VecDeque<(String, CommitDetails)>,
@@ -758,7 +470,8 @@ pub struct GraftWindow {
     pub(crate) commit_file_pair_cache: VecDeque<((String, String), (Vec<u8>, Vec<u8>))>,
     pub(crate) selected_file_path: Option<String>,
     pub(crate) selected_agent_id: Option<String>,
-    pub(crate) diff_view_mode: DiffViewMode,
+    pub(crate) diff_opts: crate::window_state::DiffViewOptionsState,
+    pub(crate) diff_viewport: crate::window_state::DiffViewportState,
     pub(crate) diff_options: DiffOptions,
     pub(crate) diff_source: DiffSource,
     pub(crate) diff_content: DiffContent,
@@ -767,74 +480,29 @@ pub struct GraftWindow {
     pub(crate) commit_log_render_cache:
         std::cell::RefCell<Option<crate::views::commit_log::CommitLogRenderCache>>,
     pub(crate) file_viewer_scroll_handle: UniformListScrollHandle,
-    pub(crate) diff_collapse_unchanged: bool,
-    pub(crate) diff_show_blame: bool,
     pub(crate) diff_blame_lines: HashMap<usize, ops::BlameLine>,
     pub(crate) diff_blame_loaded_for: Option<String>,
-    pub(crate) diff_highlight_mode: DiffHighlightMode,
-    pub(crate) diff_highlight_menu_open: bool,
-    pub(crate) diff_scope_menu_open: bool,
-    pub(crate) welcome_open_dropdown: Option<SettingsDropdown>,
+    pub(crate) welcome: crate::window_state::WelcomeState,
     pub(crate) stashes: Vec<ops::StashEntry>,
     pub(crate) shelves: Vec<ops::ShelfEntry>,
-    pub(crate) patch_preview: Option<PatchPreviewState>,
     pub(crate) tags: Vec<String>,
-    pub(crate) pending_prompt: Option<PendingTextPrompt>,
-    pub(crate) prompt_branch_checkout: bool,
-    pub(crate) prompt_branch_overwrite: bool,
-    pub(crate) pending_reset: Option<PendingResetModal>,
-    pub(crate) pending_push: Option<PendingPushModal>,
-    pub(crate) pending_rebase: Option<PendingInteractiveRebaseModal>,
-    pub(crate) pending_remotes: Option<PendingRemotesModal>,
+    pub(crate) modals: crate::window_state::ModalsState,
     pub(crate) repo_op_state: Option<ops::RepoOperationState>,
     pub(crate) remotes: Vec<(String, String)>,
-    pub(crate) revision_browser: Option<RevisionBrowserState>,
-    pub(crate) diff_show_line_numbers: bool,
-    pub(crate) diff_show_whitespaces: bool,
-    pub(crate) diff_show_indent_guides: bool,
-    pub(crate) diff_show_syntax: bool,
-    pub(crate) diff_show_breadcrumbs: bool,
-    pub(crate) diff_all_files_mode: bool,
     pub(crate) diff_continuous_state: Option<crate::views::diff::MultiFileDiffState>,
     pub(crate) diff_continuous_scroll_handle: UniformListScrollHandle,
     pub(crate) diff_continuous_top_row: std::rc::Rc<std::cell::Cell<usize>>,
     pub(crate) diff_continuous_generation: u64,
-    pub(crate) diff_soft_wrap: bool,
-    pub(crate) diff_align_changes: bool,
-    pub(crate) diff_settings_menu_open: bool,
     pub(crate) diff_active_hunk_idx: usize,
     pub(crate) diff_body_scroll_handle: ScrollHandle,
     pub(crate) commit_details_ui: crate::window_state::CommitDetailsUiState,
-    /// Left pane share in Side-by-Side Diff (`0.18..=0.82`, default `0.5`).
-    pub(crate) diff_split_ratio: f32,
-    /// Active drag state for the Side-by-Side Diff center divider: `(start_x, start_ratio, pane_width_px)`.
-    pub(crate) diff_split_drag: Option<(f32, f32, f32)>,
     pub(crate) push_split_drag: Option<(f32, f32)>,
-    /// Horizontal scroll offsets (px) for left/right Side-by-Side Diff code panes.
-    pub(crate) diff_left_scroll_x: f32,
-    pub(crate) diff_right_scroll_x: f32,
-    /// Active drag state for Side-by-Side Diff horizontal scrollbar thumb:
-    /// `(is_right, start_mouse_x, start_scroll_x, max_scroll_x, track_travel_px)`.
-    pub(crate) diff_hscroll_drag: Option<(bool, f32, f32, f32, f32)>,
     /// Saved `(left_panel, right_panel)` state for double-clicking an editor tab to hide/restore side docks.
     pub(crate) saved_side_panels: Option<(Option<ToolPanel>, Option<RightPanel>)>,
-    /// Character-level text selection in the Diff viewer.
-    pub(crate) diff_selection: Option<DiffTextSelection>,
-    /// Whether the user is currently dragging to select text in the Diff viewer.
-    pub(crate) diff_selecting_lines: bool,
-    /// Measured window-space X origin of left/right/unified Diff code columns for character hit-testing.
-    pub(crate) diff_left_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
-    pub(crate) diff_right_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
-    pub(crate) diff_unified_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
-    /// Selected text in the Diff header (commit hash / relative path) for quick `Ctrl+C` copy.
-    pub(crate) diff_selected_header_text: Option<String>,
     /// Debounced Git Blame hover popover state.
     pub(crate) blame_hover: crate::window_state::BlameHoverState,
 
-    pub(crate) main_window_handle: Option<AnyWindowHandle>,
-    pub(crate) diff_window_handle: Option<AnyWindowHandle>,
-    pub(crate) dialog_windows: HashMap<DialogWindowKind, AnyWindowHandle>,
-    pub(crate) dialog_windows_opening: HashSet<DialogWindowKind>,
+    pub(crate) windows: crate::window_state::WindowHandlesState,
     pub(crate) open_diff_tabs: Vec<CenterDiffTab>,
     pub(crate) diff_tab_access_seq: u64,
     pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
@@ -877,9 +545,6 @@ pub struct GraftWindow {
     pub(crate) diagnostics: crate::window_state::DiagnosticsState,
     pub(crate) update_state: AppUpdateState,
     pub(crate) commit_log_scroll_handle: UniformListScrollHandle,
-    pub(crate) welcome_nav: WelcomeNav,
-    pub(crate) welcome_search_query: String,
-    pub(crate) pending_confirm: Option<PendingConfirm>,
 
     // Focus, keyboard & text input entities
     pub(crate) focus_handle: FocusHandle,
@@ -888,8 +553,6 @@ pub struct GraftWindow {
     pub(crate) worktree_branch_input: Entity<InputState>,
     pub(crate) worktree_template_input: Entity<InputState>,
     pub(crate) agent_input: Entity<InputState>,
-    pub(crate) welcome_search_input: Entity<InputState>,
-    pub(crate) prompt_input: Entity<InputState>,
 
     // Isolated GPUI child view entities (pane-local repaints never invalidate GraftWindow)
     pub(crate) commit_log_view: Entity<crate::views::commit_log::CommitLogView>,
@@ -1106,7 +769,7 @@ impl GraftWindow {
             &welcome_search_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.welcome_search_query = input.read(cx).value().to_string();
+                    this.welcome.search_query = input.read(cx).value().to_string();
                     cx.notify();
                 }
             },
@@ -1274,15 +937,14 @@ impl GraftWindow {
             selected_commit_oid: None,
             selected_commit_oids: Vec::new(),
             selected_commit_anchor_oid: None,
-            commit_compare: None,
-            branch_filter_modal: None,
             selected_commit_details: None,
             selected_commit_file: None,
             commit_details_cache: VecDeque::with_capacity(32),
             commit_file_pair_cache: VecDeque::with_capacity(16),
             selected_file_path: None,
             selected_agent_id: None,
-            diff_view_mode: DiffViewMode::SideBySide,
+            diff_opts: crate::window_state::DiffViewOptionsState::default(),
+            diff_viewport: crate::window_state::DiffViewportState::new(initial_diff_split_ratio),
             diff_options: DiffOptions {
                 context_lines: 100_000,
                 ..DiffOptions::default()
@@ -1293,63 +955,27 @@ impl GraftWindow {
             diff_render_cache: None,
             commit_log_render_cache: std::cell::RefCell::new(None),
             file_viewer_scroll_handle: UniformListScrollHandle::new(),
-            diff_collapse_unchanged: false,
-            diff_show_blame: false,
             diff_blame_lines: HashMap::new(),
             diff_blame_loaded_for: None,
-            diff_highlight_mode: DiffHighlightMode::Words,
-            diff_highlight_menu_open: false,
-            diff_scope_menu_open: false,
-            welcome_open_dropdown: None,
+            welcome: crate::window_state::WelcomeState::new(welcome_search_input),
             stashes: Vec::new(),
             shelves: Vec::new(),
-            patch_preview: None,
             tags: Vec::new(),
-            pending_prompt: None,
-            prompt_branch_checkout: true,
-            prompt_branch_overwrite: false,
-            pending_reset: None,
-            pending_push: None,
-            pending_rebase: None,
-            pending_remotes: None,
+            modals: crate::window_state::ModalsState::new(prompt_input),
             repo_op_state: None,
             remotes: Vec::new(),
-            revision_browser: None,
-            diff_show_line_numbers: true,
-            diff_show_whitespaces: false,
-            diff_show_indent_guides: false,
-            diff_show_syntax: true,
-            diff_show_breadcrumbs: false,
-            diff_all_files_mode: false,
             diff_continuous_state: None,
             diff_continuous_scroll_handle: UniformListScrollHandle::new(),
             diff_continuous_top_row: std::rc::Rc::new(std::cell::Cell::new(0)),
             diff_continuous_generation: 0,
-            diff_soft_wrap: false,
-            diff_align_changes: true,
-            diff_settings_menu_open: false,
             diff_active_hunk_idx: 0,
             diff_body_scroll_handle: ScrollHandle::new(),
             commit_details_ui: crate::window_state::CommitDetailsUiState::default(),
-            diff_split_ratio: initial_diff_split_ratio,
-            diff_split_drag: None,
             push_split_drag: None,
-            diff_left_scroll_x: 0.0,
-            diff_right_scroll_x: 0.0,
-            diff_hscroll_drag: None,
             saved_side_panels: None,
-            diff_selection: None,
-            diff_selecting_lines: false,
-            diff_left_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
-            diff_right_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
-            diff_unified_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
-            diff_selected_header_text: None,
             blame_hover: crate::window_state::BlameHoverState::default(),
 
-            main_window_handle: Some(window.window_handle()),
-            diff_window_handle: None,
-            dialog_windows: HashMap::new(),
-            dialog_windows_opening: HashSet::new(),
+            windows: crate::window_state::WindowHandlesState::new(Some(window.window_handle())),
             open_diff_tabs: Vec::new(),
             diff_tab_access_seq: 0,
             open_file_tabs: Vec::new(),
@@ -1387,17 +1013,12 @@ impl GraftWindow {
             diagnostics: crate::window_state::DiagnosticsState::default(),
             update_state: AppUpdateState::Idle,
             commit_log_scroll_handle: UniformListScrollHandle::new(),
-            welcome_nav: WelcomeNav::Projects,
-            welcome_search_query: String::new(),
-            pending_confirm: None,
             focus_handle,
             double_shift: DoubleShiftTracker::default(),
             last_shift_down: false,
             worktree_branch_input,
             worktree_template_input,
             agent_input,
-            welcome_search_input,
-            prompt_input,
             commit_log_view,
             diff_viewer_pane,
             diff_only_viewer_pane,
@@ -1644,7 +1265,8 @@ impl GraftWindow {
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .welcome_search_input
+                .welcome
+                .search_input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1702,7 +1324,8 @@ impl GraftWindow {
         self.state.right_dock_width_px = self.shell.docks.right_width_px;
         self.state.bottom_dock_height_px = self.shell.docks.bottom_height_px;
         self.state.log_search_history = self.commit_log_filter.search_history.clone();
-        self.state.set_diff_split_ratio(self.diff_split_ratio);
+        self.state
+            .set_diff_split_ratio(self.diff_viewport.split_ratio);
         let _ = save_json_atomic(&self.state_path, &self.state);
     }
 
@@ -1742,7 +1365,7 @@ impl GraftWindow {
     /// Push lightweight lock-free runtime counts & memory attribution into `graft-observability`.
     pub(crate) fn sync_observability_counters(&self) {
         let open_windows =
-            1 + u32::from(self.diff_window_handle.is_some()) + self.dialog_windows.len() as u32;
+            1 + u32::from(self.windows.diff.is_some()) + self.windows.dialogs.len() as u32;
         graft_observability::set_open_windows(open_windows);
         graft_observability::set_active_ptys(
             (self.open_terminal_tabs.len() + self.agent_handles.len()) as u32,
@@ -2765,7 +2388,7 @@ impl GraftWindow {
                     view.diff_content = content;
                     view.diff_syntax_cache = syntax;
                     view.diff_render_cache = render_cache;
-                    if view.diff_show_blame {
+                    if view.diff_opts.show_blame {
                         view.load_diff_blame_if_needed(cx);
                     }
                     if sync_tab {
@@ -3483,7 +3106,7 @@ impl GraftWindow {
     /// Close a closable file tab; prompts if the tab has unsaved edits in the inline editor.
     pub(crate) fn close_center_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
         if self.file_editor.path.as_deref() == Some(rel_path) && self.file_editor.dirty {
-            self.pending_confirm = Some(PendingConfirm::CloseDirtyFileTab {
+            self.modals.pending_confirm = Some(PendingConfirm::CloseDirtyFileTab {
                 rel_path: rel_path.to_string(),
             });
             cx.notify();
@@ -3872,7 +3495,7 @@ impl GraftWindow {
                 .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
             cx.notify();
         }
-        if let Some(handle) = self.diff_window_handle {
+        if let Some(handle) = self.windows.diff {
             let reused = handle
                 .update(cx, |_, window, _| {
                     window.activate_window();
@@ -3882,7 +3505,7 @@ impl GraftWindow {
             if reused {
                 return;
             }
-            self.diff_window_handle = None;
+            self.windows.diff = None;
         }
 
         let main_entity = cx.entity().clone();
@@ -3904,7 +3527,7 @@ impl GraftWindow {
         cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
                 let _ = this.update(cx, |view, _| {
-                    view.diff_window_handle = Some(handle.into());
+                    view.windows.diff = Some(handle.into());
                     crate::logging::record_breadcrumb("open_detached_diff_window");
                     view.sync_observability_counters();
                 });
@@ -4267,7 +3890,7 @@ impl GraftWindow {
         self.settings_overlay.search_input.update(cx, |input, cx| {
             input.set_placeholder(translate("settings.search_placeholder"), window, cx);
         });
-        self.welcome_search_input.update(cx, |input, cx| {
+        self.welcome.search_input.update(cx, |input, cx| {
             input.set_placeholder(translate("welcome.search_recent"), window, cx);
         });
         let linked_wt_count = self
@@ -4607,8 +4230,8 @@ impl GraftWindow {
         self.selected_commit_oid = None;
         self.selected_commit_oids.clear();
         self.selected_commit_anchor_oid = None;
-        self.commit_compare = None;
-        self.branch_filter_modal = None;
+        self.modals.commit_compare = None;
+        self.modals.branch_filter_modal = None;
         self.selected_commit_details = None;
         self.selected_commit_file = None;
         self.commit_details_cache.clear();
@@ -4631,15 +4254,15 @@ impl GraftWindow {
         self.branches_tree.selected_branch = None;
         self.branches_tree.head_selected = false;
         self.branches_tree.search_query.clear();
-        self.pending_prompt = None;
-        self.pending_reset = None;
-        self.pending_push = None;
-        self.pending_rebase = None;
-        self.pending_remotes = None;
-        self.patch_preview = None;
+        self.modals.pending_prompt = None;
+        self.modals.pending_reset = None;
+        self.modals.pending_push = None;
+        self.modals.pending_rebase = None;
+        self.modals.pending_remotes = None;
+        self.modals.patch_preview = None;
         self.repo_op_state = None;
         self.remotes.clear();
-        self.revision_browser = None;
+        self.modals.revision_browser = None;
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
         self.file_editor.path = None;
@@ -4667,7 +4290,7 @@ impl GraftWindow {
         self.merge.syntax_cache = None;
         self.console_logs.clear();
         self.reflog_entries.clear();
-        self.pending_confirm = None;
+        self.modals.pending_confirm = None;
         self.changes_tree.selected_node = None;
         self.changes_tree.checked_paths.clear();
         self.changes_tree.known_status_paths.clear();
@@ -4711,7 +4334,7 @@ impl GraftWindow {
         self.commit_details_ui.trailers_expanded = false;
         self.commit_log_filter.col_drag = None;
         self.commit_details_ui.drag = None;
-        self.diff_split_drag = None;
+        self.diff_viewport.split_drag = None;
         self.close_transient_popovers();
         self.project_picker.open = false;
         self.branch_picker.open = false;
@@ -4807,10 +4430,10 @@ impl GraftWindow {
             || self.commit_log_filter.overflow_open
             || self.commit_log_filter.search_history_open
             || self.commit_details_ui.view_menu_open
-            || self.diff_highlight_menu_open
-            || self.diff_scope_menu_open
-            || self.diff_settings_menu_open
-            || self.welcome_open_dropdown.is_some()
+            || self.diff_opts.highlight_menu_open
+            || self.diff_opts.scope_menu_open
+            || self.diff_opts.settings_menu_open
+            || self.welcome.open_dropdown.is_some()
             || self.commit_log_filter.ref_overflow_oid.is_some()
             || self.context_menu.is_some();
         self.commit_composer.history_open = false;
@@ -4828,10 +4451,10 @@ impl GraftWindow {
         self.commit_log_filter.overflow_open = false;
         self.commit_log_filter.search_history_open = false;
         self.commit_details_ui.view_menu_open = false;
-        self.diff_highlight_menu_open = false;
-        self.diff_scope_menu_open = false;
-        self.diff_settings_menu_open = false;
-        self.welcome_open_dropdown = None;
+        self.diff_opts.highlight_menu_open = false;
+        self.diff_opts.scope_menu_open = false;
+        self.diff_opts.settings_menu_open = false;
+        self.welcome.open_dropdown = None;
         self.commit_log_filter.ref_overflow_oid = None;
         self.commit_log_filter.ref_overflow_pos = None;
         self.context_menu = None;
@@ -5318,10 +4941,10 @@ impl GraftWindow {
         self.commit_log_filter.col_drag.is_some()
             || self.commit_details_ui.drag.is_some()
             || self.commit_composer.drag_start.is_some()
-            || self.diff_split_drag.is_some()
+            || self.diff_viewport.split_drag.is_some()
             || self.push_split_drag.is_some()
-            || self.diff_hscroll_drag.is_some()
-            || self.diff_selecting_lines
+            || self.diff_viewport.hscroll_drag.is_some()
+            || self.diff_viewport.selecting_lines
     }
 
     pub(crate) fn cancel_blame_hover(&mut self) {
@@ -5414,7 +5037,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let vp_w = f32::from(window.viewport_size().width);
-        let is_detached = self.diff_window_handle == Some(window.window_handle());
+        let is_detached = self.windows.diff == Some(window.window_handle());
         let pane_w = if is_detached {
             (vp_w - 24.0).max(240.0)
         } else {
@@ -5437,32 +5060,32 @@ impl GraftWindow {
             }
         };
         self.dismiss_blame_popover(cx);
-        self.diff_split_drag = Some((start_x, self.diff_split_ratio, pane_w));
+        self.diff_viewport.split_drag = Some((start_x, self.diff_viewport.split_ratio, pane_w));
         cx.notify();
     }
 
     pub(crate) fn update_diff_split_drag(&mut self, current_x: f32, cx: &mut Context<Self>) {
-        let Some((start_x, start_ratio, pane_w)) = self.diff_split_drag else {
+        let Some((start_x, start_ratio, pane_w)) = self.diff_viewport.split_drag else {
             return;
         };
         let next = crate::views::diff::clamp_diff_split_ratio(
             start_ratio + (current_x - start_x) / pane_w.max(1.0),
         );
-        if (next - self.diff_split_ratio).abs() >= 0.002 {
-            self.diff_split_ratio = next;
+        if (next - self.diff_viewport.split_ratio).abs() >= 0.002 {
+            self.diff_viewport.split_ratio = next;
             cx.notify();
         }
     }
 
     pub(crate) fn finish_diff_split_drag(&mut self, cx: &mut Context<Self>) {
-        if self.diff_split_drag.take().is_some() {
+        if self.diff_viewport.split_drag.take().is_some() {
             self.persist_state();
             cx.notify();
         }
     }
 
     pub(crate) fn begin_push_split_drag(&mut self, start_x: f32, cx: &mut Context<Self>) {
-        if let Some(m) = self.pending_push.as_ref() {
+        if let Some(m) = self.modals.pending_push.as_ref() {
             self.push_split_drag = Some((start_x, m.split_right_width_px));
             cx.notify();
         }
@@ -5472,7 +5095,7 @@ impl GraftWindow {
         let Some((start_x, start_right_w)) = self.push_split_drag else {
             return;
         };
-        if let Some(m) = self.pending_push.as_mut() {
+        if let Some(m) = self.modals.pending_push.as_mut() {
             let scale = (self.settings.ui_zoom_percent as f32 / 100.0).max(0.5);
             let delta_logical = (current_x - start_x) / scale;
             let next = (start_right_w - delta_logical).clamp(220.0, 620.0);
@@ -5490,15 +5113,15 @@ impl GraftWindow {
     }
 
     pub(crate) fn reset_push_split_width(&mut self, cx: &mut Context<Self>) {
-        if let Some(m) = self.pending_push.as_mut() {
+        if let Some(m) = self.modals.pending_push.as_mut() {
             m.split_right_width_px = 370.0;
             cx.notify();
         }
     }
 
     pub(crate) fn reset_diff_split_ratio(&mut self, cx: &mut Context<Self>) {
-        self.diff_split_ratio = 0.5;
-        self.diff_split_drag = None;
+        self.diff_viewport.split_ratio = 0.5;
+        self.diff_viewport.split_drag = None;
         self.persist_state();
         cx.notify();
     }
@@ -5563,7 +5186,7 @@ impl GraftWindow {
             self.settings_overlay.search_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("settings.search_placeholder"), window, cx);
             });
-            self.welcome_search_input.update(cx, |input, cx| {
+            self.welcome.search_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("welcome.search_recent"), window, cx);
             });
             self.commit_composer.author_input.update(cx, |input, cx| {
@@ -5846,7 +5469,7 @@ impl GraftWindow {
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("origin"));
         let url_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/org/repo.git"));
-        self.pending_remotes = Some(PendingRemotesModal {
+        self.modals.pending_remotes = Some(PendingRemotesModal {
             remotes: Vec::new(),
             is_loading: true,
             selected_remote: None,
@@ -5872,7 +5495,7 @@ impl GraftWindow {
                 if view.repo_generation != req_gen {
                     return;
                 }
-                if let Some(m) = view.pending_remotes.as_mut() {
+                if let Some(m) = view.modals.pending_remotes.as_mut() {
                     m.is_loading = false;
                     if let Ok(remotes) = res {
                         m.remotes = remotes;
@@ -5892,7 +5515,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_save_remote_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = self.pending_remotes.as_ref() else {
+        let Some(modal) = self.modals.pending_remotes.as_ref() else {
             return;
         };
         let name = modal.name_input.read(cx).value().trim().to_string();
@@ -5916,7 +5539,7 @@ impl GraftWindow {
 
         name_input.update(cx, |ed, cx| ed.set_value("", window, cx));
         url_input.update(cx, |ed, cx| ed.set_value("", window, cx));
-        if let Some(m) = self.pending_remotes.as_mut() {
+        if let Some(m) = self.modals.pending_remotes.as_mut() {
             m.editing_original_name = None;
             m.form_open = false;
             m.selected_remote = Some(name.clone());
@@ -5973,7 +5596,7 @@ impl GraftWindow {
         let repo = self.active_repo_path();
         let bg_rt = Arc::clone(&self.bg_rt);
         let req_gen = self.repo_generation;
-        if let Some(m) = self.pending_remotes.as_mut() {
+        if let Some(m) = self.modals.pending_remotes.as_mut() {
             if m.editing_original_name.as_deref() == Some(name.as_str()) {
                 m.editing_original_name = None;
                 m.form_open = false;
@@ -6061,7 +5684,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         if !self.has_valid_repo {
-            if let Some(m) = self.pending_push.as_mut() {
+            if let Some(m) = self.modals.pending_push.as_mut() {
                 m.is_loading = false;
             }
             return;
@@ -6079,7 +5702,7 @@ impl GraftWindow {
             .await
             .and_then(|r| r);
             let _ = this.update(cx, |view, cx| {
-                if let Some(m) = view.pending_push.as_mut()
+                if let Some(m) = view.modals.pending_push.as_mut()
                     && m.remote == req_remote
                     && m.branch == req_local
                     && m.target_branch == req_target
@@ -6101,7 +5724,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(m) = self.pending_push.as_mut() else {
+        let Some(m) = self.modals.pending_push.as_mut() else {
             return;
         };
         let opening = !m.target_branch_menu_open;
@@ -6128,7 +5751,7 @@ impl GraftWindow {
         if trimmed.is_empty() {
             return;
         }
-        let reload = if let Some(m) = self.pending_push.as_mut() {
+        let reload = if let Some(m) = self.modals.pending_push.as_mut() {
             m.target_branch_menu_open = false;
             m.remote_menu_open = false;
             if m.target_branch == trimmed {
@@ -6449,7 +6072,7 @@ impl GraftWindow {
             let _ = this.update(cx, |this, cx| {
                 match outcome {
                     Ok(Some(guard)) => {
-                        this.pending_confirm = Some(PendingConfirm::ForceRemoveWorktree {
+                        this.modals.pending_confirm = Some(PendingConfirm::ForceRemoveWorktree {
                             path: wt.path.clone(),
                             guard,
                         });
@@ -6474,7 +6097,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_confirm_pending(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = self.pending_confirm.take() else {
+        let Some(confirm) = self.modals.pending_confirm.take() else {
             return;
         };
         match confirm {
@@ -6618,7 +6241,7 @@ impl GraftWindow {
                 match std::fs::read_to_string(&patch_path) {
                     Ok(content) => {
                         let files = ops::parse_patch_file_paths(&content);
-                        self.pending_confirm = Some(PendingConfirm::ApplyPatchFile {
+                        self.modals.pending_confirm = Some(PendingConfirm::ApplyPatchFile {
                             path: patch_path,
                             files,
                         });
@@ -6770,7 +6393,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn activate_main_window(&self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.main_window_handle {
+        if let Some(handle) = self.windows.main {
             cx.spawn(async move |_, cx| {
                 cx.update(|app_cx| {
                     let _ = handle.update(app_cx, |_, window, _| {
@@ -6784,16 +6407,16 @@ impl GraftWindow {
 
     pub(crate) fn is_dialog_open(&self, kind: DialogWindowKind) -> bool {
         match kind {
-            DialogWindowKind::Push => self.pending_push.is_some(),
+            DialogWindowKind::Push => self.modals.pending_push.is_some(),
             DialogWindowKind::Settings => self.settings_overlay.open,
             DialogWindowKind::Diagnostics => self.diagnostics.open,
-            DialogWindowKind::Remotes => self.pending_remotes.is_some(),
-            DialogWindowKind::InteractiveRebase => self.pending_rebase.is_some(),
-            DialogWindowKind::CommitCompare => self.commit_compare.is_some(),
-            DialogWindowKind::RevisionBrowser => self.revision_browser.is_some(),
-            DialogWindowKind::BranchFilter => self.branch_filter_modal.is_some(),
-            DialogWindowKind::ResetMode => self.pending_reset.is_some(),
-            DialogWindowKind::TextPrompt => self.pending_prompt.is_some(),
+            DialogWindowKind::Remotes => self.modals.pending_remotes.is_some(),
+            DialogWindowKind::InteractiveRebase => self.modals.pending_rebase.is_some(),
+            DialogWindowKind::CommitCompare => self.modals.commit_compare.is_some(),
+            DialogWindowKind::RevisionBrowser => self.modals.revision_browser.is_some(),
+            DialogWindowKind::BranchFilter => self.modals.branch_filter_modal.is_some(),
+            DialogWindowKind::ResetMode => self.modals.pending_reset.is_some(),
+            DialogWindowKind::TextPrompt => self.modals.pending_prompt.is_some(),
         }
     }
 
@@ -6805,7 +6428,7 @@ impl GraftWindow {
             DialogWindowKind::Remotes => translate("remotes_modal.title").into(),
             DialogWindowKind::InteractiveRebase => translate("rebase_modal.title").into(),
             DialogWindowKind::CommitCompare => {
-                if let Some(cmp) = self.commit_compare.as_ref() {
+                if let Some(cmp) = self.modals.commit_compare.as_ref() {
                     format!(
                         "{} ({}..{} · {})",
                         translate("compare_commits.title"),
@@ -6820,7 +6443,7 @@ impl GraftWindow {
                 }
             }
             DialogWindowKind::RevisionBrowser => {
-                if let Some(rb) = self.revision_browser.as_ref() {
+                if let Some(rb) = self.modals.revision_browser.as_ref() {
                     format!(
                         "{} ({})",
                         translate("context.show_repo_at_revision"),
@@ -6832,7 +6455,7 @@ impl GraftWindow {
                 }
             }
             DialogWindowKind::BranchFilter => {
-                if let Some(modal) = self.branch_filter_modal.as_ref() {
+                if let Some(modal) = self.modals.branch_filter_modal.as_ref() {
                     format!(
                         "{} ({})",
                         translate("branch_filter.title"),
@@ -6845,7 +6468,7 @@ impl GraftWindow {
             }
             DialogWindowKind::ResetMode => translate("reset_modal.title").into(),
             DialogWindowKind::TextPrompt => {
-                let title = match self.pending_prompt.as_ref() {
+                let title = match self.modals.pending_prompt.as_ref() {
                     Some(PendingTextPrompt::NewBranch { start_point }) => match start_point {
                         Some(sp) => {
                             let ref_label =
@@ -6945,7 +6568,7 @@ impl GraftWindow {
     ) -> bool {
         match kind {
             DialogWindowKind::Push => {
-                if let Some(push) = self.pending_push.as_mut()
+                if let Some(push) = self.modals.pending_push.as_mut()
                     && (push.push_menu_open
                         || push.push_tags_menu_open
                         || push.remote_menu_open
@@ -6970,7 +6593,7 @@ impl GraftWindow {
                 true
             }
             DialogWindowKind::Remotes => {
-                if let Some(m) = self.pending_remotes.as_mut()
+                if let Some(m) = self.modals.pending_remotes.as_mut()
                     && m.form_open
                 {
                     m.form_open = false;
@@ -6987,7 +6610,7 @@ impl GraftWindow {
     pub(crate) fn clear_dialog_state(&mut self, kind: DialogWindowKind, cx: &mut Context<Self>) {
         match kind {
             DialogWindowKind::Push => {
-                self.pending_push = None;
+                self.modals.pending_push = None;
                 self.push_split_drag = None;
             }
             DialogWindowKind::Settings => {
@@ -6997,29 +6620,29 @@ impl GraftWindow {
                 self.diagnostics.open = false;
             }
             DialogWindowKind::Remotes => {
-                self.pending_remotes = None;
+                self.modals.pending_remotes = None;
             }
             DialogWindowKind::InteractiveRebase => {
-                self.pending_rebase = None;
+                self.modals.pending_rebase = None;
             }
             DialogWindowKind::CommitCompare => {
-                self.commit_compare = None;
+                self.modals.commit_compare = None;
             }
             DialogWindowKind::RevisionBrowser => {
-                self.revision_browser = None;
+                self.modals.revision_browser = None;
             }
             DialogWindowKind::BranchFilter => {
-                self.branch_filter_modal = None;
+                self.modals.branch_filter_modal = None;
             }
             DialogWindowKind::ResetMode => {
-                self.pending_reset = None;
+                self.modals.pending_reset = None;
             }
             DialogWindowKind::TextPrompt => {
-                self.pending_prompt = None;
+                self.modals.pending_prompt = None;
             }
         }
-        self.dialog_windows.remove(&kind);
-        self.dialog_windows_opening.remove(&kind);
+        self.windows.dialogs.remove(&kind);
+        self.windows.dialogs_opening.remove(&kind);
         self.sync_observability_counters();
         cx.notify();
     }
@@ -7029,7 +6652,7 @@ impl GraftWindow {
         kind: DialogWindowKind,
         cx: &mut Context<Self>,
     ) {
-        if let Some(&handle) = self.dialog_windows.get(&kind) {
+        if let Some(&handle) = self.windows.dialogs.get(&kind) {
             let reused = handle
                 .update(cx, |_, window, _| {
                     window.activate_window();
@@ -7039,9 +6662,9 @@ impl GraftWindow {
             if reused {
                 return;
             }
-            self.dialog_windows.remove(&kind);
+            self.windows.dialogs.remove(&kind);
         }
-        if !self.dialog_windows_opening.insert(kind) {
+        if !self.windows.dialogs_opening.insert(kind) {
             return;
         }
         let (width_px, height_px) = self.dialog_window_size(kind);
@@ -7063,16 +6686,16 @@ impl GraftWindow {
             move |owner, owner_cx| owner.clear_dialog_state(kind, owner_cx),
             cx,
         );
-        let owner_window_handle = self.main_window_handle;
+        let owner_window_handle = self.windows.main;
         cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
                 let any_handle: AnyWindowHandle = handle.into();
                 let still_open = this
                     .update(cx, |view, _| {
-                        view.dialog_windows_opening.remove(&kind);
+                        view.windows.dialogs_opening.remove(&kind);
                         let open = view.is_dialog_open(kind);
                         if open {
-                            view.dialog_windows.insert(kind, any_handle);
+                            view.windows.dialogs.insert(kind, any_handle);
                             view.sync_observability_counters();
                         }
                         open
@@ -7094,7 +6717,7 @@ impl GraftWindow {
             }
             Err(err) => {
                 let _ = this.update(cx, |view, _| {
-                    view.dialog_windows_opening.remove(&kind);
+                    view.windows.dialogs_opening.remove(&kind);
                 });
                 tracing::warn!(error = %err, ?kind, "failed to open native dialog window");
             }
@@ -7107,14 +6730,14 @@ impl GraftWindow {
         let mut pruned = false;
         for kind in DialogWindowKind::ALL {
             let is_open = self.is_dialog_open(kind);
-            if let Some(&handle) = self.dialog_windows.get(&kind)
+            if let Some(&handle) = self.windows.dialogs.get(&kind)
                 && (!is_open || !live_windows.contains(&handle))
             {
-                self.dialog_windows.remove(&kind);
+                self.windows.dialogs.remove(&kind);
                 pruned = true;
             }
             if !is_open {
-                self.dialog_windows_opening.remove(&kind);
+                self.windows.dialogs_opening.remove(&kind);
             }
         }
         if pruned {
@@ -7122,8 +6745,8 @@ impl GraftWindow {
         }
         for kind in DialogWindowKind::ALL {
             if self.is_dialog_open(kind)
-                && !self.dialog_windows.contains_key(&kind)
-                && !self.dialog_windows_opening.contains(&kind)
+                && !self.windows.dialogs.contains_key(&kind)
+                && !self.windows.dialogs_opening.contains(&kind)
             {
                 self.open_or_focus_dialog_window(kind, cx);
             }
@@ -7135,10 +6758,10 @@ impl GraftWindow {
         current_window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        self.pending_push = None;
+        self.modals.pending_push = None;
         self.push_split_drag = None;
-        let handle = self.dialog_windows.remove(&DialogWindowKind::Push);
-        self.dialog_windows_opening.remove(&DialogWindowKind::Push);
+        let handle = self.windows.dialogs.remove(&DialogWindowKind::Push);
+        self.windows.dialogs_opening.remove(&DialogWindowKind::Push);
         if let Some(w) = current_window {
             w.remove_window();
         } else if let Some(h) = handle {
@@ -7160,7 +6783,7 @@ impl GraftWindow {
         current_window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let main_handle = self.main_window_handle;
+        let main_handle = self.windows.main;
         if main_handle == Some(current_window.window_handle()) {
             self.open_remotes_modal(current_window, cx);
             return;
@@ -7188,7 +6811,7 @@ impl GraftWindow {
             .first()
             .map(|(n, _)| n.clone())
             .unwrap_or_else(|| "origin".to_string());
-        self.pending_push = Some(PendingPushModal {
+        self.modals.pending_push = Some(PendingPushModal {
             remote: remote.clone(),
             branch: branch.clone(),
             target_branch: branch.clone(),
@@ -7526,7 +7149,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn load_diff_blame_if_needed(&mut self, cx: &mut Context<Self>) {
-        if !self.diff_show_blame || !self.has_valid_repo {
+        if !self.diff_opts.show_blame || !self.has_valid_repo {
             return;
         }
         let (path, rev) = match &self.diff_source {
@@ -7703,7 +7326,7 @@ impl GraftWindow {
                 match res {
                     Ok(patch) => {
                         let files = ops::parse_patch_file_paths(&patch);
-                        view.patch_preview = Some(PatchPreviewState {
+                        view.modals.patch_preview = Some(PatchPreviewState {
                             title,
                             files,
                             patch,
@@ -7740,7 +7363,7 @@ impl GraftWindow {
                 match res {
                     Ok(patch) => {
                         let files = ops::parse_patch_file_paths(&patch);
-                        view.patch_preview = Some(PatchPreviewState {
+                        view.modals.patch_preview = Some(PatchPreviewState {
                             title,
                             files,
                             patch,
@@ -7941,10 +7564,10 @@ impl GraftWindow {
             PendingTextPrompt::RenameProjectGroup { old_name } => old_name.clone(),
             _ => String::new(),
         };
-        self.prompt_branch_checkout = true;
-        self.prompt_branch_overwrite = false;
-        self.pending_prompt = Some(prompt);
-        self.prompt_input.update(cx, |inp, cx| {
+        self.modals.prompt_branch_checkout = true;
+        self.modals.prompt_branch_overwrite = false;
+        self.modals.pending_prompt = Some(prompt);
+        self.modals.prompt_input.update(cx, |inp, cx| {
             inp.set_placeholder(placeholder, window, cx);
             inp.set_value(initial_value, window, cx);
             inp.focus_handle(cx).focus(window, cx);
@@ -8007,12 +7630,12 @@ impl GraftWindow {
     }
 
     pub(crate) fn submit_pending_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.pending_prompt.take() else {
+        let Some(prompt) = self.modals.pending_prompt.take() else {
             return;
         };
-        let value = self.prompt_input.read(cx).value().trim().to_string();
+        let value = self.modals.prompt_input.read(cx).value().trim().to_string();
         if value.is_empty() {
-            self.pending_prompt = Some(prompt);
+            self.modals.pending_prompt = Some(prompt);
             cx.notify();
             return;
         }
@@ -8021,8 +7644,8 @@ impl GraftWindow {
             PendingTextPrompt::NewBranch { start_point } => {
                 let branch_name = value.clone();
                 let sp_clone = start_point.clone();
-                let checkout = self.prompt_branch_checkout;
-                let overwrite = self.prompt_branch_overwrite;
+                let checkout = self.modals.prompt_branch_checkout;
+                let overwrite = self.modals.prompt_branch_overwrite;
                 let verb = match (checkout, overwrite) {
                     (true, false) => "checkout -b",
                     (true, true) => "checkout -B",
@@ -8409,7 +8032,7 @@ impl GraftWindow {
                 match res {
                     Ok(files) => {
                         let first_file = files.first().map(|(_, p)| p.clone());
-                        view.commit_compare = Some(CommitCompareModalState {
+                        view.modals.commit_compare = Some(CommitCompareModalState {
                             old_oid,
                             old_short,
                             old_summary,
@@ -8441,7 +8064,7 @@ impl GraftWindow {
 
     pub(crate) fn select_compare_commit_file(&mut self, path: String, cx: &mut Context<Self>) {
         let Some((old_oid, new_oid, old_label, new_label, compare_with_local)) =
-            self.commit_compare.as_ref().map(|c| {
+            self.modals.commit_compare.as_ref().map(|c| {
                 (
                     c.old_oid.clone(),
                     c.new_oid.clone(),
@@ -8453,7 +8076,7 @@ impl GraftWindow {
         else {
             return;
         };
-        if let Some(ref mut cmp) = self.commit_compare {
+        if let Some(ref mut cmp) = self.modals.commit_compare {
             cmp.selected_file = Some(path.clone());
         }
         let repo = self.active_repo_path();
@@ -8517,7 +8140,7 @@ impl GraftWindow {
         {
             selected.insert(single);
         }
-        self.branch_filter_modal = Some(PendingBranchFilterModal { selected });
+        self.modals.branch_filter_modal = Some(PendingBranchFilterModal { selected });
         cx.notify();
     }
 
@@ -8566,7 +8189,7 @@ impl GraftWindow {
                 match res {
                     Ok((files, preview_text)) => {
                         let selected_file = files.first().cloned();
-                        view.revision_browser = Some(RevisionBrowserState {
+                        view.modals.revision_browser = Some(RevisionBrowserState {
                             oid,
                             short_oid,
                             files,
@@ -8590,10 +8213,10 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_revision_browser_file(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(oid) = self.revision_browser.as_ref().map(|r| r.oid.clone()) else {
+        let Some(oid) = self.modals.revision_browser.as_ref().map(|r| r.oid.clone()) else {
             return;
         };
-        if let Some(ref mut rb) = self.revision_browser {
+        if let Some(ref mut rb) = self.modals.revision_browser {
             rb.selected_file = Some(path.clone());
             rb.preview_text = "Loading...".to_string();
         }
@@ -8615,7 +8238,7 @@ impl GraftWindow {
                 if view.repo_generation != req_gen {
                     return;
                 }
-                if let Some(ref mut rb) = view.revision_browser
+                if let Some(ref mut rb) = view.modals.revision_browser
                     && rb.selected_file.as_deref() == Some(path_check.as_str())
                 {
                     rb.preview_text = text;
@@ -8659,7 +8282,7 @@ impl GraftWindow {
                     Ok(entries) => {
                         if let Some((_, first_path)) = entries.first().cloned() {
                             let count = entries.len();
-                            view.commit_compare = Some(CommitCompareModalState {
+                            view.modals.commit_compare = Some(CommitCompareModalState {
                                 old_oid: oid.clone(),
                                 old_short: display_label.clone(),
                                 old_summary: String::new(),
@@ -8895,7 +8518,7 @@ impl GraftWindow {
         self.diff_right_editor.path = Some(rel_path.to_string());
         self.diff_right_editor.dirty = false;
         self.diff_right_editor.crlf = uses_crlf;
-        self.diff_view_mode = DiffViewMode::SideBySide;
+        self.diff_opts.view_mode = DiffViewMode::SideBySide;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
         self.diff_right_editor
             .editor
@@ -9019,8 +8642,8 @@ impl GraftWindow {
     }
 
     pub(crate) fn toggle_diff_collapse_unchanged(&mut self, cx: &mut Context<Self>) {
-        self.diff_collapse_unchanged = !self.diff_collapse_unchanged;
-        self.diff_options.context_lines = if self.diff_collapse_unchanged {
+        self.diff_opts.collapse_unchanged = !self.diff_opts.collapse_unchanged;
+        self.diff_options.context_lines = if self.diff_opts.collapse_unchanged {
             3
         } else {
             100_000
@@ -9108,7 +8731,7 @@ impl GraftWindow {
                 }
                 match res {
                     Ok(entries) if !entries.is_empty() => {
-                        view.pending_rebase = Some(PendingInteractiveRebaseModal {
+                        view.modals.pending_rebase = Some(PendingInteractiveRebaseModal {
                             base_oid,
                             entries,
                             reword_inputs: HashMap::new(),
@@ -9139,7 +8762,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(m) = self.pending_rebase.as_mut() {
+        if let Some(m) = self.modals.pending_rebase.as_mut() {
             let input = m
                 .reword_inputs
                 .entry(oid)
@@ -9157,7 +8780,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_run_interactive_rebase(&mut self, cx: &mut Context<Self>) {
-        let Some(mut modal) = self.pending_rebase.take() else {
+        let Some(mut modal) = self.modals.pending_rebase.take() else {
             return;
         };
         for entry in &mut modal.entries {
@@ -9264,7 +8887,7 @@ impl GraftWindow {
 
         if !self.settings.commit_check_todo || selected_paths.is_empty() {
             if !sync_warnings.is_empty() {
-                self.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
+                self.modals.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
                     open_push_after,
                     warnings: sync_warnings,
                 });
@@ -9302,7 +8925,7 @@ impl GraftWindow {
                     warnings.push(format!("{header}\n{}", preview.join("\n")));
                 }
                 if !warnings.is_empty() {
-                    view.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
+                    view.modals.pending_confirm = Some(PendingConfirm::CommitCheckWarnings {
                         open_push_after,
                         warnings,
                     });
@@ -9743,47 +9366,47 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
-            if self.pending_confirm.is_some() {
-                self.pending_confirm = None;
+            if self.modals.pending_confirm.is_some() {
+                self.modals.pending_confirm = None;
                 cx.notify();
                 return;
             }
-            if self.pending_prompt.is_some() {
-                self.pending_prompt = None;
+            if self.modals.pending_prompt.is_some() {
+                self.modals.pending_prompt = None;
                 cx.notify();
                 return;
             }
-            if self.pending_reset.is_some() {
-                self.pending_reset = None;
+            if self.modals.pending_reset.is_some() {
+                self.modals.pending_reset = None;
                 cx.notify();
                 return;
             }
 
-            if self.branch_filter_modal.take().is_some() {
+            if self.modals.branch_filter_modal.take().is_some() {
                 cx.notify();
                 return;
             }
-            if self.commit_compare.take().is_some() {
+            if self.modals.commit_compare.take().is_some() {
                 cx.notify();
                 return;
             }
-            if self.pending_rebase.is_some() {
-                self.pending_rebase = None;
+            if self.modals.pending_rebase.is_some() {
+                self.modals.pending_rebase = None;
                 cx.notify();
                 return;
             }
-            if self.pending_remotes.is_some() {
-                self.pending_remotes = None;
+            if self.modals.pending_remotes.is_some() {
+                self.modals.pending_remotes = None;
                 cx.notify();
                 return;
             }
-            if self.revision_browser.is_some() {
-                self.revision_browser = None;
+            if self.modals.revision_browser.is_some() {
+                self.modals.revision_browser = None;
                 cx.notify();
                 return;
             }
-            if self.patch_preview.is_some() {
-                self.patch_preview = None;
+            if self.modals.patch_preview.is_some() {
+                self.modals.patch_preview = None;
                 cx.notify();
                 return;
             }
@@ -10096,13 +9719,13 @@ impl GraftWindow {
             || self.project_picker.open
             || self.branch_picker.open
             || self.settings_overlay.open
-            || self.pending_confirm.is_some()
-            || self.pending_prompt.is_some()
-            || self.pending_reset.is_some()
-            || self.pending_rebase.is_some()
-            || self.pending_remotes.is_some()
-            || self.revision_browser.is_some()
-            || self.patch_preview.is_some()
+            || self.modals.pending_confirm.is_some()
+            || self.modals.pending_prompt.is_some()
+            || self.modals.pending_reset.is_some()
+            || self.modals.pending_rebase.is_some()
+            || self.modals.pending_remotes.is_some()
+            || self.modals.revision_browser.is_some()
+            || self.modals.patch_preview.is_some()
             || self.commit_composer.options_open;
 
         if !input_focused
@@ -11108,7 +10731,7 @@ impl Render for GraftWindow {
             "welcome".to_string()
         } else if self.settings_overlay.open {
             format!("modal=settings({:?})", self.settings_overlay.category)
-        } else if self.diff_window_handle.is_some() {
+        } else if self.windows.diff.is_some() {
             "diff_detached".to_string()
         } else {
             let center = match self.active_center_tab {
@@ -11342,7 +10965,7 @@ impl Render for GraftWindow {
 
         self.sync_native_dialog_windows(cx);
 
-        let has_modal = self.palette.open || self.pending_confirm.is_some();
+        let has_modal = self.palette.open || self.modals.pending_confirm.is_some();
 
         let workbench_shell = graft_ui_shell::components::TabStopScope::new(
             has_modal,
@@ -11523,17 +11146,17 @@ impl Render for GraftWindow {
                     if this.commit_composer.drag_start.is_some() {
                         this.finish_commit_composer_drag(cx);
                     }
-                    if this.diff_split_drag.is_some() {
+                    if this.diff_viewport.split_drag.is_some() {
                         this.finish_diff_split_drag(cx);
                     }
                     if this.push_split_drag.is_some() {
                         this.finish_push_split_drag(cx);
                     }
-                    if this.diff_hscroll_drag.is_some() {
+                    if this.diff_viewport.hscroll_drag.is_some() {
                         this.finish_diff_hscroll_drag(cx);
                     }
-                    if this.diff_selecting_lines {
-                        this.diff_selecting_lines = false;
+                    if this.diff_viewport.selecting_lines {
+                        this.diff_viewport.selecting_lines = false;
                     }
                     return;
                 }
@@ -11546,13 +11169,13 @@ impl Render for GraftWindow {
                 if this.commit_composer.drag_start.is_some() {
                     this.update_commit_composer_drag(f32::from(ev.position.y), cx);
                 }
-                if this.diff_split_drag.is_some() {
+                if this.diff_viewport.split_drag.is_some() {
                     this.update_diff_split_drag(f32::from(ev.position.x), cx);
                 }
                 if this.push_split_drag.is_some() {
                     this.update_push_split_drag(f32::from(ev.position.x), cx);
                 }
-                if this.diff_hscroll_drag.is_some() {
+                if this.diff_viewport.hscroll_drag.is_some() {
                     this.update_diff_hscroll_drag(f32::from(ev.position.x), cx);
                 }
             }))
@@ -11565,7 +11188,7 @@ impl Render for GraftWindow {
                     this.finish_diff_split_drag(cx);
                     this.finish_push_split_drag(cx);
                     this.finish_diff_hscroll_drag(cx);
-                    this.diff_selecting_lines = false;
+                    this.diff_viewport.selecting_lines = false;
                 }),
             )
             .relative()
@@ -11591,7 +11214,7 @@ impl Render for GraftWindow {
             .when(self.palette.open, |el| {
                 el.child(self.render_command_palette(&p, cx))
             })
-            .when(self.pending_confirm.is_some(), |el| {
+            .when(self.modals.pending_confirm.is_some(), |el| {
                 el.child(self.render_confirm_modal(&p, cx))
             })
             .when(self.commit_log_filter.ref_overflow_oid.is_some(), |el| {
@@ -11846,21 +11469,21 @@ impl Render for DetachedDiffWindow {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 this.main.update(cx, |main, main_cx| {
                     if ev.pressed_button != Some(MouseButton::Left) {
-                        if main.diff_split_drag.is_some() {
+                        if main.diff_viewport.split_drag.is_some() {
                             main.finish_diff_split_drag(main_cx);
                         }
-                        if main.diff_hscroll_drag.is_some() {
+                        if main.diff_viewport.hscroll_drag.is_some() {
                             main.finish_diff_hscroll_drag(main_cx);
                         }
-                        if main.diff_selecting_lines {
-                            main.diff_selecting_lines = false;
+                        if main.diff_viewport.selecting_lines {
+                            main.diff_viewport.selecting_lines = false;
                         }
                         return;
                     }
-                    if main.diff_split_drag.is_some() {
+                    if main.diff_viewport.split_drag.is_some() {
                         main.update_diff_split_drag(f32::from(ev.position.x), main_cx);
                     }
-                    if main.diff_hscroll_drag.is_some() {
+                    if main.diff_viewport.hscroll_drag.is_some() {
                         main.update_diff_hscroll_drag(f32::from(ev.position.x), main_cx);
                     }
                 });
@@ -11871,7 +11494,7 @@ impl Render for DetachedDiffWindow {
                     this.main.update(cx, |main, main_cx| {
                         main.finish_diff_split_drag(main_cx);
                         main.finish_diff_hscroll_drag(main_cx);
-                        main.diff_selecting_lines = false;
+                        main.diff_viewport.selecting_lines = false;
                     });
                 }),
             )

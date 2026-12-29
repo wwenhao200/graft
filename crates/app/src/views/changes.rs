@@ -1349,7 +1349,7 @@ impl GraftWindow {
                                 });
                                 let targets = resolve_rollback_targets(sel.as_ref(), entries);
                                 if !targets.is_empty() {
-                                    this.pending_confirm =
+                                    this.modals.pending_confirm =
                                         Some(crate::workbench::PendingConfirm::DiscardFiles {
                                             targets,
                                         });
@@ -1783,9 +1783,9 @@ impl GraftWindow {
             })
             .when(
                 (self.commit_composer.panel_tab == 1 || self.commit_composer.panel_tab == 2)
-                    && self.patch_preview.is_some(),
+                    && self.modals.patch_preview.is_some(),
                 |el| {
-                    let preview = self.patch_preview.clone().unwrap();
+                    let preview = self.modals.patch_preview.clone().unwrap();
                     let snippet: String = preview
                         .patch
                         .lines()
@@ -1840,7 +1840,7 @@ impl GraftWindow {
                                         )
                                         .compact()
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.patch_preview = None;
+                                            this.modals.patch_preview = None;
                                             cx.notify();
                                         })),
                                     ),

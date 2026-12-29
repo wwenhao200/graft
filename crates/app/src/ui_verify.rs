@@ -1158,7 +1158,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                         "RightPanel::Diff must collapse in BottomDock mode"
                                     ));
                                 }
-                                v.diff_view_mode = DiffViewMode::SideBySide;
+                                v.diff_opts.view_mode = DiffViewMode::SideBySide;
                                 v.select_working_file(
                                     "src/engine.rs".to_string(),
                                     DiffStagedScope::Unstaged,
@@ -1389,7 +1389,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 v.shell.active_left_panel = Some(ToolPanel::Commit);
                                 v.shell.active_right_panel = Some(RightPanel::Diff);
                                 v.shell.active_bottom_panel = None;
-                                v.diff_view_mode = DiffViewMode::Unified;
+                                v.diff_opts.view_mode = DiffViewMode::Unified;
                                 v.select_commit(head_oid.clone(), cx);
                             });
                         })?;
@@ -1906,7 +1906,7 @@ pub fn max_workers() -> usize {
                                 }
                                 v.close_center_file_tab("src/new_panel.rs", cx);
                                 if !matches!(
-                                    v.pending_confirm,
+                                    v.modals.pending_confirm,
                                     Some(PendingConfirm::CloseDirtyFileTab { .. })
                                 ) {
                                     return Err(anyhow!(
@@ -1914,7 +1914,7 @@ pub fn max_workers() -> usize {
                                     ));
                                 }
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.pending_confirm.is_some() {
+                                if v.modals.pending_confirm.is_some() {
                                     return Err(anyhow!("Escape failed to dismiss dirty-tab guard"));
                                 }
                                 if !v.save_active_file_editor(cx) {
@@ -1924,7 +1924,7 @@ pub fn max_workers() -> usize {
                                     return Err(anyhow!("file_editor_dirty should clear after save"));
                                 }
                                 v.close_center_file_tab("src/new_panel.rs", cx);
-                                if v.pending_confirm.is_some() {
+                                if v.modals.pending_confirm.is_some() {
                                     return Err(anyhow!("clean file tab close should not prompt"));
                                 }
                                 Ok(())
@@ -1943,14 +1943,14 @@ pub fn max_workers() -> usize {
                         // === L3 Scenario 9: Diff splitter drag persistence & expandable folded regions ===
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                v.diff_view_mode = DiffViewMode::SideBySide;
+                                v.diff_opts.view_mode = DiffViewMode::SideBySide;
                                 v.begin_diff_split_drag(600.0, window, cx);
                                 v.update_diff_split_drag(700.0, cx);
                                 v.finish_diff_split_drag(cx);
-                                if v.diff_split_ratio <= 0.52 {
+                                if v.diff_viewport.split_ratio <= 0.52 {
                                     return Err(anyhow!(
                                         "expected diff_split_ratio > 0.52 after drag, got {}",
-                                        v.diff_split_ratio
+                                        v.diff_viewport.split_ratio
                                     ));
                                 }
                                 let persisted = load_or_default_state(&state_path_check);
@@ -1961,10 +1961,10 @@ pub fn max_workers() -> usize {
                                     ));
                                 }
                                 v.reset_diff_split_ratio(cx);
-                                if (v.diff_split_ratio - 0.5).abs() > 0.001 {
+                                if (v.diff_viewport.split_ratio - 0.5).abs() > 0.001 {
                                     return Err(anyhow!(
                                         "reset_diff_split_ratio did not restore 0.5, got {}",
-                                        v.diff_split_ratio
+                                        v.diff_viewport.split_ratio
                                     ));
                                 }
                                 if v.diff_options.context_lines != 100_000 {
@@ -1995,24 +1995,24 @@ pub fn max_workers() -> usize {
                         let rebase_base_oid = handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 // 4-Mode Reset Modal
-                                v.pending_reset = Some(PendingResetModal {
+                                v.modals.pending_reset = Some(PendingResetModal {
                                     target_ref: head_oid.clone(),
                                     summary: "HEAD".to_string(),
                                     mode: graft_git_core::ops::ResetMode::Mixed,
                                 });
                                 cx.notify();
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.pending_reset.is_some() {
+                                if v.modals.pending_reset.is_some() {
                                     return Err(anyhow!("Escape failed to dismiss 4-mode Reset modal"));
                                 }
 
                                 // Push Dialog
                                 v.open_push_modal(cx);
-                                if v.pending_push.is_none() {
+                                if v.modals.pending_push.is_none() {
                                     return Err(anyhow!("open_push_modal did not open Push dialog"));
                                 }
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.pending_push.is_some() {
+                                if v.modals.pending_push.is_some() {
                                     return Err(anyhow!("Escape failed to dismiss Push dialog"));
                                 }
 
@@ -2064,7 +2064,7 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 let rebase = v
-                                    .pending_rebase
+                                    .modals.pending_rebase
                                     .as_ref()
                                     .ok_or_else(|| anyhow!("Interactive Rebase modal did not load entries"))?;
                                 if rebase.entries.is_empty() {
@@ -2074,7 +2074,7 @@ pub fn max_workers() -> usize {
                                     return Err(anyhow!("first rebase commit must default to Pick"));
                                 }
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.pending_rebase.is_some() {
+                                if v.modals.pending_rebase.is_some() {
                                     return Err(anyhow!("Escape failed to dismiss Interactive Rebase modal"));
                                 }
                                 if !v.commit_composer.amend_commit {
@@ -2331,7 +2331,7 @@ pub fn max_workers() -> usize {
                         })?;
                         for _ in 0..30 {
                             let loaded = view_task.read_with(cx, |v, _| {
-                                v.pending_push.as_ref().is_some_and(|m| !m.is_loading)
+                                v.modals.pending_push.as_ref().is_some_and(|m| !m.is_loading)
                             });
                             if loaded {
                                 break;
@@ -2341,7 +2341,7 @@ pub fn max_workers() -> usize {
                         let push_dir_key = handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 let m = v
-                                    .pending_push
+                                    .modals.pending_push
                                     .as_mut()
                                     .ok_or_else(|| anyhow!("Push modal closed unexpectedly"))?;
                                 if m.is_loading {
@@ -2373,7 +2373,7 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 let m = v
-                                    .pending_push
+                                    .modals.pending_push
                                     .as_mut()
                                     .ok_or_else(|| anyhow!("Push modal missing during toggle"))?;
                                 if !m.collapsed_dirs.remove(&push_dir_key) {
@@ -2385,7 +2385,7 @@ pub fn max_workers() -> usize {
                                 m.push_tags_menu_open = false;
                                 cx.notify();
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.pending_push.is_some() {
+                                if v.modals.pending_push.is_some() {
                                     return Err(anyhow!(
                                         "Escape failed to dismiss Push modal after preview interaction"
                                     ));
@@ -2403,13 +2403,13 @@ pub fn max_workers() -> usize {
                                     window,
                                     cx,
                                 );
-                                if !v.prompt_branch_checkout || v.prompt_branch_overwrite {
+                                if !v.modals.prompt_branch_checkout || v.modals.prompt_branch_overwrite {
                                     return Err(anyhow!(
                                         "Create Branch defaults must be checkout=true, overwrite=false"
                                     ));
                                 }
-                                v.prompt_branch_checkout = false;
-                                v.prompt_branch_overwrite = true;
+                                v.modals.prompt_branch_checkout = false;
+                                v.modals.prompt_branch_overwrite = true;
                                 cx.notify();
                                 Ok(())
                             })
@@ -2417,7 +2417,7 @@ pub fn max_workers() -> usize {
                         settle(80, cx).await;
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                if v.prompt_branch_checkout || !v.prompt_branch_overwrite {
+                                if v.modals.prompt_branch_checkout || !v.modals.prompt_branch_overwrite {
                                     return Err(anyhow!(
                                         "Create Branch checkbox toggles did not persist across render"
                                     ));
@@ -2430,13 +2430,13 @@ pub fn max_workers() -> usize {
                                     window,
                                     cx,
                                 );
-                                if !v.prompt_branch_checkout || v.prompt_branch_overwrite {
+                                if !v.modals.prompt_branch_checkout || v.modals.prompt_branch_overwrite {
                                     return Err(anyhow!(
                                         "Re-opening Create Branch did not reset checkbox defaults"
                                     ));
                                 }
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.pending_prompt.is_some() {
+                                if v.modals.pending_prompt.is_some() {
                                     return Err(anyhow!(
                                         "Escape failed to dismiss Create Branch modal"
                                     ));

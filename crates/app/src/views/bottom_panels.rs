@@ -281,7 +281,7 @@ impl GraftWindow {
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.pending_confirm =
+                                            this.modals.pending_confirm =
                                                 Some(PendingConfirm::ResetHard {
                                                     target_ref: reset_ref.clone(),
                                                 });

@@ -55,7 +55,7 @@ impl GraftWindow {
     ) -> AnyElement {
         let t = p.tokens;
         let error_notice = self.open_repo_error.clone();
-        let search_q = self.welcome_search_query.trim();
+        let search_q = self.welcome.search_query.trim();
         let matches_search = |repo_str: &str| -> bool {
             if search_q.is_empty() {
                 return true;
@@ -163,20 +163,20 @@ impl GraftWindow {
                             .child(
                                 IntListRow::new("welcome-nav-projects", p)
                                     .height(32)
-                                    .selected(self.welcome_nav == WelcomeNav::Projects, true)
+                                    .selected(self.welcome.nav == WelcomeNav::Projects, true)
                                     .label(translate("welcome.nav.projects"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.welcome_nav = WelcomeNav::Projects;
+                                        this.welcome.nav = WelcomeNav::Projects;
                                         cx.notify();
                                     })),
                             )
                             .child(
                                 IntListRow::new("welcome-nav-customize", p)
                                     .height(32)
-                                    .selected(self.welcome_nav == WelcomeNav::Customize, true)
+                                    .selected(self.welcome.nav == WelcomeNav::Customize, true)
                                     .label(translate("welcome.nav.customize"))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.welcome_nav = WelcomeNav::Customize;
+                                        this.welcome.nav = WelcomeNav::Customize;
                                         cx.notify();
                                     })),
                             ),
@@ -193,7 +193,7 @@ impl GraftWindow {
                 ),
             );
 
-        let right_pane: AnyElement = match self.welcome_nav {
+        let right_pane: AnyElement = match self.welcome.nav {
             WelcomeNav::Projects => div()
                 .flex_1()
                 .min_w_0()
@@ -219,22 +219,22 @@ impl GraftWindow {
                             div().flex_1().max_w(p.s(340.0)).child(
                                 IntTextField::new("welcome-search-field", p)
                                     .focused(
-                                        self.welcome_search_input
+                                        self.welcome.search_input
                                             .focus_handle(cx)
                                             .is_focused(window),
                                     )
                                     .leading_icon("icons/ui/search.svg")
                                     .clearable(
-                                        !self.welcome_search_query.is_empty(),
+                                        !self.welcome.search_query.is_empty(),
                                         cx.listener(|this, _, window, cx| {
-                                            this.welcome_search_query.clear();
-                                            this.welcome_search_input.update(cx, |inp, cx| {
+                                            this.welcome.search_query.clear();
+                                            this.welcome.search_input.update(cx, |inp, cx| {
                                                 inp.set_value("", window, cx);
                                             });
                                             cx.notify();
                                         }),
                                     )
-                                    .input(&self.welcome_search_input),
+                                    .input(&self.welcome.search_input),
                             ),
                         )
                         .child(
@@ -794,7 +794,7 @@ impl GraftWindow {
                 let is_en = self.settings.locale == AppLocale::En;
                 let is_compact = self.settings.compact_density;
                 let is_center = self.shell.git_log_placement == GitLogPlacement::MainCenter;
-                let open_dd = self.welcome_open_dropdown;
+                let open_dd = self.welcome.open_dropdown;
 
                 let combo_box = |dd_kind: SettingsDropdown,
                                  trigger_id: &'static str,
@@ -809,8 +809,8 @@ impl GraftWindow {
                             .open(is_open)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown =
-                                    if this.welcome_open_dropdown == Some(dd_kind) {
+                                this.welcome.open_dropdown =
+                                    if this.welcome.open_dropdown == Some(dd_kind) {
                                         None
                                     } else {
                                         Some(dd_kind)
@@ -876,7 +876,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_theme_mode(IntUiMode::Dark, cx);
                             })),
                         ),
@@ -888,7 +888,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_theme_mode(IntUiMode::Light, cx);
                             })),
                         ),
@@ -910,7 +910,7 @@ impl GraftWindow {
                             IntDropdownOption::new("wel-lang-en", "English", is_en),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_locale(AppLocale::En, window, cx);
                             })),
                         ),
@@ -918,7 +918,7 @@ impl GraftWindow {
                             IntDropdownOption::new("wel-lang-zh", "简体中文", !is_en),
                             Box::new(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_locale(AppLocale::ZhCn, window, cx);
                             })),
                         ),
@@ -944,7 +944,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_compact_density(false, cx);
                             })),
                         ),
@@ -956,7 +956,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_compact_density(true, cx);
                             })),
                         ),
@@ -982,7 +982,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_git_log_placement(GitLogPlacement::MainCenter, cx);
                             })),
                         ),
@@ -994,7 +994,7 @@ impl GraftWindow {
                             ),
                             Box::new(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.welcome_open_dropdown = None;
+                                this.welcome.open_dropdown = None;
                                 this.set_git_log_placement(GitLogPlacement::BottomDock, cx);
                             })),
                         ),
@@ -1013,8 +1013,8 @@ impl GraftWindow {
                     .flex_col()
                     .gap(p.s(16.0))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if this.welcome_open_dropdown.is_some() {
-                            this.welcome_open_dropdown = None;
+                        if this.welcome.open_dropdown.is_some() {
+                            this.welcome.open_dropdown = None;
                             cx.notify();
                         }
                     }))

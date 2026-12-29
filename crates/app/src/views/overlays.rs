@@ -1976,7 +1976,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(pending) = self.pending_confirm.as_ref() else {
+        let Some(pending) = self.modals.pending_confirm.as_ref() else {
             return div().into_any_element();
         };
 
@@ -2147,14 +2147,14 @@ impl GraftWindow {
             .kind(alert_kind)
             .wide(is_wide)
             .on_cancel(cx.listener(|this, _, _, cx| {
-                this.pending_confirm = None;
+                this.modals.pending_confirm = None;
                 cx.notify();
             }))
             .secondary_action(
                 IntButton::new("btn-confirm-cancel", cancel_label, p)
                     .variant(IntButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pending_confirm = None;
+                        this.modals.pending_confirm = None;
                         cx.notify();
                     })),
             )
@@ -2262,7 +2262,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(modal) = self.pending_reset.as_ref() else {
+        let Some(modal) = self.modals.pending_reset.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -2297,7 +2297,7 @@ impl GraftWindow {
             .width(460.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.pending_reset = None;
+                this.modals.pending_reset = None;
                 cx.notify();
             }))
             .body(
@@ -2335,7 +2335,7 @@ impl GraftWindow {
                                         .hover(move |h| h.bg(rgb(t.hover_surface)))
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.pending_reset.as_mut() {
+                                    if let Some(m) = this.modals.pending_reset.as_mut() {
                                         m.mode = mode;
                                         cx.notify();
                                     }
@@ -2367,7 +2367,7 @@ impl GraftWindow {
                 IntButton::new("btn-reset-cancel", translate("dialog.cancel"), p)
                     .variant(IntButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.pending_reset = None;
+                        this.modals.pending_reset = None;
                         cx.notify();
                     })),
             )
@@ -2379,7 +2379,7 @@ impl GraftWindow {
                         IntButtonVariant::Primary
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pending_reset = None;
+                        this.modals.pending_reset = None;
                         this.action_reset_with_mode(target_ref_exec.clone(), selected_mode, cx);
                     })),
             )
@@ -2393,7 +2393,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(modal) = self.pending_push.as_ref() else {
+        let Some(modal) = self.modals.pending_push.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -2525,7 +2525,7 @@ impl GraftWindow {
                         el.hover(move |s| s.bg(rgb(t.hover_surface)))
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(m) = this.pending_push.as_mut() {
+                        if let Some(m) = this.modals.pending_push.as_mut() {
                             m.selected_commit_oid = None;
                             m.selected_file = None;
                             m.push_menu_open = false;
@@ -2558,7 +2558,7 @@ impl GraftWindow {
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(m) = this.pending_push.as_mut() {
+                                if let Some(m) = this.modals.pending_push.as_mut() {
                                     m.remote_menu_open = !m.remote_menu_open;
                                     m.target_branch_menu_open = false;
                                     m.push_menu_open = false;
@@ -2668,7 +2668,7 @@ impl GraftWindow {
                             .when(is_sel, |el| el.bg(rgb(t.selected_active)))
                             .when(!is_sel, |el| el.hover(move |s| s.bg(rgb(t.hover_surface))))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(m) = this.pending_push.as_mut() {
+                                if let Some(m) = this.modals.pending_push.as_mut() {
                                     m.selected_commit_oid = Some(oid_pick.clone());
                                     m.selected_file = None;
                                     m.push_menu_open = false;
@@ -2795,7 +2795,7 @@ impl GraftWindow {
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(m) = this.pending_push.as_mut() {
+                                if let Some(m) = this.modals.pending_push.as_mut() {
                                     if !m.collapsed_dirs.remove(&toggle_key) {
                                         m.collapsed_dirs.insert(toggle_key.clone());
                                     }
@@ -2860,7 +2860,7 @@ impl GraftWindow {
                             .when(is_sel, |el| el.bg(rgb(t.selected_active)))
                             .when(!is_sel, |el| el.hover(move |s| s.bg(rgb(t.hover_surface))))
                             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                                if let Some(m) = this.pending_push.as_mut() {
+                                if let Some(m) = this.modals.pending_push.as_mut() {
                                     m.selected_file = Some(fpath.clone());
                                 }
                                 if ev.click_count() >= 2
@@ -2957,7 +2957,7 @@ impl GraftWindow {
                             translate("context.collapse_all")
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(m) = this.pending_push.as_mut() {
+                            if let Some(m) = this.modals.pending_push.as_mut() {
                                 if all_dirs_collapsed {
                                     m.collapsed_dirs.clear();
                                 } else {
@@ -3032,7 +3032,7 @@ impl GraftWindow {
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(m) = this.pending_push.as_mut() {
+                                if let Some(m) = this.modals.pending_push.as_mut() {
                                     m.remote_menu_open = false;
                                     if m.remote != r_pick {
                                         m.remote = r_pick.clone();
@@ -3281,7 +3281,7 @@ impl GraftWindow {
                     .active(move |s| s.bg(rgb(push_btn_pressed)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        if let Some(m) = this.pending_push.as_mut() {
+                        if let Some(m) = this.modals.pending_push.as_mut() {
                             m.push_menu_open = !m.push_menu_open;
                             m.push_tags_menu_open = false;
                             m.remote_menu_open = false;
@@ -3327,7 +3327,7 @@ impl GraftWindow {
                         )
                         .label(translate("push_modal.push_tags_label"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(m) = this.pending_push.as_mut() {
+                            if let Some(m) = this.modals.pending_push.as_mut() {
                                 m.push_tags = !m.push_tags;
                                 m.push_tags_menu_open = false;
                                 cx.notify();
@@ -3362,7 +3362,7 @@ impl GraftWindow {
                                     .hover(move |s| s.border_color(rgb(t.accent)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
-                                        if let Some(m) = this.pending_push.as_mut() {
+                                        if let Some(m) = this.modals.pending_push.as_mut() {
                                             m.push_tags_menu_open = !m.push_tags_menu_open;
                                             m.push_menu_open = false;
                                             m.remote_menu_open = false;
@@ -3408,7 +3408,7 @@ impl GraftWindow {
                                         .text_color(rgb(t.text_primary))
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(m) = this.pending_push.as_mut() {
+                                            if let Some(m) = this.modals.pending_push.as_mut() {
                                                 m.push_tags_all = true;
                                                 m.push_tags_menu_open = false;
                                                 cx.notify();
@@ -3429,7 +3429,7 @@ impl GraftWindow {
                                         .text_color(rgb(t.text_primary))
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(m) = this.pending_push.as_mut() {
+                                            if let Some(m) = this.modals.pending_push.as_mut() {
                                                 m.push_tags_all = false;
                                                 m.push_tags_menu_open = false;
                                                 cx.notify();
@@ -3475,7 +3475,7 @@ impl GraftWindow {
                                     .text_color(rgb(t.text_primary))
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(m) = this.pending_push.as_mut() {
+                                        if let Some(m) = this.modals.pending_push.as_mut() {
                                             m.force_with_lease = false;
                                             m.push_menu_open = false;
                                             cx.notify();
@@ -3500,7 +3500,7 @@ impl GraftWindow {
                                     .text_color(rgb(t.text_primary))
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(m) = this.pending_push.as_mut() {
+                                        if let Some(m) = this.modals.pending_push.as_mut() {
                                             m.force_with_lease = true;
                                             m.push_menu_open = false;
                                             cx.notify();
@@ -3543,7 +3543,7 @@ impl GraftWindow {
             .flex_col()
             .overflow_hidden()
             .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(m) = this.pending_push.as_mut()
+                if let Some(m) = this.modals.pending_push.as_mut()
                     && (m.remote_menu_open
                         || m.target_branch_menu_open
                         || m.push_menu_open
@@ -3601,7 +3601,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(modal) = self.pending_rebase.as_ref() else {
+        let Some(modal) = self.modals.pending_rebase.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -3616,7 +3616,7 @@ impl GraftWindow {
         .width(560.0)
         .dismiss_on_backdrop(true)
         .on_close(cx.listener(|this, _, _, cx| {
-            this.pending_rebase = None;
+            this.modals.pending_rebase = None;
             cx.notify();
         }))
         .body(
@@ -3689,7 +3689,7 @@ impl GraftWindow {
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             let mut reword_target: Option<(String, String)> = None;
-                                            if let Some(m) = this.pending_rebase.as_mut()
+                                            if let Some(m) = this.modals.pending_rebase.as_mut()
                                                 && let Some(item) = m.entries.get_mut(idx)
                                             {
                                                 let mut next = item.action.next_cycle();
@@ -3771,7 +3771,7 @@ impl GraftWindow {
                                             .disabled(idx == 0)
                                             .on_click(cx.listener(
                                                 move |this, _, _, cx| {
-                                                    if let Some(m) = this.pending_rebase.as_mut()
+                                                    if let Some(m) = this.modals.pending_rebase.as_mut()
                                                         && idx > 0
                                                         && idx < m.entries.len()
                                                     {
@@ -3801,7 +3801,7 @@ impl GraftWindow {
                                             .disabled(idx + 1 >= total)
                                             .on_click(cx.listener(
                                                 move |this, _, _, cx| {
-                                                    if let Some(m) = this.pending_rebase.as_mut()
+                                                    if let Some(m) = this.modals.pending_rebase.as_mut()
                                                         && idx + 1 < m.entries.len()
                                                     {
                                                         m.entries.swap(idx, idx + 1);
@@ -3827,7 +3827,7 @@ impl GraftWindow {
             IntButton::new("btn-rebase-cancel", translate("dialog.cancel"), p)
                 .variant(IntButtonVariant::Secondary)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.pending_rebase = None;
+                    this.modals.pending_rebase = None;
                     cx.notify();
                 })),
         )
@@ -3847,7 +3847,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(modal) = self.pending_remotes.as_ref() else {
+        let Some(modal) = self.modals.pending_remotes.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -3876,7 +3876,7 @@ impl GraftWindow {
                 .width(560.0)
                 .dismiss_on_backdrop(true)
                 .on_close(cx.listener(|this, _, _, cx| {
-                    this.pending_remotes = None;
+                    this.modals.pending_remotes = None;
                     cx.notify();
                 }))
                 .body(
@@ -3917,7 +3917,9 @@ impl GraftWindow {
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| {
                                                     cx.stop_propagation();
-                                                    if let Some(m) = this.pending_remotes.as_mut() {
+                                                    if let Some(m) =
+                                                        this.modals.pending_remotes.as_mut()
+                                                    {
                                                         m.form_open = true;
                                                         m.fetch_after_save = true;
                                                         m.editing_original_name = None;
@@ -3969,7 +3971,7 @@ impl GraftWindow {
                                                     if let Some((r_name, r_url)) =
                                                         selected_for_edit.clone()
                                                         && let Some(m) =
-                                                            this.pending_remotes.as_mut()
+                                                            this.modals.pending_remotes.as_mut()
                                                     {
                                                         m.form_open = true;
                                                         m.fetch_after_save = false;
@@ -4123,7 +4125,9 @@ impl GraftWindow {
                                             .on_click(cx.listener(
                                                 move |this, ev: &ClickEvent, window, cx| {
                                                     cx.stop_propagation();
-                                                    if let Some(m) = this.pending_remotes.as_mut() {
+                                                    if let Some(m) =
+                                                        this.modals.pending_remotes.as_mut()
+                                                    {
                                                         m.selected_remote =
                                                             Some(name_click.clone());
                                                         if ev.click_count() >= 2 {
@@ -4192,7 +4196,7 @@ impl GraftWindow {
             IntButton::new("btn-remotes-close", translate("settings.ok"), p)
                 .variant(IntButtonVariant::Primary)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.pending_remotes = None;
+                    this.modals.pending_remotes = None;
                     cx.notify();
                 })),
         );
@@ -4209,7 +4213,7 @@ impl GraftWindow {
             .variant(IntButtonVariant::Secondary)
             .on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
-                if let Some(m) = this.pending_remotes.as_mut() {
+                if let Some(m) = this.modals.pending_remotes.as_mut() {
                     m.form_open = false;
                     m.editing_original_name = None;
                     let ni = m.name_input.clone();
@@ -4235,7 +4239,7 @@ impl GraftWindow {
             .width(440.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, window, cx| {
-                if let Some(m) = this.pending_remotes.as_mut() {
+                if let Some(m) = this.modals.pending_remotes.as_mut() {
                     m.form_open = false;
                     m.editing_original_name = None;
                     let ni = m.name_input.clone();
@@ -4302,7 +4306,7 @@ impl GraftWindow {
                     )
                     .label(translate("remotes_modal.fetch_after_save"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(m) = this.pending_remotes.as_mut() {
+                        if let Some(m) = this.modals.pending_remotes.as_mut() {
                             m.fetch_after_save = !m.fetch_after_save;
                             cx.notify();
                         }
@@ -4330,7 +4334,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(cmp) = self.commit_compare.as_ref() else {
+        let Some(cmp) = self.modals.commit_compare.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -4351,7 +4355,7 @@ impl GraftWindow {
             .native_window()
             .width(560.0)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.commit_compare = None;
+                this.modals.commit_compare = None;
                 cx.notify();
             }))
             .body(
@@ -4474,7 +4478,7 @@ impl GraftWindow {
                 IntButton::new("btn-commit-compare-close", translate("dialog.close"), p)
                     .variant(IntButtonVariant::Secondary)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.commit_compare = None;
+                        this.modals.commit_compare = None;
                         cx.notify();
                     })),
             )
@@ -4487,7 +4491,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(modal) = self.branch_filter_modal.as_ref() else {
+        let Some(modal) = self.modals.branch_filter_modal.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -4507,7 +4511,7 @@ impl GraftWindow {
             .native_window()
             .width(420.0)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.branch_filter_modal = None;
+                this.modals.branch_filter_modal = None;
                 cx.notify();
             }))
             .body(
@@ -4561,7 +4565,9 @@ impl GraftWindow {
                                     .label(name)
                                     .on_click(cx.listener(
                                         move |this, _, _, cx| {
-                                            if let Some(m) = this.branch_filter_modal.as_mut() {
+                                            if let Some(m) =
+                                                this.modals.branch_filter_modal.as_mut()
+                                            {
                                                 if !m.selected.remove(&toggle_name) {
                                                     m.selected.insert(toggle_name.clone());
                                                 }
@@ -4591,7 +4597,7 @@ impl GraftWindow {
                         IntButton::new("btn-br-filter-clear", translate("branch_filter.clear"), p)
                             .variant(IntButtonVariant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(m) = this.branch_filter_modal.as_mut() {
+                                if let Some(m) = this.modals.branch_filter_modal.as_mut() {
                                     m.selected.clear();
                                     cx.notify();
                                 }
@@ -4611,7 +4617,7 @@ impl GraftWindow {
                                 .variant(IntButtonVariant::Secondary)
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.branch_filter_modal = None;
+                                        this.modals.branch_filter_modal = None;
                                         cx.notify();
                                     },
                                 )),
@@ -4625,7 +4631,7 @@ impl GraftWindow {
                                 .variant(IntButtonVariant::Primary)
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        if let Some(m) = this.branch_filter_modal.take() {
+                                        if let Some(m) = this.modals.branch_filter_modal.take() {
                                             let mut chosen: Vec<String> =
                                                 m.selected.into_iter().collect();
                                             chosen.sort();
@@ -4648,7 +4654,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(prompt) = self.pending_prompt.as_ref() else {
+        let Some(prompt) = self.modals.pending_prompt.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -4788,7 +4794,7 @@ impl GraftWindow {
             .width(460.0)
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.pending_prompt = None;
+                this.modals.pending_prompt = None;
                 cx.notify();
             }));
 
@@ -4811,14 +4817,14 @@ impl GraftWindow {
                     div().flex_1().min_w_0().child(
                         IntTextField::new("text-prompt-input-wrap", p)
                             .focused(true)
-                            .input(&self.prompt_input),
+                            .input(&self.modals.prompt_input),
                     ),
                 ),
         );
 
         if is_new_branch {
-            let checkout_checked = self.prompt_branch_checkout;
-            let overwrite_checked = self.prompt_branch_overwrite;
+            let checkout_checked = self.modals.prompt_branch_checkout;
+            let overwrite_checked = self.modals.prompt_branch_overwrite;
             dialog = dialog.body(
                 div()
                     .w_full()
@@ -4846,7 +4852,8 @@ impl GraftWindow {
                                 .label(translate("prompt.checkout_branch"))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.prompt_branch_checkout = !this.prompt_branch_checkout;
+                                        this.modals.prompt_branch_checkout =
+                                            !this.modals.prompt_branch_checkout;
                                         cx.notify();
                                     },
                                 )),
@@ -4864,8 +4871,8 @@ impl GraftWindow {
                                 .label(translate("prompt.overwrite_branch"))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.prompt_branch_overwrite =
-                                            !this.prompt_branch_overwrite;
+                                        this.modals.prompt_branch_overwrite =
+                                            !this.modals.prompt_branch_overwrite;
                                         cx.notify();
                                     },
                                 )),
@@ -4900,7 +4907,7 @@ impl GraftWindow {
         let cancel_btn = IntButton::new("btn-prompt-cancel", translate("dialog.cancel"), p)
             .variant(IntButtonVariant::Secondary)
             .on_click(cx.listener(|this, _, _, cx| {
-                this.pending_prompt = None;
+                this.modals.pending_prompt = None;
                 cx.notify();
             }));
         if cfg!(target_os = "macos") {
@@ -4917,7 +4924,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(rb) = self.revision_browser.as_ref() else {
+        let Some(rb) = self.modals.revision_browser.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -4938,7 +4945,7 @@ impl GraftWindow {
             .flush_body()
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.revision_browser = None;
+                this.modals.revision_browser = None;
                 cx.notify();
             }))
             .body(
@@ -5126,7 +5133,7 @@ impl GraftWindow {
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_confirm = Some(PendingConfirm::DropCommits {
+                            this.modals.pending_confirm = Some(PendingConfirm::DropCommits {
                                 oids: dr_oids.clone(),
                             });
                             cx.notify();
@@ -5187,7 +5194,7 @@ impl GraftWindow {
                         .with_icon("icons/ui/undo.svg")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_reset = Some(crate::workbench::PendingResetModal {
+                            this.modals.pending_reset = Some(crate::workbench::PendingResetModal {
                                 target_ref: oid_reset.clone(),
                                 summary: summary_reset.clone(),
                                 mode: graft_git_core::ops::ResetMode::Mixed,
@@ -5237,7 +5244,7 @@ impl GraftWindow {
                         .disabled(!has_parent)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_confirm = Some(PendingConfirm::DropCommit {
+                            this.modals.pending_confirm = Some(PendingConfirm::DropCommit {
                                 oid: oid_drop.clone(),
                             });
                             cx.notify();
@@ -5534,7 +5541,7 @@ impl GraftWindow {
                         .disabled(is_current)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_confirm = Some(PendingConfirm::DeleteBranch {
+                            this.modals.pending_confirm = Some(PendingConfirm::DeleteBranch {
                                 name: delete_name.clone(),
                             });
                             cx.notify();
@@ -5553,11 +5560,12 @@ impl GraftWindow {
                         .danger()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_confirm = Some(PendingConfirm::DeleteRemoteBranch {
-                                remote: remote_name.clone(),
-                                branch: remote_branch.clone(),
-                                full_name: full_name.clone(),
-                            });
+                            this.modals.pending_confirm =
+                                Some(PendingConfirm::DeleteRemoteBranch {
+                                    remote: remote_name.clone(),
+                                    branch: remote_branch.clone(),
+                                    full_name: full_name.clone(),
+                                });
                             cx.notify();
                         })),
                     );
@@ -5602,7 +5610,7 @@ impl GraftWindow {
                         .danger()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_confirm = Some(PendingConfirm::DeleteTag {
+                            this.modals.pending_confirm = Some(PendingConfirm::DeleteTag {
                                 name: delete_tag.clone(),
                             });
                             cx.notify();
@@ -5684,7 +5692,7 @@ impl GraftWindow {
                         .danger()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.pending_confirm = Some(PendingConfirm::DiscardFile {
+                            this.modals.pending_confirm = Some(PendingConfirm::DiscardFile {
                                 path: rollback_path.clone(),
                                 is_untracked: untracked,
                             });
@@ -5766,10 +5774,11 @@ impl GraftWindow {
                             .danger()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.context_menu = None;
-                                this.pending_confirm = Some(PendingConfirm::DeleteProjectEntry {
-                                    rel_path: delete_rel.clone(),
-                                    is_dir: entry_is_dir,
-                                });
+                                this.modals.pending_confirm =
+                                    Some(PendingConfirm::DeleteProjectEntry {
+                                        rel_path: delete_rel.clone(),
+                                        is_dir: entry_is_dir,
+                                    });
                                 cx.notify();
                             })),
                     );
@@ -6030,10 +6039,10 @@ impl GraftWindow {
             ContextMenuTarget::DiffGutter => {
                 vec![
                     IntMenuItem::action("ctx-diff-gutter-blame", translate("diff.settings.blame"))
-                        .checked(Some(self.diff_show_blame))
+                        .checked(Some(self.diff_opts.show_blame))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.context_menu = None;
-                            this.diff_show_blame = !this.diff_show_blame;
+                            this.diff_opts.show_blame = !this.diff_opts.show_blame;
                             this.load_diff_blame_if_needed(cx);
                             cx.notify();
                         })),
@@ -6050,7 +6059,7 @@ impl GraftWindow {
                         "ctx-diff-gutter-all-files",
                         translate("diff.settings.all_files"),
                     )
-                    .checked(Some(self.diff_all_files_mode))
+                    .checked(Some(self.diff_opts.all_files_mode))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
                         this.toggle_diff_all_files_mode(cx);
@@ -6073,11 +6082,11 @@ impl GraftWindow {
                         translate("diff.highlight_words"),
                     )
                     .checked(Some(
-                        self.diff_highlight_mode == crate::workbench::DiffHighlightMode::Words,
+                        self.diff_opts.highlight_mode == crate::workbench::DiffHighlightMode::Words,
                     ))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_highlight_mode = match this.diff_highlight_mode {
+                        this.diff_opts.highlight_mode = match this.diff_opts.highlight_mode {
                             crate::workbench::DiffHighlightMode::Words => {
                                 crate::workbench::DiffHighlightMode::Lines
                             }
@@ -6090,60 +6099,60 @@ impl GraftWindow {
                         "ctx-diff-gutter-show-ws",
                         translate("diff.settings.show_whitespaces"),
                     )
-                    .checked(Some(self.diff_show_whitespaces))
+                    .checked(Some(self.diff_opts.show_whitespaces))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_show_whitespaces = !this.diff_show_whitespaces;
+                        this.diff_opts.show_whitespaces = !this.diff_opts.show_whitespaces;
                         cx.notify();
                     })),
                     IntMenuItem::action(
                         "ctx-diff-gutter-line-nums",
                         translate("diff.settings.show_line_numbers"),
                     )
-                    .checked(Some(self.diff_show_line_numbers))
+                    .checked(Some(self.diff_opts.show_line_numbers))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_show_line_numbers = !this.diff_show_line_numbers;
+                        this.diff_opts.show_line_numbers = !this.diff_opts.show_line_numbers;
                         cx.notify();
                     })),
                     IntMenuItem::action(
                         "ctx-diff-gutter-indent-guides",
                         translate("diff.settings.indent_guides"),
                     )
-                    .checked(Some(self.diff_show_indent_guides))
+                    .checked(Some(self.diff_opts.show_indent_guides))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_show_indent_guides = !this.diff_show_indent_guides;
+                        this.diff_opts.show_indent_guides = !this.diff_opts.show_indent_guides;
                         cx.notify();
                     })),
                     IntMenuItem::action(
                         "ctx-diff-gutter-soft-wrap",
                         translate("diff.settings.soft_wrap"),
                     )
-                    .checked(Some(self.diff_soft_wrap))
+                    .checked(Some(self.diff_opts.soft_wrap))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_soft_wrap = !this.diff_soft_wrap;
+                        this.diff_opts.soft_wrap = !this.diff_opts.soft_wrap;
                         cx.notify();
                     })),
                     IntMenuItem::action(
                         "ctx-diff-gutter-syntax",
                         translate("diff.settings.highlighting_level"),
                     )
-                    .checked(Some(self.diff_show_syntax))
+                    .checked(Some(self.diff_opts.show_syntax))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_show_syntax = !this.diff_show_syntax;
+                        this.diff_opts.show_syntax = !this.diff_opts.show_syntax;
                         cx.notify();
                     })),
                     IntMenuItem::action(
                         "ctx-diff-gutter-breadcrumbs",
                         translate("diff.settings.breadcrumbs"),
                     )
-                    .checked(Some(self.diff_show_breadcrumbs))
+                    .checked(Some(self.diff_opts.show_breadcrumbs))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_show_breadcrumbs = !this.diff_show_breadcrumbs;
+                        this.diff_opts.show_breadcrumbs = !this.diff_opts.show_breadcrumbs;
                         cx.notify();
                     })),
                 ]

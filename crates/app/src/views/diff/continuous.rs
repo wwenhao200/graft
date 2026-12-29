@@ -354,8 +354,8 @@ fn change_code_color(code: &str, t: &graft_theme_intui::IntUiTokens) -> u32 {
 impl GraftWindow {
     /// Toggle continuous multi-file diff mode and initialize/clear its virtualized state.
     pub(crate) fn toggle_diff_all_files_mode(&mut self, cx: &mut Context<Self>) {
-        self.diff_all_files_mode = !self.diff_all_files_mode;
-        if self.diff_all_files_mode {
+        self.diff_opts.all_files_mode = !self.diff_opts.all_files_mode;
+        if self.diff_opts.all_files_mode {
             self.sync_continuous_diff_state(cx);
         } else {
             self.diff_continuous_state = None;
@@ -366,7 +366,7 @@ impl GraftWindow {
 
     /// Refresh working-tree continuous diff after a repository reload when active.
     pub(crate) fn refresh_continuous_diff_after_reload(&mut self, cx: &mut Context<Self>) {
-        if !self.diff_all_files_mode {
+        if !self.diff_opts.all_files_mode {
             return;
         }
         let is_working_or_none = matches!(
@@ -388,7 +388,7 @@ impl GraftWindow {
 
     /// Rebuild flat rows when switching between Side-by-Side and Unified while in All Files mode.
     pub(crate) fn rebuild_continuous_diff_rows_for_mode(&mut self) {
-        let mode = self.diff_view_mode;
+        let mode = self.diff_opts.view_mode;
         if let Some(state) = self.diff_continuous_state.as_mut()
             && state.rows_mode != mode
         {
@@ -407,7 +407,7 @@ impl GraftWindow {
 
     /// Ensure `diff_continuous_state` matches the currently selected commit or working tree.
     pub(crate) fn sync_continuous_diff_state(&mut self, cx: &mut Context<Self>) {
-        if !self.diff_all_files_mode {
+        if !self.diff_opts.all_files_mode {
             return;
         }
 
@@ -477,7 +477,7 @@ impl GraftWindow {
 
         self.diff_continuous_generation = self.diff_continuous_generation.wrapping_add(1);
         let generation = self.diff_continuous_generation;
-        let state = MultiFileDiffState::new(scope, sections, generation, self.diff_view_mode);
+        let state = MultiFileDiffState::new(scope, sections, generation, self.diff_opts.view_mode);
 
         // Locate currently active file so we start scrolled at it and eagerly load around it.
         let active_path = self
@@ -580,7 +580,7 @@ impl GraftWindow {
                 let Some(results) = loaded else {
                     return;
                 };
-                let mode = view.diff_view_mode;
+                let mode = view.diff_opts.view_mode;
                 let Some(st) = view.diff_continuous_state.as_mut() else {
                     return;
                 };
@@ -653,7 +653,7 @@ impl GraftWindow {
         file_idx: usize,
         cx: &mut Context<Self>,
     ) {
-        let mode = self.diff_view_mode;
+        let mode = self.diff_opts.view_mode;
         if let Some(state) = self.diff_continuous_state.as_mut()
             && let Some(sec) = state.sections.get_mut(file_idx)
         {
@@ -669,7 +669,7 @@ impl GraftWindow {
         collapsed: bool,
         cx: &mut Context<Self>,
     ) {
-        let mode = self.diff_view_mode;
+        let mode = self.diff_opts.view_mode;
         if let Some(state) = self.diff_continuous_state.as_mut() {
             for sec in &mut state.sections {
                 sec.collapsed = collapsed;
@@ -699,7 +699,7 @@ impl GraftWindow {
         let staged_only = sec.staged_only;
         let scope = state.scope.clone();
 
-        self.diff_all_files_mode = false;
+        self.diff_opts.all_files_mode = false;
         self.diff_continuous_state = None;
         self.diff_continuous_top_row.set(0);
 
@@ -724,7 +724,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.diff_all_files_mode {
+        if !self.diff_opts.all_files_mode {
             return None;
         }
         let state = self.diff_continuous_state.as_ref()?;
@@ -1232,13 +1232,13 @@ impl GraftWindow {
             return div().h(line_h).w_full().into_any_element();
         };
 
-        let syn_cache = if self.diff_show_syntax {
+        let syn_cache = if self.diff_opts.show_syntax {
             syntax.as_deref()
         } else {
             None
         };
-        let show_words = self.diff_highlight_mode == DiffHighlightMode::Words;
-        let show_bg = self.diff_highlight_mode != DiffHighlightMode::None;
+        let show_words = self.diff_opts.highlight_mode == DiffHighlightMode::Words;
+        let show_bg = self.diff_opts.highlight_mode != DiffHighlightMode::None;
 
         let is_mod = r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added;
         let left_bg = if !show_bg {
@@ -1331,7 +1331,7 @@ impl GraftWindow {
                 .items_center()
                 .bg(rgb(left_bg))
                 .overflow_hidden()
-                .when(self.diff_show_line_numbers, |el| {
+                .when(self.diff_opts.show_line_numbers, |el| {
                     el.child(
                         div()
                             .w(p.code_s(40.0))
@@ -1355,7 +1355,7 @@ impl GraftWindow {
                         .text_size(p.code_font(12.0))
                         .child(left_text_el),
                 ),
-            self.diff_split_ratio,
+            self.diff_viewport.split_ratio,
         );
 
         let right_pane = with_split_flex(
@@ -1366,7 +1366,7 @@ impl GraftWindow {
                 .items_center()
                 .bg(rgb(right_bg))
                 .overflow_hidden()
-                .when(self.diff_show_line_numbers, |el| {
+                .when(self.diff_opts.show_line_numbers, |el| {
                     el.child(
                         div()
                             .w(p.code_s(40.0))
@@ -1390,7 +1390,7 @@ impl GraftWindow {
                         .text_size(p.code_font(12.0))
                         .child(right_text_el),
                 ),
-            1.0 - self.diff_split_ratio,
+            1.0 - self.diff_viewport.split_ratio,
         );
 
         div()
@@ -1434,13 +1434,13 @@ impl GraftWindow {
             return div().h(line_h).w_full().into_any_element();
         };
 
-        let syn_cache = if self.diff_show_syntax {
+        let syn_cache = if self.diff_opts.show_syntax {
             syntax.as_deref()
         } else {
             None
         };
-        let show_words = self.diff_highlight_mode == DiffHighlightMode::Words;
-        let show_bg = self.diff_highlight_mode != DiffHighlightMode::None;
+        let show_words = self.diff_opts.highlight_mode == DiffHighlightMode::Words;
+        let show_bg = self.diff_opts.highlight_mode != DiffHighlightMode::None;
         let pre = render_cache.as_deref().and_then(|c| c.hunks.get(hunk_idx));
 
         let (bg, gutter_col, syn, word_spans, word_bg) = match kind {
@@ -1519,7 +1519,7 @@ impl GraftWindow {
                     .flex_shrink_0()
                     .when_some(gutter_col, |el, c| el.bg(rgb(c))),
             )
-            .when(self.diff_show_line_numbers, |el| {
+            .when(self.diff_opts.show_line_numbers, |el| {
                 el.child(
                     div()
                         .w(p.code_s(38.0))

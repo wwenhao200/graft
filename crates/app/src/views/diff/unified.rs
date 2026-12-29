@@ -29,7 +29,7 @@ impl GraftWindow {
         let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
-        let cache = if self.diff_show_syntax {
+        let cache = if self.diff_opts.show_syntax {
             self.diff_syntax_cache.as_deref()
         } else {
             None
@@ -135,7 +135,7 @@ impl GraftWindow {
                         }
                     };
 
-                let hl_mode = self.diff_highlight_mode;
+                let hl_mode = self.diff_opts.highlight_mode;
                 let line_bg = if hl_mode == DiffHighlightMode::None {
                     t.editor_bg
                 } else {
@@ -146,20 +146,21 @@ impl GraftWindow {
                 } else {
                     &[]
                 };
-                let show_ws = self.diff_show_whitespaces;
-                let soft_wrap = self.diff_soft_wrap;
+                let show_ws = self.diff_opts.show_whitespaces;
+                let soft_wrap = self.diff_opts.soft_wrap;
                 let char_w = p.code_s_f32(12.0) * 0.60;
                 let pad_left_px = p.code_s_f32(10.0);
                 let sel_bg: Hsla = rgb(t.selected_active).into();
                 let row_sel_range = self
-                    .diff_selection
+                    .diff_viewport
+                    .selection
                     .and_then(|sel| sel.row_byte_range(true, global_row, text.len()));
                 let text_down = text.clone();
                 let text_move = text.clone();
-                let origin_down = self.diff_unified_code_origin_x.clone();
-                let origin_move = self.diff_unified_code_origin_x.clone();
+                let origin_down = self.diff_viewport.unified_code_origin_x.clone();
+                let origin_move = self.diff_viewport.unified_code_origin_x.clone();
                 let is_first_row = global_row == 0;
-                let origin_track = self.diff_unified_code_origin_x.clone();
+                let origin_track = self.diff_viewport.unified_code_origin_x.clone();
 
                 let is_changed_line = matches!(kind, DiffLineKind::Added | DiffLineKind::Removed);
                 let line_actions: Option<AnyElement> =
@@ -351,13 +352,13 @@ impl GraftWindow {
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
-                                        this.diff_selected_header_text = None;
+                                        this.diff_viewport.selected_header_text = None;
                                         let rel_x = f32::from(ev.position.x)
                                             - origin_down.get()
                                             - pad_left_px;
                                         let col = byte_index_from_x(&text_down, rel_x, char_w);
                                         if ev.click_count >= 3 {
-                                            this.diff_selection =
+                                            this.diff_viewport.selection =
                                                 Some(crate::workbench::DiffTextSelection {
                                                     is_right: true,
                                                     anchor_row: global_row,
@@ -365,10 +366,10 @@ impl GraftWindow {
                                                     head_row: global_row,
                                                     head_col: text_down.len(),
                                                 });
-                                            this.diff_selecting_lines = false;
+                                            this.diff_viewport.selecting_lines = false;
                                         } else if ev.click_count == 2 {
                                             let wr = word_byte_range_at(&text_down, col);
-                                            this.diff_selection =
+                                            this.diff_viewport.selection =
                                                 Some(crate::workbench::DiffTextSelection {
                                                     is_right: true,
                                                     anchor_row: global_row,
@@ -376,14 +377,14 @@ impl GraftWindow {
                                                     head_row: global_row,
                                                     head_col: wr.end,
                                                 });
-                                            this.diff_selecting_lines = false;
+                                            this.diff_viewport.selecting_lines = false;
                                         } else if ev.modifiers.shift {
-                                            let (anchor_row, anchor_col) = match this.diff_selection
-                                            {
-                                                Some(s) => (s.anchor_row, s.anchor_col),
-                                                None => (global_row, col),
-                                            };
-                                            this.diff_selection =
+                                            let (anchor_row, anchor_col) =
+                                                match this.diff_viewport.selection {
+                                                    Some(s) => (s.anchor_row, s.anchor_col),
+                                                    None => (global_row, col),
+                                                };
+                                            this.diff_viewport.selection =
                                                 Some(crate::workbench::DiffTextSelection {
                                                     is_right: true,
                                                     anchor_row,
@@ -391,9 +392,9 @@ impl GraftWindow {
                                                     head_row: global_row,
                                                     head_col: col,
                                                 });
-                                            this.diff_selecting_lines = false;
+                                            this.diff_viewport.selecting_lines = false;
                                         } else {
-                                            this.diff_selection =
+                                            this.diff_viewport.selection =
                                                 Some(crate::workbench::DiffTextSelection {
                                                     is_right: true,
                                                     anchor_row: global_row,
@@ -401,16 +402,16 @@ impl GraftWindow {
                                                     head_row: global_row,
                                                     head_col: col,
                                                 });
-                                            this.diff_selecting_lines = true;
+                                            this.diff_viewport.selecting_lines = true;
                                         }
                                         cx.notify();
                                     }),
                                 )
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &MouseMoveEvent, _, cx| {
-                                        if this.diff_selecting_lines
+                                        if this.diff_viewport.selecting_lines
                                             && ev.pressed_button == Some(MouseButton::Left)
-                                            && let Some(mut sel) = this.diff_selection
+                                            && let Some(mut sel) = this.diff_viewport.selection
                                         {
                                             let rel_x = f32::from(ev.position.x)
                                                 - origin_move.get()
@@ -419,7 +420,7 @@ impl GraftWindow {
                                             if sel.head_row != global_row || sel.head_col != col {
                                                 sel.head_row = global_row;
                                                 sel.head_col = col;
-                                                this.diff_selection = Some(sel);
+                                                this.diff_viewport.selection = Some(sel);
                                                 this.notify_diff_viewer(cx);
                                             }
                                         }

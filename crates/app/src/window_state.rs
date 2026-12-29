@@ -6,14 +6,16 @@
 //! dependencies.
 
 use crate::config::AppSettings;
-use gpui_kit::Entity;
-use gpui_kit::UniformListScrollHandle;
 use gpui_kit::component::input::{EditorState, InputState, TextareaState};
-use gpui_kit::{Pixels, Point};
+use gpui_kit::{AnyWindowHandle, Entity, Pixels, Point, UniformListScrollHandle};
 use graft_diff_engine::merge::MergeSession;
 use graft_git_core::ops;
 use graft_git_core::pool::ChangeKind;
+use graft_git_core::worktree::WorktreeRemovalGuard;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -647,6 +649,455 @@ impl CommitComposerState {
             hook_output: None,
             hook_failed: false,
             hook_output_expanded: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffViewMode {
+    Unified,
+    SideBySide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DiffHighlightMode {
+    #[default]
+    Words,
+    Lines,
+    None,
+}
+
+#[allow(dead_code)]
+impl DiffHighlightMode {
+    pub const ALL: [Self; 3] = [Self::Words, Self::Lines, Self::None];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Words => "diff.highlight_words",
+            Self::Lines => "diff.highlight_lines",
+            Self::None => "diff.highlight_none",
+        }
+    }
+}
+
+/// Character-level text selection in the Diff viewer (supports sub-line & multi-line drag selection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DiffTextSelection {
+    pub is_right: bool,
+    pub anchor_row: usize,
+    pub anchor_col: usize,
+    pub head_row: usize,
+    pub head_col: usize,
+}
+
+impl DiffTextSelection {
+    pub fn ordered(self) -> ((usize, usize), (usize, usize)) {
+        if (self.anchor_row, self.anchor_col) <= (self.head_row, self.head_col) {
+            (
+                (self.anchor_row, self.anchor_col),
+                (self.head_row, self.head_col),
+            )
+        } else {
+            (
+                (self.head_row, self.head_col),
+                (self.anchor_row, self.anchor_col),
+            )
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.anchor_row == self.head_row && self.anchor_col == self.head_col
+    }
+
+    /// Return the selected UTF-8 byte range within `row_idx` (for a line of length `line_len`), if any.
+    pub fn row_byte_range(
+        self,
+        is_right: bool,
+        row_idx: usize,
+        line_len: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        if self.is_right != is_right || self.is_empty() {
+            return None;
+        }
+        let ((start_row, start_col), (end_row, end_col)) = self.ordered();
+        if row_idx < start_row || row_idx > end_row {
+            return None;
+        }
+        let s = if row_idx == start_row {
+            start_col.min(line_len)
+        } else {
+            0
+        };
+        let e = if row_idx == end_row {
+            end_col.min(line_len)
+        } else {
+            line_len
+        };
+        (e > s).then_some(s..e)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum DialogWindowKind {
+    Push,
+    Settings,
+    Diagnostics,
+    Remotes,
+    InteractiveRebase,
+    CommitCompare,
+    RevisionBrowser,
+    BranchFilter,
+    ResetMode,
+    TextPrompt,
+}
+
+impl DialogWindowKind {
+    pub const ALL: [Self; 10] = [
+        Self::Push,
+        Self::Settings,
+        Self::Diagnostics,
+        Self::Remotes,
+        Self::InteractiveRebase,
+        Self::CommitCompare,
+        Self::RevisionBrowser,
+        Self::BranchFilter,
+        Self::ResetMode,
+        Self::TextPrompt,
+    ];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WelcomeNav {
+    #[default]
+    Projects,
+    Customize,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PatchPreviewState {
+    pub(crate) title: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) patch: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CommitCompareModalState {
+    pub(crate) old_oid: String,
+    pub(crate) old_short: String,
+    pub(crate) old_summary: String,
+    pub(crate) new_oid: String,
+    pub(crate) new_short: String,
+    pub(crate) new_summary: String,
+    pub(crate) compare_with_local: bool,
+    pub(crate) files: Vec<(String, String)>,
+    pub(crate) selected_file: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingBranchFilterModal {
+    pub(crate) selected: HashSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingResetModal {
+    pub(crate) target_ref: String,
+    pub(crate) summary: String,
+    pub(crate) mode: ops::ResetMode,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingPushModal {
+    pub(crate) remote: String,
+    pub(crate) branch: String,
+    pub(crate) target_branch: String,
+    pub(crate) force_with_lease: bool,
+    pub(crate) push_tags: bool,
+    pub(crate) push_tags_all: bool,
+    pub(crate) is_loading: bool,
+    pub(crate) is_new_branch: bool,
+    pub(crate) commits: Vec<ops::OutgoingCommit>,
+    pub(crate) selected_commit_oid: Option<String>,
+    pub(crate) selected_file: Option<String>,
+    pub(crate) collapsed_dirs: HashSet<String>,
+    pub(crate) push_menu_open: bool,
+    pub(crate) push_tags_menu_open: bool,
+    pub(crate) remote_menu_open: bool,
+    pub(crate) target_branch_menu_open: bool,
+    pub(crate) target_branch_input: Option<Entity<InputState>>,
+    pub(crate) split_right_width_px: f32,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingInteractiveRebaseModal {
+    pub(crate) base_oid: String,
+    pub(crate) entries: Vec<ops::RebasePlanEntry>,
+    pub(crate) reword_inputs: HashMap<String, Entity<InputState>>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingRemotesModal {
+    pub(crate) remotes: Vec<(String, String)>,
+    pub(crate) is_loading: bool,
+    pub(crate) selected_remote: Option<String>,
+    pub(crate) form_open: bool,
+    pub(crate) fetch_after_save: bool,
+    pub(crate) editing_original_name: Option<String>,
+    pub(crate) name_input: Entity<InputState>,
+    pub(crate) url_input: Entity<InputState>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RevisionBrowserState {
+    pub(crate) oid: String,
+    pub(crate) short_oid: String,
+    pub(crate) files: Vec<String>,
+    pub(crate) selected_file: Option<String>,
+    pub(crate) preview_text: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingTextPrompt {
+    NewBranch {
+        start_point: Option<String>,
+    },
+    NewTag {
+        target_oid: String,
+    },
+    CheckoutRevision,
+    FilterByPath,
+    #[allow(dead_code)]
+    FilterByBranches,
+    ShelveChanges {
+        paths: Vec<String>,
+    },
+    EditCommitMessage {
+        current_summary: String,
+    },
+    RenameBranch {
+        old_name: String,
+    },
+    NewProjectFile {
+        parent_dir: String,
+    },
+    NewProjectFolder {
+        parent_dir: String,
+    },
+    RenameProjectEntry {
+        old_rel: String,
+        is_dir: bool,
+    },
+    NewProjectGroup,
+    RenameProjectGroup {
+        old_name: String,
+    },
+    CloneRepository,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum PendingConfirm {
+    DiscardFile {
+        path: String,
+        is_untracked: bool,
+    },
+    DiscardFiles {
+        targets: Vec<ops::RollbackTarget>,
+    },
+    CommitCheckWarnings {
+        open_push_after: bool,
+        warnings: Vec<String>,
+    },
+    ForceRemoveWorktree {
+        path: PathBuf,
+        guard: WorktreeRemovalGuard,
+    },
+    ResetHard {
+        target_ref: String,
+    },
+    DropCommit {
+        oid: String,
+    },
+    DropCommits {
+        oids: Vec<String>,
+    },
+    DeleteBranch {
+        name: String,
+    },
+    DeleteRemoteBranch {
+        remote: String,
+        branch: String,
+        full_name: String,
+    },
+    DeleteTag {
+        name: String,
+    },
+    CloseDirtyFileTab {
+        rel_path: String,
+    },
+    DeleteProjectEntry {
+        rel_path: String,
+        is_dir: bool,
+    },
+    ApplyPatchFile {
+        path: PathBuf,
+        files: Vec<String>,
+    },
+}
+
+/// Welcome screen navigation, search input, and dropdown state.
+pub(crate) struct WelcomeState {
+    pub(crate) nav: WelcomeNav,
+    pub(crate) search_query: String,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) open_dropdown: Option<SettingsDropdown>,
+}
+
+impl WelcomeState {
+    pub(crate) fn new(search_input: Entity<InputState>) -> Self {
+        Self {
+            nav: WelcomeNav::Projects,
+            search_query: String::new(),
+            search_input,
+            open_dropdown: None,
+        }
+    }
+}
+
+/// Multi-window handle registry (main window, detached diff window, dialog windows).
+#[derive(Default)]
+pub(crate) struct WindowHandlesState {
+    pub(crate) main: Option<AnyWindowHandle>,
+    pub(crate) diff: Option<AnyWindowHandle>,
+    pub(crate) dialogs: HashMap<DialogWindowKind, AnyWindowHandle>,
+    pub(crate) dialogs_opening: HashSet<DialogWindowKind>,
+}
+
+impl WindowHandlesState {
+    pub(crate) fn new(main: Option<AnyWindowHandle>) -> Self {
+        Self {
+            main,
+            diff: None,
+            dialogs: HashMap::new(),
+            dialogs_opening: HashSet::new(),
+        }
+    }
+}
+
+/// Active modal dialogs and text prompt state.
+pub(crate) struct ModalsState {
+    pub(crate) pending_prompt: Option<PendingTextPrompt>,
+    pub(crate) prompt_branch_checkout: bool,
+    pub(crate) prompt_branch_overwrite: bool,
+    pub(crate) prompt_input: Entity<InputState>,
+    pub(crate) pending_reset: Option<PendingResetModal>,
+    pub(crate) pending_push: Option<PendingPushModal>,
+    pub(crate) pending_rebase: Option<PendingInteractiveRebaseModal>,
+    pub(crate) pending_remotes: Option<PendingRemotesModal>,
+    pub(crate) pending_confirm: Option<PendingConfirm>,
+    pub(crate) commit_compare: Option<CommitCompareModalState>,
+    pub(crate) branch_filter_modal: Option<PendingBranchFilterModal>,
+    pub(crate) patch_preview: Option<PatchPreviewState>,
+    pub(crate) revision_browser: Option<RevisionBrowserState>,
+}
+
+impl ModalsState {
+    pub(crate) fn new(prompt_input: Entity<InputState>) -> Self {
+        Self {
+            pending_prompt: None,
+            prompt_branch_checkout: true,
+            prompt_branch_overwrite: false,
+            prompt_input,
+            pending_reset: None,
+            pending_push: None,
+            pending_rebase: None,
+            pending_remotes: None,
+            pending_confirm: None,
+            commit_compare: None,
+            branch_filter_modal: None,
+            patch_preview: None,
+            revision_browser: None,
+        }
+    }
+}
+
+/// Diff viewer display options and popover menu toggles.
+pub(crate) struct DiffViewOptionsState {
+    pub(crate) view_mode: DiffViewMode,
+    pub(crate) highlight_mode: DiffHighlightMode,
+    pub(crate) highlight_menu_open: bool,
+    pub(crate) scope_menu_open: bool,
+    pub(crate) settings_menu_open: bool,
+    pub(crate) collapse_unchanged: bool,
+    pub(crate) show_blame: bool,
+    pub(crate) show_line_numbers: bool,
+    pub(crate) show_whitespaces: bool,
+    pub(crate) show_indent_guides: bool,
+    pub(crate) show_syntax: bool,
+    pub(crate) show_breadcrumbs: bool,
+    pub(crate) all_files_mode: bool,
+    pub(crate) soft_wrap: bool,
+    pub(crate) align_changes: bool,
+}
+
+impl Default for DiffViewOptionsState {
+    fn default() -> Self {
+        Self {
+            view_mode: DiffViewMode::SideBySide,
+            highlight_mode: DiffHighlightMode::Words,
+            highlight_menu_open: false,
+            scope_menu_open: false,
+            settings_menu_open: false,
+            collapse_unchanged: false,
+            show_blame: false,
+            show_line_numbers: true,
+            show_whitespaces: false,
+            show_indent_guides: false,
+            show_syntax: true,
+            show_breadcrumbs: false,
+            all_files_mode: false,
+            soft_wrap: false,
+            align_changes: true,
+        }
+    }
+}
+
+/// Side-by-side & unified Diff viewport layout, horizontal scroll, drag, and text selection state.
+pub(crate) struct DiffViewportState {
+    /// Left pane share in Side-by-Side Diff (`0.18..=0.82`, default `0.5`).
+    pub(crate) split_ratio: f32,
+    /// Active drag state for the Side-by-Side Diff center divider: `(start_x, start_ratio, pane_width_px)`.
+    pub(crate) split_drag: Option<(f32, f32, f32)>,
+    /// Horizontal scroll offsets (px) for left/right Side-by-Side Diff code panes.
+    pub(crate) left_scroll_x: f32,
+    pub(crate) right_scroll_x: f32,
+    /// Active drag state for Side-by-Side Diff horizontal scrollbar thumb:
+    /// `(is_right, start_mouse_x, start_scroll_x, max_scroll_x, track_travel_px)`.
+    pub(crate) hscroll_drag: Option<(bool, f32, f32, f32, f32)>,
+    /// Character-level text selection in the Diff viewer.
+    pub(crate) selection: Option<DiffTextSelection>,
+    /// Whether the user is currently dragging to select text in the Diff viewer.
+    pub(crate) selecting_lines: bool,
+    /// Measured window-space X origin of left/right/unified Diff code columns for character hit-testing.
+    pub(crate) left_code_origin_x: Rc<Cell<f32>>,
+    pub(crate) right_code_origin_x: Rc<Cell<f32>>,
+    pub(crate) unified_code_origin_x: Rc<Cell<f32>>,
+    /// Selected text in the Diff header (commit hash / relative path) for quick `Ctrl+C` copy.
+    pub(crate) selected_header_text: Option<String>,
+}
+
+impl DiffViewportState {
+    pub(crate) fn new(split_ratio: f32) -> Self {
+        Self {
+            split_ratio,
+            split_drag: None,
+            left_scroll_x: 0.0,
+            right_scroll_x: 0.0,
+            hscroll_drag: None,
+            selection: None,
+            selecting_lines: false,
+            left_code_origin_x: Rc::new(Cell::new(0.0)),
+            right_code_origin_x: Rc::new(Cell::new(0.0)),
+            unified_code_origin_x: Rc::new(Cell::new(0.0)),
+            selected_header_text: None,
         }
     }
 }

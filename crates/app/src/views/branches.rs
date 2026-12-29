@@ -464,13 +464,13 @@ impl GraftWindow {
                                 cx.stop_propagation();
                                 if let Some((name, is_remote)) = deletable_branch.clone() {
                                     if !is_remote {
-                                        this.pending_confirm =
+                                        this.modals.pending_confirm =
                                             Some(crate::workbench::PendingConfirm::DeleteBranch {
                                                 name,
                                             });
                                         cx.notify();
                                     } else if let Some((remote, branch)) = name.split_once('/') {
-                                        this.pending_confirm = Some(
+                                        this.modals.pending_confirm = Some(
                                             crate::workbench::PendingConfirm::DeleteRemoteBranch {
                                                 remote: remote.to_string(),
                                                 branch: branch.to_string(),
