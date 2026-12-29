@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::views::diff::{LineCaptures, highlight_text_lines, resolve_captures_style};
+use crate::views::diff::{LineCaptures, resolve_captures_style};
 use crate::workbench::{CenterTab, GraftWindow, run_bg};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -376,8 +376,9 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
     } else {
         all_lines
     };
-    let highlight_input = if truncated { lines.join("\n") } else { text };
-    let syntax_lines = highlight_text_lines(&highlight_input, language);
+    // Active text file tabs are bound to `IntCodeEditor` (`sync_file_editor_for_view`),
+    // which provides live Tree-sitter highlighting; avoid duplicate eager highlighting here.
+    let syntax_lines = Vec::new();
 
     CenterFileTab {
         rel_path: rel_path.to_string(),
@@ -3052,5 +3053,32 @@ mod tests {
             None,
             "Ignored child files must not tint tracked parent directories"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn load_readonly_file_tab_defers_syntax_highlighting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_path = dir.path().join("README.md");
+        std::fs::write(&file_path, "# Title\n\nSome `code` here.\n").expect("write");
+
+        let tab = load_readonly_file_tab(dir.path(), "README.md");
+        assert_eq!(tab.language, LanguageId::Markdown);
+        match tab.content {
+            FileViewerContent::Text {
+                lines,
+                syntax_lines,
+                total_lines,
+                truncated,
+            } => {
+                assert_eq!(total_lines, 3);
+                assert_eq!(lines.len(), 3);
+                assert!(!truncated);
+                assert!(
+                    syntax_lines.is_empty(),
+                    "load_readonly_file_tab should defer syntax highlighting to IntCodeEditor"
+                );
+            }
+            other => panic!("expected Text content, got {other:?}"),
+        }
     }
 }
