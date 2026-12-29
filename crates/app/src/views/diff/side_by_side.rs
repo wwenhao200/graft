@@ -170,16 +170,16 @@ impl GraftWindow {
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
         let cache = if self.diff_opts.show_syntax {
-            self.diff_syntax_cache.as_deref()
+            self.diff_data.syntax_cache.as_deref()
         } else {
             None
         };
-        let render_cache = self.diff_render_cache.as_deref();
-        let working_info = match &self.diff_source {
+        let render_cache = self.diff_data.render_cache.as_deref();
+        let working_info = match &self.diff_data.source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
         };
-        let active_rel_path: String = match &self.diff_source {
+        let active_rel_path: String = match &self.diff_data.source {
             DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                 path.clone()
             }
@@ -345,7 +345,7 @@ impl GraftWindow {
                 let r_syn = resolve_line_syntax(cache, true, row.right_line_no, Theme::global(cx));
 
                 let r_blame_text = if self.diff_opts.show_blame {
-                    format_blame_gutter(&self.diff_blame_lines, row.right_line_no)
+                    format_blame_gutter(&self.diff_data.blame_lines, row.right_line_no)
                 } else {
                     String::new()
                 };
@@ -520,7 +520,7 @@ impl GraftWindow {
                             let bg_hex = blame_bg(row.right_line_no, r_changed);
                             let blame_entry = row
                                 .right_line_no
-                                .and_then(|ln| self.diff_blame_lines.get(&ln))
+                                .and_then(|ln| self.diff_data.blame_lines.get(&ln))
                                 .cloned();
                             let tip_path = active_rel_path.clone();
                             el.child(
@@ -1154,7 +1154,7 @@ impl GraftWindow {
         let t = p.tokens;
         let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
         let cache = if self.diff_opts.show_syntax {
-            self.diff_syntax_cache.as_deref()
+            self.diff_data.syntax_cache.as_deref()
         } else {
             None
         };

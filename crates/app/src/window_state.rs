@@ -7,16 +7,21 @@
 
 use crate::config::AppSettings;
 use gpui_kit::component::input::{EditorState, InputState, TextareaState};
-use gpui_kit::{AnyWindowHandle, Entity, Pixels, Point, UniformListScrollHandle};
+use gpui_kit::{AnyWindowHandle, Entity, Pixels, Point, ScrollHandle, UniformListScrollHandle};
+use graft_agent_manager::presets::DetectedAgentPreset;
+use graft_agent_manager::runner::AgentProcessHandle;
+use graft_agent_manager::runtime::AgentRuntime;
 use graft_diff_engine::merge::MergeSession;
-use graft_git_core::ops;
-use graft_git_core::pool::ChangeKind;
+use graft_diff_engine::{DiffHunk, DiffOptions};
+use graft_git_core::ops::{self, ReflogEntry};
+use graft_git_core::pool::{ChangeKind, CommitDetails};
 use graft_git_core::worktree::WorktreeRemovalGuard;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SearchEverywhereScope {
@@ -1100,4 +1105,155 @@ impl DiffViewportState {
             selected_header_text: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DiffStagedScope {
+    Unstaged,
+    Staged,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DiffSource {
+    None,
+    WorkingFile {
+        path: String,
+        scope: DiffStagedScope,
+        has_both_staged_and_unstaged: bool,
+        old_bytes: Vec<u8>,
+        new_bytes: Vec<u8>,
+    },
+    CommitFile {
+        path: String,
+        old_bytes: Vec<u8>,
+        new_bytes: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum DiffContent {
+    Empty,
+    Binary,
+    LfsPointer,
+    Hunks(Vec<DiffHunk>),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GitCommandLogEntry {
+    pub timestamp_secs: u64,
+    pub command: String,
+    pub output: String,
+    pub ok: bool,
+}
+
+/// Selected commit(s), cached commit details, and bounded commit file-pair LRU cache.
+pub(crate) struct CommitSelectionState {
+    pub(crate) selected_oid: Option<String>,
+    pub(crate) selected_oids: Vec<String>,
+    pub(crate) anchor_oid: Option<String>,
+    pub(crate) details: Option<CommitDetails>,
+    pub(crate) selected_file: Option<String>,
+    pub(crate) details_cache: VecDeque<(String, CommitDetails)>,
+    #[allow(clippy::type_complexity)]
+    pub(crate) file_pair_cache: VecDeque<((String, String), (Vec<u8>, Vec<u8>))>,
+}
+
+impl Default for CommitSelectionState {
+    fn default() -> Self {
+        Self {
+            selected_oid: None,
+            selected_oids: Vec::new(),
+            anchor_oid: None,
+            details: None,
+            selected_file: None,
+            details_cache: VecDeque::with_capacity(32),
+            file_pair_cache: VecDeque::with_capacity(16),
+        }
+    }
+}
+
+/// Active diff source, parsed hunks, syntax/render caches, blame lines, and continuous-diff state.
+pub(crate) struct DiffContentState {
+    pub(crate) request_seq: u64,
+    pub(crate) compare_labels: Option<(String, String)>,
+    pub(crate) options: DiffOptions,
+    pub(crate) source: DiffSource,
+    pub(crate) content: DiffContent,
+    pub(crate) syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
+    pub(crate) render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
+    pub(crate) blame_lines: HashMap<usize, ops::BlameLine>,
+    pub(crate) blame_loaded_for: Option<String>,
+    pub(crate) continuous_state: Option<crate::views::diff::MultiFileDiffState>,
+    pub(crate) continuous_scroll_handle: UniformListScrollHandle,
+    pub(crate) continuous_top_row: Rc<Cell<usize>>,
+    pub(crate) continuous_generation: u64,
+    pub(crate) active_hunk_idx: usize,
+    pub(crate) body_scroll_handle: ScrollHandle,
+}
+
+impl Default for DiffContentState {
+    fn default() -> Self {
+        Self {
+            request_seq: 0,
+            compare_labels: None,
+            options: DiffOptions {
+                context_lines: 100_000,
+                ..DiffOptions::default()
+            },
+            source: DiffSource::None,
+            content: DiffContent::Empty,
+            syntax_cache: None,
+            render_cache: None,
+            blame_lines: HashMap::new(),
+            blame_loaded_for: None,
+            continuous_state: None,
+            continuous_scroll_handle: UniformListScrollHandle::new(),
+            continuous_top_row: Rc::new(Cell::new(0)),
+            continuous_generation: 0,
+            active_hunk_idx: 0,
+            body_scroll_handle: ScrollHandle::new(),
+        }
+    }
+}
+
+/// Managed agent runtime handles, detected presets, wake channel, and input state.
+pub(crate) struct AgentRuntimeState {
+    pub(crate) selected_id: Option<String>,
+    pub(crate) next_seq: usize,
+    pub(crate) handles: HashMap<String, AgentProcessHandle>,
+    pub(crate) wake_tx: UnboundedSender<String>,
+    pub(crate) detected_presets: Vec<DetectedAgentPreset>,
+    pub(crate) herdr_runtime: Arc<dyn AgentRuntime>,
+    pub(crate) input: Entity<InputState>,
+}
+
+impl AgentRuntimeState {
+    pub(crate) fn new(
+        wake_tx: UnboundedSender<String>,
+        detected_presets: Vec<DetectedAgentPreset>,
+        herdr_runtime: Arc<dyn AgentRuntime>,
+        input: Entity<InputState>,
+    ) -> Self {
+        Self {
+            selected_id: None,
+            next_seq: 1,
+            handles: HashMap::new(),
+            wake_tx,
+            detected_presets,
+            herdr_runtime,
+            input,
+        }
+    }
+}
+
+/// Repository auxiliary metadata (stashes, shelves, tags, remotes, op state, reflog, console logs).
+#[derive(Default)]
+pub(crate) struct RepoDataState {
+    pub(crate) stashes: Vec<ops::StashEntry>,
+    pub(crate) shelves: Vec<ops::ShelfEntry>,
+    pub(crate) tags: Vec<String>,
+    pub(crate) op_state: Option<ops::RepoOperationState>,
+    pub(crate) remotes: Vec<(String, String)>,
+    pub(crate) reflog_entries: Vec<ReflogEntry>,
+    pub(crate) console_logs: VecDeque<GitCommandLogEntry>,
 }

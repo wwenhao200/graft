@@ -10,11 +10,12 @@ use crate::config::{
 };
 pub(crate) use crate::window_state::{
     ActiveBlamePopover, ChangesGroupKind, ChangesSelection, CommitCompareModalState,
-    CommitDateFilter, DiagnosticsTab, DialogWindowKind, DiffHighlightMode, DiffTextSelection,
-    DiffViewMode, LogColumn, MergeSyntaxCache, PatchPreviewState, PendingBranchFilterModal,
-    PendingConfirm, PendingInteractiveRebaseModal, PendingPushModal, PendingRemotesModal,
-    PendingResetModal, PendingTextPrompt, RevisionBrowserState, SearchEverywhereScope,
-    SettingsCategory, SettingsDropdown, WelcomeNav,
+    CommitDateFilter, DiagnosticsTab, DialogWindowKind, DiffContent, DiffHighlightMode, DiffSource,
+    DiffStagedScope, DiffTextSelection, DiffViewMode, GitCommandLogEntry, LogColumn,
+    MergeSyntaxCache, PatchPreviewState, PendingBranchFilterModal, PendingConfirm,
+    PendingInteractiveRebaseModal, PendingPushModal, PendingRemotesModal, PendingResetModal,
+    PendingTextPrompt, RevisionBrowserState, SearchEverywhereScope, SettingsCategory,
+    SettingsDropdown, WelcomeNav,
 };
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::Root;
@@ -33,7 +34,7 @@ use graft_diff_engine::{
     DiffHunk, DiffOptions, build_unified_hunks, format_hunk_patch, format_line_patch,
     is_binary_or_non_utf8, is_git_lfs_pointer,
 };
-use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken, ReflogEntry};
+use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken};
 use graft_git_core::pool::{ChangeKind, CommitDetails, FileStatusEntry, GitReadPool};
 use graft_git_core::watch::should_ignore_watch_path;
 use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRemovalGuard};
@@ -47,7 +48,7 @@ use graft_ui_shell::{
 };
 use graft_views::WorkbenchState;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -176,45 +177,6 @@ pub(crate) fn watched_directories(repo_root: &Path, active_wt: &Path) -> Vec<Pat
 
 pub(crate) fn clamp_palette_index(idx: usize, count: usize) -> usize {
     if count == 0 { 0 } else { idx.min(count - 1) }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiffStagedScope {
-    Unstaged,
-    Staged,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum DiffSource {
-    None,
-    WorkingFile {
-        path: String,
-        scope: DiffStagedScope,
-        has_both_staged_and_unstaged: bool,
-        old_bytes: Vec<u8>,
-        new_bytes: Vec<u8>,
-    },
-    CommitFile {
-        path: String,
-        old_bytes: Vec<u8>,
-        new_bytes: Vec<u8>,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum DiffContent {
-    Empty,
-    Binary,
-    LfsPointer,
-    Hunks(Vec<DiffHunk>),
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct GitCommandLogEntry {
-    pub timestamp_secs: u64,
-    pub command: String,
-    pub output: String,
-    pub ok: bool,
 }
 
 /// Count dirty working-tree files for status bar display, strictly excluding `ChangeKind::Ignored`.
@@ -448,11 +410,9 @@ pub struct GraftWindow {
     pub(crate) bg_rt: Arc<tokio::runtime::Runtime>,
     pub(crate) is_loading: bool,
     pub(crate) reload_pending: bool,
-    pub(crate) diff_request_seq: u64,
     pub(crate) has_more_commits: bool,
     pub(crate) is_loading_more_commits: bool,
     pub(crate) commit_log_auto_load_watermark: usize,
-    pub(crate) diff_compare_labels: Option<(String, String)>,
     pub(crate) commit_log_filter: crate::window_state::CommitLogFilterState,
     pub(crate) active_toast: Option<ToastNotification>,
     pub(crate) toast_seq: u64,
@@ -460,41 +420,17 @@ pub struct GraftWindow {
     pub(crate) status_message: String,
 
     // Selection & Diff / Commit Inspection state
-    pub(crate) selected_commit_oid: Option<String>,
-    pub(crate) selected_commit_oids: Vec<String>,
-    pub(crate) selected_commit_anchor_oid: Option<String>,
-    pub(crate) selected_commit_details: Option<CommitDetails>,
-    pub(crate) selected_commit_file: Option<String>,
-    pub(crate) commit_details_cache: VecDeque<(String, CommitDetails)>,
-    #[allow(clippy::type_complexity)]
-    pub(crate) commit_file_pair_cache: VecDeque<((String, String), (Vec<u8>, Vec<u8>))>,
+    pub(crate) commit_selection: crate::window_state::CommitSelectionState,
     pub(crate) selected_file_path: Option<String>,
-    pub(crate) selected_agent_id: Option<String>,
     pub(crate) diff_opts: crate::window_state::DiffViewOptionsState,
     pub(crate) diff_viewport: crate::window_state::DiffViewportState,
-    pub(crate) diff_options: DiffOptions,
-    pub(crate) diff_source: DiffSource,
-    pub(crate) diff_content: DiffContent,
-    pub(crate) diff_syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
-    pub(crate) diff_render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
+    pub(crate) diff_data: crate::window_state::DiffContentState,
     pub(crate) commit_log_render_cache:
         std::cell::RefCell<Option<crate::views::commit_log::CommitLogRenderCache>>,
     pub(crate) file_viewer_scroll_handle: UniformListScrollHandle,
-    pub(crate) diff_blame_lines: HashMap<usize, ops::BlameLine>,
-    pub(crate) diff_blame_loaded_for: Option<String>,
     pub(crate) welcome: crate::window_state::WelcomeState,
-    pub(crate) stashes: Vec<ops::StashEntry>,
-    pub(crate) shelves: Vec<ops::ShelfEntry>,
-    pub(crate) tags: Vec<String>,
+    pub(crate) repo_data: crate::window_state::RepoDataState,
     pub(crate) modals: crate::window_state::ModalsState,
-    pub(crate) repo_op_state: Option<ops::RepoOperationState>,
-    pub(crate) remotes: Vec<(String, String)>,
-    pub(crate) diff_continuous_state: Option<crate::views::diff::MultiFileDiffState>,
-    pub(crate) diff_continuous_scroll_handle: UniformListScrollHandle,
-    pub(crate) diff_continuous_top_row: std::rc::Rc<std::cell::Cell<usize>>,
-    pub(crate) diff_continuous_generation: u64,
-    pub(crate) diff_active_hunk_idx: usize,
-    pub(crate) diff_body_scroll_handle: ScrollHandle,
     pub(crate) commit_details_ui: crate::window_state::CommitDetailsUiState,
     pub(crate) push_split_drag: Option<(f32, f32)>,
     /// Saved `(left_panel, right_panel)` state for double-clicking an editor tab to hide/restore side docks.
@@ -508,8 +444,6 @@ pub struct GraftWindow {
     pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
     pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
     pub(crate) terminal_launcher: crate::window_state::TerminalLauncherState,
-    pub(crate) detected_agent_presets: Vec<graft_agent_manager::presets::DetectedAgentPreset>,
-    pub(crate) herdr_runtime: Arc<dyn graft_agent_manager::runtime::AgentRuntime>,
     pub(crate) active_center_tab: CenterTab,
     pub(crate) project_tree: crate::window_state::ProjectTreeState,
     pub(crate) file_find: crate::window_state::FileViewerFindState,
@@ -522,11 +456,7 @@ pub struct GraftWindow {
     pub(crate) commit_composer: crate::window_state::CommitComposerState,
 
     // Agents / Console / Reflog state
-    pub(crate) next_agent_seq: usize,
-    pub(crate) agent_handles: HashMap<String, AgentProcessHandle>,
-    pub(crate) agent_wake_tx: UnboundedSender<String>,
-    pub(crate) console_logs: VecDeque<GitCommandLogEntry>,
-    pub(crate) reflog_entries: Vec<ReflogEntry>,
+    pub(crate) agents: crate::window_state::AgentRuntimeState,
 
     // 3-Way Merge state
     pub(crate) merge: crate::window_state::MergeState,
@@ -552,7 +482,6 @@ pub struct GraftWindow {
     pub(crate) last_shift_down: bool,
     pub(crate) worktree_branch_input: Entity<InputState>,
     pub(crate) worktree_template_input: Entity<InputState>,
-    pub(crate) agent_input: Entity<InputState>,
 
     // Isolated GPUI child view entities (pane-local repaints never invalidate GraftWindow)
     pub(crate) commit_log_view: Entity<crate::views::commit_log::CommitLogView>,
@@ -917,11 +846,9 @@ impl GraftWindow {
             bg_rt,
             is_loading: false,
             reload_pending: false,
-            diff_request_seq: 0,
             has_more_commits: false,
             is_loading_more_commits: false,
             commit_log_auto_load_watermark: 0,
-            diff_compare_labels: None,
             commit_log_filter: crate::window_state::CommitLogFilterState::new(
                 commit_log_filter_input,
                 initial_log_search_history,
@@ -934,42 +861,16 @@ impl GraftWindow {
             } else {
                 translate("project.no_repo")
             },
-            selected_commit_oid: None,
-            selected_commit_oids: Vec::new(),
-            selected_commit_anchor_oid: None,
-            selected_commit_details: None,
-            selected_commit_file: None,
-            commit_details_cache: VecDeque::with_capacity(32),
-            commit_file_pair_cache: VecDeque::with_capacity(16),
+            commit_selection: crate::window_state::CommitSelectionState::default(),
             selected_file_path: None,
-            selected_agent_id: None,
             diff_opts: crate::window_state::DiffViewOptionsState::default(),
             diff_viewport: crate::window_state::DiffViewportState::new(initial_diff_split_ratio),
-            diff_options: DiffOptions {
-                context_lines: 100_000,
-                ..DiffOptions::default()
-            },
-            diff_source: DiffSource::None,
-            diff_content: DiffContent::Empty,
-            diff_syntax_cache: None,
-            diff_render_cache: None,
+            diff_data: crate::window_state::DiffContentState::default(),
             commit_log_render_cache: std::cell::RefCell::new(None),
             file_viewer_scroll_handle: UniformListScrollHandle::new(),
-            diff_blame_lines: HashMap::new(),
-            diff_blame_loaded_for: None,
             welcome: crate::window_state::WelcomeState::new(welcome_search_input),
-            stashes: Vec::new(),
-            shelves: Vec::new(),
-            tags: Vec::new(),
+            repo_data: crate::window_state::RepoDataState::default(),
             modals: crate::window_state::ModalsState::new(prompt_input),
-            repo_op_state: None,
-            remotes: Vec::new(),
-            diff_continuous_state: None,
-            diff_continuous_scroll_handle: UniformListScrollHandle::new(),
-            diff_continuous_top_row: std::rc::Rc::new(std::cell::Cell::new(0)),
-            diff_continuous_generation: 0,
-            diff_active_hunk_idx: 0,
-            diff_body_scroll_handle: ScrollHandle::new(),
             commit_details_ui: crate::window_state::CommitDetailsUiState::default(),
             push_split_drag: None,
             saved_side_panels: None,
@@ -981,8 +882,6 @@ impl GraftWindow {
             open_file_tabs: Vec::new(),
             open_terminal_tabs: Vec::new(),
             terminal_launcher: crate::window_state::TerminalLauncherState::default(),
-            detected_agent_presets: graft_agent_manager::presets::detect_installed_presets(),
-            herdr_runtime: Arc::new(graft_agent_manager::runtime::LocalProcessRuntime::new()),
             active_center_tab: CenterTab::GitLog,
             project_tree: crate::window_state::ProjectTreeState::default(),
             file_find: crate::window_state::FileViewerFindState::new(
@@ -998,11 +897,12 @@ impl GraftWindow {
                 commit_input,
                 commit_author_input,
             ),
-            next_agent_seq: 1,
-            agent_handles: HashMap::new(),
-            agent_wake_tx,
-            console_logs: VecDeque::new(),
-            reflog_entries: Vec::new(),
+            agents: crate::window_state::AgentRuntimeState::new(
+                agent_wake_tx,
+                graft_agent_manager::presets::detect_installed_presets(),
+                Arc::new(graft_agent_manager::runtime::LocalProcessRuntime::new()),
+                agent_input,
+            ),
             merge: crate::window_state::MergeState::new(merge_editor),
             file_editor: crate::window_state::FileEditorState::new(file_editor),
             diff_right_editor: crate::window_state::DiffRightEditorState::new(diff_right_editor),
@@ -1018,7 +918,6 @@ impl GraftWindow {
             last_shift_down: false,
             worktree_branch_input,
             worktree_template_input,
-            agent_input,
             commit_log_view,
             diff_viewer_pane,
             diff_only_viewer_pane,
@@ -1099,7 +998,7 @@ impl GraftWindow {
             .await;
             if let Ok(Some(runtime)) = probed {
                 let _ = this.update(cx, |this, cx| {
-                    this.herdr_runtime = runtime;
+                    this.agents.herdr_runtime = runtime;
                     this.reattach_herdr_sessions(cx);
                     cx.notify();
                 });
@@ -1230,7 +1129,8 @@ impl GraftWindow {
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .agent_input
+                .agents
+                .input
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -1299,10 +1199,10 @@ impl GraftWindow {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        if self.console_logs.len() >= MAX_CONSOLE_ENTRIES {
-            self.console_logs.pop_front();
+        if self.repo_data.console_logs.len() >= MAX_CONSOLE_ENTRIES {
+            self.repo_data.console_logs.pop_front();
         }
-        self.console_logs.push_back(GitCommandLogEntry {
+        self.repo_data.console_logs.push_back(GitCommandLogEntry {
             timestamp_secs: ts,
             command,
             output,
@@ -1368,7 +1268,7 @@ impl GraftWindow {
             1 + u32::from(self.windows.diff.is_some()) + self.windows.dialogs.len() as u32;
         graft_observability::set_open_windows(open_windows);
         graft_observability::set_active_ptys(
-            (self.open_terminal_tabs.len() + self.agent_handles.len()) as u32,
+            (self.open_terminal_tabs.len() + self.agents.handles.len()) as u32,
         );
         let status_entries = self
             .workbench
@@ -1777,7 +1677,7 @@ impl GraftWindow {
         let reload_commit_limit =
             commit_log_reload_limit(self.workbench.commits.len(), COMMIT_LOG_PAGE_SIZE);
         let stream_progressively = self.workbench.commits.is_empty();
-        let active_diff_req = match &self.diff_source {
+        let active_diff_req = match &self.diff_data.source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
         };
@@ -1903,20 +1803,20 @@ impl GraftWindow {
                     view.workbench.update_worktree_status(active, status);
                 }
                 if let Some(diff_update) = refreshed_diff {
-                    let still_same_working_file = match (&view.diff_source, &diff_update) {
+                    let still_same_working_file = match (&view.diff_data.source, &diff_update) {
                         (
                             DiffSource::WorkingFile { path: cur_path, .. },
                             Some((upd_path, _, _, _, _)),
-                        ) => cur_path == upd_path && view.selected_commit_details.is_none(),
+                        ) => cur_path == upd_path && view.commit_selection.details.is_none(),
                         (DiffSource::WorkingFile { .. }, None) => {
-                            view.selected_commit_details.is_none()
+                            view.commit_selection.details.is_none()
                         }
                         _ => false,
                     };
                     if still_same_working_file {
                         match diff_update {
                             Some((path, scope, has_both, old_bytes, new_bytes)) => {
-                                view.diff_source = DiffSource::WorkingFile {
+                                view.diff_data.source = DiffSource::WorkingFile {
                                     path,
                                     scope,
                                     has_both_staged_and_unstaged: has_both,
@@ -1927,12 +1827,12 @@ impl GraftWindow {
                                 view.load_diff_blame_if_needed(cx);
                             }
                             None => {
-                                view.diff_source = DiffSource::None;
-                                view.diff_content = DiffContent::Empty;
-                                view.diff_syntax_cache = None;
-                                view.diff_render_cache = None;
-                                view.diff_blame_lines.clear();
-                                view.diff_blame_loaded_for = None;
+                                view.diff_data.source = DiffSource::None;
+                                view.diff_data.content = DiffContent::Empty;
+                                view.diff_data.syntax_cache = None;
+                                view.diff_data.render_cache = None;
+                                view.diff_data.blame_lines.clear();
+                                view.diff_data.blame_loaded_for = None;
                             }
                         }
                     }
@@ -1943,7 +1843,7 @@ impl GraftWindow {
                 if view.commit_composer.panel_tab == 2 {
                     view.load_stashes(cx);
                 }
-                if view.branch_picker.open || !view.tags.is_empty() {
+                if view.branch_picker.open || !view.repo_data.tags.is_empty() {
                     view.load_tags(cx);
                     view.load_submodules(cx);
                 }
@@ -2116,7 +2016,7 @@ impl GraftWindow {
         let include_ignored = self.state.changes_show_ignored;
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
-        let active_diff_req = match &self.diff_source {
+        let active_diff_req = match &self.diff_data.source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
         };
@@ -2165,20 +2065,20 @@ impl GraftWindow {
                 view.workbench.update_worktree_status(wt, status);
                 view.sync_status_after_worktree_change();
                 if let Some(diff_update) = refreshed_diff {
-                    let still_same_working_file = match (&view.diff_source, &diff_update) {
+                    let still_same_working_file = match (&view.diff_data.source, &diff_update) {
                         (
                             DiffSource::WorkingFile { path: cur_path, .. },
                             Some((upd_path, _, _, _, _)),
-                        ) => cur_path == upd_path && view.selected_commit_details.is_none(),
+                        ) => cur_path == upd_path && view.commit_selection.details.is_none(),
                         (DiffSource::WorkingFile { .. }, None) => {
-                            view.selected_commit_details.is_none()
+                            view.commit_selection.details.is_none()
                         }
                         _ => false,
                     };
                     if still_same_working_file {
                         match diff_update {
                             Some((path, scope, has_both, old_bytes, new_bytes)) => {
-                                view.diff_source = DiffSource::WorkingFile {
+                                view.diff_data.source = DiffSource::WorkingFile {
                                     path,
                                     scope,
                                     has_both_staged_and_unstaged: has_both,
@@ -2189,12 +2089,12 @@ impl GraftWindow {
                                 view.load_diff_blame_if_needed(cx);
                             }
                             None => {
-                                view.diff_source = DiffSource::None;
-                                view.diff_content = DiffContent::Empty;
-                                view.diff_syntax_cache = None;
-                                view.diff_render_cache = None;
-                                view.diff_blame_lines.clear();
-                                view.diff_blame_loaded_for = None;
+                                view.diff_data.source = DiffSource::None;
+                                view.diff_data.content = DiffContent::Empty;
+                                view.diff_data.syntax_cache = None;
+                                view.diff_data.render_cache = None;
+                                view.diff_data.blame_lines.clear();
+                                view.diff_data.blame_loaded_for = None;
                             }
                         }
                     }
@@ -2225,7 +2125,7 @@ impl GraftWindow {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
-                view.reflog_entries = entries;
+                view.repo_data.reflog_entries = entries;
                 cx.notify();
             });
         })
@@ -2291,16 +2191,19 @@ impl GraftWindow {
 
     fn cache_commit_details(&mut self, oid: String, details: CommitDetails) {
         if let Some(pos) = self
-            .commit_details_cache
+            .commit_selection
+            .details_cache
             .iter()
             .position(|(k, _)| k == &oid)
         {
-            self.commit_details_cache.remove(pos);
+            self.commit_selection.details_cache.remove(pos);
         }
-        if self.commit_details_cache.len() >= 32 {
-            self.commit_details_cache.pop_front();
+        if self.commit_selection.details_cache.len() >= 32 {
+            self.commit_selection.details_cache.pop_front();
         }
-        self.commit_details_cache.push_back((oid, details));
+        self.commit_selection
+            .details_cache
+            .push_back((oid, details));
     }
 
     fn cache_commit_file_pair(&mut self, key: (String, String), pair: (Vec<u8>, Vec<u8>)) {
@@ -2312,26 +2215,28 @@ impl GraftWindow {
             return;
         }
         if let Some(pos) = self
-            .commit_file_pair_cache
+            .commit_selection
+            .file_pair_cache
             .iter()
             .position(|(k, _)| k == &key)
         {
-            self.commit_file_pair_cache.remove(pos);
+            self.commit_selection.file_pair_cache.remove(pos);
         }
         let mut total_bytes: usize = self
-            .commit_file_pair_cache
+            .commit_selection
+            .file_pair_cache
             .iter()
             .map(|(_, (a, b))| a.len() + b.len())
             .sum();
-        while self.commit_file_pair_cache.len() >= 16
+        while self.commit_selection.file_pair_cache.len() >= 16
             || (total_bytes + incoming_bytes > MAX_COMMIT_FILE_PAIR_CACHE_BYTES
-                && !self.commit_file_pair_cache.is_empty())
+                && !self.commit_selection.file_pair_cache.is_empty())
         {
-            if let Some((_, (a, b))) = self.commit_file_pair_cache.pop_front() {
+            if let Some((_, (a, b))) = self.commit_selection.file_pair_cache.pop_front() {
                 total_bytes = total_bytes.saturating_sub(a.len() + b.len());
             }
         }
-        self.commit_file_pair_cache.push_back((key, pair));
+        self.commit_selection.file_pair_cache.push_back((key, pair));
     }
 
     fn load_commit_file_diff_async(
@@ -2343,14 +2248,15 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let cached_pair = self
-            .commit_file_pair_cache
+            .commit_selection
+            .file_pair_cache
             .iter()
             .find(|((k_oid, k_path), _)| k_oid == &oid && k_path == &path)
             .map(|(_, pair)| pair.clone());
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
-        let diff_options = self.diff_options;
+        let diff_options = self.diff_data.options;
         let oid_bg = oid.clone();
         let path_bg = path.clone();
 
@@ -2373,21 +2279,21 @@ impl GraftWindow {
             .ok();
 
             let _ = this.update(cx, |view, cx| {
-                if view.diff_request_seq != req_seq {
+                if view.diff_data.request_seq != req_seq {
                     return;
                 }
                 if let Some((pair, was_cached, content, syntax, render_cache)) = result {
                     if !was_cached {
                         view.cache_commit_file_pair((oid.clone(), path.clone()), pair.clone());
                     }
-                    view.diff_source = DiffSource::CommitFile {
+                    view.diff_data.source = DiffSource::CommitFile {
                         path: path.clone(),
                         old_bytes: pair.0,
                         new_bytes: pair.1,
                     };
-                    view.diff_content = content;
-                    view.diff_syntax_cache = syntax;
-                    view.diff_render_cache = render_cache;
+                    view.diff_data.content = content;
+                    view.diff_data.syntax_cache = syntax;
+                    view.diff_data.render_cache = render_cache;
                     if view.diff_opts.show_blame {
                         view.load_diff_blame_if_needed(cx);
                     }
@@ -2403,8 +2309,8 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_commit(&mut self, oid: String, cx: &mut Context<Self>) {
-        self.selected_commit_oids = vec![oid.clone()];
-        self.selected_commit_anchor_oid = Some(oid.clone());
+        self.commit_selection.selected_oids = vec![oid.clone()];
+        self.commit_selection.anchor_oid = Some(oid.clone());
         self.select_commit_primary_only(oid, cx);
     }
 
@@ -2418,9 +2324,10 @@ impl GraftWindow {
     ) {
         if shift {
             let anchor = self
-                .selected_commit_anchor_oid
+                .commit_selection
+                .anchor_oid
                 .clone()
-                .or_else(|| self.selected_commit_oid.clone());
+                .or_else(|| self.commit_selection.selected_oid.clone());
             if let Some(anchor_oid) = anchor {
                 let commits = &self.workbench.commits;
                 if let (Some(a_idx), Some(b_idx)) = (
@@ -2436,7 +2343,7 @@ impl GraftWindow {
                     } else {
                         (b_idx, a_idx)
                     };
-                    self.selected_commit_oids = visible_indices[lo..=hi]
+                    self.commit_selection.selected_oids = visible_indices[lo..=hi]
                         .iter()
                         .filter_map(|&idx| commits.get(idx).map(|c| c.oid.clone()))
                         .collect();
@@ -2460,9 +2367,10 @@ impl GraftWindow {
     ) {
         if shift {
             let anchor = self
-                .selected_commit_anchor_oid
+                .commit_selection
+                .anchor_oid
                 .clone()
-                .or_else(|| self.selected_commit_oid.clone());
+                .or_else(|| self.commit_selection.selected_oid.clone());
             if let Some(anchor_oid) = anchor
                 && let (Some(a_idx), Some(b_idx)) = (
                     visible_oids.iter().position(|x| x == &anchor_oid),
@@ -2474,7 +2382,7 @@ impl GraftWindow {
                 } else {
                     (b_idx, a_idx)
                 };
-                self.selected_commit_oids = visible_oids[lo..=hi].to_vec();
+                self.commit_selection.selected_oids = visible_oids[lo..=hi].to_vec();
                 self.select_commit_primary_only(oid, cx);
                 return;
             }
@@ -2482,11 +2390,16 @@ impl GraftWindow {
             return;
         }
         if ctrl_or_cmd {
-            if let Some(pos) = self.selected_commit_oids.iter().position(|x| x == &oid) {
-                if self.selected_commit_oids.len() > 1 {
-                    self.selected_commit_oids.remove(pos);
-                    if self.selected_commit_oid.as_deref() == Some(oid.as_str())
-                        && let Some(next_oid) = self.selected_commit_oids.last().cloned()
+            if let Some(pos) = self
+                .commit_selection
+                .selected_oids
+                .iter()
+                .position(|x| x == &oid)
+            {
+                if self.commit_selection.selected_oids.len() > 1 {
+                    self.commit_selection.selected_oids.remove(pos);
+                    if self.commit_selection.selected_oid.as_deref() == Some(oid.as_str())
+                        && let Some(next_oid) = self.commit_selection.selected_oids.last().cloned()
                     {
                         self.select_commit_primary_only(next_oid, cx);
                     } else {
@@ -2496,8 +2409,8 @@ impl GraftWindow {
                     cx.notify();
                 }
             } else {
-                self.selected_commit_oids.push(oid.clone());
-                self.selected_commit_anchor_oid = Some(oid.clone());
+                self.commit_selection.selected_oids.push(oid.clone());
+                self.commit_selection.anchor_oid = Some(oid.clone());
                 self.select_commit_primary_only(oid, cx);
             }
             return;
@@ -2508,9 +2421,9 @@ impl GraftWindow {
     fn select_commit_primary_only(&mut self, oid: String, cx: &mut Context<Self>) {
         let short = &oid[..oid.len().min(8)];
         crate::logging::record_breadcrumb(format!("select_commit oid={short}"));
-        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
-        let req_seq = self.diff_request_seq;
-        self.selected_commit_oid = Some(oid.clone());
+        self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
+        let req_seq = self.diff_data.request_seq;
+        self.commit_selection.selected_oid = Some(oid.clone());
         self.selected_file_path = None;
         self.commit_details_ui.trailers_expanded = false;
         self.commit_details_ui.collapsed_file_dirs.clear();
@@ -2523,23 +2436,24 @@ impl GraftWindow {
         // Phase 0 (0ms): check bounded LRU cache first, else populate instant preliminary metadata
         // from the already-loaded CommitNode so the right-side header renders immediately.
         if let Some(cached) = self
-            .commit_details_cache
+            .commit_selection
+            .details_cache
             .iter()
             .find(|(k, _)| k == &oid)
             .map(|(_, d)| d.clone())
         {
             let first_file = cached.files.first().map(|f| f.path.clone());
-            self.selected_commit_details = Some(cached);
-            self.selected_commit_file = first_file.clone();
+            self.commit_selection.details = Some(cached);
+            self.commit_selection.selected_file = first_file.clone();
             if let Some(path) = first_file {
                 self.load_commit_file_diff_async(oid, path, req_seq, false, cx);
             } else {
-                self.diff_source = DiffSource::None;
-                self.diff_content = DiffContent::Empty;
-                self.diff_syntax_cache = None;
-                self.diff_render_cache = None;
-                self.diff_blame_lines.clear();
-                self.diff_blame_loaded_for = None;
+                self.diff_data.source = DiffSource::None;
+                self.diff_data.content = DiffContent::Empty;
+                self.diff_data.syntax_cache = None;
+                self.diff_data.render_cache = None;
+                self.diff_data.blame_lines.clear();
+                self.diff_data.blame_loaded_for = None;
             }
             self.sync_continuous_diff_state(cx);
             cx.notify();
@@ -2547,7 +2461,7 @@ impl GraftWindow {
         }
 
         if let Some(node) = self.workbench.commits.iter().find(|n| n.oid == oid) {
-            self.selected_commit_details = Some(CommitDetails {
+            self.commit_selection.details = Some(CommitDetails {
                 oid: node.oid.clone(),
                 parents: node.parents.clone(),
                 author: node.author.clone(),
@@ -2556,7 +2470,7 @@ impl GraftWindow {
                 body: String::new(),
                 files: Vec::new(),
             });
-            self.selected_commit_file = None;
+            self.commit_selection.selected_file = None;
             cx.notify();
         }
 
@@ -2575,24 +2489,24 @@ impl GraftWindow {
             .flatten();
 
             let _ = this.update(cx, |view, cx| {
-                if view.diff_request_seq != req_seq {
+                if view.diff_data.request_seq != req_seq {
                     return;
                 }
                 if let Some(details) = details {
                     let first_file = details.files.first().map(|f| f.path.clone());
                     view.cache_commit_details(oid.clone(), details.clone());
-                    view.selected_commit_details = Some(details);
-                    view.selected_commit_file = first_file.clone();
+                    view.commit_selection.details = Some(details);
+                    view.commit_selection.selected_file = first_file.clone();
                     if let Some(path) = first_file {
                         // Phase 2: concurrent blob fetch + off-UI-thread diff & Tree-sitter parse.
                         view.load_commit_file_diff_async(oid, path, req_seq, false, cx);
                     } else {
-                        view.diff_source = DiffSource::None;
-                        view.diff_content = DiffContent::Empty;
-                        view.diff_syntax_cache = None;
-                        view.diff_render_cache = None;
-                        view.diff_blame_lines.clear();
-                        view.diff_blame_loaded_for = None;
+                        view.diff_data.source = DiffSource::None;
+                        view.diff_data.content = DiffContent::Empty;
+                        view.diff_data.syntax_cache = None;
+                        view.diff_data.render_cache = None;
+                        view.diff_data.blame_lines.clear();
+                        view.diff_data.blame_loaded_for = None;
                     }
                     view.sync_continuous_diff_state(cx);
                     cx.notify();
@@ -2603,9 +2517,9 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_commit_file(&mut self, oid: String, path: String, cx: &mut Context<Self>) {
-        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
-        let req_seq = self.diff_request_seq;
-        self.selected_commit_file = Some(path.clone());
+        self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
+        let req_seq = self.diff_data.request_seq;
+        self.commit_selection.selected_file = Some(path.clone());
         self.load_commit_file_diff_async(oid, path, req_seq, true, cx);
     }
 
@@ -2616,13 +2530,13 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
-        let req_seq = self.diff_request_seq;
+        self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
+        let req_seq = self.diff_data.request_seq;
         crate::logging::record_breadcrumb(format!("select_working_file scope={scope:?}"));
         self.selected_file_path = Some(path.clone());
-        self.selected_commit_oid = None;
-        self.selected_commit_details = None;
-        self.selected_commit_file = None;
+        self.commit_selection.selected_oid = None;
+        self.commit_selection.details = None;
+        self.commit_selection.selected_file = None;
         self.sync_continuous_diff_state(cx);
         if self.shell.git_log_placement == GitLogPlacement::MainCenter {
             self.shell.active_right_panel = Some(RightPanel::Diff);
@@ -2677,7 +2591,7 @@ impl GraftWindow {
             .unwrap_or_else(|_| (None, (Vec::new(), Vec::new())));
 
             let _ = this.update(cx, |view, cx| {
-                if view.diff_request_seq != req_seq {
+                if view.diff_data.request_seq != req_seq {
                     return;
                 }
                 let (stages, (old_bytes, new_bytes)) = result;
@@ -2744,7 +2658,7 @@ impl GraftWindow {
                 }
 
                 let tab_key = DiffTabKey::WorkingFile { path: path.clone() };
-                view.diff_source = DiffSource::WorkingFile {
+                view.diff_data.source = DiffSource::WorkingFile {
                     path,
                     scope: effective_scope,
                     has_both_staged_and_unstaged: has_both,
@@ -2794,7 +2708,7 @@ impl GraftWindow {
             last_used_seq,
         });
         self.evict_excess_diff_tab_caches(&key);
-        self.diff_compare_labels = None;
+        self.diff_data.compare_labels = None;
         self.clear_diff_hunk_status();
         self.active_center_tab = CenterTab::Diff(key);
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -2831,7 +2745,7 @@ impl GraftWindow {
             tab.last_used_seq = next_seq;
         }
         if let Some(tab) = self.open_diff_tabs.iter().find(|t| t.key == key).cloned() {
-            self.diff_compare_labels = None;
+            self.diff_data.compare_labels = None;
             self.clear_diff_hunk_status();
             self.active_center_tab = CenterTab::Diff(key.clone());
             self.shell.set_active_pane(ActivePane::DiffOrMerge);
@@ -2840,20 +2754,20 @@ impl GraftWindow {
                     self.selected_file_path = Some(path.clone());
                 }
                 DiffTabKey::CommitFile { path, .. } => {
-                    self.selected_commit_file = Some(path.clone());
+                    self.commit_selection.selected_file = Some(path.clone());
                 }
             }
             if !matches!(tab.source, DiffSource::None) {
-                self.diff_source = tab.source;
-                self.diff_content = tab.content;
-                self.diff_syntax_cache = tab.syntax_cache;
-                self.diff_render_cache = tab.render_cache;
+                self.diff_data.source = tab.source;
+                self.diff_data.content = tab.content;
+                self.diff_data.syntax_cache = tab.syntax_cache;
+                self.diff_data.render_cache = tab.render_cache;
                 self.load_diff_blame_if_needed(cx);
             } else {
                 match &key {
                     DiffTabKey::WorkingFile { path } => {
-                        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
-                        let req_seq = self.diff_request_seq;
+                        self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
+                        let req_seq = self.diff_data.request_seq;
                         let entry = self
                             .workbench
                             .active_context()
@@ -2891,13 +2805,13 @@ impl GraftWindow {
                             .await
                             .unwrap_or_default();
                             let _ = this.update(cx, |view, cx| {
-                                if view.diff_request_seq != req_seq {
+                                if view.diff_data.request_seq != req_seq {
                                     return;
                                 }
                                 let tab_key = DiffTabKey::WorkingFile {
                                     path: path_owned.clone(),
                                 };
-                                view.diff_source = DiffSource::WorkingFile {
+                                view.diff_data.source = DiffSource::WorkingFile {
                                     path: path_owned,
                                     scope: effective_scope,
                                     has_both_staged_and_unstaged: has_both,
@@ -2931,7 +2845,7 @@ impl GraftWindow {
         };
         self.open_diff_tabs.remove(idx);
         if self.active_center_tab == CenterTab::Diff(key.clone()) {
-            self.diff_compare_labels = None;
+            self.diff_data.compare_labels = None;
             self.clear_diff_hunk_status();
             if let Some(next_tab) = self
                 .open_diff_tabs
@@ -3474,10 +3388,10 @@ impl GraftWindow {
     pub(crate) fn sync_diff_tab_cache(&mut self, key: &DiffTabKey) {
         let next_seq = self.next_diff_tab_seq();
         if let Some(tab) = self.open_diff_tabs.iter_mut().find(|t| &t.key == key) {
-            tab.source = self.diff_source.clone();
-            tab.content = self.diff_content.clone();
-            tab.syntax_cache = self.diff_syntax_cache.clone();
-            tab.render_cache = self.diff_render_cache.clone();
+            tab.source = self.diff_data.source.clone();
+            tab.content = self.diff_data.content.clone();
+            tab.syntax_cache = self.diff_data.syntax_cache.clone();
+            tab.render_cache = self.diff_data.render_cache.clone();
             tab.last_used_seq = next_seq;
         }
         self.evict_excess_diff_tab_caches(key);
@@ -3541,12 +3455,12 @@ impl GraftWindow {
 
     pub(crate) fn recompute_diff(&mut self) {
         // Immediately drop previous syntax & render caches to obey memory budget.
-        self.diff_syntax_cache = None;
-        self.diff_render_cache = None;
+        self.diff_data.syntax_cache = None;
+        self.diff_data.render_cache = None;
         self.invalidate_continuous_diff_state();
-        let (path, old_bytes, new_bytes) = match &self.diff_source {
+        let (path, old_bytes, new_bytes) = match &self.diff_data.source {
             DiffSource::None => {
-                self.diff_content = DiffContent::Empty;
+                self.diff_data.content = DiffContent::Empty;
                 return;
             }
             DiffSource::WorkingFile {
@@ -3564,25 +3478,25 @@ impl GraftWindow {
         };
 
         if is_binary_or_non_utf8(old_bytes) || is_binary_or_non_utf8(new_bytes) {
-            self.diff_content = DiffContent::Binary;
+            self.diff_data.content = DiffContent::Binary;
             return;
         }
         let old_text = String::from_utf8_lossy(old_bytes);
         let new_text = String::from_utf8_lossy(new_bytes);
         if is_git_lfs_pointer(&old_text) || is_git_lfs_pointer(&new_text) {
-            self.diff_content = DiffContent::LfsPointer;
+            self.diff_data.content = DiffContent::LfsPointer;
             return;
         }
         let t_diff = std::time::Instant::now();
-        let hunks = build_unified_hunks(&old_text, &new_text, self.diff_options);
+        let hunks = build_unified_hunks(&old_text, &new_text, self.diff_data.options);
         if hunks.is_empty() {
-            self.diff_content = DiffContent::Empty;
+            self.diff_data.content = DiffContent::Empty;
         } else {
             let lang = detect_language(Path::new(path), new_text.lines().next());
             let t_syntax = std::time::Instant::now();
-            self.diff_syntax_cache = Some(Arc::new(crate::views::diff::build_diff_syntax_cache(
-                &old_text, &new_text, lang,
-            )));
+            self.diff_data.syntax_cache = Some(Arc::new(
+                crate::views::diff::build_diff_syntax_cache(&old_text, &new_text, lang),
+            ));
             graft_observability::record_op(
                 graft_observability::schema::OpCategory::Syntax,
                 "diff_syntax_highlight",
@@ -3590,10 +3504,10 @@ impl GraftWindow {
                 true,
                 Some((old_text.lines().count() + new_text.lines().count()) as u64),
             );
-            self.diff_render_cache = Some(Arc::new(
+            self.diff_data.render_cache = Some(Arc::new(
                 crate::views::diff::DiffRenderCache::from_hunks(&hunks),
             ));
-            self.diff_content = DiffContent::Hunks(hunks);
+            self.diff_data.content = DiffContent::Hunks(hunks);
         }
         graft_observability::record_op(
             graft_observability::schema::OpCategory::Diff,
@@ -3644,7 +3558,7 @@ impl GraftWindow {
                     terminal_actions.extend(outcome.pending_actions);
                 }
             }
-            if let Some(handle) = self.agent_handles.get_mut(id) {
+            if let Some(handle) = self.agents.handles.get_mut(id) {
                 let events = handle.poll_events();
                 if !events.is_empty()
                     && let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == *id)
@@ -3667,7 +3581,7 @@ impl GraftWindow {
             }
         }
         for id in exited_ids {
-            self.agent_handles.remove(&id);
+            self.agents.handles.remove(&id);
         }
         for action in terminal_actions {
             match action {
@@ -3718,8 +3632,8 @@ impl GraftWindow {
             return;
         }
         let wt_path = self.active_repo_path();
-        let id = format!("agent-{}", self.next_agent_seq);
-        self.next_agent_seq += 1;
+        let id = format!("agent-{}", self.agents.next_seq);
+        self.agents.next_seq += 1;
         let spec = preset.launch_spec(&wt_path, Vec::new());
         let mut agent = ManagedAgent::new(id.clone(), spec);
         agent.ingest_pty_output(&format!(
@@ -3729,14 +3643,14 @@ impl GraftWindow {
         ));
         self.workbench.agents.push(agent);
         self.workbench.agents.sort_by_key(|a| a.state);
-        self.selected_agent_id = Some(id);
+        self.agents.selected_id = Some(id);
         self.shell.active_right_panel = Some(RightPanel::AgentLogs);
         self.sync_status_bar();
         cx.notify();
     }
 
     pub(crate) fn action_start_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
-        if self.agent_handles.contains_key(&agent_id) {
+        if self.agents.handles.contains_key(&agent_id) {
             self.status_message = format!("Agent {agent_id} is already running");
             cx.notify();
             return;
@@ -3744,7 +3658,7 @@ impl GraftWindow {
         let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id) else {
             return;
         };
-        let wake_tx = self.agent_wake_tx.clone();
+        let wake_tx = self.agents.wake_tx.clone();
         let wake_id = agent_id.clone();
         match AgentProcessHandle::spawn_with_wakeup(
             &agent.spec,
@@ -3758,7 +3672,7 @@ impl GraftWindow {
                     agent.spec.program,
                     agent.spec.args.join(" ")
                 ));
-                self.agent_handles.insert(agent_id.clone(), handle);
+                self.agents.handles.insert(agent_id.clone(), handle);
                 self.status_message = format!("Started agent {}", agent.spec.name);
             }
             Err(e) => {
@@ -3775,7 +3689,7 @@ impl GraftWindow {
     }
 
     pub(crate) fn action_stop_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
-        if let Some(mut handle) = self.agent_handles.remove(&agent_id) {
+        if let Some(mut handle) = self.agents.handles.remove(&agent_id) {
             let _ = handle.send_interrupt_or_stop();
         }
         if let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id) {
@@ -3796,7 +3710,7 @@ impl GraftWindow {
         if text.is_empty() {
             return;
         }
-        if let Some(handle) = self.agent_handles.get_mut(&agent_id) {
+        if let Some(handle) = self.agents.handles.get_mut(&agent_id) {
             match handle.send_input(&text) {
                 Ok(()) => {
                     if let Some(agent) = self.workbench.agents.iter_mut().find(|a| a.id == agent_id)
@@ -3821,11 +3735,11 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = self.agent_input.read(cx).value().trim().to_string();
+        let text = self.agents.input.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
         }
-        self.agent_input.update(cx, |input, cx| {
+        self.agents.input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
         self.action_send_agent_text(agent_id, text, cx);
@@ -3881,7 +3795,7 @@ impl GraftWindow {
         self.worktree_branch_input.update(cx, |input, cx| {
             input.set_placeholder(translate("worktree.branch_placeholder"), window, cx);
         });
-        self.agent_input.update(cx, |input, cx| {
+        self.agents.input.update(cx, |input, cx| {
             input.set_placeholder(translate("agent.input_placeholder"), window, cx);
         });
         self.commit_log_filter.input.update(cx, |input, cx| {
@@ -4215,7 +4129,7 @@ impl GraftWindow {
 
     /// Reset all per-repository session state, caches, active drags, filters, and transient overlays.
     fn reset_repo_session_state(&mut self) {
-        for (_, mut handle) in self.agent_handles.drain() {
+        for (_, mut handle) in self.agents.handles.drain() {
             let _ = handle.send_interrupt_or_stop();
         }
         self.repo_generation = self.repo_generation.wrapping_add(1);
@@ -4223,33 +4137,33 @@ impl GraftWindow {
         self.workbench = WorkbenchState::default();
         self.is_loading = false;
         self.reload_pending = false;
-        self.diff_request_seq = self.diff_request_seq.wrapping_add(1);
+        self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
         self.has_more_commits = false;
         self.is_loading_more_commits = false;
         self.commit_log_auto_load_watermark = 0;
-        self.selected_commit_oid = None;
-        self.selected_commit_oids.clear();
-        self.selected_commit_anchor_oid = None;
+        self.commit_selection.selected_oid = None;
+        self.commit_selection.selected_oids.clear();
+        self.commit_selection.anchor_oid = None;
         self.modals.commit_compare = None;
         self.modals.branch_filter_modal = None;
-        self.selected_commit_details = None;
-        self.selected_commit_file = None;
-        self.commit_details_cache.clear();
-        self.commit_file_pair_cache.clear();
+        self.commit_selection.details = None;
+        self.commit_selection.selected_file = None;
+        self.commit_selection.details_cache.clear();
+        self.commit_selection.file_pair_cache.clear();
         self.selected_file_path = None;
-        self.selected_agent_id = None;
-        self.diff_source = DiffSource::None;
-        self.diff_content = DiffContent::Empty;
-        self.diff_syntax_cache = None;
-        self.diff_render_cache = None;
+        self.agents.selected_id = None;
+        self.diff_data.source = DiffSource::None;
+        self.diff_data.content = DiffContent::Empty;
+        self.diff_data.syntax_cache = None;
+        self.diff_data.render_cache = None;
         self.invalidate_continuous_diff_state();
         *self.commit_log_render_cache.borrow_mut() = None;
-        self.diff_active_hunk_idx = 0;
-        self.diff_blame_lines.clear();
-        self.diff_blame_loaded_for = None;
-        self.stashes.clear();
-        self.shelves.clear();
-        self.tags.clear();
+        self.diff_data.active_hunk_idx = 0;
+        self.diff_data.blame_lines.clear();
+        self.diff_data.blame_loaded_for = None;
+        self.repo_data.stashes.clear();
+        self.repo_data.shelves.clear();
+        self.repo_data.tags.clear();
         self.branches_tree.only_favorites = false;
         self.branches_tree.selected_branch = None;
         self.branches_tree.head_selected = false;
@@ -4260,8 +4174,8 @@ impl GraftWindow {
         self.modals.pending_rebase = None;
         self.modals.pending_remotes = None;
         self.modals.patch_preview = None;
-        self.repo_op_state = None;
-        self.remotes.clear();
+        self.repo_data.op_state = None;
+        self.repo_data.remotes.clear();
         self.modals.revision_browser = None;
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
@@ -4288,8 +4202,8 @@ impl GraftWindow {
         self.merge.active = None;
         self.merge.active_chunk_id = None;
         self.merge.syntax_cache = None;
-        self.console_logs.clear();
-        self.reflog_entries.clear();
+        self.repo_data.console_logs.clear();
+        self.repo_data.reflog_entries.clear();
         self.modals.pending_confirm = None;
         self.changes_tree.selected_node = None;
         self.changes_tree.checked_paths.clear();
@@ -4320,7 +4234,7 @@ impl GraftWindow {
         self.commit_log_filter.current_branch_only = false;
         self.commit_log_filter.branch_filter = None;
         self.commit_log_filter.branch_filter_tip = None;
-        self.diff_compare_labels = None;
+        self.diff_data.compare_labels = None;
         self.commit_log_filter.query.clear();
         self.commit_log_filter.author_filter = None;
         self.commit_log_filter.date_filter = CommitDateFilter::All;
@@ -4638,15 +4552,15 @@ impl GraftWindow {
             ActivePane::CommitLog | ActivePane::BottomDock(BottomPanel::GitLog) => {
                 format_commit_copy_text(
                     &self.workbench.commits,
-                    &self.selected_commit_oids,
-                    self.selected_commit_oid.as_deref(),
+                    &self.commit_selection.selected_oids,
+                    self.commit_selection.selected_oid.as_deref(),
                     extended,
                 )
             }
             ActivePane::DiffOrMerge | ActivePane::RightDock(RightPanel::Diff) => {
                 let path = match &self.active_center_tab {
                     CenterTab::File(p) => Some(p.as_str()),
-                    _ => match &self.diff_source {
+                    _ => match &self.diff_data.source {
                         DiffSource::WorkingFile { path, .. }
                         | DiffSource::CommitFile { path, .. } => Some(path.as_str()),
                         DiffSource::None => self.selected_file_path.as_deref(),
@@ -5177,7 +5091,7 @@ impl GraftWindow {
             self.worktree_branch_input.update(cx, |input, cx| {
                 input.set_placeholder(translate("worktree.branch_placeholder"), window, cx);
             });
-            self.agent_input.update(cx, |input, cx| {
+            self.agents.input.update(cx, |input, cx| {
                 input.set_placeholder(translate("agent.input_placeholder"), window, cx);
             });
             self.commit_log_filter.input.update(cx, |input, cx| {
@@ -5643,10 +5557,11 @@ impl GraftWindow {
     pub(crate) fn action_pull(&mut self, cx: &mut Context<Self>) {
         let repo = self.active_repo_path();
         let remote = self
+            .repo_data
             .remotes
             .iter()
             .find(|(n, _)| n == "origin")
-            .or_else(|| self.remotes.first())
+            .or_else(|| self.repo_data.remotes.first())
             .map(|(n, _)| n.clone())
             .unwrap_or_else(|| "origin".to_string());
         let branch = self
@@ -5845,8 +5760,8 @@ impl GraftWindow {
                     return;
                 }
                 if let Ok((op, remotes, template)) = res {
-                    view.repo_op_state = op;
-                    view.remotes = remotes;
+                    view.repo_data.op_state = op;
+                    view.repo_data.remotes = remotes;
                     view.commit_composer.template_text = template;
                     if !view.commit_composer.template_applied_once
                         && let Some(tpl) = view.commit_composer.template_text.clone()
@@ -6807,6 +6722,7 @@ impl GraftWindow {
     pub(crate) fn open_push_modal_for_branch(&mut self, branch: String, cx: &mut Context<Self>) {
         self.close_transient_popovers();
         let remote = self
+            .repo_data
             .remotes
             .first()
             .map(|(n, _)| n.clone())
@@ -7152,16 +7068,18 @@ impl GraftWindow {
         if !self.diff_opts.show_blame || !self.has_valid_repo {
             return;
         }
-        let (path, rev) = match &self.diff_source {
+        let (path, rev) = match &self.diff_data.source {
             DiffSource::WorkingFile { path, .. } => (path.clone(), Some("HEAD".to_string())),
-            DiffSource::CommitFile { path, .. } => (path.clone(), self.selected_commit_oid.clone()),
+            DiffSource::CommitFile { path, .. } => {
+                (path.clone(), self.commit_selection.selected_oid.clone())
+            }
             DiffSource::None => return,
         };
         let key = format!("{}@{}", path, rev.as_deref().unwrap_or("WT"));
-        if self.diff_blame_loaded_for.as_deref() == Some(key.as_str()) {
+        if self.diff_data.blame_loaded_for.as_deref() == Some(key.as_str()) {
             return;
         }
-        self.diff_blame_loaded_for = Some(key.clone());
+        self.diff_data.blame_loaded_for = Some(key.clone());
         let repo = self.active_repo_path();
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
@@ -7173,13 +7091,13 @@ impl GraftWindow {
             .and_then(|r| r);
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen
-                    || view.diff_blame_loaded_for.as_deref() != Some(key.as_str())
+                    || view.diff_data.blame_loaded_for.as_deref() != Some(key.as_str())
                 {
                     return;
                 }
                 match res {
-                    Ok(lines) => view.diff_blame_lines = lines,
-                    Err(_) => view.diff_blame_lines.clear(),
+                    Ok(lines) => view.diff_data.blame_lines = lines,
+                    Err(_) => view.diff_data.blame_lines.clear(),
                 }
                 cx.notify();
             });
@@ -7189,7 +7107,7 @@ impl GraftWindow {
 
     pub(crate) fn load_stashes(&mut self, cx: &mut Context<Self>) {
         if !self.has_valid_repo {
-            self.stashes.clear();
+            self.repo_data.stashes.clear();
             cx.notify();
             return;
         }
@@ -7205,7 +7123,7 @@ impl GraftWindow {
                     return;
                 }
                 if let Ok(entries) = res {
-                    view.stashes = entries;
+                    view.repo_data.stashes = entries;
                     cx.notify();
                 }
             });
@@ -7257,7 +7175,7 @@ impl GraftWindow {
 
     pub(crate) fn load_shelves(&mut self, cx: &mut Context<Self>) {
         if !self.has_valid_repo {
-            self.shelves.clear();
+            self.repo_data.shelves.clear();
             cx.notify();
             return;
         }
@@ -7273,7 +7191,7 @@ impl GraftWindow {
                     return;
                 }
                 if let Ok(entries) = res {
-                    view.shelves = entries;
+                    view.repo_data.shelves = entries;
                     cx.notify();
                 }
             });
@@ -7414,7 +7332,7 @@ impl GraftWindow {
 
     pub(crate) fn load_tags(&mut self, cx: &mut Context<Self>) {
         if !self.has_valid_repo {
-            self.tags.clear();
+            self.repo_data.tags.clear();
             cx.notify();
             return;
         }
@@ -7430,7 +7348,7 @@ impl GraftWindow {
                     return;
                 }
                 if let Ok(tags) = res {
-                    view.tags = tags;
+                    view.repo_data.tags = tags;
                     cx.notify();
                 }
             });
@@ -8113,8 +8031,8 @@ impl GraftWindow {
                     path: path.clone(),
                 };
                 view.open_commit_diff_tab(new_oid_tab, path.clone(), cx);
-                view.diff_compare_labels = Some((old_label, new_label));
-                view.diff_source = DiffSource::CommitFile {
+                view.diff_data.compare_labels = Some((old_label, new_label));
+                view.diff_data.source = DiffSource::CommitFile {
                     path,
                     old_bytes: pair.0,
                     new_bytes: pair.1,
@@ -8643,7 +8561,7 @@ impl GraftWindow {
 
     pub(crate) fn toggle_diff_collapse_unchanged(&mut self, cx: &mut Context<Self>) {
         self.diff_opts.collapse_unchanged = !self.diff_opts.collapse_unchanged;
-        self.diff_options.context_lines = if self.diff_opts.collapse_unchanged {
+        self.diff_data.options.context_lines = if self.diff_opts.collapse_unchanged {
             3
         } else {
             100_000
@@ -9216,7 +9134,7 @@ impl GraftWindow {
             }
             CommandId::ToggleReflog => {
                 self.shell.toggle_bottom_panel(BottomPanel::Reflog);
-                if self.reflog_entries.is_empty() {
+                if self.repo_data.reflog_entries.is_empty() {
                     self.reload_reflog(cx);
                 }
                 cx.notify();
@@ -9239,12 +9157,12 @@ impl GraftWindow {
             return;
         }
         let next_idx = if delta >= 0 {
-            (self.diff_active_hunk_idx + delta as usize) % total
+            (self.diff_data.active_hunk_idx + delta as usize) % total
         } else {
             let step = delta.unsigned_abs() % total;
-            (self.diff_active_hunk_idx + total - step) % total
+            (self.diff_data.active_hunk_idx + total - step) % total
         };
-        self.diff_active_hunk_idx = next_idx;
+        self.diff_data.active_hunk_idx = next_idx;
         self.scroll_to_diff_hunk(next_idx, &p);
         cx.notify();
     }
@@ -9319,7 +9237,8 @@ impl GraftWindow {
                 if (b'1'..=b'9').contains(&b) {
                     let digit = b - b'0';
                     if let Some(found) = self
-                        .detected_agent_presets
+                        .agents
+                        .detected_presets
                         .iter()
                         .find(|item| item.available && item.shortcut_digit == Some(digit))
                         .map(|item| item.preset)
@@ -9678,7 +9597,7 @@ impl GraftWindow {
                 self.save_active_file_editor(cx);
                 return;
             }
-            if let DiffSource::WorkingFile { ref path, .. } = self.diff_source
+            if let DiffSource::WorkingFile { ref path, .. } = self.diff_data.source
                 && self.diff_right_editor.path.as_deref() == Some(path.as_str())
             {
                 self.save_diff_right_edit(cx);
@@ -9929,7 +9848,7 @@ impl GraftWindow {
                     move |this, _, _, cx| {
                         this.shell.active_bottom_panel = Some(bp);
                         this.shell.set_active_pane(ActivePane::BottomDock(bp));
-                        if bp == BottomPanel::Reflog && this.reflog_entries.is_empty() {
+                        if bp == BottomPanel::Reflog && this.repo_data.reflog_entries.is_empty() {
                             this.reload_reflog(cx);
                         }
                         cx.notify();
@@ -10027,7 +9946,7 @@ impl GraftWindow {
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.active_center_tab = CenterTab::GitLog;
-                this.diff_compare_labels = None;
+                this.diff_data.compare_labels = None;
                 this.clear_diff_hunk_status();
                 this.shell
                     .set_active_pane(commit_log_pane_id_for(this.shell.git_log_placement));
@@ -10208,7 +10127,7 @@ impl GraftWindow {
                         }))
                         .child({
                             let active_name = if is_active {
-                                match &self.diff_source {
+                                match &self.diff_data.source {
                                     DiffSource::WorkingFile { path, .. }
                                     | DiffSource::CommitFile { path, .. } => {
                                         crate::views::changes::split_file_dir_name(path)
@@ -10974,7 +10893,7 @@ impl Render for GraftWindow {
                 .flex()
                 .flex_col()
                 .child(self.render_toolbar(&p, window, cx))
-                .when(has_repo && self.repo_op_state.is_some(), |el| {
+                .when(has_repo && self.repo_data.op_state.is_some(), |el| {
                     el.child(self.render_repo_operation_banner(&p, cx))
                 })
                 .child(
@@ -11441,14 +11360,14 @@ impl Render for DetachedDiffWindow {
         let t = p.tokens;
         let title_text = {
             let main = self.main.read(cx);
-            let file_path = match &main.diff_source {
+            let file_path = match &main.diff_data.source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                     Some(path.as_str())
                 }
                 DiffSource::None => main
                     .selected_file_path
                     .as_deref()
-                    .or(main.selected_commit_file.as_deref()),
+                    .or(main.commit_selection.selected_file.as_deref()),
             };
             match file_path {
                 Some(path) if !path.is_empty() => format!("{}: {path}", translate("diff.title")),

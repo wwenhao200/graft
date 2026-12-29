@@ -262,7 +262,7 @@ impl GraftWindow {
             }
             PaletteEntry::Branch { name, .. } => self.action_click_branch(name, cx),
             PaletteEntry::Agent { id, .. } => {
-                self.selected_agent_id = Some(id);
+                self.agents.selected_id = Some(id);
                 self.shell.active_left_panel = Some(ToolPanel::Agents);
                 self.shell.active_right_panel = Some(RightPanel::AgentLogs);
                 cx.notify();
@@ -2178,7 +2178,7 @@ impl GraftWindow {
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(op) = self.repo_op_state else {
+        let Some(op) = self.repo_data.op_state else {
             return div().into_any_element();
         };
         let t = p.tokens;
@@ -2415,10 +2415,14 @@ impl GraftWindow {
         let split_right_width_px = modal.split_right_width_px;
         let is_dragging_split = self.push_split_drag.is_some();
 
-        let remotes_list: Vec<String> = if self.remotes.is_empty() {
+        let remotes_list: Vec<String> = if self.repo_data.remotes.is_empty() {
             vec!["origin".to_string()]
         } else {
-            self.remotes.iter().map(|(n, _)| n.clone()).collect()
+            self.repo_data
+                .remotes
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect()
         };
 
         // Candidate target branches on the currently selected remote (plus current local branch)
@@ -5074,7 +5078,7 @@ impl GraftWindow {
                     .unwrap_or_else(|| "HEAD".to_string());
                 let rebase_label =
                     translate("context.rebase_onto_commit").replace("{branch}", &cur_branch);
-                let multi_oids = self.selected_commit_oids.clone();
+                let multi_oids = self.commit_selection.selected_oids.clone();
                 let multi_count = multi_oids.len();
                 let mut items = Vec::new();
                 if multi_count > 1 {
@@ -5994,7 +5998,7 @@ impl GraftWindow {
                 let rel_path_opt: Option<String> = match tab {
                     crate::workbench::CenterTab::Diff(key) => {
                         if self.active_center_tab == *tab {
-                            match &self.diff_source {
+                            match &self.diff_data.source {
                                 crate::workbench::DiffSource::WorkingFile { path, .. }
                                 | crate::workbench::DiffSource::CommitFile { path, .. } => {
                                     Some(path.clone())
@@ -6069,10 +6073,11 @@ impl GraftWindow {
                         "ctx-diff-gutter-ignore-ws",
                         translate("diff.ignore_whitespaces"),
                     )
-                    .checked(Some(self.diff_options.ignore_whitespace))
+                    .checked(Some(self.diff_data.options.ignore_whitespace))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
-                        this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
+                        this.diff_data.options.ignore_whitespace =
+                            !this.diff_data.options.ignore_whitespace;
                         this.recompute_diff();
                         this.sync_continuous_diff_state(cx);
                         cx.notify();

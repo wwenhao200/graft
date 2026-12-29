@@ -552,7 +552,7 @@ fn seed_demo_agents_and_console(view: &mut GraftWindow) {
     );
 
     view.workbench.agents = vec![blocked_agent, done_agent];
-    view.selected_agent_id = Some("agent-1".to_string());
+    view.agents.selected_id = Some("agent-1".to_string());
     view.record_console_log(
         "git fetch origin --prune".to_string(),
         "From github.com:wwenhao200/graft\n * [up to date] feat/intui-redesign -> origin/feat/intui-redesign".to_string(),
@@ -1207,7 +1207,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
 
                         let hunks_before = handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
-                                let (count, first_hunk) = match &v.diff_content {
+                                let (count, first_hunk) = match &v.diff_data.content {
                                     DiffContent::Hunks(h) => (h.len(), h.first().cloned()),
                                     _ => (0, None),
                                 };
@@ -1224,12 +1224,12 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             settle(100, cx).await;
                             let (cur, transitioned_to_staged, st) = handle.update(cx, |_, _, cx| {
                                 view_task.read_with(cx, |v, _| {
-                                    let count = match &v.diff_content {
+                                    let count = match &v.diff_data.content {
                                         DiffContent::Hunks(h) => h.len(),
                                         _ => 0,
                                     };
                                     let to_staged = matches!(
-                                        &v.diff_source,
+                                        &v.diff_data.source,
                                         crate::workbench::DiffSource::WorkingFile {
                                             scope: DiffStagedScope::Staged,
                                             has_both_staged_and_unstaged: false,
@@ -1406,7 +1406,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 if v.shell.active_pane == ActivePane::CommitLog {
                                     return Err(anyhow!("active_pane should have switched"));
                                 }
-                                if v.selected_commit_oid.as_deref() != Some(head_oid.as_str()) {
+                                if v.commit_selection.selected_oid.as_deref() != Some(head_oid.as_str()) {
                                     return Err(anyhow!(
                                         "selected_commit_oid must persist across pane switch"
                                     ));
@@ -1967,24 +1967,24 @@ pub fn max_workers() -> usize {
                                         v.diff_viewport.split_ratio
                                     ));
                                 }
-                                if v.diff_options.context_lines != 100_000 {
+                                if v.diff_data.options.context_lines != 100_000 {
                                     return Err(anyhow!(
                                         "expected default diff context_lines=100_000, got {}",
-                                        v.diff_options.context_lines
+                                        v.diff_data.options.context_lines
                                     ));
                                 }
                                 v.toggle_diff_collapse_unchanged(cx);
-                                if v.diff_options.context_lines != 3 {
+                                if v.diff_data.options.context_lines != 3 {
                                     return Err(anyhow!(
                                         "expected collapsed diff context_lines=3, got {}",
-                                        v.diff_options.context_lines
+                                        v.diff_data.options.context_lines
                                     ));
                                 }
                                 v.toggle_diff_collapse_unchanged(cx);
-                                if v.diff_options.context_lines != 100_000 {
+                                if v.diff_data.options.context_lines != 100_000 {
                                     return Err(anyhow!(
                                         "expected re-expanded diff context_lines=100_000, got {}",
-                                        v.diff_options.context_lines
+                                        v.diff_data.options.context_lines
                                     ));
                                 }
                                 Ok(())
@@ -2035,7 +2035,7 @@ pub fn max_workers() -> usize {
                                 }
 
                                 // Conflict / In-Progress Operation Banner render smoke
-                                v.repo_op_state = Some(graft_git_core::ops::RepoOperationState::Merge);
+                                v.repo_data.op_state = Some(graft_git_core::ops::RepoOperationState::Merge);
                                 cx.notify();
 
                                 // Pick an ancestor commit for Interactive Rebase modal
@@ -2052,7 +2052,7 @@ pub fn max_workers() -> usize {
 
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                v.repo_op_state = None;
+                                v.repo_data.op_state = None;
                                 v.open_interactive_rebase_modal(rebase_base_oid.clone(), cx);
                                 // Also test Commit Amend autofill on empty textarea
                                 v.commit_composer.input.update(cx, |ed, cx| ed.set_value("", window, cx));

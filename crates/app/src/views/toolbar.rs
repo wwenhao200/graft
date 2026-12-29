@@ -542,6 +542,7 @@ impl GraftWindow {
             .take(30)
             .collect();
         let filtered_tags: Vec<String> = self
+            .repo_data
             .tags
             .iter()
             .filter(|tag| {
@@ -1674,7 +1675,7 @@ impl GraftWindow {
                     // Tags section (hidden when searching with no matches)
                     .when(
                         q.is_empty()
-                            || self.tags.iter().any(|tag| {
+                            || self.repo_data.tags.iter().any(|tag| {
                                 tag.to_ascii_lowercase().contains(&q.to_ascii_lowercase())
                             }),
                         |sec| {
@@ -1686,6 +1687,7 @@ impl GraftWindow {
                             ))
                             .when(!tags_collapsed, |el| {
                                 let filtered_tags: Vec<String> = self
+                                    .repo_data
                                     .tags
                                     .iter()
                                     .filter(|tag| {

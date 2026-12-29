@@ -212,7 +212,7 @@ impl GraftWindow {
             translate("project.no_repo")
         };
         let active_file_crumb = if has_repo {
-            match &self.diff_source {
+            match &self.diff_data.source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                     let (fname, _) = split_file_dir_name(path);
                     Some(fname.to_string())

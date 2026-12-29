@@ -1793,8 +1793,8 @@ impl GraftWindow {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         };
         let spec = preset.launch_spec(&wt_path, Vec::new());
-        let id = format!("term-{}", self.next_agent_seq);
-        self.next_agent_seq += 1;
+        let id = format!("term-{}", self.agents.next_seq);
+        self.agents.next_seq += 1;
 
         let title = if preset.is_shell() {
             spec.program.clone()
@@ -1806,8 +1806,8 @@ impl GraftWindow {
 
         let cols: u16 = 110;
         let rows: u16 = 32;
-        let wake_tx = self.agent_wake_tx.clone();
-        let runtime = Arc::clone(&self.herdr_runtime);
+        let wake_tx = self.agents.wake_tx.clone();
+        let runtime = Arc::clone(&self.agents.herdr_runtime);
         let bg_rt = Arc::clone(&self.bg_rt);
         let window_handle = window.window_handle();
 
@@ -1850,7 +1850,7 @@ impl GraftWindow {
             let _ = this.update(cx, |this, cx| {
                 match attach_res {
                     Ok((tab_id, attach)) => {
-                        let wake_tx_pane = this.agent_wake_tx.clone();
+                        let wake_tx_pane = this.agents.wake_tx.clone();
                         let tab_id_pane = tab_id.clone();
                         let view = cx.new(|cx| TerminalPaneView {
                             id: tab_id_pane,
@@ -1930,7 +1930,7 @@ impl GraftWindow {
     /// Re-attach live `herdr-core` sessions whose working directory belongs to the active repository
     /// so restarting Graft restores running coding-agent/terminal sessions seamlessly.
     pub(crate) fn reattach_herdr_sessions(&mut self, cx: &mut Context<Self>) {
-        if self.herdr_runtime.kind() != RuntimeKind::HerdrCore || !self.has_valid_repo {
+        if self.agents.herdr_runtime.kind() != RuntimeKind::HerdrCore || !self.has_valid_repo {
             return;
         }
         let repo_root = self.active_repo_path();
@@ -1939,9 +1939,9 @@ impl GraftWindow {
             .iter()
             .map(|t| t.id.clone())
             .collect();
-        let runtime = Arc::clone(&self.herdr_runtime);
+        let runtime = Arc::clone(&self.agents.herdr_runtime);
         let bg_rt = Arc::clone(&self.bg_rt);
-        let wake_tx = self.agent_wake_tx.clone();
+        let wake_tx = self.agents.wake_tx.clone();
         let cols: u16 = 110;
         let rows: u16 = 32;
 
@@ -1988,7 +1988,7 @@ impl GraftWindow {
                     if this.open_terminal_tabs.iter().any(|t| t.id == info.id) {
                         continue;
                     }
-                    let wake_tx_pane = this.agent_wake_tx.clone();
+                    let wake_tx_pane = this.agents.wake_tx.clone();
                     let tab_id_pane = info.id.clone();
                     let state = info.state;
                     let view = cx.new(|cx| TerminalPaneView {
@@ -2056,8 +2056,8 @@ impl GraftWindow {
         removed.detach(cx);
 
         let spec = preset.launch_spec(&wt_path, Vec::new());
-        let new_id = format!("term-{}", self.next_agent_seq);
-        self.next_agent_seq += 1;
+        let new_id = format!("term-{}", self.agents.next_seq);
+        self.agents.next_seq += 1;
         let title = if preset.is_shell() {
             spec.program.clone()
         } else {
@@ -2065,8 +2065,8 @@ impl GraftWindow {
         };
         let cols: u16 = 110;
         let rows: u16 = 32;
-        let wake_tx = self.agent_wake_tx.clone();
-        let runtime = Arc::clone(&self.herdr_runtime);
+        let wake_tx = self.agents.wake_tx.clone();
+        let runtime = Arc::clone(&self.agents.herdr_runtime);
         let bg_rt = Arc::clone(&self.bg_rt);
 
         cx.spawn(async move |this, cx| {
@@ -2108,7 +2108,7 @@ impl GraftWindow {
 
             let _ = this.update(cx, |this, cx| {
                 if let Ok((tab_id, attach)) = attach_res {
-                    let wake_tx_pane = this.agent_wake_tx.clone();
+                    let wake_tx_pane = this.agents.wake_tx.clone();
                     let tab_id_pane = tab_id.clone();
                     let view = cx.new(|cx| TerminalPaneView {
                         id: tab_id_pane,
@@ -2167,7 +2167,7 @@ impl GraftWindow {
             self.branch_picker.open = false;
             self.terminal_launcher.pos = (x, y);
             self.terminal_launcher.selected_idx = 0;
-            self.detected_agent_presets = detect_installed_presets();
+            self.agents.detected_presets = detect_installed_presets();
         }
         cx.notify();
     }
@@ -2175,7 +2175,7 @@ impl GraftWindow {
     /// Ordered keyboard-navigable entries for the `+` terminal/agent launcher popover.
     pub(crate) fn terminal_launcher_items(&self) -> Vec<Option<AgentPreset>> {
         let mut items = vec![Some(AgentPreset::Terminal)];
-        for item in &self.detected_agent_presets {
+        for item in &self.agents.detected_presets {
             if item.available {
                 items.push(Some(item.preset));
             }
@@ -2216,7 +2216,7 @@ impl GraftWindow {
         let (x, y) = self.terminal_launcher.pos;
         let menu_left = px((x - 16.0).max(8.0));
         let menu_top = px((y + 8.0).max(36.0));
-        let presets = self.detected_agent_presets.clone();
+        let presets = self.agents.detected_presets.clone();
         let total_items = self.terminal_launcher_items().len();
         let selected_idx = if total_items == 0 {
             0

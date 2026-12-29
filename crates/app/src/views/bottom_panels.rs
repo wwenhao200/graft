@@ -53,7 +53,7 @@ impl GraftWindow {
                             .variant(IntButtonVariant::Ghost)
                             .compact()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.console_logs.clear();
+                                this.repo_data.console_logs.clear();
                                 cx.notify();
                             })),
                     ),
@@ -68,7 +68,7 @@ impl GraftWindow {
                         .flex_col()
                         .font_family(p.mono_font.clone())
                         .text_size(p.code_font(12.0))
-                        .when(self.console_logs.is_empty(), |el| {
+                        .when(self.repo_data.console_logs.is_empty(), |el| {
                             el.child(
                                 div()
                                     .p(p.s(10.0))
@@ -77,7 +77,7 @@ impl GraftWindow {
                                     .child(translate("console.empty")),
                             )
                         })
-                        .children(self.console_logs.iter().rev().map(|entry| {
+                        .children(self.repo_data.console_logs.iter().rev().map(|entry| {
                             let age = format_relative_time(entry.timestamp_secs as i64, now);
                             div()
                                 .w_full()
@@ -171,13 +171,14 @@ impl GraftWindow {
         let t = p.tokens;
         let pane_id = ActivePane::BottomDock(BottomPanel::Reflog);
         let speed_active = self.shell.speed_search.is_active_for(pane_id);
-        let total = self.reflog_entries.len();
+        let total = self.repo_data.reflog_entries.len();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
         let filtered: Vec<_> = self
+            .repo_data
             .reflog_entries
             .iter()
             .enumerate()

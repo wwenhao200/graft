@@ -861,10 +861,10 @@ impl GraftWindow {
                                         let short_oid = short_oid_str.to_string();
                                         let oid = commit.oid.clone();
                                         let overflow_oid = commit.oid.clone();
-                                        let selected = this.selected_commit_oid.as_deref()
+                                        let selected = this.commit_selection.selected_oid.as_deref()
                                             == Some(commit.oid.as_str())
                                             || this
-                                                .selected_commit_oids
+                                                .commit_selection.selected_oids
                                                 .iter()
                                                 .any(|s| s == &commit.oid);
                                         let sel_bg =
@@ -1006,9 +1006,9 @@ impl GraftWindow {
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             cx.stop_propagation();
                                             this.shell.set_active_pane(pane_id);
-                                            let keep_multi = this.selected_commit_oids.len() > 1
+                                            let keep_multi = this.commit_selection.selected_oids.len() > 1
                                                 && this
-                                                    .selected_commit_oids
+                                                    .commit_selection.selected_oids
                                                     .iter()
                                                     .any(|s| s == &ctx_oid);
                                             if !keep_multi {
@@ -1768,9 +1768,9 @@ impl GraftWindow {
                             .into_any_element()
                         },
                     )
-                    .when(self.selected_commit_oids.len() > 1, |el| {
+                    .when(self.commit_selection.selected_oids.len() > 1, |el| {
                         let badge = translate("commit_log.selected_count")
-                            .replace("{count}", &self.selected_commit_oids.len().to_string());
+                            .replace("{count}", &self.commit_selection.selected_oids.len().to_string());
                         el.child(
                             div()
                                 .h(p.s(20.0))
@@ -2332,7 +2332,7 @@ impl GraftWindow {
                             .toolbar()
                             .tooltip(translate("commit_log.cherry_pick"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(oid) = this.selected_commit_oid.clone() {
+                                if let Some(oid) = this.commit_selection.selected_oid.clone() {
                                     this.action_cherry_pick_commit(oid, cx);
                                 } else {
                                     this.push_toast(

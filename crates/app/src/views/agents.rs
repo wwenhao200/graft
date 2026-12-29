@@ -108,7 +108,8 @@ impl GraftWindow {
 
         // Quick-launch presets: available installed agents + Terminal.
         let mut quick_presets: Vec<AgentPreset> = self
-            .detected_agent_presets
+            .agents
+            .detected_presets
             .iter()
             .filter(|item| item.available)
             .map(|item| item.preset)
@@ -494,14 +495,15 @@ impl GraftWindow {
     ) -> AnyElement {
         let t = p.tokens;
         let selected_agent = self
-            .selected_agent_id
+            .agents
+            .selected_id
             .as_deref()
             .and_then(|id| self.workbench.agents.iter().find(|a| a.id == id));
 
         let selected_id = selected_agent.map(|a| a.id.clone());
         let is_running = selected_id
             .as_deref()
-            .is_some_and(|id| self.agent_handles.contains_key(id));
+            .is_some_and(|id| self.agents.handles.contains_key(id));
         let header_title = selected_agent
             .map(|a| format!("{} ({})", a.spec.name, a.spec.program))
             .unwrap_or_else(|| translate("panel.agent_logs"));
@@ -644,11 +646,12 @@ impl GraftWindow {
                                         IntTextField::new("agent-stdin-field", p)
                                             .compact()
                                             .focused(
-                                                self.agent_input
+                                                self.agents
+                                                    .input
                                                     .focus_handle(cx)
                                                     .is_focused(window),
                                             )
-                                            .input(&self.agent_input),
+                                            .input(&self.agents.input),
                                     ),
                                 )
                                 .child(

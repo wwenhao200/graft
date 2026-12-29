@@ -1030,9 +1030,10 @@ impl GraftWindow {
             Vec::new()
         };
 
-        let show_dynamic_tabs = !self.shelves.is_empty() || self.commit_composer.panel_tab != 0;
-        let shelf_count = self.shelves.len();
-        let stash_count = self.stashes.len();
+        let show_dynamic_tabs =
+            !self.repo_data.shelves.is_empty() || self.commit_composer.panel_tab != 0;
+        let shelf_count = self.repo_data.shelves.len();
+        let stash_count = self.repo_data.stashes.len();
         let more_menu_btn = IntDropdown::anchored_popover(
             div()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1174,7 +1175,7 @@ impl GraftWindow {
                     cx.notify();
                 })),
             );
-            if !self.shelves.is_empty() || self.commit_composer.panel_tab == 1 {
+            if !self.repo_data.shelves.is_empty() || self.commit_composer.panel_tab == 1 {
                 panel_header = panel_header.tab(
                     IntPanelTab::new(
                         "commit-tab-shelf",
@@ -1468,7 +1469,7 @@ impl GraftWindow {
             )
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
             .when(self.commit_composer.panel_tab == 1, |el| {
-                let shelves = self.shelves.clone();
+                let shelves = self.repo_data.shelves.clone();
                 let checked_count = self.changes_tree.checked_paths.len();
                 el.child(
                     div().flex_1().min_h_0().child(
@@ -1643,7 +1644,7 @@ impl GraftWindow {
                 )
             })
             .when(self.commit_composer.panel_tab == 2, |el| {
-                let stashes = self.stashes.clone();
+                let stashes = self.repo_data.stashes.clone();
                 el.child(
                     div()
                         .w_full()

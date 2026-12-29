@@ -30,12 +30,12 @@ impl GraftWindow {
         let add_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
         let del_word_bg: Hsla = rgb(t.diff_del_word_bg).into();
         let cache = if self.diff_opts.show_syntax {
-            self.diff_syntax_cache.as_deref()
+            self.diff_data.syntax_cache.as_deref()
         } else {
             None
         };
-        let render_cache = self.diff_render_cache.as_deref();
-        let working_info: Option<(String, DiffStagedScope)> = match &self.diff_source {
+        let render_cache = self.diff_data.render_cache.as_deref();
+        let working_info: Option<(String, DiffStagedScope)> = match &self.diff_data.source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
         };

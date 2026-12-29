@@ -358,8 +358,8 @@ impl GraftWindow {
         if self.diff_opts.all_files_mode {
             self.sync_continuous_diff_state(cx);
         } else {
-            self.diff_continuous_state = None;
-            self.diff_continuous_top_row.set(0);
+            self.diff_data.continuous_state = None;
+            self.diff_data.continuous_top_row.set(0);
         }
         cx.notify();
     }
@@ -370,7 +370,7 @@ impl GraftWindow {
             return;
         }
         let is_working_or_none = matches!(
-            self.diff_continuous_state.as_ref().map(|s| &s.scope),
+            self.diff_data.continuous_state.as_ref().map(|s| &s.scope),
             Some(MultiFileDiffScope::WorkingTree) | None
         );
         if is_working_or_none {
@@ -381,26 +381,27 @@ impl GraftWindow {
 
     /// Drop cached continuous diff sections (e.g. on repo switch or diff option change).
     pub(crate) fn invalidate_continuous_diff_state(&mut self) {
-        self.diff_continuous_generation = self.diff_continuous_generation.wrapping_add(1);
-        self.diff_continuous_state = None;
-        self.diff_continuous_top_row.set(0);
+        self.diff_data.continuous_generation = self.diff_data.continuous_generation.wrapping_add(1);
+        self.diff_data.continuous_state = None;
+        self.diff_data.continuous_top_row.set(0);
     }
 
     /// Rebuild flat rows when switching between Side-by-Side and Unified while in All Files mode.
     pub(crate) fn rebuild_continuous_diff_rows_for_mode(&mut self) {
         let mode = self.diff_opts.view_mode;
-        if let Some(state) = self.diff_continuous_state.as_mut()
+        if let Some(state) = self.diff_data.continuous_state.as_mut()
             && state.rows_mode != mode
         {
-            let prev_file = state.section_index_for_row(self.diff_continuous_top_row.get());
+            let prev_file = state.section_index_for_row(self.diff_data.continuous_top_row.get());
             state.rebuild_rows(mode);
             let new_row = state
                 .section_start_rows
                 .get(prev_file)
                 .copied()
                 .unwrap_or(0);
-            self.diff_continuous_top_row.set(new_row);
-            self.diff_continuous_scroll_handle
+            self.diff_data.continuous_top_row.set(new_row);
+            self.diff_data
+                .continuous_scroll_handle
                 .scroll_to_item(new_row, ScrollStrategy::Top);
         }
     }
@@ -413,8 +414,8 @@ impl GraftWindow {
 
         let target: Option<(MultiFileDiffScope, Vec<MultiFileSection>)> =
             if let (Some(oid), Some(details)) = (
-                self.selected_commit_oid.clone(),
-                self.selected_commit_details.as_ref(),
+                self.commit_selection.selected_oid.clone(),
+                self.commit_selection.details.as_ref(),
             ) {
                 if details.files.len() > 1 {
                     let sections = details
@@ -456,12 +457,12 @@ impl GraftWindow {
             };
 
         let Some((scope, sections)) = target else {
-            self.diff_continuous_state = None;
-            self.diff_continuous_top_row.set(0);
+            self.diff_data.continuous_state = None;
+            self.diff_data.continuous_top_row.set(0);
             return;
         };
 
-        let already_matches = self.diff_continuous_state.as_ref().is_some_and(|st| {
+        let already_matches = self.diff_data.continuous_state.as_ref().is_some_and(|st| {
             st.scope == scope
                 && st.sections.len() == sections.len()
                 && st
@@ -475,13 +476,14 @@ impl GraftWindow {
             return;
         }
 
-        self.diff_continuous_generation = self.diff_continuous_generation.wrapping_add(1);
-        let generation = self.diff_continuous_generation;
+        self.diff_data.continuous_generation = self.diff_data.continuous_generation.wrapping_add(1);
+        let generation = self.diff_data.continuous_generation;
         let state = MultiFileDiffState::new(scope, sections, generation, self.diff_opts.view_mode);
 
         // Locate currently active file so we start scrolled at it and eagerly load around it.
         let active_path = self
-            .selected_commit_file
+            .commit_selection
+            .selected_file
             .as_deref()
             .or(self.selected_file_path.as_deref());
         let initial_file_idx = active_path
@@ -497,9 +499,10 @@ impl GraftWindow {
         let hi = (initial_file_idx + CONTINUOUS_BATCH_LIMIT).min(state.sections.len());
         let initial_batch: Vec<usize> = (lo..hi).collect();
 
-        self.diff_continuous_state = Some(state);
-        self.diff_continuous_top_row.set(initial_row);
-        self.diff_continuous_scroll_handle
+        self.diff_data.continuous_state = Some(state);
+        self.diff_data.continuous_top_row.set(initial_row);
+        self.diff_data
+            .continuous_scroll_handle
             .scroll_to_item(initial_row, ScrollStrategy::Top);
 
         self.request_continuous_diff_batch(initial_batch, cx);
@@ -511,7 +514,7 @@ impl GraftWindow {
         file_indices: Vec<usize>,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = self.diff_continuous_state.as_mut() else {
+        let Some(state) = self.diff_data.continuous_state.as_mut() else {
             return;
         };
         let generation = state.generation;
@@ -537,7 +540,7 @@ impl GraftWindow {
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
-        let diff_options = self.diff_options;
+        let diff_options = self.diff_data.options;
 
         cx.spawn(async move |this, cx| {
             let loaded = run_bg(&bg_rt, async move {
@@ -581,7 +584,7 @@ impl GraftWindow {
                     return;
                 };
                 let mode = view.diff_opts.view_mode;
-                let Some(st) = view.diff_continuous_state.as_mut() else {
+                let Some(st) = view.diff_data.continuous_state.as_mut() else {
                     return;
                 };
                 if st.generation != generation {
@@ -589,10 +592,11 @@ impl GraftWindow {
                 }
 
                 // Preserve which file the user is currently looking at when rows above expand.
-                let anchor_file = st.section_index_for_row(view.diff_continuous_top_row.get());
+                let anchor_file = st.section_index_for_row(view.diff_data.continuous_top_row.get());
                 let anchor_old_start = st.section_start_rows.get(anchor_file).copied().unwrap_or(0);
                 let anchor_offset = view
-                    .diff_continuous_top_row
+                    .diff_data
+                    .continuous_top_row
                     .get()
                     .saturating_sub(anchor_old_start);
 
@@ -616,8 +620,9 @@ impl GraftWindow {
                 if anchor_new_start != anchor_old_start {
                     let adjusted =
                         (anchor_new_start + anchor_offset).min(st.rows.len().saturating_sub(1));
-                    view.diff_continuous_top_row.set(adjusted);
-                    view.diff_continuous_scroll_handle
+                    view.diff_data.continuous_top_row.set(adjusted);
+                    view.diff_data
+                        .continuous_scroll_handle
                         .scroll_to_item(adjusted, ScrollStrategy::Top);
                 }
 
@@ -629,15 +634,16 @@ impl GraftWindow {
 
     /// Scroll the virtualized continuous diff directly to `file_idx`'s section header.
     pub(crate) fn jump_continuous_diff_to_file(&mut self, file_idx: usize, cx: &mut Context<Self>) {
-        let Some(state) = self.diff_continuous_state.as_ref() else {
+        let Some(state) = self.diff_data.continuous_state.as_ref() else {
             return;
         };
         if file_idx >= state.sections.len() {
             return;
         }
         let start_row = state.section_start_rows.get(file_idx).copied().unwrap_or(0);
-        self.diff_continuous_top_row.set(start_row);
-        self.diff_continuous_scroll_handle
+        self.diff_data.continuous_top_row.set(start_row);
+        self.diff_data
+            .continuous_scroll_handle
             .scroll_to_item(start_row, ScrollStrategy::Top);
 
         let lo = file_idx.saturating_sub(1);
@@ -654,7 +660,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let mode = self.diff_opts.view_mode;
-        if let Some(state) = self.diff_continuous_state.as_mut()
+        if let Some(state) = self.diff_data.continuous_state.as_mut()
             && let Some(sec) = state.sections.get_mut(file_idx)
         {
             sec.collapsed = !sec.collapsed;
@@ -670,13 +676,14 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let mode = self.diff_opts.view_mode;
-        if let Some(state) = self.diff_continuous_state.as_mut() {
+        if let Some(state) = self.diff_data.continuous_state.as_mut() {
             for sec in &mut state.sections {
                 sec.collapsed = collapsed;
             }
             state.rebuild_rows(mode);
-            self.diff_continuous_top_row.set(0);
-            self.diff_continuous_scroll_handle
+            self.diff_data.continuous_top_row.set(0);
+            self.diff_data
+                .continuous_scroll_handle
                 .scroll_to_item(0, ScrollStrategy::Top);
             cx.notify();
         }
@@ -689,7 +696,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(state) = self.diff_continuous_state.as_ref() else {
+        let Some(state) = self.diff_data.continuous_state.as_ref() else {
             return;
         };
         let Some(sec) = state.sections.get(file_idx) else {
@@ -700,8 +707,8 @@ impl GraftWindow {
         let scope = state.scope.clone();
 
         self.diff_opts.all_files_mode = false;
-        self.diff_continuous_state = None;
-        self.diff_continuous_top_row.set(0);
+        self.diff_data.continuous_state = None;
+        self.diff_data.continuous_top_row.set(0);
 
         match scope {
             MultiFileDiffScope::Commit { oid } => {
@@ -727,7 +734,7 @@ impl GraftWindow {
         if !self.diff_opts.all_files_mode {
             return None;
         }
-        let state = self.diff_continuous_state.as_ref()?;
+        let state = self.diff_data.continuous_state.as_ref()?;
         if state.sections.len() <= 1 {
             return None;
         }
@@ -736,7 +743,7 @@ impl GraftWindow {
         let total_files = state.sections.len();
         let loaded_files = state.loaded_count();
         let total_rows = state.rows.len();
-        let top_row = self.diff_continuous_top_row.get();
+        let top_row = self.diff_data.continuous_top_row.get();
         let sticky_idx = state.section_index_for_row(top_row);
         let sticky_sec = &state.sections[sticky_idx];
         let (sticky_name, sticky_dir) = split_file_dir_name(&sticky_sec.path);
@@ -928,14 +935,14 @@ impl GraftWindow {
             );
 
         let p_list = p.clone();
-        let top_row_cell = std::rc::Rc::clone(&self.diff_continuous_top_row);
+        let top_row_cell = std::rc::Rc::clone(&self.diff_data.continuous_top_row);
         let line_h = px(p.code_s_f32(DIFF_LINE_HEIGHT_PX));
 
         let vlist = uniform_list(
             "diff-continuous-virtual-list",
             total_rows,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let Some(st) = this.diff_continuous_state.as_ref() else {
+                let Some(st) = this.diff_data.continuous_state.as_ref() else {
                     return Vec::new();
                 };
 
@@ -980,7 +987,7 @@ impl GraftWindow {
                 items
             }),
         )
-        .track_scroll(&self.diff_continuous_scroll_handle)
+        .track_scroll(&self.diff_data.continuous_scroll_handle)
         .size_full();
 
         Some(

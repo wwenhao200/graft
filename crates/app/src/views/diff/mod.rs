@@ -358,7 +358,7 @@ impl Render for DiffViewerPane {
         let show_commit_details = self.show_commit_details;
         let detached_scroll = self.detached_scroll_handle.clone();
         let (content, detail) = host.update(cx, |host, host_cx| {
-            let hunks = match &host.diff_content {
+            let hunks = match &host.diff_data.content {
                 crate::workbench::DiffContent::Hunks(h) => h.len(),
                 _ => 0,
             };
@@ -399,7 +399,7 @@ impl GraftWindow {
         let pane_id = diff_pane_id_for(self.shell.git_log_placement);
         let pane_active = self.shell.active_pane == pane_id;
 
-        let Some(details) = self.selected_commit_details.as_ref() else {
+        let Some(details) = self.commit_selection.details.as_ref() else {
             return div()
                 .id("right-commit-details-pane")
                 .size_full()
@@ -427,7 +427,8 @@ impl GraftWindow {
         let short_oid: String = details.oid.chars().take(7).collect();
         let all_dir_keys = collect_commit_file_dir_keys(&details.files);
         let default_file_for_diff = self
-            .selected_commit_file
+            .commit_selection
+            .selected_file
             .clone()
             .or_else(|| details.files.first().map(|f| f.path.clone()));
 
@@ -557,12 +558,12 @@ impl GraftWindow {
                     .child(
                         IntIconButton::new("btn-commit-revert-file", "icons/ui/rollback.svg", p)
                             .compact()
-                            .disabled(self.selected_commit_file.is_none())
+                            .disabled(self.commit_selection.selected_file.is_none())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let (Some(oid), Some(path)) = (
-                                    this.selected_commit_oid.clone(),
-                                    this.selected_commit_file.clone(),
+                                    this.commit_selection.selected_oid.clone(),
+                                    this.commit_selection.selected_file.clone(),
                                 ) {
                                     this.action_revert_commit_file(oid, path, cx);
                                 }
@@ -571,10 +572,10 @@ impl GraftWindow {
                     .child(
                         IntIconButton::new("btn-commit-file-history", "icons/ui/history.svg", p)
                             .compact()
-                            .disabled(self.selected_commit_file.is_none())
+                            .disabled(self.commit_selection.selected_file.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                if let Some(path) = this.selected_commit_file.clone() {
+                                if let Some(path) = this.commit_selection.selected_file.clone() {
                                     this.set_commit_log_path_filter(Some(path.clone()), cx);
                                     this.active_center_tab = crate::workbench::CenterTab::GitLog;
                                     this.show_balloon_toast(
@@ -745,8 +746,8 @@ impl GraftWindow {
                         depth,
                     } => {
                         let indent = p.s(6.0 + depth as f32 * 14.0 + 16.0);
-                        let selected =
-                            self.selected_commit_file.as_deref() == Some(change.path.as_str());
+                        let selected = self.commit_selection.selected_file.as_deref()
+                            == Some(change.path.as_str());
                         let fpath = change.path.clone();
                         let oid_click = commit_oid.clone();
                         let col = commit_change_color(change.status, p);
@@ -815,7 +816,8 @@ impl GraftWindow {
                 .gap(p.s(1.0))
                 .children(details.files.iter().enumerate().map(|(idx, f)| {
                     let (fname, dir) = split_file_dir_name(&f.path);
-                    let selected = self.selected_commit_file.as_deref() == Some(f.path.as_str());
+                    let selected =
+                        self.commit_selection.selected_file.as_deref() == Some(f.path.as_str());
                     let fpath = f.path.clone();
                     let oid_click = commit_oid.clone();
                     let col = commit_change_color(f.status, p);
@@ -1149,7 +1151,7 @@ impl GraftWindow {
         let t = p.tokens;
         let pane_id = diff_pane_id_for(self.shell.git_log_placement);
 
-        let (subtitle, mm_scope_toggle) = match &self.diff_source {
+        let (subtitle, mm_scope_toggle) = match &self.diff_data.source {
             DiffSource::None => (String::new(), None),
             DiffSource::WorkingFile {
                 path,
@@ -1170,41 +1172,42 @@ impl GraftWindow {
             name.to_string()
         };
 
-        let stats = match &self.diff_content {
+        let stats = match &self.diff_data.content {
             DiffContent::Hunks(hunks) => Some(compute_diff_stats(hunks)),
             _ => None,
         };
-        let overview_markers = match &self.diff_content {
+        let overview_markers = match &self.diff_data.content {
             DiffContent::Hunks(hunks) => compute_overview_markers(hunks, p),
             _ => Vec::new(),
         };
         let parent_oid = self
-            .selected_commit_details
+            .commit_selection
+            .details
             .as_ref()
             .and_then(|d| d.parents.first().map(String::as_str));
         let (left_rev, right_rev) = revision_labels(
-            &self.diff_source,
-            self.selected_commit_oid.as_deref(),
+            &self.diff_data.source,
+            self.commit_selection.selected_oid.as_deref(),
             parent_oid,
-            self.diff_compare_labels.as_ref(),
+            self.diff_data.compare_labels.as_ref(),
         );
         let unified_active = self.diff_opts.view_mode == DiffViewMode::Unified;
-        let ws_active = self.diff_options.ignore_whitespace;
+        let ws_active = self.diff_data.options.ignore_whitespace;
 
         let commit_inspector = show_commit_inspector
-            .then_some(self.selected_commit_details.as_ref())
+            .then_some(self.commit_selection.details.as_ref())
             .flatten()
             .map(|details| self.render_commit_details_header(details, p, cx));
 
         let has_file = !subtitle.is_empty();
-        let is_empty_diff = matches!(&self.diff_content, DiffContent::Empty);
+        let is_empty_diff = matches!(&self.diff_data.content, DiffContent::Empty);
         let inline_commit_rev =
-            self.selected_commit_details.is_some() && unified_active && has_file;
+            self.commit_selection.details.is_some() && unified_active && has_file;
         let show_revision_bar = !inline_commit_rev
-            && matches!(&self.diff_content, DiffContent::Hunks(h) if !h.is_empty())
+            && matches!(&self.diff_data.content, DiffContent::Hunks(h) if !h.is_empty())
             && !left_rev.is_empty();
 
-        let active_working_path: Option<String> = match &self.diff_source {
+        let active_working_path: Option<String> = match &self.diff_data.source {
             DiffSource::WorkingFile { path, .. } => Some(path.clone()),
             _ => None,
         };
@@ -1213,7 +1216,7 @@ impl GraftWindow {
             && self.diff_opts.view_mode == DiffViewMode::SideBySide;
         let is_right_edit_dirty = is_right_editing && self.diff_right_editor.dirty;
 
-        let body = match &self.diff_content {
+        let body = match &self.diff_data.content {
             DiffContent::Empty => div()
                 .size_full()
                 .flex()
@@ -1241,12 +1244,13 @@ impl GraftWindow {
                 .child(translate("diff.binary_file"))
                 .into_any_element(),
             DiffContent::LfsPointer => {
-                let lfs_path = active_working_path
-                    .clone()
-                    .or_else(|| match &self.diff_source {
-                        DiffSource::CommitFile { path, .. } => Some(path.clone()),
-                        _ => None,
-                    });
+                let lfs_path =
+                    active_working_path
+                        .clone()
+                        .or_else(|| match &self.diff_data.source {
+                            DiffSource::CommitFile { path, .. } => Some(path.clone()),
+                            _ => None,
+                        });
                 div()
                     .size_full()
                     .flex()
@@ -1385,8 +1389,8 @@ impl GraftWindow {
                                     .icon_color(t.text_muted)
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.diff_content = DiffContent::Empty;
-                                            this.diff_source = DiffSource::None;
+                                            this.diff_data.content = DiffContent::Empty;
+                                            this.diff_data.source = DiffSource::None;
                                             this.diff_opts.settings_menu_open = false;
                                             cx.notify();
                                         },
@@ -1606,7 +1610,8 @@ impl GraftWindow {
                         false,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.diff_options.ignore_whitespace = !this.diff_options.ignore_whitespace;
+                        this.diff_data.options.ignore_whitespace =
+                            !this.diff_data.options.ignore_whitespace;
                         this.recompute_diff();
                         this.sync_continuous_diff_state(cx);
                         this.diff_opts.settings_menu_open = false;
@@ -1747,9 +1752,9 @@ impl GraftWindow {
             Working(String, DiffStagedScope),
         }
         let file_nav: Option<(usize, usize, Option<FileNavTarget>, Option<FileNavTarget>)> =
-            match &self.diff_source {
+            match &self.diff_data.source {
                 DiffSource::CommitFile { path, .. } => {
-                    self.selected_commit_details.as_ref().and_then(|details| {
+                    self.commit_selection.details.as_ref().and_then(|details| {
                         let total = details.files.len();
                         let idx = details.files.iter().position(|f| f.path == *path)?;
                         let prev = idx.checked_sub(1).map(|i| {
@@ -1826,16 +1831,19 @@ impl GraftWindow {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let count = this.compute_diff_change_offsets(&p_nav).len();
                                     if count > 0 {
-                                        this.diff_active_hunk_idx =
-                                            if this.diff_active_hunk_idx == 0 {
+                                        this.diff_data.active_hunk_idx =
+                                            if this.diff_data.active_hunk_idx == 0 {
                                                 count - 1
                                             } else {
-                                                this.diff_active_hunk_idx - 1
+                                                this.diff_data.active_hunk_idx - 1
                                             };
-                                        this.scroll_to_diff_hunk(this.diff_active_hunk_idx, &p_nav);
+                                        this.scroll_to_diff_hunk(
+                                            this.diff_data.active_hunk_idx,
+                                            &p_nav,
+                                        );
                                         this.status_message = format!(
                                             "Difference {} of {}",
-                                            this.diff_active_hunk_idx + 1,
+                                            this.diff_data.active_hunk_idx + 1,
                                             count
                                         );
                                         cx.notify();
@@ -1850,12 +1858,15 @@ impl GraftWindow {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let count = this.compute_diff_change_offsets(&p_nav).len();
                                     if count > 0 {
-                                        this.diff_active_hunk_idx =
-                                            (this.diff_active_hunk_idx + 1) % count;
-                                        this.scroll_to_diff_hunk(this.diff_active_hunk_idx, &p_nav);
+                                        this.diff_data.active_hunk_idx =
+                                            (this.diff_data.active_hunk_idx + 1) % count;
+                                        this.scroll_to_diff_hunk(
+                                            this.diff_data.active_hunk_idx,
+                                            &p_nav,
+                                        );
                                         this.status_message = format!(
                                             "Difference {} of {}",
-                                            this.diff_active_hunk_idx + 1,
+                                            this.diff_data.active_hunk_idx + 1,
                                             count
                                         );
                                         cx.notify();
@@ -2401,7 +2412,7 @@ impl GraftWindow {
         });
 
         let breadcrumb_bar = if self.diff_opts.show_breadcrumbs {
-            let path_opt = match &self.diff_source {
+            let path_opt = match &self.diff_data.source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                     Some(path.clone())
                 }
@@ -2458,9 +2469,10 @@ impl GraftWindow {
         };
 
         let continuous_active_idx = self
-            .diff_continuous_state
+            .diff_data
+            .continuous_state
             .as_ref()
-            .map(|st| st.section_index_for_row(self.diff_continuous_top_row.get()));
+            .map(|st| st.section_index_for_row(self.diff_data.continuous_top_row.get()));
         let continuous_body = if is_right_editing {
             None
         } else {
@@ -2469,15 +2481,15 @@ impl GraftWindow {
         let is_continuous_active = continuous_body.is_some();
 
         let all_files_strip = if self.diff_opts.all_files_mode {
-            let active_path = match &self.diff_source {
+            let active_path = match &self.diff_data.source {
                 DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
                     Some(path.as_str())
                 }
                 DiffSource::None => None,
             };
             if let (Some(oid), Some(details)) = (
-                self.selected_commit_oid.clone(),
-                self.selected_commit_details.as_ref(),
+                self.commit_selection.selected_oid.clone(),
+                self.commit_selection.details.as_ref(),
             ) {
                 if details.files.len() > 1 {
                     let files: Vec<String> = details.files.iter().map(|f| f.path.clone()).collect();
@@ -2525,7 +2537,7 @@ impl GraftWindow {
                                         t.text_secondary
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.diff_continuous_state.is_some() {
+                                        if this.diff_data.continuous_state.is_some() {
                                             this.jump_continuous_diff_to_file(i, cx);
                                         } else {
                                             this.select_commit_file(
@@ -2596,7 +2608,7 @@ impl GraftWindow {
                                             t.text_secondary
                                         }))
                                         .on_click(cx.listener(move |this, _, window, cx| {
-                                            if this.diff_continuous_state.is_some() {
+                                            if this.diff_data.continuous_state.is_some() {
                                                 this.jump_continuous_diff_to_file(i, cx);
                                             } else {
                                                 let scope = if staged_only {
@@ -2679,8 +2691,8 @@ impl GraftWindow {
                                 } else {
                                     "diff-body-scroll"
                                 };
-                                let scroll_handle =
-                                    detached_scroll_handle.unwrap_or(&self.diff_body_scroll_handle);
+                                let scroll_handle = detached_scroll_handle
+                                    .unwrap_or(&self.diff_data.body_scroll_handle);
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -2703,7 +2715,7 @@ impl GraftWindow {
                             && !is_right_editing
                             && !is_continuous_active
                         {
-                            match &self.diff_content {
+                            match &self.diff_data.content {
                                 DiffContent::Hunks(hunks) => {
                                     self.render_sbs_hscroll_bar(hunks, p, cx)
                                 }
@@ -2828,7 +2840,7 @@ impl GraftWindow {
                     .children(details.files.iter().enumerate().map(|(idx, f)| {
                         let (fname, dir) = split_file_dir_name(&f.path);
                         let selected =
-                            self.selected_commit_file.as_deref() == Some(f.path.as_str());
+                            self.commit_selection.selected_file.as_deref() == Some(f.path.as_str());
                         let fpath = f.path.clone();
                         let oid_click = commit_oid.clone();
                         let col = commit_change_color(f.status, p);
@@ -2864,12 +2876,12 @@ impl GraftWindow {
     /// across all rendered hunks so `↑` / `↓` jumps between individual differences even
     /// when unchanged lines are expanded into a single full-file hunk.
     pub(crate) fn compute_diff_change_offsets(&self, p: &IntUiPalette) -> Vec<f32> {
-        let DiffContent::Hunks(hunks) = &self.diff_content else {
+        let DiffContent::Hunks(hunks) = &self.diff_data.content else {
             return Vec::new();
         };
         let line_h = p.code_s_f32(DIFF_LINE_HEIGHT_PX);
         let sep_h = f32::from(p.code_s(24.0));
-        let is_working = matches!(self.diff_source, DiffSource::WorkingFile { .. });
+        let is_working = matches!(self.diff_data.source, DiffSource::WorkingFile { .. });
         let is_sbs = self.diff_opts.view_mode == DiffViewMode::SideBySide;
         let mut offsets = Vec::new();
         let mut y = 0.0f32;
@@ -2923,7 +2935,8 @@ impl GraftWindow {
             return;
         }
         let target = change_idx.min(offsets.len() - 1);
-        self.diff_body_scroll_handle
+        self.diff_data
+            .body_scroll_handle
             .set_offset(point(px(0.0), px(-offsets[target])));
     }
 
@@ -2938,7 +2951,7 @@ impl GraftWindow {
             return None;
         }
         let ((lo, start_col), (hi, end_col)) = sel.ordered();
-        let DiffContent::Hunks(hunks) = &self.diff_content else {
+        let DiffContent::Hunks(hunks) = &self.diff_data.content else {
             return None;
         };
         let clamp_boundary = |s: &str, mut idx: usize| -> usize {
@@ -3010,7 +3023,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let working_info = match &self.diff_source {
+        let working_info = match &self.diff_data.source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
             _ => None,
         };
@@ -3030,7 +3043,7 @@ impl GraftWindow {
             )
         };
 
-        let is_active_hunk = self.diff_active_hunk_idx == hunk_idx;
+        let is_active_hunk = self.diff_data.active_hunk_idx == hunk_idx;
         div()
             .h(p.code_s(24.0))
             .w_full()

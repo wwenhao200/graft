@@ -362,8 +362,12 @@ impl GraftWindow {
                 (!only_favorites || self.is_branch_favorite(&b.name)) && matches_query(&b.name)
             })
             .collect();
-        let tags_filtered: Vec<&String> =
-            self.tags.iter().filter(|tag| matches_query(tag)).collect();
+        let tags_filtered: Vec<&String> = self
+            .repo_data
+            .tags
+            .iter()
+            .filter(|tag| matches_query(tag))
+            .collect();
         let deletable_branch: Option<(String, bool)> = self
             .branches_tree
             .selected_branch
