@@ -17,8 +17,6 @@ gui = [
     "dep:tokio",
     "dep:notify",
     "dep:regex",
-    "dep:syntect",
-    "dep:two-face",
     "dep:tempfile",
     "dep:raw-window-handle",
     "dep:image",
@@ -54,8 +52,6 @@ graft-syntax = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
-syntect = { workspace = true, optional = true }
-two-face = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }

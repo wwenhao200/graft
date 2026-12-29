@@ -36,8 +36,6 @@ hex = "0.4"
 tempfile = "3"
 notify = "9.0.1"
 regex = "1"
-syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
-two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
 alacritty_terminal = "0.25"
 portable-pty = "0.9"
 
@@ -51,7 +49,31 @@ graft-git-core = { path = "crates/git-core" }
 graft-diff-engine = { path = "crates/diff-engine" }
 graft-views = { path = "crates/views" }
 graft-observability = { path = "crates/observability" }
-gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
+gpui-kit = { version = "1.1.0", default-features = false, features = [
+    "gpui-pre",
+    "component",
+    "assets",
+    "tree-sitter",
+    "tree-sitter-rust",
+    "tree-sitter-java",
+    "tree-sitter-typescript",
+    "tree-sitter-tsx",
+    "tree-sitter-javascript",
+    "tree-sitter-python",
+    "tree-sitter-go",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-html",
+    "tree-sitter-css",
+    "tree-sitter-yaml",
+    "tree-sitter-toml",
+    "tree-sitter-markdown",
+    "tree-sitter-markdown-inline",
+    "tree-sitter-bash",
+    "tree-sitter-kotlin",
+    "tree-sitter-sql",
+    "tree-sitter-diff",
+] }
 
 [profile.release]
 lto = "thin"

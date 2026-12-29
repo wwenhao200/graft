@@ -3255,7 +3255,10 @@ mod tests {
         let src = "pub fn greet() -> &'static str { \"hello\" }\n";
         let cache = build_diff_syntax_cache(src, src, LanguageId::Rust);
         assert_eq!(cache.new_lines.len(), 1);
-        let captures: Vec<&str> = cache.new_lines[0].iter().map(|(_, cap)| *cap).collect();
+        let captures: Vec<&str> = cache.new_lines[0]
+            .iter()
+            .map(|(_, cap)| cap.as_ref())
+            .collect();
         assert!(
             captures.contains(&"keyword"),
             "expected keyword in {captures:?}"

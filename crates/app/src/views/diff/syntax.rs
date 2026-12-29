@@ -3,19 +3,18 @@
 
 //! Syntax highlighting, word-diff highlight composition, whitespace visualization, and blame gutter helpers.
 
+use gpui_kit::component::Rope;
+use gpui_kit::component::highlighter::SyntaxHighlighter;
+use gpui_kit::component::input::HighlightStyleResolver;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::*;
 use graft_diff_engine::InlineSpan;
 use graft_syntax::{LanguageId, should_highlight};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::LazyLock;
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
-use syntect::util::LinesWithEndings;
+use std::sync::Mutex;
 
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-
-pub(crate) type LineCaptures = Vec<(Range<usize>, &'static str)>;
+pub(crate) type LineCaptures = Vec<(Range<usize>, SharedString)>;
 
 /// Cached per-line capture spans for the active diff view (immediately dropped on file switch).
 #[derive(Debug, Clone, Default)]
@@ -24,115 +23,52 @@ pub(crate) struct DiffSyntaxCache {
     pub new_lines: Vec<LineCaptures>,
 }
 
-fn find_syntax(lang: LanguageId) -> Option<&'static SyntaxReference> {
-    let name = lang.gpui_language_name()?;
-    let syntaxes = &*SYNTAX_SET;
-    let candidates: &[&str] = match name {
-        "rust" => &["rs", "Rust"],
-        "typescript" => &["ts", "tsx", "TypeScript"],
-        "javascript" => &["js", "jsx", "JavaScript"],
-        "python" => &["py", "Python"],
-        "java" => &["java", "Java"],
-        "go" => &["go", "Go"],
-        "c" => &["c", "C"],
-        "cpp" => &["cpp", "C++"],
-        "html" => &["html", "HTML"],
-        "css" => &["css", "CSS"],
-        "json" => &["json", "JSON"],
-        "yaml" => &["yaml", "yml", "YAML"],
-        "toml" => &["toml", "TOML"],
-        "markdown" => &["md", "Markdown"],
-        "bash" => &["sh", "bash", "Bourne Again Shell (bash)"],
-        "kotlin" => &["kt", "Kotlin"],
-        other => &[other],
-    };
-    candidates.iter().find_map(|c| {
-        syntaxes
-            .find_syntax_by_extension(c)
-            .or_else(|| syntaxes.find_syntax_by_token(c))
-            .or_else(|| syntaxes.find_syntax_by_name(c))
-    })
+/// Theme-independent capture name recorder used to extract capture names from
+/// `gpui-kit`'s `SyntaxHighlighter` without binding to a concrete `Theme`.
+/// Each distinct capture name is assigned a 1-based integer index encoded in
+/// `Hsla.h` (exact for all integers <= 2^24 in IEEE-754 `f32`).
+#[derive(Default)]
+struct CaptureIndexResolver {
+    inner: Mutex<CaptureIndexTable>,
 }
 
-fn map_textmate_scope(scope: Scope) -> Option<&'static str> {
-    let s = scope.build_string();
-    let is =
-        |prefix: &str| s == prefix || s.strip_prefix(prefix).is_some_and(|r| r.starts_with('.'));
-    if is("punctuation.definition.string")
-        || is("punctuation.definition.comment")
-        || is("meta")
-        || is("source")
-        || is("text")
-    {
-        return None;
-    }
-    if is("comment.block.documentation") || is("comment.line.documentation") {
-        Some("comment.doc")
-    } else if is("comment") {
-        Some("comment")
-    } else if is("constant.character.escape") {
-        Some("string.escape")
-    } else if is("string.regexp") {
-        Some("string.regex")
-    } else if is("string") {
-        Some("string")
-    } else if is("constant.numeric") {
-        Some("number")
-    } else if is("constant.language.boolean") {
-        Some("boolean")
-    } else if is("constant") || is("support.constant") {
-        Some("constant")
-    } else if is("keyword.operator") {
-        Some("operator")
-    } else if is("keyword.control.import") || is("meta.preprocessor") {
-        Some("preproc")
-    } else if is("keyword") || is("storage.modifier") {
-        Some("keyword")
-    } else if is("storage.type") {
-        if [
-            "class",
-            "enum",
-            "function",
-            "impl",
-            "interface",
-            "module",
-            "namespace",
-            "struct",
-            "trait",
-            "type",
-            "let",
-            "var",
-            "const",
-        ]
-        .iter()
-        .any(|w| s.contains(w))
-        {
-            Some("keyword")
-        } else {
-            Some("type")
+#[derive(Default)]
+struct CaptureIndexTable {
+    names: Vec<SharedString>,
+    by_name: HashMap<String, usize>,
+}
+
+impl CaptureIndexResolver {
+    fn name_for(&self, style: &HighlightStyle) -> Option<SharedString> {
+        let idx = style.color?.h.round() as usize;
+        if idx == 0 {
+            return None;
         }
-    } else if is("entity.name.function") || is("support.function") {
-        Some("function")
-    } else if is("entity.name.type")
-        || is("entity.name.class")
-        || is("entity.name.struct")
-        || is("entity.name.enum")
-        || is("entity.name.trait")
-        || is("support.type")
-    {
-        Some("type")
-    } else if is("entity.name.tag") {
-        Some("tag")
-    } else if is("entity.other.attribute-name") {
-        Some("attribute")
-    } else if is("variable.other.member") || is("variable.other.property") {
-        Some("property")
-    } else if is("variable.language") {
-        Some("variable.special")
-    } else if is("punctuation") {
-        Some("punctuation")
-    } else {
-        None
+        let table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        table.names.get(idx - 1).cloned()
+    }
+}
+
+impl HighlightStyleResolver for CaptureIndexResolver {
+    fn style(&self, name: &str) -> Option<HighlightStyle> {
+        let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let idx = if let Some(&existing) = table.by_name.get(name) {
+            existing
+        } else {
+            let next = table.names.len() + 1;
+            table.names.push(SharedString::from(name.to_owned()));
+            table.by_name.insert(name.to_owned(), next);
+            next
+        };
+        Some(HighlightStyle {
+            color: Some(Hsla {
+                h: idx as f32,
+                s: 0.0,
+                l: 0.0,
+                a: 1.0,
+            }),
+            ..Default::default()
+        })
     }
 }
 
@@ -140,59 +76,63 @@ pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCapt
     if text.is_empty() || !should_highlight(text) {
         return Vec::new();
     }
-    let Some(syntax) = find_syntax(lang) else {
+    let Some(lang_name) = lang.gpui_language_name() else {
         return Vec::new();
     };
-    let syntaxes = &*SYNTAX_SET;
-    let mut parser = ParseState::new(syntax);
-    let mut scopes = ScopeStack::new();
-    let mut scope_cache: HashMap<Scope, Option<&'static str>> = HashMap::new();
-    let mut result = Vec::new();
 
-    for raw_line in LinesWithEndings::from(text) {
-        let trimmed_len = raw_line.trim_end_matches(['\r', '\n']).len();
-        let mut line_caps: LineCaptures = Vec::new();
-        if let Ok(ops) = parser.parse_line(raw_line, syntaxes) {
-            let mut cursor = 0usize;
-            for (idx, op) in ops {
-                let end = idx.min(trimmed_len);
-                if end > cursor
-                    && let Some(cap) = scopes.as_slice().iter().rev().find_map(|sc| {
-                        *scope_cache
-                            .entry(*sc)
-                            .or_insert_with(|| map_textmate_scope(*sc))
-                    })
-                {
-                    if let Some(last) = line_caps.last_mut()
-                        && last.1 == cap
-                        && last.0.end == cursor
-                    {
-                        last.0.end = end;
-                    } else {
-                        line_caps.push((cursor..end, cap));
-                    }
-                }
-                let _ = scopes.apply(&op);
-                cursor = idx.min(trimmed_len);
-            }
-            if trimmed_len > cursor
-                && let Some(cap) = scopes.as_slice().iter().rev().find_map(|sc| {
-                    *scope_cache
-                        .entry(*sc)
-                        .or_insert_with(|| map_textmate_scope(*sc))
-                })
-            {
-                if let Some(last) = line_caps.last_mut()
-                    && last.1 == cap
-                    && last.0.end == cursor
-                {
-                    last.0.end = trimmed_len;
-                } else {
-                    line_caps.push((cursor..trimmed_len, cap));
-                }
-            }
+    let mut highlighter = SyntaxHighlighter::new(lang_name);
+    let rope = Rope::from(text);
+    highlighter.update(None, &rope, None);
+
+    let resolver = CaptureIndexResolver::default();
+    let doc_spans = highlighter.styles(&(0..text.len()), &resolver);
+
+    let mut line_bounds: Vec<(usize, usize)> = Vec::new();
+    let mut offset = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let content_len = raw_line.trim_end_matches(['\r', '\n']).len();
+        line_bounds.push((offset, offset + content_len));
+        offset += raw_line.len();
+    }
+
+    let mut result: Vec<LineCaptures> = vec![Vec::new(); line_bounds.len()];
+    let mut line_idx = 0usize;
+    for (span_range, style) in doc_spans {
+        let Some(capture_name) = resolver.name_for(&style) else {
+            continue;
+        };
+        if span_range.is_empty() {
+            continue;
         }
-        result.push(line_caps);
+        while line_idx < line_bounds.len() && line_bounds[line_idx].1 <= span_range.start {
+            line_idx += 1;
+        }
+        let mut cur_line = line_idx;
+        while cur_line < line_bounds.len() {
+            let (line_start, line_end) = line_bounds[cur_line];
+            if line_start >= span_range.end {
+                break;
+            }
+            let seg_start = span_range.start.max(line_start);
+            let seg_end = span_range.end.min(line_end);
+            if seg_end > seg_start {
+                let local_start = seg_start - line_start;
+                let local_end = seg_end - line_start;
+                let line_caps = &mut result[cur_line];
+                if let Some(last) = line_caps.last_mut()
+                    && last.1 == capture_name
+                    && last.0.end == local_start
+                {
+                    last.0.end = local_end;
+                } else {
+                    line_caps.push((local_start..local_end, capture_name.clone()));
+                }
+            }
+            if span_range.end <= line_end {
+                break;
+            }
+            cur_line += 1;
+        }
     }
     result
 }
@@ -239,14 +179,14 @@ pub(crate) fn compose_line_highlights(
 }
 
 pub(crate) fn resolve_captures_style(
-    caps: &[(Range<usize>, &'static str)],
+    caps: &[(Range<usize>, SharedString)],
     theme: &Theme,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
     caps.iter()
         .filter_map(|(range, name)| {
             theme
                 .highlight_theme
-                .style(name)
+                .style(name.as_ref())
                 .map(|st| (range.clone(), st))
         })
         .collect()
@@ -942,5 +882,104 @@ mod shaped_diff_cache_tests {
         ctx2.font_size_bits = 14.0_f32.to_bits();
         cache.sync_context(ctx2);
         assert_eq!(cache.len(), 0);
+    }
+
+    #[core::prelude::v1::test]
+    fn highlights_rust_java_markdown_and_sql() {
+        let rust_caps = highlight_text_lines("fn main() {\n    let x = 42;\n}\n", LanguageId::Rust);
+        assert_eq!(rust_caps.len(), 3);
+        assert!(
+            rust_caps[0]
+                .iter()
+                .any(|(_, name)| name.contains("keyword")),
+            "expected Rust keyword capture, got {:?}",
+            rust_caps[0]
+        );
+
+        let java_caps = highlight_text_lines(
+            "public class Demo {\n    private int count = 1;\n}\n",
+            LanguageId::Java,
+        );
+        assert_eq!(java_caps.len(), 3);
+        assert!(
+            java_caps[0]
+                .iter()
+                .any(|(_, name)| name.contains("keyword")),
+            "expected Java keyword capture, got {:?}",
+            java_caps[0]
+        );
+
+        let md_caps =
+            highlight_text_lines("# Heading\n\nSome `inline` code\n", LanguageId::Markdown);
+        assert_eq!(md_caps.len(), 3);
+        assert!(
+            !md_caps[0].is_empty(),
+            "expected Markdown heading captures, got {:?}",
+            md_caps
+        );
+
+        let sql_caps = highlight_text_lines(
+            "SELECT id, name FROM users WHERE active = 1;\n",
+            LanguageId::Sql,
+        );
+        assert_eq!(sql_caps.len(), 1);
+        assert!(
+            !sql_caps[0].is_empty(),
+            "expected SQL captures, got {:?}",
+            sql_caps
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn handles_multibyte_utf8_and_crlf_line_splitting() {
+        let src = "let msg = \"你好世界\";\r\nlet n = 42;\r\n";
+        let lines = ["let msg = \"你好世界\";", "let n = 42;"];
+        let caps = highlight_text_lines(src, LanguageId::Rust);
+        assert_eq!(caps.len(), 2);
+        for (line_idx, (line, line_caps)) in lines.iter().zip(caps.iter()).enumerate() {
+            assert!(
+                !line_caps.is_empty(),
+                "expected captures on line {line_idx}"
+            );
+            for (range, _) in line_caps {
+                assert!(
+                    range.start < range.end && range.end <= line.len(),
+                    "span {range:?} out of bounds for line {line_idx} (len {})",
+                    line.len()
+                );
+                assert!(
+                    line.is_char_boundary(range.start) && line.is_char_boundary(range.end),
+                    "span {range:?} not on UTF-8 char boundary for line {line_idx}"
+                );
+            }
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn splits_multiline_tokens_across_lines() {
+        let src = "/* line one\nline two\nline three */\nlet x = 1;\n";
+        let caps = highlight_text_lines(src, LanguageId::Rust);
+        assert_eq!(caps.len(), 4);
+        for (idx, expected_len) in [
+            (0, "/* line one".len()),
+            (1, "line two".len()),
+            (2, "line three */".len()),
+        ] {
+            assert!(
+                caps[idx]
+                    .iter()
+                    .any(|(r, name)| name.contains("comment") && r.end <= expected_len),
+                "expected comment capture on line {idx}, got {:?}",
+                caps[idx]
+            );
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn skips_plain_text_empty_and_oversized_lines() {
+        assert!(highlight_text_lines("", LanguageId::Rust).is_empty());
+        assert!(highlight_text_lines("plain text line\n", LanguageId::PlainText).is_empty());
+        let huge_line = "a".repeat(20_000);
+        assert!(highlight_text_lines(&huge_line, LanguageId::Rust).is_empty());
     }
 }

@@ -96,7 +96,7 @@ fn render_bezier_gutter(bands: Vec<RibbonBand>, is_left_gutter: bool) -> AnyElem
 }
 
 /// Pre-compute syntax captures for the Left and Right 3-Way Merge panes once per conflict open
-/// (prevents re-running `syntect` on every hover/keystroke frame).
+/// (prevents re-running Tree-sitter highlighting on every hover/keystroke frame).
 pub(crate) fn build_merge_syntax_cache(
     file_path: &str,
     session: &MergeSession,
