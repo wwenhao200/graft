@@ -96,7 +96,6 @@ pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCapt
     }
 
     let mut result: Vec<LineCaptures> = vec![Vec::new(); line_bounds.len()];
-    let mut line_idx = 0usize;
     for (span_range, style) in doc_spans {
         let Some(capture_name) = resolver.name_for(&style) else {
             continue;
@@ -104,10 +103,9 @@ pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCapt
         if span_range.is_empty() {
             continue;
         }
-        while line_idx < line_bounds.len() && line_bounds[line_idx].1 <= span_range.start {
-            line_idx += 1;
-        }
-        let mut cur_line = line_idx;
+        // Binary-search the first line whose content ends after `span_range.start`
+        // so out-of-order injected-language spans can never skip earlier lines.
+        let mut cur_line = line_bounds.partition_point(|&(_, line_end)| line_end <= span_range.start);
         while cur_line < line_bounds.len() {
             let (line_start, line_end) = line_bounds[cur_line];
             if line_start >= span_range.end {
