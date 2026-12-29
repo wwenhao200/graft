@@ -142,7 +142,7 @@ impl GraftWindow {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .when(self.terminal_launcher_open, |el| {
+                            .when(self.terminal_launcher.open, |el| {
                                 el.bg(rgb(t.hover_surface))
                             })
                             .hover(move |s| s.bg(rgb(t.hover_surface)))
@@ -155,7 +155,7 @@ impl GraftWindow {
                                         f32::from(ev.position.y),
                                         cx,
                                     );
-                                    if this.terminal_launcher_open {
+                                    if this.terminal_launcher.open {
                                         this.focus_handle.focus(window, cx);
                                     }
                                 }),
@@ -163,7 +163,7 @@ impl GraftWindow {
                             .child(p.icon(
                                 "icons/ui/plus.svg",
                                 IconSize::Sm,
-                                if self.terminal_launcher_open {
+                                if self.terminal_launcher.open {
                                     t.text_bright
                                 } else {
                                     t.text_secondary

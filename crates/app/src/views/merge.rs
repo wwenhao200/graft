@@ -131,17 +131,18 @@ pub(crate) fn build_merge_syntax_cache(
 impl GraftWindow {
     /// Step the active unresolved conflict focus forward or backward in 3-Way Merge.
     pub(crate) fn merge_step_conflict(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some((_, sess)) = self.active_merge.as_ref() else {
+        let Some((_, sess)) = self.merge.active.as_ref() else {
             return;
         };
         let unresolved = sess.unresolved_chunk_ids();
         if unresolved.is_empty() {
-            self.merge_active_chunk_id = None;
+            self.merge.active_chunk_id = None;
             cx.notify();
             return;
         }
         let next_id = match self
-            .merge_active_chunk_id
+            .merge
+            .active_chunk_id
             .and_then(|cur| unresolved.iter().position(|&id| id == cur))
         {
             Some(pos) => {
@@ -159,7 +160,7 @@ impl GraftWindow {
                 }
             }
         };
-        self.merge_active_chunk_id = Some(next_id);
+        self.merge.active_chunk_id = Some(next_id);
         cx.notify();
     }
 
@@ -171,21 +172,21 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let target_id = {
-            let Some((_, sess)) = self.active_merge.as_ref() else {
+            let Some((_, sess)) = self.merge.active.as_ref() else {
                 return;
             };
             let unresolved = sess.unresolved_chunk_ids();
             if unresolved.is_empty() {
                 return;
             }
-            match self.merge_active_chunk_id {
+            match self.merge.active_chunk_id {
                 Some(id) if unresolved.contains(&id) => id,
                 _ => unresolved[0],
             }
         };
-        if let Some((_, sess)) = self.active_merge.as_mut() {
+        if let Some((_, sess)) = self.merge.active.as_mut() {
             sess.resolve_chunk(target_id, res);
-            self.merge_active_chunk_id = sess.unresolved_chunk_ids().first().copied();
+            self.merge.active_chunk_id = sess.unresolved_chunk_ids().first().copied();
         }
         self.sync_merge_editor_from_session(window, cx);
         cx.notify();
@@ -199,7 +200,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let Some((file_path, session)) = self.active_merge.as_ref() else {
+        let Some((file_path, session)) = self.merge.active.as_ref() else {
             return div()
                 .size_full()
                 .p(p.s(16.0))
@@ -214,7 +215,8 @@ impl GraftWindow {
         let rerere_count = session.rerere_resolved_count();
         let unresolved_ids = session.unresolved_chunk_ids();
         let active_conflict_id = self
-            .merge_active_chunk_id
+            .merge
+            .active_chunk_id
             .filter(|id| unresolved_ids.contains(id))
             .or_else(|| unresolved_ids.first().copied());
         let can_undo = session.can_undo();
@@ -224,12 +226,14 @@ impl GraftWindow {
 
         let empty_syn: &[crate::views::diff::LineCaptures] = &[];
         let left_syntax = self
-            .merge_syntax_cache
+            .merge
+            .syntax_cache
             .as_ref()
             .map(|c| c.left_lines.as_slice())
             .unwrap_or(empty_syn);
         let right_syntax = self
-            .merge_syntax_cache
+            .merge
+            .syntax_cache
             .as_ref()
             .map(|c| c.right_lines.as_slice())
             .unwrap_or(empty_syn);
@@ -532,7 +536,7 @@ impl GraftWindow {
                                         s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.resolve_chunk(cid, Resolution::AcceptLeft);
                                         }
                                         this.sync_merge_editor_from_session(window, cx);
@@ -556,7 +560,7 @@ impl GraftWindow {
                                         s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.resolve_chunk(cid, Resolution::Ignored);
                                         }
                                         this.sync_merge_editor_from_session(window, cx);
@@ -623,7 +627,7 @@ impl GraftWindow {
                                         s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.resolve_chunk(cid, Resolution::AcceptRight);
                                         }
                                         this.sync_merge_editor_from_session(window, cx);
@@ -657,7 +661,7 @@ impl GraftWindow {
                                         s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.resolve_chunk(
                                                 cid,
                                                 Resolution::AcceptBothLeftFirst,
@@ -684,7 +688,7 @@ impl GraftWindow {
                                         s.bg(rgb(t.hover_surface)).text_color(rgb(t.text_bright))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.resolve_chunk(cid, Resolution::Ignored);
                                         }
                                         this.sync_merge_editor_from_session(window, cx);
@@ -884,7 +888,7 @@ impl GraftWindow {
                                 .icon("icons/ui/wand.svg")
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             let n = sess.apply_all_non_conflicting();
                                             this.status_message = format!(
                                                 "Auto-resolved {n} non-conflicting chunk(s)"
@@ -902,7 +906,7 @@ impl GraftWindow {
                                     .icon("icons/ui/undo.svg")
                                     .disabled(!can_undo)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.undo();
                                         }
                                         this.sync_merge_editor_from_session(window, cx);
@@ -916,7 +920,7 @@ impl GraftWindow {
                                     .icon("icons/ui/redo.svg")
                                     .disabled(!can_redo)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some((_, sess)) = this.active_merge.as_mut() {
+                                        if let Some((_, sess)) = this.merge.active.as_mut() {
                                             sess.redo();
                                         }
                                         this.sync_merge_editor_from_session(window, cx);
@@ -1074,7 +1078,7 @@ impl GraftWindow {
                                         .line_height(px(line_h))
                                         .bg(rgb(t.island_bg))
                                         .child(
-                                            IntCodeEditor::new(&self.merge_editor)
+                                            IntCodeEditor::new(&self.merge.editor)
                                                 .bordered(false)
                                                 .h_full(),
                                         ),

@@ -1023,12 +1023,8 @@ pub struct GraftWindow {
     pub(crate) diff_unified_code_origin_x: std::rc::Rc<std::cell::Cell<f32>>,
     /// Selected text in the Diff header (commit hash / relative path) for quick `Ctrl+C` copy.
     pub(crate) diff_selected_header_text: Option<String>,
-    /// Active interactive Git Blame hover popover.
-    pub(crate) diff_blame_popover: Option<ActiveBlamePopover>,
-    /// Generation counter for debounced Git Blame hover delay timer.
-    pub(crate) diff_blame_hover_gen: u64,
-    /// Commit OID currently waiting for the blame hover delay timer.
-    pub(crate) diff_blame_hover_pending: Option<ActiveBlamePopover>,
+    /// Debounced Git Blame hover popover state.
+    pub(crate) blame_hover: crate::window_state::BlameHoverState,
     pub(crate) commit_details_show_description: bool,
     pub(crate) commit_details_show_diff_preview: bool,
     pub(crate) commit_details_view_menu_open: bool,
@@ -1044,9 +1040,7 @@ pub struct GraftWindow {
     pub(crate) diff_tab_access_seq: u64,
     pub(crate) open_file_tabs: Vec<crate::views::project_files::CenterFileTab>,
     pub(crate) open_terminal_tabs: Vec<crate::views::terminal::OpenTerminalTab>,
-    pub(crate) terminal_launcher_open: bool,
-    pub(crate) terminal_launcher_pos: (f32, f32),
-    pub(crate) terminal_launcher_selected_idx: usize,
+    pub(crate) terminal_launcher: crate::window_state::TerminalLauncherState,
     pub(crate) detected_agent_presets: Vec<graft_agent_manager::presets::DetectedAgentPreset>,
     pub(crate) herdr_runtime: Arc<dyn graft_agent_manager::runtime::AgentRuntime>,
     pub(crate) active_center_tab: CenterTab,
@@ -1059,14 +1053,7 @@ pub struct GraftWindow {
     pub(crate) project_git_tint_dirs: HashMap<String, graft_git_core::pool::ChangeKind>,
     pub(crate) project_tree_scroll_handle: UniformListScrollHandle,
     pub(crate) project_selected_path: Option<String>,
-    pub(crate) file_viewer_find_open: bool,
-    pub(crate) file_viewer_find_query: String,
-    pub(crate) file_viewer_find_match_idx: usize,
-    pub(crate) file_viewer_find_case_sensitive: bool,
-    pub(crate) file_viewer_find_regex: bool,
-    pub(crate) file_viewer_replace_open: bool,
-    pub(crate) file_viewer_replace_query: String,
-    pub(crate) file_viewer_goto_open: bool,
+    pub(crate) file_find: crate::window_state::FileViewerFindState,
     pub(crate) last_window_title: String,
     pub(crate) last_active_view_label: String,
 
@@ -1127,43 +1114,20 @@ pub struct GraftWindow {
     pub(crate) reflog_entries: Vec<ReflogEntry>,
 
     // 3-Way Merge state
-    pub(crate) active_merge: Option<(String, MergeSession)>,
-    pub(crate) merge_active_chunk_id: Option<usize>,
-    pub(crate) merge_syntax_cache: Option<MergeSyntaxCache>,
-    pub(crate) merge_editor: Entity<EditorState>,
-    pub(crate) merge_editor_syncing: bool,
+    pub(crate) merge: crate::window_state::MergeState,
 
     // Center File Editor state (click-to-edit + save)
-    pub(crate) file_editor: Entity<EditorState>,
-    pub(crate) file_editor_syncing: bool,
-    pub(crate) file_editor_path: Option<String>,
-    pub(crate) file_editor_loaded_path: Option<String>,
-    pub(crate) file_editor_dirty: bool,
-    pub(crate) file_editor_crlf: bool,
+    pub(crate) file_editor_state: crate::window_state::FileEditorState,
 
     // Side-by-Side Diff right-pane inline editor state
-    pub(crate) diff_right_editor: Entity<EditorState>,
-    pub(crate) diff_right_editor_syncing: bool,
-    pub(crate) diff_right_edit_path: Option<String>,
-    pub(crate) diff_right_edit_dirty: bool,
-    pub(crate) diff_right_edit_crlf: bool,
+    pub(crate) diff_right_edit: crate::window_state::DiffRightEditorState,
 
     // Overlays, modals & welcome navigation
-    pub(crate) project_picker_open: bool,
-    pub(crate) project_picker_selected_idx: usize,
-    pub(crate) recent_repo_meta: HashMap<String, ops::ProjectProbeInfo>,
-    pub(crate) branch_picker_open: bool,
-    pub(crate) branch_picker_query: String,
-    pub(crate) branch_picker_selected_idx: usize,
-    pub(crate) palette_open: bool,
-    pub(crate) palette_query: String,
-    pub(crate) palette_selected_idx: usize,
-    pub(crate) palette_scope: SearchEverywhereScope,
-    pub(crate) palette_include_remotes: bool,
+    pub(crate) project_picker: crate::window_state::ProjectPickerState,
+    pub(crate) branch_picker: crate::window_state::BranchPickerState,
+    pub(crate) palette: crate::window_state::PaletteOverlayState,
     pub(crate) settings_open: bool,
-    pub(crate) diagnostics_open: bool,
-    pub(crate) diagnostics_tab: DiagnosticsTab,
-    pub(crate) diagnostics_snapshot: Option<graft_observability::DiagnosticsSnapshot>,
+    pub(crate) diagnostics: crate::window_state::DiagnosticsState,
     pub(crate) settings_category: SettingsCategory,
     pub(crate) settings_draft: Option<AppSettings>,
     pub(crate) settings_search_query: String,
@@ -1297,8 +1261,8 @@ impl GraftWindow {
             &palette_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.palette_query = input.read(cx).value().to_string();
-                    this.palette_selected_idx = 0;
+                    this.palette.query = input.read(cx).value().to_string();
+                    this.palette.selected_idx = 0;
                     cx.notify();
                 }
             },
@@ -1307,8 +1271,8 @@ impl GraftWindow {
             &branch_picker_input,
             |this: &mut Self, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.branch_picker_query = input.read(cx).value().to_string();
-                    this.branch_picker_selected_idx = 0;
+                    this.branch_picker.query = input.read(cx).value().to_string();
+                    this.branch_picker.selected_idx = 0;
                     cx.notify();
                 }
             },
@@ -1369,8 +1333,8 @@ impl GraftWindow {
             &file_viewer_find_input,
             |this: &mut Self, input, event: &InputEvent, cx| match event {
                 InputEvent::Change => {
-                    this.file_viewer_find_query = input.read(cx).value().to_string();
-                    this.file_viewer_find_match_idx = 0;
+                    this.file_find.query = input.read(cx).value().to_string();
+                    this.file_find.match_idx = 0;
                     this.sync_file_viewer_find_selection();
                     this.notify_file_editor(cx);
                 }
@@ -1386,7 +1350,7 @@ impl GraftWindow {
             window,
             |this: &mut Self, input, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
-                    this.file_viewer_replace_query = input.read(cx).value().to_string();
+                    this.file_find.replace_query = input.read(cx).value().to_string();
                     this.notify_file_editor(cx);
                 }
                 InputEvent::PressEnter { .. } => {
@@ -1416,9 +1380,9 @@ impl GraftWindow {
         let merge_sub = cx.subscribe(
             &merge_editor,
             |this: &mut Self, editor, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) && !this.merge_editor_syncing {
+                if matches!(event, InputEvent::Change) && !this.merge.editor_syncing {
                     let current = editor.read(cx).value().to_string();
-                    if let Some((_, session)) = this.active_merge.as_mut()
+                    if let Some((_, session)) = this.merge.active.as_mut()
                         && session.sync_manual_document(&current)
                     {
                         cx.notify();
@@ -1430,11 +1394,11 @@ impl GraftWindow {
             &file_editor,
             |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
-                    && !this.file_editor_syncing
-                    && this.file_editor_path.is_some()
-                    && !this.file_editor_dirty
+                    && !this.file_editor_state.syncing
+                    && this.file_editor_state.path.is_some()
+                    && !this.file_editor_state.dirty
                 {
-                    this.file_editor_dirty = true;
+                    this.file_editor_state.dirty = true;
                     cx.notify();
                 }
             },
@@ -1443,11 +1407,11 @@ impl GraftWindow {
             &diff_right_editor,
             |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change)
-                    && !this.diff_right_editor_syncing
-                    && this.diff_right_edit_path.is_some()
-                    && !this.diff_right_edit_dirty
+                    && !this.diff_right_edit.syncing
+                    && this.diff_right_edit.path.is_some()
+                    && !this.diff_right_edit.dirty
                 {
-                    this.diff_right_edit_dirty = true;
+                    this.diff_right_edit.dirty = true;
                     this.notify_diff_viewer(cx);
                 }
             },
@@ -1669,9 +1633,7 @@ impl GraftWindow {
             diff_right_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             diff_unified_code_origin_x: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             diff_selected_header_text: None,
-            diff_blame_popover: None,
-            diff_blame_hover_gen: 0,
-            diff_blame_hover_pending: None,
+            blame_hover: crate::window_state::BlameHoverState::default(),
             commit_details_show_description: true,
             commit_details_show_diff_preview: false,
             commit_details_view_menu_open: false,
@@ -1687,9 +1649,7 @@ impl GraftWindow {
             diff_tab_access_seq: 0,
             open_file_tabs: Vec::new(),
             open_terminal_tabs: Vec::new(),
-            terminal_launcher_open: false,
-            terminal_launcher_pos: (0.0, 0.0),
-            terminal_launcher_selected_idx: 0,
+            terminal_launcher: crate::window_state::TerminalLauncherState::default(),
             detected_agent_presets: graft_agent_manager::presets::detect_installed_presets(),
             herdr_runtime: Arc::new(graft_agent_manager::runtime::LocalProcessRuntime::new()),
             active_center_tab: CenterTab::GitLog,
@@ -1702,14 +1662,7 @@ impl GraftWindow {
             project_git_tint_dirs: HashMap::new(),
             project_tree_scroll_handle: UniformListScrollHandle::new(),
             project_selected_path: None,
-            file_viewer_find_open: false,
-            file_viewer_find_query: String::new(),
-            file_viewer_find_match_idx: 0,
-            file_viewer_find_case_sensitive: false,
-            file_viewer_find_regex: false,
-            file_viewer_replace_open: false,
-            file_viewer_replace_query: String::new(),
-            file_viewer_goto_open: false,
+            file_find: crate::window_state::FileViewerFindState::default(),
             last_window_title: String::new(),
             last_active_view_label: String::new(),
             commit_panel_tab: 0,
@@ -1764,37 +1717,14 @@ impl GraftWindow {
             agent_wake_tx,
             console_logs: VecDeque::new(),
             reflog_entries: Vec::new(),
-            active_merge: None,
-            merge_active_chunk_id: None,
-            merge_syntax_cache: None,
-            merge_editor,
-            merge_editor_syncing: false,
-            file_editor,
-            file_editor_syncing: false,
-            file_editor_path: None,
-            file_editor_loaded_path: None,
-            file_editor_dirty: false,
-            file_editor_crlf: false,
-            diff_right_editor,
-            diff_right_editor_syncing: false,
-            diff_right_edit_path: None,
-            diff_right_edit_dirty: false,
-            diff_right_edit_crlf: false,
-            project_picker_open: false,
-            project_picker_selected_idx: 0,
-            recent_repo_meta: HashMap::new(),
-            branch_picker_open: false,
-            branch_picker_query: String::new(),
-            branch_picker_selected_idx: 0,
-            palette_open: false,
-            palette_query: String::new(),
-            palette_selected_idx: 0,
-            palette_scope: SearchEverywhereScope::All,
-            palette_include_remotes: false,
+            merge: crate::window_state::MergeState::new(merge_editor),
+            file_editor_state: crate::window_state::FileEditorState::new(file_editor),
+            diff_right_edit: crate::window_state::DiffRightEditorState::new(diff_right_editor),
+            project_picker: crate::window_state::ProjectPickerState::default(),
+            branch_picker: crate::window_state::BranchPickerState::default(),
+            palette: crate::window_state::PaletteOverlayState::default(),
             settings_open: false,
-            diagnostics_open: false,
-            diagnostics_tab: DiagnosticsTab::Performance,
-            diagnostics_snapshot: None,
+            diagnostics: crate::window_state::DiagnosticsState::default(),
             settings_category: SettingsCategory::Appearance,
             settings_draft: None,
             settings_search_query: String::new(),
@@ -2062,17 +1992,20 @@ impl GraftWindow {
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .merge_editor
+                .merge
+                .editor
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .file_editor
+                .file_editor_state
+                .editor
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
             || self
-                .diff_right_editor
+                .diff_right_edit
+                .editor
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
@@ -2729,7 +2662,7 @@ impl GraftWindow {
                 if view.commit_panel_tab == 2 {
                     view.load_stashes(cx);
                 }
-                if view.branch_picker_open || !view.tags.is_empty() {
+                if view.branch_picker.open || !view.tags.is_empty() {
                     view.load_tags(cx);
                     view.load_submodules(cx);
                 }
@@ -3480,23 +3413,23 @@ impl GraftWindow {
                     let lang = detect_language(Path::new(&path), local.lines().next())
                         .gpui_language_name()
                         .unwrap_or("text");
-                    view.merge_syntax_cache = Some(crate::views::merge::build_merge_syntax_cache(
+                    view.merge.syntax_cache = Some(crate::views::merge::build_merge_syntax_cache(
                         &path, &session,
                     ));
-                    view.merge_active_chunk_id = session.unresolved_chunk_ids().first().copied();
-                    view.active_merge = Some((path.clone(), session));
+                    view.merge.active_chunk_id = session.unresolved_chunk_ids().first().copied();
+                    view.merge.active = Some((path.clone(), session));
                     view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
-                    let editor = view.merge_editor.clone();
+                    let editor = view.merge.editor.clone();
                     let display = preview.strip_suffix('\n').unwrap_or(&preview).to_string();
-                    view.merge_editor_syncing = true;
+                    view.merge.editor_syncing = true;
                     let _ = window_handle.update(cx, |_, window, cx| {
                         editor.update(cx, |ed, cx| {
                             ed.set_value(display, window, cx);
                             ed.set_highlighter(lang, cx);
                         });
                     });
-                    view.merge_editor_syncing = false;
+                    view.merge.editor_syncing = false;
                 } else {
                     let new_text = String::from_utf8_lossy(&new_bytes);
                     if new_text.contains("<<<<<<<") && new_text.contains(">>>>>>>") {
@@ -3506,25 +3439,25 @@ impl GraftWindow {
                             let lang = detect_language(Path::new(&path), new_text.lines().next())
                                 .gpui_language_name()
                                 .unwrap_or("text");
-                            view.merge_syntax_cache = Some(
+                            view.merge.syntax_cache = Some(
                                 crate::views::merge::build_merge_syntax_cache(&path, &session),
                             );
-                            view.merge_active_chunk_id =
+                            view.merge.active_chunk_id =
                                 session.unresolved_chunk_ids().first().copied();
-                            view.active_merge = Some((path.clone(), session));
+                            view.merge.active = Some((path.clone(), session));
                             view.shell.workspace_mode = WorkspaceMode::ThreeWayMerge;
                             view.shell.set_active_pane(ActivePane::DiffOrMerge);
-                            let editor = view.merge_editor.clone();
+                            let editor = view.merge.editor.clone();
                             let display =
                                 preview.strip_suffix('\n').unwrap_or(&preview).to_string();
-                            view.merge_editor_syncing = true;
+                            view.merge.editor_syncing = true;
                             let _ = window_handle.update(cx, |_, window, cx| {
                                 editor.update(cx, |ed, cx| {
                                     ed.set_value(display, window, cx);
                                     ed.set_highlighter(lang, cx);
                                 });
                             });
-                            view.merge_editor_syncing = false;
+                            view.merge.editor_syncing = false;
                         }
                     }
                 }
@@ -3863,9 +3796,9 @@ impl GraftWindow {
                         const MAX_OPEN_FILE_TABS: usize = 24;
                         while view.open_file_tabs.len() >= MAX_OPEN_FILE_TABS {
                             let evict_idx = view.open_file_tabs.iter().position(|t| {
-                                let is_active_editor = view.file_editor_path.as_deref()
+                                let is_active_editor = view.file_editor_state.path.as_deref()
                                     == Some(t.rel_path.as_str())
-                                    && view.file_editor_dirty;
+                                    && view.file_editor_state.dirty;
                                 !is_active_editor
                             });
                             if let Some(idx) = evict_idx {
@@ -3890,7 +3823,8 @@ impl GraftWindow {
 
     /// Close a closable file tab; prompts if the tab has unsaved edits in the inline editor.
     pub(crate) fn close_center_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
-        if self.file_editor_path.as_deref() == Some(rel_path) && self.file_editor_dirty {
+        if self.file_editor_state.path.as_deref() == Some(rel_path) && self.file_editor_state.dirty
+        {
             self.pending_confirm = Some(PendingConfirm::CloseDirtyFileTab {
                 rel_path: rel_path.to_string(),
             });
@@ -3909,13 +3843,13 @@ impl GraftWindow {
             return;
         };
         self.open_file_tabs.remove(idx);
-        if self.file_editor_path.as_deref() == Some(rel_path) {
-            self.file_editor_path = None;
-            self.file_editor_dirty = false;
-            self.file_editor_crlf = false;
+        if self.file_editor_state.path.as_deref() == Some(rel_path) {
+            self.file_editor_state.path = None;
+            self.file_editor_state.dirty = false;
+            self.file_editor_state.crlf = false;
         }
-        if self.file_editor_loaded_path.as_deref() == Some(rel_path) {
-            self.file_editor_loaded_path = None;
+        if self.file_editor_state.loaded_path.as_deref() == Some(rel_path) {
+            self.file_editor_state.loaded_path = None;
         }
         if self.active_center_tab == CenterTab::File(rel_path.to_string()) {
             if let Some(next_file) = self
@@ -3942,16 +3876,16 @@ impl GraftWindow {
         match keep {
             CenterTab::Diff(keep_key) => {
                 self.open_diff_tabs.retain(|t| &t.key == keep_key);
-                let dirty_path = if self.file_editor_dirty {
-                    self.file_editor_path.clone()
+                let dirty_path = if self.file_editor_state.dirty {
+                    self.file_editor_state.path.clone()
                 } else {
                     None
                 };
                 self.open_file_tabs
                     .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
                 if dirty_path.is_none() {
-                    self.file_editor_path = None;
-                    self.file_editor_loaded_path = None;
+                    self.file_editor_state.path = None;
+                    self.file_editor_state.loaded_path = None;
                 }
                 self.activate_center_diff_tab(keep_key.clone(), cx);
                 if let Some(dirty) = dirty_path {
@@ -3960,10 +3894,10 @@ impl GraftWindow {
             }
             CenterTab::File(keep_path) => {
                 self.open_diff_tabs.clear();
-                let dirty_other = if self.file_editor_dirty
-                    && self.file_editor_path.as_deref() != Some(keep_path.as_str())
+                let dirty_other = if self.file_editor_state.dirty
+                    && self.file_editor_state.path.as_deref() != Some(keep_path.as_str())
                 {
-                    self.file_editor_path.clone()
+                    self.file_editor_state.path.clone()
                 } else {
                     None
                 };
@@ -4068,8 +4002,8 @@ impl GraftWindow {
         self.open_terminal_tabs
             .retain(|t| !close_terms.contains(&t.id));
 
-        let dirty_to_prompt = if self.file_editor_dirty
-            && let Some(dirty_path) = self.file_editor_path.as_ref()
+        let dirty_to_prompt = if self.file_editor_state.dirty
+            && let Some(dirty_path) = self.file_editor_state.path.as_ref()
             && close_files.contains(dirty_path)
         {
             Some(dirty_path.clone())
@@ -4082,12 +4016,13 @@ impl GraftWindow {
         });
         if dirty_to_prompt.is_none()
             && self
-                .file_editor_path
+                .file_editor_state
+                .path
                 .as_ref()
                 .is_some_and(|p| close_files.contains(p))
         {
-            self.file_editor_path = None;
-            self.file_editor_loaded_path = None;
+            self.file_editor_state.path = None;
+            self.file_editor_state.loaded_path = None;
         }
 
         let active_was_closed = to_close.iter().any(|t| t == &self.active_center_tab);
@@ -4154,16 +4089,16 @@ impl GraftWindow {
             tab.detach(cx);
         }
         self.open_terminal_tabs.clear();
-        let dirty_path = if self.file_editor_dirty {
-            self.file_editor_path.clone()
+        let dirty_path = if self.file_editor_state.dirty {
+            self.file_editor_state.path.clone()
         } else {
             None
         };
         self.open_file_tabs
             .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
         if dirty_path.is_none() {
-            self.file_editor_path = None;
-            self.file_editor_loaded_path = None;
+            self.file_editor_state.path = None;
+            self.file_editor_state.loaded_path = None;
             self.active_center_tab = CenterTab::GitLog;
             self.shell
                 .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
@@ -4396,16 +4331,16 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, session)) = self.active_merge.as_ref() else {
+        let Some((_, session)) = self.merge.active.as_ref() else {
             return;
         };
         let preview = session.render_preview_text();
         let display = preview.strip_suffix('\n').unwrap_or(&preview).to_string();
-        self.merge_editor_syncing = true;
-        self.merge_editor.update(cx, |ed, cx| {
+        self.merge.editor_syncing = true;
+        self.merge.editor.update(cx, |ed, cx| {
             ed.set_value(display, window, cx);
         });
-        self.merge_editor_syncing = false;
+        self.merge.editor_syncing = false;
     }
 
     pub(crate) fn drain_agent_events(&mut self, ids: &[String], cx: &mut Context<Self>) {
@@ -4757,9 +4692,9 @@ impl GraftWindow {
             .await
             .unwrap_or_default();
             let _ = this.update(cx, |view, cx| {
-                view.recent_repo_meta.clear();
+                view.project_picker.recent_repo_meta.clear();
                 for (key, info) in probed {
-                    view.recent_repo_meta.insert(key, info);
+                    view.project_picker.recent_repo_meta.insert(key, info);
                 }
                 cx.notify();
             });
@@ -4769,7 +4704,8 @@ impl GraftWindow {
 
     pub(crate) fn probe_meta_for(&self, repo_path: &str) -> ops::ProjectProbeInfo {
         let key = crate::config::normalize_repo_key(repo_path);
-        self.recent_repo_meta
+        self.project_picker
+            .recent_repo_meta
             .get(&key)
             .cloned()
             .unwrap_or(ops::ProjectProbeInfo {
@@ -4823,9 +4759,9 @@ impl GraftWindow {
     }
 
     pub(crate) fn prompt_init_repository(&mut self, cx: &mut Context<Self>) {
-        self.project_picker_open = false;
-        self.branch_picker_open = false;
-        self.palette_open = false;
+        self.project_picker.open = false;
+        self.branch_picker.open = false;
+        self.palette.open = false;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -4902,14 +4838,14 @@ impl GraftWindow {
     }
 
     pub(crate) fn toggle_project_picker(&mut self, cx: &mut Context<Self>) {
-        self.project_picker_open = !self.project_picker_open;
-        if self.project_picker_open {
+        self.project_picker.open = !self.project_picker.open;
+        if self.project_picker.open {
             self.close_transient_popovers();
             self.refresh_recent_repo_meta(cx);
-            self.branch_picker_open = false;
-            self.terminal_launcher_open = false;
-            self.palette_open = false;
-            self.project_picker_selected_idx = 0;
+            self.branch_picker.open = false;
+            self.terminal_launcher.open = false;
+            self.palette.open = false;
+            self.project_picker.selected_idx = 0;
             if self.settings_open {
                 self.cancel_settings_draft(None, cx);
             }
@@ -4918,9 +4854,9 @@ impl GraftWindow {
     }
 
     pub(crate) fn prompt_open_repository(&mut self, cx: &mut Context<Self>) {
-        self.project_picker_open = false;
-        self.branch_picker_open = false;
-        self.palette_open = false;
+        self.project_picker.open = false;
+        self.branch_picker.open = false;
+        self.palette.open = false;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -4963,9 +4899,9 @@ impl GraftWindow {
     }
 
     pub(crate) fn open_recent_repository(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.project_picker_open = false;
-        self.branch_picker_open = false;
-        self.palette_open = false;
+        self.project_picker.open = false;
+        self.branch_picker.open = false;
+        self.palette.open = false;
         let bg_rt = Arc::clone(&self.bg_rt);
         let path_bg = path.clone();
         cx.spawn(async move |this, cx| {
@@ -5048,18 +4984,18 @@ impl GraftWindow {
         self.revision_browser = None;
         self.open_diff_tabs.clear();
         self.open_file_tabs.clear();
-        self.file_editor_path = None;
-        self.file_editor_loaded_path = None;
-        self.file_editor_dirty = false;
-        self.file_editor_crlf = false;
-        self.file_viewer_find_open = false;
-        self.file_viewer_find_query.clear();
-        self.file_viewer_find_match_idx = 0;
-        self.file_viewer_find_case_sensitive = false;
-        self.file_viewer_find_regex = false;
-        self.file_viewer_replace_open = false;
-        self.file_viewer_replace_query.clear();
-        self.file_viewer_goto_open = false;
+        self.file_editor_state.path = None;
+        self.file_editor_state.loaded_path = None;
+        self.file_editor_state.dirty = false;
+        self.file_editor_state.crlf = false;
+        self.file_find.open = false;
+        self.file_find.query.clear();
+        self.file_find.match_idx = 0;
+        self.file_find.case_sensitive = false;
+        self.file_find.regex = false;
+        self.file_find.replace_open = false;
+        self.file_find.replace_query.clear();
+        self.file_find.goto_open = false;
         self.project_expanded_dirs.clear();
         self.project_dir_cache.clear();
         self.project_loading_dirs.clear();
@@ -5068,9 +5004,9 @@ impl GraftWindow {
         self.project_git_tint_dirs.clear();
         self.project_selected_path = None;
         self.active_center_tab = CenterTab::GitLog;
-        self.active_merge = None;
-        self.merge_active_chunk_id = None;
-        self.merge_syntax_cache = None;
+        self.merge.active = None;
+        self.merge.active_chunk_id = None;
+        self.merge.syntax_cache = None;
         self.console_logs.clear();
         self.reflog_entries.clear();
         self.pending_confirm = None;
@@ -5119,9 +5055,9 @@ impl GraftWindow {
         self.commit_details_drag = None;
         self.diff_split_drag = None;
         self.close_transient_popovers();
-        self.project_picker_open = false;
-        self.branch_picker_open = false;
-        self.palette_open = false;
+        self.project_picker.open = false;
+        self.branch_picker.open = false;
+        self.palette.open = false;
         self.shell.workspace_mode = WorkspaceMode::Workbench;
     }
 
@@ -5157,17 +5093,17 @@ impl GraftWindow {
             self.toggle_project_picker(cx);
             return;
         }
-        self.branch_picker_open = !self.branch_picker_open;
-        if self.branch_picker_open {
+        self.branch_picker.open = !self.branch_picker.open;
+        if self.branch_picker.open {
             self.close_transient_popovers();
-            self.project_picker_open = false;
-            self.terminal_launcher_open = false;
-            self.palette_open = false;
+            self.project_picker.open = false;
+            self.terminal_launcher.open = false;
+            self.palette.open = false;
             if self.settings_open {
                 self.cancel_settings_draft(Some(window), cx);
             }
-            self.branch_picker_query.clear();
-            self.branch_picker_selected_idx = 0;
+            self.branch_picker.query.clear();
+            self.branch_picker.selected_idx = 0;
             self.branch_picker_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
                 input.focus_handle(cx).focus(window, cx);
@@ -5179,16 +5115,16 @@ impl GraftWindow {
     }
 
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette_open = !self.palette_open;
-        if self.palette_open {
+        self.palette.open = !self.palette.open;
+        if self.palette.open {
             self.close_transient_popovers();
-            self.project_picker_open = false;
-            self.branch_picker_open = false;
+            self.project_picker.open = false;
+            self.branch_picker.open = false;
             if self.settings_open {
                 self.cancel_settings_draft(Some(window), cx);
             }
-            self.palette_query.clear();
-            self.palette_selected_idx = 0;
+            self.palette.query.clear();
+            self.palette.selected_idx = 0;
             self.palette_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
                 input.focus_handle(cx).focus(window, cx);
@@ -5729,13 +5665,13 @@ impl GraftWindow {
     }
 
     pub(crate) fn cancel_blame_hover(&mut self) {
-        self.diff_blame_hover_gen = self.diff_blame_hover_gen.wrapping_add(1);
-        self.diff_blame_hover_pending = None;
+        self.blame_hover.hover_gen = self.blame_hover.hover_gen.wrapping_add(1);
+        self.blame_hover.hover_pending = None;
     }
 
     pub(crate) fn dismiss_blame_popover(&mut self, cx: &mut Context<Self>) {
         self.cancel_blame_hover();
-        if self.diff_blame_popover.take().is_some() {
+        if self.blame_hover.popover.take().is_some() {
             cx.notify();
         }
     }
@@ -5750,34 +5686,36 @@ impl GraftWindow {
             return;
         }
         if self
-            .diff_blame_popover
+            .blame_hover
+            .popover
             .as_ref()
             .is_some_and(|p| p.oid == popover.oid)
         {
             return;
         }
         if self
-            .diff_blame_hover_pending
+            .blame_hover
+            .hover_pending
             .as_ref()
             .is_some_and(|p| p.oid == popover.oid)
         {
             // Update the pending cursor anchor without resetting the dwell timer.
-            self.diff_blame_hover_pending = Some(popover);
+            self.blame_hover.hover_pending = Some(popover);
             return;
         }
-        self.diff_blame_hover_gen = self.diff_blame_hover_gen.wrapping_add(1);
-        let hover_gen = self.diff_blame_hover_gen;
-        self.diff_blame_hover_pending = Some(popover);
+        self.blame_hover.hover_gen = self.blame_hover.hover_gen.wrapping_add(1);
+        let hover_gen = self.blame_hover.hover_gen;
+        self.blame_hover.hover_pending = Some(popover);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(850))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.diff_blame_hover_gen == hover_gen
+                if this.blame_hover.hover_gen == hover_gen
                     && !this.is_any_drag_active()
-                    && let Some(pending) = this.diff_blame_hover_pending.take()
+                    && let Some(pending) = this.blame_hover.hover_pending.take()
                 {
-                    this.diff_blame_popover = Some(pending);
+                    this.blame_hover.popover = Some(pending);
                     cx.notify();
                 }
             });
@@ -6139,9 +6077,9 @@ impl GraftWindow {
             self.settings_draft = Some(self.settings.clone());
             self.settings_search_query.clear();
             self.close_transient_popovers();
-            self.project_picker_open = false;
-            self.branch_picker_open = false;
-            self.palette_open = false;
+            self.project_picker.open = false;
+            self.branch_picker.open = false;
+            self.palette.open = false;
             cx.notify();
         }
     }
@@ -7180,7 +7118,7 @@ impl GraftWindow {
         match kind {
             DialogWindowKind::Push => self.pending_push.is_some(),
             DialogWindowKind::Settings => self.settings_open,
-            DialogWindowKind::Diagnostics => self.diagnostics_open,
+            DialogWindowKind::Diagnostics => self.diagnostics.open,
             DialogWindowKind::Remotes => self.pending_remotes.is_some(),
             DialogWindowKind::InteractiveRebase => self.pending_rebase.is_some(),
             DialogWindowKind::CommitCompare => self.commit_compare.is_some(),
@@ -7388,7 +7326,7 @@ impl GraftWindow {
                 self.cancel_settings_draft(None, cx);
             }
             DialogWindowKind::Diagnostics => {
-                self.diagnostics_open = false;
+                self.diagnostics.open = false;
             }
             DialogWindowKind::Remotes => {
                 self.pending_remotes = None;
@@ -8283,7 +8221,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         self.close_transient_popovers();
-        self.branch_picker_open = false;
+        self.branch_picker.open = false;
         let placeholder = match &prompt {
             PendingTextPrompt::NewBranch { .. } => {
                 translate("dialog.prompt.new_branch_placeholder")
@@ -8547,12 +8485,14 @@ impl GraftWindow {
                                 if self.active_center_tab == CenterTab::File(old_rel.clone()) {
                                     self.active_center_tab = CenterTab::File(value.clone());
                                 }
-                                if self.file_editor_path.as_deref() == Some(old_rel.as_str()) {
-                                    self.file_editor_path = Some(value.clone());
-                                }
-                                if self.file_editor_loaded_path.as_deref() == Some(old_rel.as_str())
+                                if self.file_editor_state.path.as_deref() == Some(old_rel.as_str())
                                 {
-                                    self.file_editor_loaded_path = Some(value.clone());
+                                    self.file_editor_state.path = Some(value.clone());
+                                }
+                                if self.file_editor_state.loaded_path.as_deref()
+                                    == Some(old_rel.as_str())
+                                {
+                                    self.file_editor_state.loaded_path = Some(value.clone());
                                 }
                             }
                             self.refresh_project_tree(cx);
@@ -9274,18 +9214,19 @@ impl GraftWindow {
         let lang = graft_syntax::detect_language(Path::new(rel_path), text.lines().next())
             .gpui_language_name()
             .unwrap_or("text");
-        self.diff_right_editor_syncing = true;
-        self.diff_right_editor.update(cx, |ed, cx| {
+        self.diff_right_edit.syncing = true;
+        self.diff_right_edit.editor.update(cx, |ed, cx| {
             ed.set_value(text, window, cx);
             ed.set_highlighter(lang, cx);
         });
-        self.diff_right_editor_syncing = false;
-        self.diff_right_edit_path = Some(rel_path.to_string());
-        self.diff_right_edit_dirty = false;
-        self.diff_right_edit_crlf = uses_crlf;
+        self.diff_right_edit.syncing = false;
+        self.diff_right_edit.path = Some(rel_path.to_string());
+        self.diff_right_edit.dirty = false;
+        self.diff_right_edit.crlf = uses_crlf;
         self.diff_view_mode = DiffViewMode::SideBySide;
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
-        self.diff_right_editor
+        self.diff_right_edit
+            .editor
             .read(cx)
             .focus_handle(cx)
             .focus(window, cx);
@@ -9293,21 +9234,21 @@ impl GraftWindow {
     }
 
     pub(crate) fn save_diff_right_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(rel_path) = self.diff_right_edit_path.clone() else {
+        let Some(rel_path) = self.diff_right_edit.path.clone() else {
             return false;
         };
-        let content = self.diff_right_editor.read(cx).value().to_string();
+        let content = self.diff_right_edit.editor.read(cx).value().to_string();
         let root = self.active_repo_path();
         if let Err(err) = crate::views::project_files::write_editable_file(
             &root,
             &rel_path,
             &content,
-            self.diff_right_edit_crlf,
+            self.diff_right_edit.crlf,
         ) {
             self.push_toast(translate("file_viewer.save_failed"), err, true, cx);
             return false;
         }
-        self.diff_right_edit_dirty = false;
+        self.diff_right_edit.dirty = false;
         self.push_toast(translate("file_viewer.saved"), rel_path, false, cx);
         self.reload_repo(cx);
         cx.notify();
@@ -9315,13 +9256,13 @@ impl GraftWindow {
     }
 
     pub(crate) fn exit_diff_right_edit(&mut self, cx: &mut Context<Self>) {
-        self.diff_right_edit_path = None;
-        self.diff_right_edit_dirty = false;
+        self.diff_right_edit.path = None;
+        self.diff_right_edit.dirty = false;
         cx.notify();
     }
 
     pub(crate) fn action_save_merge_result(&mut self, cx: &mut Context<Self>) {
-        let Some((rel_path, session)) = self.active_merge.as_ref() else {
+        let Some((rel_path, session)) = self.merge.active.as_ref() else {
             return;
         };
         let Some(merged) = session.render_merged_output() else {
@@ -9335,9 +9276,9 @@ impl GraftWindow {
         let repo = self.active_repo_path();
         let rel_path = rel_path.clone();
         let full_path = repo.join(&rel_path);
-        self.active_merge = None;
-        self.merge_active_chunk_id = None;
-        self.merge_syntax_cache = None;
+        self.merge.active = None;
+        self.merge.active_chunk_id = None;
+        self.merge.syntax_cache = None;
         self.shell.workspace_mode = WorkspaceMode::Workbench;
         self.run_git_write_action(
             format!("git add -- {rel_path}"),
@@ -9903,7 +9844,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.palette_open = false;
+        self.palette.open = false;
         match cmd {
             CommandId::OpenRepository => self.prompt_open_repository(cx),
             CommandId::Fetch => self.action_fetch(cx),
@@ -10013,18 +9954,18 @@ impl GraftWindow {
         };
 
         // When `+` terminal/agent launcher popup is open, handle Escape, Up/Down/Enter, and `1..9` digits.
-        if self.terminal_launcher_open {
+        if self.terminal_launcher.open {
             if key == "escape" {
-                self.terminal_launcher_open = false;
+                self.terminal_launcher.open = false;
                 cx.notify();
                 return;
             }
             let count = self.terminal_launcher_items().len();
             match key {
                 "down" => {
-                    self.terminal_launcher_selected_idx =
+                    self.terminal_launcher.selected_idx =
                         graft_ui_shell::components::popover_step_index(
-                            self.terminal_launcher_selected_idx,
+                            self.terminal_launcher.selected_idx,
                             1,
                             count,
                         );
@@ -10032,9 +9973,9 @@ impl GraftWindow {
                     return;
                 }
                 "up" => {
-                    self.terminal_launcher_selected_idx =
+                    self.terminal_launcher.selected_idx =
                         graft_ui_shell::components::popover_step_index(
-                            self.terminal_launcher_selected_idx,
+                            self.terminal_launcher.selected_idx,
                             -1,
                             count,
                         );
@@ -10091,11 +10032,11 @@ impl GraftWindow {
         // Topmost-only Escape dismissal hierarchy
         if key == "escape" {
             self.double_shift.reset();
-            if self.diagnostics_open {
+            if self.diagnostics.open {
                 self.close_diagnostics(cx);
                 return;
             }
-            if self.diff_blame_popover.take().is_some() {
+            if self.blame_hover.popover.take().is_some() {
                 cx.notify();
                 return;
             }
@@ -10151,29 +10092,29 @@ impl GraftWindow {
                 self.cancel_settings_draft(Some(window), cx);
                 return;
             }
-            if self.project_picker_open {
-                self.project_picker_open = false;
+            if self.project_picker.open {
+                self.project_picker.open = false;
                 cx.notify();
                 return;
             }
-            if self.branch_picker_open {
-                self.branch_picker_open = false;
+            if self.branch_picker.open {
+                self.branch_picker.open = false;
                 cx.notify();
                 return;
             }
-            if self.palette_open {
-                self.palette_open = false;
+            if self.palette.open {
+                self.palette.open = false;
                 cx.notify();
                 return;
             }
-            if self.file_viewer_goto_open {
-                self.file_viewer_goto_open = false;
+            if self.file_find.goto_open {
+                self.file_find.goto_open = false;
                 cx.notify();
                 return;
             }
-            if self.file_viewer_find_open {
-                self.file_viewer_find_open = false;
-                self.file_viewer_replace_open = false;
+            if self.file_find.open {
+                self.file_find.open = false;
+                self.file_find.replace_open = false;
                 cx.notify();
                 return;
             }
@@ -10198,7 +10139,7 @@ impl GraftWindow {
 
         // Unified 3-Way Merge Undo/Redo (`Ctrl+Z` / `Ctrl+Shift+Z` or `Cmd+Z` / `Cmd+Shift+Z`)
         if self.shell.workspace_mode == WorkspaceMode::ThreeWayMerge && primary && key == "z" {
-            let changed = if let Some((_, sess)) = self.active_merge.as_mut() {
+            let changed = if let Some((_, sess)) = self.merge.active.as_mut() {
                 if mods.shift { sess.redo() } else { sess.undo() }
             } else {
                 false
@@ -10250,13 +10191,13 @@ impl GraftWindow {
         }
 
         // Project switcher keyboard navigation (`Up`/`Down`/`Enter`)
-        if self.project_picker_open {
+        if self.project_picker.open {
             let count = self.project_picker_items().len();
             match key {
                 "down" => {
-                    self.project_picker_selected_idx =
+                    self.project_picker.selected_idx =
                         graft_ui_shell::components::popover_step_index(
-                            self.project_picker_selected_idx,
+                            self.project_picker.selected_idx,
                             1,
                             count,
                         );
@@ -10264,9 +10205,9 @@ impl GraftWindow {
                     return;
                 }
                 "up" => {
-                    self.project_picker_selected_idx =
+                    self.project_picker.selected_idx =
                         graft_ui_shell::components::popover_step_index(
-                            self.project_picker_selected_idx,
+                            self.project_picker.selected_idx,
                             -1,
                             count,
                         );
@@ -10282,13 +10223,13 @@ impl GraftWindow {
         }
 
         // Branch & worktree switcher keyboard navigation (`Up`/`Down`/`Enter`)
-        if self.branch_picker_open {
+        if self.branch_picker.open {
             let count = self.branch_picker_items().len();
             match key {
                 "down" => {
-                    self.branch_picker_selected_idx =
+                    self.branch_picker.selected_idx =
                         graft_ui_shell::components::popover_step_index(
-                            self.branch_picker_selected_idx,
+                            self.branch_picker.selected_idx,
                             1,
                             count,
                         );
@@ -10296,9 +10237,9 @@ impl GraftWindow {
                     return;
                 }
                 "up" => {
-                    self.branch_picker_selected_idx =
+                    self.branch_picker.selected_idx =
                         graft_ui_shell::components::popover_step_index(
-                            self.branch_picker_selected_idx,
+                            self.branch_picker.selected_idx,
                             -1,
                             count,
                         );
@@ -10314,28 +10255,28 @@ impl GraftWindow {
         }
 
         // Search Everywhere keyboard navigation (`Tab`/`Shift+Tab` scope cycle, `Up`/`Down`, `Enter`)
-        if self.palette_open {
+        if self.palette.open {
             if key == "tab" {
-                self.palette_scope = if mods.shift {
-                    self.palette_scope.prev()
+                self.palette.scope = if mods.shift {
+                    self.palette.scope.prev()
                 } else {
-                    self.palette_scope.next()
+                    self.palette.scope.next()
                 };
-                self.palette_selected_idx = 0;
+                self.palette.selected_idx = 0;
                 cx.notify();
                 return;
             }
             let count = self.build_palette_entries().len();
             match key {
                 "down" => {
-                    self.palette_selected_idx =
-                        clamp_palette_index(self.palette_selected_idx.saturating_add(1), count);
+                    self.palette.selected_idx =
+                        clamp_palette_index(self.palette.selected_idx.saturating_add(1), count);
                     cx.notify();
                     return;
                 }
                 "up" => {
-                    self.palette_selected_idx =
-                        clamp_palette_index(self.palette_selected_idx.saturating_sub(1), count);
+                    self.palette.selected_idx =
+                        clamp_palette_index(self.palette.selected_idx.saturating_sub(1), count);
                     cx.notify();
                     return;
                 }
@@ -10406,13 +10347,13 @@ impl GraftWindow {
         }
         if primary && !mods.shift && !mods.alt && key == "s" {
             if let CenterTab::File(ref active_path) = self.active_center_tab
-                && self.file_editor_path.as_deref() == Some(active_path.as_str())
+                && self.file_editor_state.path.as_deref() == Some(active_path.as_str())
             {
                 self.save_active_file_editor(cx);
                 return;
             }
             if let DiffSource::WorkingFile { ref path, .. } = self.diff_source
-                && self.diff_right_edit_path.as_deref() == Some(path.as_str())
+                && self.diff_right_edit.path.as_deref() == Some(path.as_str())
             {
                 self.save_diff_right_edit(cx);
                 return;
@@ -10448,9 +10389,9 @@ impl GraftWindow {
         // Speed Search on focused lists/trees (strictly bypassed whenever any text input is focused)
         let input_focused = self.any_text_input_focused(window, cx)
             || !self.has_valid_repo
-            || self.palette_open
-            || self.project_picker_open
-            || self.branch_picker_open
+            || self.palette.open
+            || self.project_picker.open
+            || self.branch_picker.open
             || self.settings_open
             || self.pending_confirm.is_some()
             || self.pending_prompt.is_some()
@@ -10999,8 +10940,8 @@ impl GraftWindow {
                     tab: CenterTab::File(rel),
                 }) if *rel == tab.rel_path
             );
-            let is_dirty = self.file_editor_path.as_deref() == Some(tab.rel_path.as_str())
-                && self.file_editor_dirty;
+            let is_dirty = self.file_editor_state.path.as_deref() == Some(tab.rel_path.as_str())
+                && self.file_editor_state.dirty;
             let path_activate = tab.rel_path.clone();
             let path_close_btn = tab.rel_path.clone();
             let path_middle = tab.rel_path.clone();
@@ -11456,7 +11397,7 @@ impl Render for GraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let render_started = std::time::Instant::now();
         graft_observability::ack_ui_thread();
-        let active_view_label = if self.diagnostics_open {
+        let active_view_label = if self.diagnostics.open {
             "modal=diagnostics".to_string()
         } else if !self.has_valid_repo {
             "welcome".to_string()
@@ -11577,8 +11518,8 @@ impl Render for GraftWindow {
         if has_repo
             && self.shell.workspace_mode == WorkspaceMode::Workbench
             && let CenterTab::File(active_file_path) = self.active_center_tab.clone()
-            && self.file_editor_loaded_path.as_deref() != Some(active_file_path.as_str())
-            && !self.file_editor_dirty
+            && self.file_editor_state.loaded_path.as_deref() != Some(active_file_path.as_str())
+            && !self.file_editor_state.dirty
         {
             self.sync_file_editor_for_view(&active_file_path, window, cx);
         }
@@ -11690,7 +11631,7 @@ impl Render for GraftWindow {
 
         self.sync_native_dialog_windows(cx);
 
-        let has_modal = self.palette_open || self.pending_confirm.is_some();
+        let has_modal = self.palette.open || self.pending_confirm.is_some();
 
         let workbench_shell = graft_ui_shell::components::TabStopScope::new(
             has_modal,
@@ -11930,13 +11871,13 @@ impl Render for GraftWindow {
             .when(self.commit_options_open, |el| {
                 el.child(self.render_commit_options_popover(&p, window, cx))
             })
-            .when(self.project_picker_open, |el| {
+            .when(self.project_picker.open, |el| {
                 el.child(self.render_project_picker_popover(&p, window, cx))
             })
-            .when(self.branch_picker_open, |el| {
+            .when(self.branch_picker.open, |el| {
                 el.child(self.render_branch_picker_popover(&p, window, cx))
             })
-            .when(self.palette_open, |el| {
+            .when(self.palette.open, |el| {
                 el.child(self.render_command_palette(&p, cx))
             })
             .when(self.pending_confirm.is_some(), |el| {
@@ -11945,10 +11886,10 @@ impl Render for GraftWindow {
             .when(self.log_ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))
             })
-            .when(self.diff_blame_popover.is_some(), |el| {
+            .when(self.blame_hover.popover.is_some(), |el| {
                 el.child(self.render_blame_popover(&p, window, cx))
             })
-            .when(self.terminal_launcher_open, |el| {
+            .when(self.terminal_launcher.open, |el| {
                 el.child(self.render_terminal_launcher_popover(&p, cx))
             })
             .when(self.context_menu.is_some(), |el| {
@@ -11965,21 +11906,21 @@ impl Render for GraftWindow {
 
 impl GraftWindow {
     pub(crate) fn refresh_diagnostics_snapshot(&mut self) {
-        self.diagnostics_snapshot = Some(graft_observability::snapshot());
+        self.diagnostics.snapshot = Some(graft_observability::snapshot());
     }
 
     pub(crate) fn open_diagnostics(&mut self, cx: &mut Context<Self>) {
         crate::logging::record_breadcrumb("open_diagnostics");
-        self.diagnostics_open = true;
-        self.diagnostics_snapshot = Some(graft_observability::snapshot());
+        self.diagnostics.open = true;
+        self.diagnostics.snapshot = Some(graft_observability::snapshot());
         self.settings_open = false;
         self.context_menu = None;
         cx.notify();
     }
 
     pub(crate) fn close_diagnostics(&mut self, cx: &mut Context<Self>) {
-        self.diagnostics_open = false;
-        self.diagnostics_snapshot = None;
+        self.diagnostics.open = false;
+        self.diagnostics.snapshot = None;
         cx.notify();
     }
 

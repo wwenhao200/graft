@@ -30,14 +30,14 @@ impl GraftWindow {
     ) -> AnyElement {
         let t = p.tokens;
         let fallback_snap;
-        let snap = match self.diagnostics_snapshot.as_ref() {
+        let snap = match self.diagnostics.snapshot.as_ref() {
             Some(s) => s,
             None => {
                 fallback_snap = graft_observability::DiagnosticsSnapshot::default();
                 &fallback_snap
             }
         };
-        let active_tab = self.diagnostics_tab;
+        let active_tab = self.diagnostics.tab;
 
         let crash_free_pct = format!("{:.1}%", snap.session_stats.crash_free_rate() * 100.0);
         let frame_summary = format!(
@@ -149,7 +149,7 @@ impl GraftWindow {
                 }))
                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.diagnostics_tab = tab;
+                    this.diagnostics.tab = tab;
                     this.refresh_diagnostics_snapshot();
                     cx.notify();
                 }))

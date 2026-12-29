@@ -122,8 +122,8 @@ impl GraftWindow {
                 .mx(p.s(4.0))
                 .bg(rgb(t.stripe_separator))
         };
-        let project_picker_active = self.project_picker_open;
-        let picker_active = self.branch_picker_open;
+        let project_picker_active = self.project_picker.open;
+        let picker_active = self.branch_picker.open;
         let bottom_dock_active = self.shell.git_log_placement == GitLogPlacement::BottomDock;
         let search_tip = format!(
             "{} ({})",
@@ -395,7 +395,7 @@ impl GraftWindow {
                                 .child(
                                     IntIconButton::new("btn-palette", "icons/ui/search.svg", p)
                                         .main_toolbar()
-                                        .active(self.palette_open)
+                                        .active(self.palette.open)
                                         .tooltip(search_tip)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_palette(window, cx);
@@ -486,13 +486,13 @@ impl GraftWindow {
         if items.is_empty() {
             return;
         }
-        let idx = self.project_picker_selected_idx.min(items.len() - 1);
+        let idx = self.project_picker.selected_idx.min(items.len() - 1);
         let item = items[idx].clone();
         match item {
             ProjectPickerItem::NewRepo => self.prompt_init_repository(cx),
             ProjectPickerItem::OpenRepo => self.prompt_open_repository(cx),
             ProjectPickerItem::CloneRepo => {
-                self.project_picker_open = false;
+                self.project_picker.open = false;
                 self.open_text_prompt(
                     crate::workbench::PendingTextPrompt::CloneRepository,
                     window,
@@ -501,7 +501,7 @@ impl GraftWindow {
             }
             ProjectPickerItem::AllProjects => self.close_repository(cx),
             ProjectPickerItem::CurrentRepo => {
-                self.project_picker_open = false;
+                self.project_picker.open = false;
                 cx.notify();
             }
             ProjectPickerItem::OpenRecent(repo_str) => {
@@ -512,7 +512,7 @@ impl GraftWindow {
 
     /// Ordered keyboard-navigable rows in the Branch & Worktree Switcher popover.
     pub(crate) fn branch_picker_items(&self) -> Vec<BranchPickerItem> {
-        let q = self.branch_picker_query.trim();
+        let q = self.branch_picker.query.trim();
         let grouped = self.workbench.grouped_branches();
         let filtered_wts: Vec<usize> = self
             .workbench
@@ -602,22 +602,22 @@ impl GraftWindow {
         if items.is_empty() {
             return;
         }
-        let idx = self.branch_picker_selected_idx.min(items.len() - 1);
+        let idx = self.branch_picker.selected_idx.min(items.len() - 1);
         let item = items[idx].clone();
         match item {
             BranchPickerItem::Pull => {
-                self.branch_picker_open = false;
+                self.branch_picker.open = false;
                 self.action_pull(cx);
             }
             BranchPickerItem::Commit => {
-                self.branch_picker_open = false;
+                self.branch_picker.open = false;
                 self.shell.active_left_panel = Some(ToolPanel::Commit);
                 self.shell
                     .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
                 cx.notify();
             }
             BranchPickerItem::Push => {
-                self.branch_picker_open = false;
+                self.branch_picker.open = false;
                 self.open_push_modal(cx);
             }
             BranchPickerItem::NewBranch => {
@@ -635,16 +635,16 @@ impl GraftWindow {
                 );
             }
             BranchPickerItem::Branch(branch_name) => {
-                self.branch_picker_open = false;
+                self.branch_picker.open = false;
                 self.action_click_branch(branch_name, cx);
             }
             BranchPickerItem::Worktree(idx) => {
-                self.branch_picker_open = false;
+                self.branch_picker.open = false;
                 let _ = self.switch_worktree_index(idx, cx);
                 cx.notify();
             }
             BranchPickerItem::Tag(tag) => {
-                self.branch_picker_open = false;
+                self.branch_picker.open = false;
                 self.action_checkout_revision(tag, cx);
             }
         }
@@ -674,7 +674,8 @@ impl GraftWindow {
         let kbd_sel = if total_project_items == 0 {
             0
         } else {
-            self.project_picker_selected_idx
+            self.project_picker
+                .selected_idx
                 .min(total_project_items - 1)
         };
         let base_actions = 3usize + usize::from(self.has_valid_repo);
@@ -750,7 +751,7 @@ impl GraftWindow {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if is_current {
-                        this.project_picker_open = false;
+                        this.project_picker.open = false;
                         cx.notify();
                     } else {
                         this.open_recent_repository(open_target.clone(), cx);
@@ -988,7 +989,7 @@ impl GraftWindow {
             .position(left_x, (TOOLBAR_HEIGHT_PX + 2) as f32)
             .width(390.0)
             .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.project_picker_open = false;
+                this.project_picker.open = false;
                 cx.notify();
             }))
             .child(
@@ -1031,7 +1032,7 @@ impl GraftWindow {
                             .leading(p.icon("icons/ui/branch.svg", IconSize::Sm, t.icon_default))
                             .label(translate("project.clone_repo"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.project_picker_open = false;
+                                this.project_picker.open = false;
                                 this.open_text_prompt(
                                     crate::workbench::PendingTextPrompt::CloneRepository,
                                     window,
@@ -1126,7 +1127,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let q = self.branch_picker_query.trim();
+        let q = self.branch_picker.query.trim();
         let active_branch = self.shell.status.active_branch.as_deref();
         let grouped = self.workbench.grouped_branches();
 
@@ -1247,7 +1248,7 @@ impl GraftWindow {
         let kbd_sel = if total_branch_items == 0 {
             0
         } else {
-            self.branch_picker_selected_idx.min(total_branch_items - 1)
+            self.branch_picker.selected_idx.min(total_branch_items - 1)
         };
         let recent_start = if show_actions { 5usize } else { 0usize };
         let wt_start = recent_start
@@ -1280,7 +1281,7 @@ impl GraftWindow {
             .width(400.0)
             .advertiser(translate("popup.hint_nav"))
             .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.branch_picker_open = false;
+                this.branch_picker.open = false;
                 cx.notify();
             }))
             // Official IDEA Branches Popup top search bar + Collapse/Fetch & Settings icons
@@ -1309,7 +1310,7 @@ impl GraftWindow {
                             .toolbar()
                             .tooltip(translate("toolbar.fetch"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.branch_picker_open = false;
+                                this.branch_picker.open = false;
                                 this.action_fetch(cx);
                             })),
                     )
@@ -1318,7 +1319,7 @@ impl GraftWindow {
                             .toolbar()
                             .tooltip(translate("settings.title"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.branch_picker_open = false;
+                                this.branch_picker.open = false;
                                 if !this.settings_open {
                                     this.toggle_settings(cx);
                                 }
@@ -1346,7 +1347,7 @@ impl GraftWindow {
                             )
                             .selected(kbd_sel == 0, true)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.branch_picker_open = false;
+                                this.branch_picker.open = false;
                                 this.action_pull(cx);
                             })),
                         )
@@ -1359,7 +1360,7 @@ impl GraftWindow {
                             )
                             .selected(kbd_sel == 1, true)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.branch_picker_open = false;
+                                this.branch_picker.open = false;
                                 this.shell.active_left_panel = Some(ToolPanel::Commit);
                                 this.shell
                                     .set_active_pane(ActivePane::LeftDock(ToolPanel::Commit));
@@ -1375,7 +1376,7 @@ impl GraftWindow {
                             )
                             .selected(kbd_sel == 2, true)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.branch_picker_open = false;
+                                this.branch_picker.open = false;
                                 this.open_push_modal(cx);
                             })),
                         )
@@ -1489,7 +1490,7 @@ impl GraftWindow {
                                     ))
                                     .label(display_name)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.branch_picker_open = false;
+                                        this.branch_picker.open = false;
                                         this.action_click_branch(branch_name.clone(), cx);
                                     }));
                                 if let Some(up) = b.upstream.as_ref() {
@@ -1545,7 +1546,7 @@ impl GraftWindow {
                                         .label(label)
                                         .secondary(folder)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.branch_picker_open = false;
+                                            this.branch_picker.open = false;
                                             let _ = this.switch_worktree_index(idx, cx);
                                             cx.notify();
                                         }));
@@ -1611,7 +1612,7 @@ impl GraftWindow {
                                     ))
                                     .label(b.name.clone())
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.branch_picker_open = false;
+                                        this.branch_picker.open = false;
                                         this.action_click_branch(branch_name.clone(), cx);
                                     }));
                                 if let Some(folder) = occupant {
@@ -1660,7 +1661,7 @@ impl GraftWindow {
                                         t.text_muted,
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.branch_picker_open = false;
+                                        this.branch_picker.open = false;
                                         this.action_click_branch(branch_name.clone(), cx);
                                     }))
                             }))
@@ -1723,7 +1724,7 @@ impl GraftWindow {
                                                     el.hover(move |s| s.bg(rgb(t.hover_surface)))
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.branch_picker_open = false;
+                                                    this.branch_picker.open = false;
                                                     this.action_checkout_revision(
                                                         checkout_tag.clone(),
                                                         cx,

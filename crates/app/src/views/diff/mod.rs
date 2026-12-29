@@ -1197,9 +1197,9 @@ impl GraftWindow {
             _ => None,
         };
         let is_right_editing = active_working_path.is_some()
-            && self.diff_right_edit_path == active_working_path
+            && self.diff_right_edit.path == active_working_path
             && self.diff_view_mode == DiffViewMode::SideBySide;
-        let is_right_edit_dirty = is_right_editing && self.diff_right_edit_dirty;
+        let is_right_edit_dirty = is_right_editing && self.diff_right_edit.dirty;
 
         let body = match &self.diff_content {
             DiffContent::Empty => div()
@@ -2067,8 +2067,8 @@ impl GraftWindow {
                                         .hover(move |s| s.bg(rgb(t.hover_surface)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.diff_view_mode = DiffViewMode::Unified;
-                                            if !this.diff_right_edit_dirty {
-                                                this.diff_right_edit_path = None;
+                                            if !this.diff_right_edit.dirty {
+                                                this.diff_right_edit.path = None;
                                             }
                                             this.rebuild_continuous_diff_rows_for_mode();
                                             cx.notify();

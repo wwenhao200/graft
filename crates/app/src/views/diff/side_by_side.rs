@@ -574,7 +574,7 @@ impl GraftWindow {
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
                                                         this.cancel_blame_hover();
-                                                        this.diff_blame_popover =
+                                                        this.blame_hover.popover =
                                                             Some(ActiveBlamePopover {
                                                                 left_px: f32::from(ev.position.x)
                                                                     + 8.0,
@@ -1285,7 +1285,7 @@ impl GraftWindow {
                     .text_size(p.code_font(12.0))
                     .line_height(px(line_h))
                     .child(
-                        IntCodeEditor::new(&self.diff_right_editor)
+                        IntCodeEditor::new(&self.diff_right_edit.editor)
                             .bordered(false)
                             .readonly(false)
                             .h_full(),

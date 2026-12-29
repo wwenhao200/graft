@@ -1786,7 +1786,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.terminal_launcher_open = false;
+        self.terminal_launcher.open = false;
         let wt_path = if self.has_valid_repo {
             self.active_repo_path()
         } else {
@@ -2160,13 +2160,13 @@ impl GraftWindow {
     }
 
     pub(crate) fn toggle_terminal_launcher(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.terminal_launcher_open = !self.terminal_launcher_open;
-        if self.terminal_launcher_open {
+        self.terminal_launcher.open = !self.terminal_launcher.open;
+        if self.terminal_launcher.open {
             self.close_transient_popovers();
-            self.project_picker_open = false;
-            self.branch_picker_open = false;
-            self.terminal_launcher_pos = (x, y);
-            self.terminal_launcher_selected_idx = 0;
+            self.project_picker.open = false;
+            self.branch_picker.open = false;
+            self.terminal_launcher.pos = (x, y);
+            self.terminal_launcher.selected_idx = 0;
             self.detected_agent_presets = detect_installed_presets();
         }
         cx.notify();
@@ -2193,12 +2193,12 @@ impl GraftWindow {
         if items.is_empty() {
             return;
         }
-        let idx = self.terminal_launcher_selected_idx.min(items.len() - 1);
+        let idx = self.terminal_launcher.selected_idx.min(items.len() - 1);
         let entry = items[idx];
         match entry {
             Some(preset) => self.launch_terminal_tab(preset, window, cx),
             None => {
-                self.terminal_launcher_open = false;
+                self.terminal_launcher.open = false;
                 self.shell.active_left_panel = Some(graft_ui_shell::ToolPanel::Worktrees);
                 cx.notify();
             }
@@ -2213,7 +2213,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let (x, y) = self.terminal_launcher_pos;
+        let (x, y) = self.terminal_launcher.pos;
         let menu_left = px((x - 16.0).max(8.0));
         let menu_top = px((y + 8.0).max(36.0));
         let presets = self.detected_agent_presets.clone();
@@ -2221,7 +2221,7 @@ impl GraftWindow {
         let selected_idx = if total_items == 0 {
             0
         } else {
-            self.terminal_launcher_selected_idx.min(total_items - 1)
+            self.terminal_launcher.selected_idx.min(total_items - 1)
         };
         let mut avail_cursor = 1usize;
         let preset_kbd_indices: Vec<Option<usize>> = presets
@@ -2240,7 +2240,7 @@ impl GraftWindow {
 
         graft_ui_shell::components::IntPopoverBackdrop::new("terminal-launcher-backdrop")
             .on_dismiss(cx.listener(|this, _, _, cx| {
-                this.terminal_launcher_open = false;
+                this.terminal_launcher.open = false;
                 cx.notify();
             }))
             .child(
@@ -2396,7 +2396,7 @@ impl GraftWindow {
                                 el.hover(move |s| s.bg(rgb(t.hover_surface)))
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.terminal_launcher_open = false;
+                                this.terminal_launcher.open = false;
                                 this.shell.active_left_panel =
                                     Some(graft_ui_shell::ToolPanel::Worktrees);
                                 cx.notify();

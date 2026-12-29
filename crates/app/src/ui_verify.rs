@@ -1282,7 +1282,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.toggle_terminal_launcher(120.0, 80.0, cx);
-                                if !v.terminal_launcher_open {
+                                if !v.terminal_launcher.open {
                                     return Err(anyhow!(
                                         "expected terminal launcher popover to open"
                                     ));
@@ -1300,7 +1300,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     window,
                                     cx,
                                 );
-                                if v.terminal_launcher_open {
+                                if v.terminal_launcher.open {
                                     return Err(anyhow!(
                                         "Escape must dismiss terminal launcher popover"
                                     ));
@@ -1515,7 +1515,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.toggle_branch_picker(window, cx);
-                                if !v.branch_picker_open {
+                                if !v.branch_picker.open {
                                     return Err(anyhow!("branch picker did not open"));
                                 }
                                 Ok(())
@@ -1534,7 +1534,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.branch_picker_open {
+                                if v.branch_picker.open {
                                     return Err(anyhow!("Escape failed to close branch picker"));
                                 }
                                 // Single Shift tap (ModifiersChanged + KeyDown) must NOT open Search Everywhere
@@ -1552,7 +1552,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 v.handle_modifiers_changed(&shift_down, window, cx);
                                 v.handle_key_down(&synth_key("shift", None, true, false), window, cx);
                                 v.handle_modifiers_changed(&shift_up, window, cx);
-                                if v.palette_open {
+                                if v.palette.open {
                                     return Err(anyhow!(
                                         "single Shift tap must NOT falsely open Search Everywhere"
                                     ));
@@ -1560,7 +1560,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 // Second bare Shift edge opens Search Everywhere
                                 v.handle_modifiers_changed(&shift_down, window, cx);
                                 v.handle_modifiers_changed(&shift_up, window, cx);
-                                if !v.palette_open {
+                                if !v.palette.open {
                                     return Err(anyhow!("double-Shift failed to open Search Everywhere"));
                                 }
                                 Ok(())
@@ -1579,7 +1579,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.palette_open {
+                                if v.palette.open {
                                     return Err(anyhow!("Escape failed to close Search Everywhere"));
                                 }
                                 // Settings modal + atomic persistence
@@ -1716,13 +1716,13 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     return Err(anyhow!("expected WorkspaceMode::ThreeWayMerge"));
                                 }
                                 let (_, session) = v
-                                    .active_merge
+                                    .merge.active
                                     .as_ref()
                                     .ok_or_else(|| anyhow!("active_merge missing"))?;
                                 if session.remaining_conflicts() == 0 {
                                     return Err(anyhow!("expected unresolved conflict in demo file"));
                                 }
-                                let editor_text = v.merge_editor.read(cx).value().to_string();
+                                let editor_text = v.merge.editor.read(cx).value().to_string();
                                 if !editor_text.contains("DEFAULT_PORT") {
                                     return Err(anyhow!("merge_editor did not load 3-way preview"));
                                 }
@@ -1743,7 +1743,7 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             view_task.update(cx, |v, cx| {
                                 let preview_after_auto = {
                                     let (_, session) = v
-                                        .active_merge
+                                        .merge.active
                                         .as_mut()
                                         .ok_or_else(|| anyhow!("active_merge missing"))?;
                                     let applied = session.apply_all_non_conflicting();
@@ -1762,12 +1762,12 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                 };
 
                                 // Sync auto-resolved text into editor, then perform a manual edit via EditorState
-                                let editor = v.merge_editor.clone();
-                                v.merge_editor_syncing = true;
+                                let editor = v.merge.editor.clone();
+                                v.merge.editor_syncing = true;
                                 editor.update(cx, |ed, cx| {
                                     ed.set_value(preview_after_auto, window, cx);
                                 });
-                                v.merge_editor_syncing = false;
+                                v.merge.editor_syncing = false;
 
                                 let manually_resolved = r#"// Conflict resolution demo module
 pub const DEFAULT_PORT: u16 = 8443;
@@ -1784,7 +1784,7 @@ pub fn max_workers() -> usize {
                                     ed.set_value(manually_resolved, window, cx);
                                 });
                                 // Also ensure sync ran synchronously
-                                if let Some((_, session)) = v.active_merge.as_mut() {
+                                if let Some((_, session)) = v.merge.active.as_mut() {
                                     session.sync_manual_document(manually_resolved);
                                     if session.remaining_conflicts() != 0 {
                                         return Err(anyhow!(
@@ -1822,7 +1822,7 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.toggle_project_picker(cx);
-                                if !v.project_picker_open {
+                                if !v.project_picker.open {
                                     return Err(anyhow!("project picker did not open"));
                                 }
                                 if v.state.recent_repos.is_empty() {
@@ -1843,7 +1843,7 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
-                                if v.project_picker_open {
+                                if v.project_picker.open {
                                     return Err(anyhow!("Escape failed to close project picker"));
                                 }
                                 v.close_repository(cx);
@@ -1878,10 +1878,10 @@ pub fn max_workers() -> usize {
                             view_task.update(cx, |v, cx| {
                                 v.open_project_file_tab("src/new_panel.rs".to_string(), cx);
                                 v.enter_file_edit_mode("src/new_panel.rs", window, cx);
-                                if v.file_editor_path.as_deref() != Some("src/new_panel.rs") {
+                                if v.file_editor_state.path.as_deref() != Some("src/new_panel.rs") {
                                     return Err(anyhow!("File Editor failed to enter edit mode"));
                                 }
-                                Ok(v.file_editor.clone())
+                                Ok(v.file_editor_state.editor.clone())
                             })
                         })??;
                         settle(60, cx).await;
@@ -1901,7 +1901,7 @@ pub fn max_workers() -> usize {
 
                         handle.update(cx, |_, window, cx| {
                             view_task.update(cx, |v, cx| {
-                                if !v.file_editor_dirty {
+                                if !v.file_editor_state.dirty {
                                     return Err(anyhow!("expected file_editor_dirty after edit"));
                                 }
                                 v.close_center_file_tab("src/new_panel.rs", cx);
@@ -1920,7 +1920,7 @@ pub fn max_workers() -> usize {
                                 if !v.save_active_file_editor(cx) {
                                     return Err(anyhow!("save_active_file_editor returned false"));
                                 }
-                                if v.file_editor_dirty {
+                                if v.file_editor_state.dirty {
                                     return Err(anyhow!("file_editor_dirty should clear after save"));
                                 }
                                 v.close_center_file_tab("src/new_panel.rs", cx);
@@ -2307,12 +2307,12 @@ pub fn max_workers() -> usize {
                             dispatch_move(window, cx, 660.0, 220.0);
                             view_task.update(cx, |v, cx| {
                                 v.exit_file_edit_mode(cx);
-                                if v.file_editor_path.is_some() {
+                                if v.file_editor_state.path.is_some() {
                                     return Err(anyhow!(
                                         "exit_file_edit_mode did not clear file_editor_path"
                                     ));
                                 }
-                                if v.file_editor_loaded_path.as_deref() != Some("src/new_panel.rs")
+                                if v.file_editor_state.loaded_path.as_deref() != Some("src/new_panel.rs")
                                 {
                                     return Err(anyhow!(
                                         "clean Done must keep file_editor_loaded_path to preserve scroll"

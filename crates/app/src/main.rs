@@ -20,6 +20,8 @@ mod ui_verify;
 #[cfg(feature = "gui")]
 mod views;
 #[cfg(feature = "gui")]
+mod window_state;
+#[cfg(feature = "gui")]
 mod workbench;
 
 use graft_theme_intui::GitThemeExt;

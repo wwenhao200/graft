@@ -164,9 +164,9 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
 impl GraftWindow {
     pub(crate) fn build_palette_entries(&self) -> Vec<PaletteEntry> {
         let platform = Self::current_platform();
-        let q = self.palette_query.trim();
-        let scope = self.palette_scope;
-        let include_remotes = self.palette_include_remotes;
+        let q = self.palette.query.trim();
+        let scope = self.palette.scope;
+        let include_remotes = self.palette.include_remotes;
         let mut items = Vec::new();
 
         if matches!(
@@ -253,7 +253,7 @@ impl GraftWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.palette_open = false;
+        self.palette.open = false;
         match entry {
             PaletteEntry::Command { cmd, .. } => self.execute_palette_command(cmd, window, cx),
             PaletteEntry::Worktree { idx, .. } => {
@@ -277,11 +277,11 @@ impl GraftWindow {
     ) {
         let entries = self.build_palette_entries();
         if entries.is_empty() {
-            self.palette_open = false;
+            self.palette.open = false;
             cx.notify();
             return;
         }
-        let idx = self.palette_selected_idx.min(entries.len() - 1);
+        let idx = self.palette.selected_idx.min(entries.len() - 1);
         let chosen = entries[idx].clone();
         self.execute_palette_entry(chosen, window, cx);
     }
@@ -298,10 +298,10 @@ impl GraftWindow {
         let active_idx = if entries.is_empty() {
             0
         } else {
-            self.palette_selected_idx.min(entries.len() - 1)
+            self.palette.selected_idx.min(entries.len() - 1)
         };
-        let show_section_headers = self.palette_scope == SearchEverywhereScope::All;
-        let remotes_check = if self.palette_include_remotes {
+        let show_section_headers = self.palette.scope == SearchEverywhereScope::All;
+        let remotes_check = if self.palette.include_remotes {
             CheckState::Checked
         } else {
             CheckState::Unchecked
@@ -438,7 +438,7 @@ impl GraftWindow {
         }
 
         let is_empty = list_elements.is_empty();
-        let can_reset_scope = self.palette_scope != SearchEverywhereScope::All;
+        let can_reset_scope = self.palette.scope != SearchEverywhereScope::All;
 
         IntModalDialog::new("search-everywhere-popup", "", p)
             .headless()
@@ -447,7 +447,7 @@ impl GraftWindow {
             .flush_body()
             .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
-                this.palette_open = false;
+                this.palette.open = false;
                 cx.notify();
             }))
             // 36px Scope Tab Bar + Include Remotes
@@ -469,7 +469,7 @@ impl GraftWindow {
                             .items_center()
                             .gap(p.s(14.0))
                             .children(SearchEverywhereScope::ALL_TABS.into_iter().map(|tab| {
-                                let active = self.palette_scope == tab;
+                                let active = self.palette.scope == tab;
                                 div()
                                     .id(SharedString::from(format!("se-tab-{tab:?}")))
                                     .relative()
@@ -490,8 +490,8 @@ impl GraftWindow {
                                     }))
                                     .hover(move |s| s.text_color(rgb(t.text_primary)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.palette_scope = tab;
-                                        this.palette_selected_idx = 0;
+                                        this.palette.scope = tab;
+                                        this.palette.selected_idx = 0;
                                         cx.notify();
                                     }))
                                     .child(scope_label(tab))
@@ -513,8 +513,8 @@ impl GraftWindow {
                         IntCheckbox::new("chk-se-remotes", remotes_check, p)
                             .label(translate("palette.include_remotes"))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.palette_include_remotes = !this.palette_include_remotes;
-                                this.palette_selected_idx = 0;
+                                this.palette.include_remotes = !this.palette.include_remotes;
+                                this.palette.selected_idx = 0;
                                 cx.notify();
                             })),
                     ),
@@ -537,9 +537,9 @@ impl GraftWindow {
                                 .focused(true)
                                 .leading_icon("icons/ui/search.svg")
                                 .clearable(
-                                    !self.palette_query.is_empty(),
+                                    !self.palette.query.is_empty(),
                                     cx.listener(|this, _, window, cx| {
-                                        this.palette_query.clear();
+                                        this.palette.query.clear();
                                         this.palette_input
                                             .update(cx, |inp, cx| inp.set_value("", window, cx));
                                         cx.notify();
@@ -569,8 +569,8 @@ impl GraftWindow {
                         el.child(
                             IntLink::new("btn-se-reset-scope", translate("palette.reset_scope"), p)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.palette_scope = SearchEverywhereScope::All;
-                                    this.palette_selected_idx = 0;
+                                    this.palette.scope = SearchEverywhereScope::All;
+                                    this.palette.selected_idx = 0;
                                     cx.notify();
                                 })),
                         )
@@ -6420,7 +6420,7 @@ impl GraftWindow {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(pop) = self.diff_blame_popover.as_ref() else {
+        let Some(pop) = self.blame_hover.popover.as_ref() else {
             return div().into_any_element();
         };
         let t = p.tokens;
