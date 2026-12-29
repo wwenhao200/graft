@@ -1641,29 +1641,70 @@ impl GraftWindow {
         };
         let content = self.file_editor.read(cx).value().to_string();
         let root = self.active_repo_path();
-        if let Err(err) = write_editable_file(&root, &rel_path, &content, self.file_editor_crlf) {
-            self.push_toast(translate("file_viewer.save_failed"), err, true, cx);
-            return false;
-        }
-        self.file_editor_dirty = false;
-        if let Some(entry) = self
-            .open_file_tabs
-            .iter_mut()
-            .find(|f| f.rel_path == rel_path)
-        {
-            let prev_wrap = entry.soft_wrap;
-            let prev_line = entry.selected_line;
-            let mut reloaded = load_readonly_file_tab(&root, &rel_path);
-            reloaded.soft_wrap = prev_wrap;
-            if let FileViewerContent::Text { total_lines, .. } = &reloaded.content {
-                reloaded.selected_line = prev_line.filter(|&ln| ln >= 1 && ln <= *total_lines);
-            }
-            *entry = reloaded;
-        }
-        self.push_toast(translate("file_viewer.saved"), rel_path.clone(), false, cx);
-        self.load_file_tab_git_gutter(rel_path, cx);
-        self.reload_repo(cx);
-        cx.notify();
+        let crlf = self.file_editor_crlf;
+        let req_gen = self.repo_generation;
+        let bg_rt = std::sync::Arc::clone(&self.bg_rt);
+        let rel_bg = rel_path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = crate::workbench::run_bg(&bg_rt, async move {
+                tokio::task::spawn_blocking(move || -> Result<CenterFileTab, String> {
+                    write_editable_file(&root, &rel_bg, &content, crlf)?;
+                    Ok(load_readonly_file_tab(&root, &rel_bg))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.repo_generation != req_gen || !view.has_valid_repo {
+                    return;
+                }
+                match result {
+                    Ok(Ok(mut reloaded)) => {
+                        if view.file_editor_path.as_deref() == Some(rel_path.as_str()) {
+                            view.file_editor_dirty = false;
+                        }
+                        if let Some(entry) = view
+                            .open_file_tabs
+                            .iter_mut()
+                            .find(|f| f.rel_path == rel_path)
+                        {
+                            let prev_wrap = entry.soft_wrap;
+                            let prev_line = entry.selected_line;
+                            reloaded.soft_wrap = prev_wrap;
+                            if let FileViewerContent::Text { total_lines, .. } = &reloaded.content {
+                                reloaded.selected_line =
+                                    prev_line.filter(|&ln| ln >= 1 && ln <= *total_lines);
+                            }
+                            *entry = reloaded;
+                        }
+                        view.push_toast(
+                            translate("file_viewer.saved"),
+                            rel_path.clone(),
+                            false,
+                            cx,
+                        );
+                        view.load_file_tab_git_gutter(rel_path, cx);
+                        view.reload_active_worktree_status(cx);
+                        cx.notify();
+                    }
+                    Ok(Err(err)) => {
+                        view.push_toast(translate("file_viewer.save_failed"), err, true, cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        view.push_toast(
+                            translate("file_viewer.save_failed"),
+                            err.to_string(),
+                            true,
+                            cx,
+                        );
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
         true
     }
 
@@ -1919,37 +1960,59 @@ impl GraftWindow {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 let root = this.active_repo_path();
-                                if let Some(entry) = this
-                                    .open_file_tabs
-                                    .iter_mut()
-                                    .find(|f| f.rel_path == path_reload)
-                                {
-                                    let prev_wrap = entry.soft_wrap;
-                                    let prev_line = entry.selected_line;
-                                    let mut reloaded = load_readonly_file_tab(&root, &path_reload);
-                                    reloaded.soft_wrap = prev_wrap;
-                                    if let FileViewerContent::Text { total_lines, .. } =
-                                        &reloaded.content
-                                    {
-                                        reloaded.selected_line =
-                                            prev_line.filter(|&ln| ln >= 1 && ln <= *total_lines);
-                                    }
-                                    *entry = reloaded;
-                                    if this.file_editor_path.as_deref()
-                                        == Some(path_reload.as_str())
-                                    {
-                                        this.file_editor_path = None;
-                                        this.file_editor_dirty = false;
-                                        this.file_editor_crlf = false;
-                                    }
-                                    if this.file_editor_loaded_path.as_deref()
-                                        == Some(path_reload.as_str())
-                                    {
-                                        this.file_editor_loaded_path = None;
-                                    }
-                                    this.load_file_tab_git_gutter(path_reload.clone(), cx);
-                                    cx.notify();
-                                }
+                                let req_gen = this.repo_generation;
+                                let bg_rt = std::sync::Arc::clone(&this.bg_rt);
+                                let rel_bg = path_reload.clone();
+                                let rel_ui = path_reload.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let reloaded = crate::workbench::run_bg(&bg_rt, async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            load_readonly_file_tab(&root, &rel_bg)
+                                        })
+                                        .await
+                                        .ok()
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    let _ = this.update(cx, |view, cx| {
+                                        if view.repo_generation != req_gen || !view.has_valid_repo {
+                                            return;
+                                        }
+                                        if let Some(mut reloaded) = reloaded
+                                            && let Some(entry) = view
+                                                .open_file_tabs
+                                                .iter_mut()
+                                                .find(|f| f.rel_path == rel_ui)
+                                        {
+                                            let prev_wrap = entry.soft_wrap;
+                                            let prev_line = entry.selected_line;
+                                            reloaded.soft_wrap = prev_wrap;
+                                            if let FileViewerContent::Text { total_lines, .. } =
+                                                &reloaded.content
+                                            {
+                                                reloaded.selected_line = prev_line
+                                                    .filter(|&ln| ln >= 1 && ln <= *total_lines);
+                                            }
+                                            *entry = reloaded;
+                                            if view.file_editor_path.as_deref()
+                                                == Some(rel_ui.as_str())
+                                            {
+                                                view.file_editor_path = None;
+                                                view.file_editor_dirty = false;
+                                                view.file_editor_crlf = false;
+                                            }
+                                            if view.file_editor_loaded_path.as_deref()
+                                                == Some(rel_ui.as_str())
+                                            {
+                                                view.file_editor_loaded_path = None;
+                                            }
+                                            view.load_file_tab_git_gutter(rel_ui.clone(), cx);
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .detach();
                             })),
                     )
                     .when(is_editing, |el| {

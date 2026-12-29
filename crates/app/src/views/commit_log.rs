@@ -151,36 +151,49 @@ pub(crate) fn format_idea_commit_time(commit_ts: i64, now_ts: i64) -> String {
     format_idea_commit_time_with_offset(commit_ts, now_ts, local_timezone_offset_secs())
 }
 
-/// Collect all commit OIDs reachable from `start_short_oid` by walking parent pointers
-/// inside the loaded commit list.
-pub(crate) fn reachable_commit_oids(
+/// Collect all commit OIDs reachable from `start_short_oid` using a prebuilt OID lookup map.
+pub(crate) fn reachable_commit_oids_with_index(
     commits: &[graft_git_core::dag::CommitNode],
+    by_oid: &HashMap<&str, &graft_git_core::dag::CommitNode>,
     start_short_oid: &str,
 ) -> HashSet<String> {
-    let mut reachable = HashSet::new();
     if start_short_oid.is_empty() {
-        return reachable;
+        return HashSet::new();
     }
-    let by_oid: HashMap<&str, &graft_git_core::dag::CommitNode> =
-        commits.iter().map(|c| (c.oid.as_str(), c)).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
     let mut stack: Vec<&str> = commits
         .iter()
         .filter(|c| c.oid.starts_with(start_short_oid))
         .map(|c| c.oid.as_str())
         .collect();
     while let Some(oid) = stack.pop() {
-        if !reachable.insert(oid.to_string()) {
+        if !seen.insert(oid) {
             continue;
         }
         if let Some(commit) = by_oid.get(oid) {
             for parent in &commit.parents {
-                if !reachable.contains(parent.as_str()) {
+                if !seen.contains(parent.as_str()) {
                     stack.push(parent.as_str());
                 }
             }
         }
     }
-    reachable
+    seen.into_iter().map(str::to_owned).collect()
+}
+
+/// Collect all commit OIDs reachable from `start_short_oid` by walking parent pointers
+/// inside the loaded commit list.
+#[cfg(test)]
+pub(crate) fn reachable_commit_oids(
+    commits: &[graft_git_core::dag::CommitNode],
+    start_short_oid: &str,
+) -> HashSet<String> {
+    if start_short_oid.is_empty() {
+        return HashSet::new();
+    }
+    let by_oid: HashMap<&str, &graft_git_core::dag::CommitNode> =
+        commits.iter().map(|c| (c.oid.as_str(), c)).collect();
+    reachable_commit_oids_with_index(commits, &by_oid, start_short_oid)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +213,7 @@ pub(crate) struct CommitLogCacheKey {
     pub last_oid: String,
     pub branches_len: usize,
     pub worktrees_len: usize,
+    pub refs_fingerprint: u64,
     pub active_branch: Option<String>,
     pub current_only: bool,
     pub branch_filter: Option<String>,
@@ -432,6 +446,20 @@ impl GraftWindow {
                 .unwrap_or_default(),
             branches_len: self.workbench.branches.len(),
             worktrees_len: self.workbench.worktrees.len(),
+            refs_fingerprint: {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for b in &self.workbench.branches {
+                    b.name.hash(&mut hasher);
+                    b.short_oid.hash(&mut hasher);
+                    b.is_remote.hash(&mut hasher);
+                }
+                for wt in &self.workbench.worktrees {
+                    wt.branch.hash(&mut hasher);
+                    wt.head_oid.hash(&mut hasher);
+                }
+                hasher.finish()
+            },
             active_branch: active_branch.map(ToOwned::to_owned),
             current_only,
             branch_filter: branch_filter.map(ToOwned::to_owned),
@@ -552,26 +580,50 @@ impl GraftWindow {
                             .flatten()
                     })
             };
+            let viewing_other_branch = branch_filter.is_some_and(|b| Some(b) != active_branch)
+                || (!multi_branches.is_empty()
+                    && multi_branches
+                        .iter()
+                        .any(|b| Some(b.as_str()) != active_branch));
+            let need_reachability = !multi_branches.is_empty()
+                || branch_filter.is_some()
+                || current_only
+                || viewing_other_branch;
+            let commits_by_oid: HashMap<&str, &graft_git_core::dag::CommitNode> =
+                if need_reachability {
+                    self.workbench
+                        .commits
+                        .iter()
+                        .map(|c| (c.oid.as_str(), c))
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
             let branch_reachable_oids: Option<HashSet<String>> = if !multi_branches.is_empty() {
                 let mut union = HashSet::new();
                 for ref_name in multi_branches {
                     if let Some(short_oid) = resolve_ref_short_oid(ref_name) {
-                        union.extend(reachable_commit_oids(&self.workbench.commits, short_oid));
+                        union.extend(reachable_commit_oids_with_index(
+                            &self.workbench.commits,
+                            &commits_by_oid,
+                            short_oid,
+                        ));
                     }
                 }
                 Some(union)
             } else {
                 branch_filter.map(|ref_name| {
                     resolve_ref_short_oid(ref_name)
-                        .map(|short_oid| reachable_commit_oids(&self.workbench.commits, short_oid))
+                        .map(|short_oid| {
+                            reachable_commit_oids_with_index(
+                                &self.workbench.commits,
+                                &commits_by_oid,
+                                short_oid,
+                            )
+                        })
                         .unwrap_or_default()
                 })
             };
-            let viewing_other_branch = branch_filter.is_some_and(|b| Some(b) != active_branch)
-                || (!multi_branches.is_empty()
-                    && multi_branches
-                        .iter()
-                        .any(|b| Some(b.as_str()) != active_branch));
             let head_reachable_oids: HashSet<String> = if current_only || viewing_other_branch {
                 let head_tip_short: Option<&str> = active_branch
                     .and_then(|ab| {
@@ -584,7 +636,13 @@ impl GraftWindow {
                     .filter(|s| !s.is_empty())
                     .or_else(|| self.workbench.commits.first().map(|c| c.oid.as_str()));
                 head_tip_short
-                    .map(|tip| reachable_commit_oids(&self.workbench.commits, tip))
+                    .map(|tip| {
+                        reachable_commit_oids_with_index(
+                            &self.workbench.commits,
+                            &commits_by_oid,
+                            tip,
+                        )
+                    })
                     .unwrap_or_default()
             } else {
                 HashSet::new()
@@ -929,19 +987,9 @@ impl GraftWindow {
                                             let ctrl_or_cmd = mods.control || mods.platform;
                                             let shift = mods.shift;
                                             if ctrl_or_cmd || shift {
-                                                let visible_oids: Vec<String> =
-                                                    vis_indices_for_click
-                                                        .iter()
-                                                        .filter_map(|&idx| {
-                                                            this.workbench
-                                                                .commits
-                                                                .get(idx)
-                                                                .map(|c| c.oid.clone())
-                                                        })
-                                                        .collect();
-                                                this.select_commit_with_modifiers(
+                                                this.select_commit_with_modifiers_by_indices(
                                                     oid.clone(),
-                                                    &visible_oids,
+                                                    &vis_indices_for_click,
                                                     ctrl_or_cmd,
                                                     shift,
                                                     cx,
@@ -1541,7 +1589,7 @@ impl GraftWindow {
                                                         .py(p.s(6.0))
                                                         .text_size(p.font(12.0))
                                                         .text_color(rgb(t.text_muted))
-                                                        .child("No recent searches"),
+                                                        .child(translate("commit_log.no_recent_searches")),
                                                 )
                                             })
                                             .children(history.into_iter().enumerate().map(
@@ -1625,9 +1673,9 @@ impl GraftWindow {
                                 if self.commit_log_multi_branch_filter.len() == 1 {
                                     self.commit_log_multi_branch_filter[0].clone()
                                 } else {
-                                    format!(
-                                        "{} branches",
-                                        self.commit_log_multi_branch_filter.len()
+                                    translate("commit_log.branches_count").replace(
+                                        "{count}",
+                                        &self.commit_log_multi_branch_filter.len().to_string(),
                                     )
                                 }
                             } else {
@@ -1664,7 +1712,7 @@ impl GraftWindow {
                                         .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_muted))
                                         .whitespace_nowrap()
-                                        .child("Branch:"),
+                                        .child(format!("{}:", translate("commit_log.filter_branch_label"))),
                                 )
                                 .child(
                                     div()
@@ -2286,7 +2334,7 @@ impl GraftWindow {
                                 } else {
                                     this.push_toast(
                                         translate("commit_log.cherry_pick"),
-                                        "Select a commit first".to_string(),
+                                        translate("commit_log.select_commit_first"),
                                         false,
                                         cx,
                                     );
@@ -2504,7 +2552,7 @@ impl GraftWindow {
                                     div()
                                         .text_size(p.font(12.0))
                                         .text_color(rgb(t.text_primary))
-                                        .child("Select..."),
+                                        .child(translate("commit_log.branch_select")),
                                 ),
                         )
                         // Favorites section label
@@ -2518,7 +2566,7 @@ impl GraftWindow {
                                 .items_center()
                                 .text_size(p.font(12.0))
                                 .text_color(rgb(t.text_muted))
-                                .child("Favorites"),
+                                .child(translate("commit_log.branch_favorites")),
                         )
                         // ★ HEAD
                         .child(

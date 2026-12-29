@@ -310,16 +310,17 @@ impl GitReadPool {
     ) -> Result<(Vec<u8>, Vec<u8>)> {
         let _permit = self.semaphore.acquire().await?;
         let spec = format!("HEAD:{file_path}");
-        let old_bytes = match run_git(repo, &["show", &spec]).await {
-            Ok(out) if out.success() => out.stdout.into_bytes(),
+        let show_args = ["show", spec.as_str()];
+        let full_path = repo.join(file_path);
+        let (old_res, new_res) = tokio::join!(
+            run_git_bytes(repo, &show_args),
+            tokio::task::spawn_blocking(move || std::fs::read(full_path)),
+        );
+        let old_bytes = match old_res {
+            Ok(out) if out.success() => out.stdout,
             _ => Vec::new(),
         };
-        let full_path = repo.join(file_path);
-        let new_bytes = tokio::task::spawn_blocking(move || std::fs::read(full_path))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default();
+        let new_bytes = new_res.ok().and_then(|r| r.ok()).unwrap_or_default();
         Ok((old_bytes, new_bytes))
     }
 
@@ -426,20 +427,28 @@ impl GitReadPool {
         file_path: &str,
     ) -> Result<Option<(String, String, String)>> {
         let _permit = self.semaphore.acquire().await?;
-        let s1 = run_git(repo, &["show", &format!(":1:{file_path}")]).await;
-        let s2 = run_git(repo, &["show", &format!(":2:{file_path}")]).await;
-        let s3 = run_git(repo, &["show", &format!(":3:{file_path}")]).await;
+        let s1_spec = format!(":1:{file_path}");
+        let s2_spec = format!(":2:{file_path}");
+        let s3_spec = format!(":3:{file_path}");
+        let s1_args = ["show", s1_spec.as_str()];
+        let s2_args = ["show", s2_spec.as_str()];
+        let s3_args = ["show", s3_spec.as_str()];
+        let (s1, s2, s3) = tokio::join!(
+            run_git_bytes(repo, &s1_args),
+            run_git_bytes(repo, &s2_args),
+            run_git_bytes(repo, &s3_args),
+        );
 
         let local = match s2 {
-            Ok(out) if out.success() => out.stdout,
+            Ok(out) if out.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
             _ => return Ok(None),
         };
         let remote = match s3 {
-            Ok(out) if out.success() => out.stdout,
+            Ok(out) if out.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
             _ => return Ok(None),
         };
         let base = match s1 {
-            Ok(out) if out.success() => out.stdout,
+            Ok(out) if out.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
             _ => String::new(),
         };
         Ok(Some((base, local, remote)))
