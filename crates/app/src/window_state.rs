@@ -7,7 +7,9 @@
 
 use crate::config::AppSettings;
 use gpui_kit::component::input::{EditorState, InputState, TextareaState};
-use gpui_kit::{AnyWindowHandle, Entity, Pixels, Point, ScrollHandle, UniformListScrollHandle};
+use gpui_kit::{
+    AnyWindowHandle, Entity, Pixels, Point, ScrollHandle, Subscription, UniformListScrollHandle,
+};
 use graft_agent_manager::presets::DetectedAgentPreset;
 use graft_agent_manager::runner::AgentProcessHandle;
 use graft_agent_manager::runtime::AgentRuntime;
@@ -109,22 +111,24 @@ pub(crate) enum SettingsDropdown {
     EditorFontFamily,
     EditorFontSize,
     Density,
+    OpenProjectIn,
     GitLogPlacement,
 }
 
-/// Cached per-line syntax captures for the 3-Way Merge Left/Right panes
+/// Cached per-line compact syntax tokens for the 3-Way Merge Left/Right panes
 /// (computed once when opening a conflict and dropped immediately when closed).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MergeSyntaxCache {
-    pub left_lines: Vec<crate::views::diff::LineCaptures>,
-    pub right_lines: Vec<crate::views::diff::LineCaptures>,
+    pub left_lines: graft_syntax::HighlightedLines,
+    pub right_lines: graft_syntax::HighlightedLines,
 }
 
 /// Active interactive IntelliJ-style Git Blame hover popover (selectable & copyable).
 #[derive(Debug, Clone)]
 pub(crate) struct ActiveBlamePopover {
     pub left_px: f32,
-    pub top_px: f32,
+    pub anchor_y: f32,
+    pub row_height_px: f32,
     pub oid: String,
     pub author: String,
     pub author_email: String,
@@ -133,20 +137,32 @@ pub(crate) struct ActiveBlamePopover {
     pub summary: String,
 }
 
-/// 3-way merge session and inline editor state (editor allocated lazily on first merge).
+/// 3-way merge session and inline editor state (editor allocated lazily on first merge
+/// and dropped immediately when the merge session ends or the repository resets).
 #[derive(Default)]
 pub(crate) struct MergeState {
     pub(crate) active: Option<(String, MergeSession)>,
     pub(crate) active_chunk_id: Option<usize>,
     pub(crate) syntax_cache: Option<MergeSyntaxCache>,
     pub(crate) editor: Option<Entity<EditorState>>,
+    pub(crate) editor_sub: Option<Subscription>,
     pub(crate) editor_syncing: bool,
 }
 
-/// Center file viewer click-to-edit state (editor allocated lazily on first text view/edit).
+impl MergeState {
+    pub(crate) fn release_editor(&mut self) {
+        self.editor_sub = None;
+        self.editor = None;
+        self.editor_syncing = false;
+    }
+}
+
+/// Center file viewer click-to-edit state (editor allocated lazily on first text view/edit
+/// and released when no file tabs remain or the repository resets).
 #[derive(Default)]
 pub(crate) struct FileEditorState {
     pub(crate) editor: Option<Entity<EditorState>>,
+    pub(crate) editor_sub: Option<Subscription>,
     pub(crate) syncing: bool,
     pub(crate) path: Option<String>,
     pub(crate) loaded_path: Option<String>,
@@ -154,14 +170,39 @@ pub(crate) struct FileEditorState {
     pub(crate) crlf: bool,
 }
 
-/// Side-by-Side Diff right-pane inline editor state (editor allocated lazily on first edit).
+impl FileEditorState {
+    pub(crate) fn release_editor(&mut self) {
+        self.editor_sub = None;
+        self.editor = None;
+        self.syncing = false;
+        self.path = None;
+        self.loaded_path = None;
+        self.dirty = false;
+        self.crlf = false;
+    }
+}
+
+/// Side-by-Side Diff right-pane inline editor state (editor allocated lazily on first edit
+/// and dropped immediately on exit or repository reset).
 #[derive(Default)]
 pub(crate) struct DiffRightEditorState {
     pub(crate) editor: Option<Entity<EditorState>>,
+    pub(crate) editor_sub: Option<Subscription>,
     pub(crate) syncing: bool,
     pub(crate) path: Option<String>,
     pub(crate) dirty: bool,
     pub(crate) crlf: bool,
+}
+
+impl DiffRightEditorState {
+    pub(crate) fn release_editor(&mut self) {
+        self.editor_sub = None;
+        self.editor = None;
+        self.syncing = false;
+        self.path = None;
+        self.dirty = false;
+        self.crlf = false;
+    }
 }
 
 /// File viewer Find / Replace / Go-to-Line overlay state.
@@ -372,6 +413,8 @@ impl Default for DiagnosticsState {
 pub(crate) struct BlameHoverState {
     pub(crate) popover: Option<ActiveBlamePopover>,
     pub(crate) hover_gen: u64,
+    pub(crate) dismiss_gen: u64,
+    pub(crate) popover_hovered: bool,
     pub(crate) hover_pending: Option<ActiveBlamePopover>,
 }
 
@@ -508,7 +551,10 @@ impl CommitLogFilterState {
 /// Commit details pane layout, view options, and changed-file tree grouping state.
 pub(crate) struct CommitDetailsUiState {
     pub(crate) height_px: f32,
-    pub(crate) drag: Option<(f32, f32)>,
+    /// `(start_y, effective_start_height_px, ui_scale, max_height_px)`
+    pub(crate) drag: Option<(f32, f32, f32, f32)>,
+    /// Measured height of the right Commit Details pane in window pixels from the latest layout pass.
+    pub(crate) measured_pane_height_px: std::rc::Rc<std::cell::Cell<f32>>,
     pub(crate) show_description: bool,
     pub(crate) show_diff_preview: bool,
     pub(crate) view_menu_open: bool,
@@ -523,6 +569,7 @@ impl Default for CommitDetailsUiState {
         Self {
             height_px: 200.0,
             drag: None,
+            measured_pane_height_px: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             show_description: true,
             show_diff_preview: false,
             view_menu_open: false,
@@ -956,6 +1003,13 @@ impl WindowHandlesState {
 }
 
 /// Active modal dialogs and text prompt state.
+/// IntelliJ IDEA-style "Open Project" prompt asking whether to open in This Window or New Window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingOpenProjectModal {
+    pub(crate) repo_root: PathBuf,
+    pub(crate) dont_ask_again: bool,
+}
+
 pub(crate) struct ModalsState {
     pub(crate) pending_prompt: Option<PendingTextPrompt>,
     pub(crate) prompt_branch_checkout: bool,
@@ -966,6 +1020,7 @@ pub(crate) struct ModalsState {
     pub(crate) pending_rebase: Option<PendingInteractiveRebaseModal>,
     pub(crate) pending_remotes: Option<PendingRemotesModal>,
     pub(crate) pending_confirm: Option<PendingConfirm>,
+    pub(crate) pending_open_project: Option<PendingOpenProjectModal>,
     pub(crate) commit_compare: Option<CommitCompareModalState>,
     pub(crate) branch_filter_modal: Option<PendingBranchFilterModal>,
     pub(crate) patch_preview: Option<PatchPreviewState>,
@@ -984,6 +1039,7 @@ impl ModalsState {
             pending_rebase: None,
             pending_remotes: None,
             pending_confirm: None,
+            pending_open_project: None,
             commit_compare: None,
             branch_filter_modal: None,
             patch_preview: None,
@@ -1088,13 +1144,13 @@ pub(crate) enum DiffSource {
         path: String,
         scope: DiffStagedScope,
         has_both_staged_and_unstaged: bool,
-        old_bytes: Vec<u8>,
-        new_bytes: Vec<u8>,
+        old_bytes: Arc<[u8]>,
+        new_bytes: Arc<[u8]>,
     },
     CommitFile {
         path: String,
-        old_bytes: Vec<u8>,
-        new_bytes: Vec<u8>,
+        old_bytes: Arc<[u8]>,
+        new_bytes: Arc<[u8]>,
     },
 }
 
@@ -1103,7 +1159,7 @@ pub(crate) enum DiffContent {
     Empty,
     Binary,
     LfsPointer,
-    Hunks(Vec<DiffHunk>),
+    Hunks(Arc<Vec<DiffHunk>>),
 }
 
 #[derive(Debug, Clone)]
@@ -1123,7 +1179,7 @@ pub(crate) struct CommitSelectionState {
     pub(crate) selected_file: Option<String>,
     pub(crate) details_cache: VecDeque<(String, CommitDetails)>,
     #[allow(clippy::type_complexity)]
-    pub(crate) file_pair_cache: VecDeque<((String, String), (Vec<u8>, Vec<u8>))>,
+    pub(crate) file_pair_cache: VecDeque<((String, String), (Arc<[u8]>, Arc<[u8]>))>,
 }
 
 impl Default for CommitSelectionState {

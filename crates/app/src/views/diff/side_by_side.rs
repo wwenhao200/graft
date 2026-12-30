@@ -537,72 +537,67 @@ impl GraftWindow {
                                     .flex()
                                     .items_center()
                                     .when_some(blame_entry, |cell, entry| {
+                                        let has_commit =
+                                            GraftWindow::is_valid_blame_commit_oid(&entry.oid);
                                         let entry_hover = entry.clone();
                                         let path_hover = tip_path.clone();
-                                        let entry_click = entry;
+                                        let oid_click = entry.oid;
                                         let path_click = tip_path;
-                                        cell.cursor_pointer()
-                                            .on_hover(cx.listener(|this, hovered: &bool, _, _| {
-                                                if !hovered {
-                                                    this.cancel_blame_hover();
+                                        cell.when(has_commit, |c| {
+                                            c.cursor_pointer()
+                                                .hover(move |s| s.bg(rgb(t.selected_inactive)))
+                                        })
+                                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                            if !hovered {
+                                                this.cancel_blame_hover();
+                                                this.schedule_blame_popover_dismiss(cx);
+                                            }
+                                        }))
+                                        .on_mouse_move(cx.listener(
+                                            move |this, ev: &MouseMoveEvent, _, cx| {
+                                                if ev.pressed_button.is_some()
+                                                    || this.is_any_drag_active()
+                                                {
+                                                    this.dismiss_blame_popover(cx);
+                                                    return;
                                                 }
-                                            }))
-                                            .on_mouse_move(cx.listener(
-                                                move |this, ev: &MouseMoveEvent, _, cx| {
-                                                    if ev.pressed_button.is_some()
-                                                        || this.is_any_drag_active()
-                                                    {
-                                                        this.dismiss_blame_popover(cx);
-                                                        return;
-                                                    }
-                                                    this.schedule_blame_hover(
-                                                        ActiveBlamePopover {
-                                                            left_px: f32::from(ev.position.x) + 8.0,
-                                                            top_px: f32::from(ev.position.y) + 8.0,
-                                                            oid: entry_hover.oid.clone(),
-                                                            author: entry_hover.author.clone(),
-                                                            author_email: entry_hover
-                                                                .author_email
-                                                                .clone(),
-                                                            date_str: format_blame_datetime(
-                                                                entry_hover.timestamp,
-                                                            ),
-                                                            path: path_hover.clone(),
-                                                            summary: entry_hover.summary.clone(),
-                                                        },
-                                                        cx,
-                                                    );
-                                                },
-                                            ))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(
-                                                    move |this, ev: &MouseDownEvent, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.cancel_blame_hover();
-                                                        this.blame_hover.popover =
-                                                            Some(ActiveBlamePopover {
-                                                                left_px: f32::from(ev.position.x)
-                                                                    + 8.0,
-                                                                top_px: f32::from(ev.position.y)
-                                                                    + 8.0,
-                                                                oid: entry_click.oid.clone(),
-                                                                author: entry_click.author.clone(),
-                                                                author_email: entry_click
-                                                                    .author_email
-                                                                    .clone(),
-                                                                date_str: format_blame_datetime(
-                                                                    entry_click.timestamp,
-                                                                ),
-                                                                path: path_click.clone(),
-                                                                summary: entry_click
-                                                                    .summary
-                                                                    .clone(),
-                                                            });
-                                                        cx.notify();
+                                                this.schedule_blame_hover(
+                                                    ActiveBlamePopover {
+                                                        left_px: f32::from(ev.position.x) + 16.0,
+                                                        anchor_y: f32::from(ev.position.y),
+                                                        row_height_px: line_h,
+                                                        oid: entry_hover.oid.clone(),
+                                                        author: entry_hover.author.clone(),
+                                                        author_email: entry_hover
+                                                            .author_email
+                                                            .clone(),
+                                                        date_str: format_blame_datetime(
+                                                            entry_hover.timestamp,
+                                                        ),
+                                                        path: path_hover.clone(),
+                                                        summary: entry_hover.summary.clone(),
                                                     },
-                                                ),
-                                            )
+                                                    cx,
+                                                );
+                                            },
+                                        ))
+                                        .when(
+                                            has_commit,
+                                            |c| {
+                                                c.on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.jump_to_commit_from_blame(
+                                                            oid_click.clone(),
+                                                            (!path_click.is_empty())
+                                                                .then(|| path_click.clone()),
+                                                            cx,
+                                                        );
+                                                    }),
+                                                )
+                                            },
+                                        )
                                     })
                                     .child(
                                         div()

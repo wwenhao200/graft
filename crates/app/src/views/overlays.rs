@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::config::{
-    AppSettings, EDITOR_FONT_FAMILY_PRESETS, EDITOR_FONT_SIZE_PRESETS, UI_FONT_FAMILY_PRESETS,
-    UI_FONT_SIZE_PRESETS, UI_ZOOM_PRESETS,
+    AppSettings, EDITOR_FONT_FAMILY_PRESETS, EDITOR_FONT_SIZE_PRESETS, ProjectOpenBehavior,
+    UI_FONT_FAMILY_PRESETS, UI_FONT_SIZE_PRESETS, UI_ZOOM_PRESETS,
 };
 use crate::workbench::{
     ContextMenuTarget, DiffStagedScope, GraftWindow, PendingConfirm, SearchEverywhereScope,
@@ -91,8 +91,28 @@ fn category_matches_query(cat: SettingsCategory, query: &str) -> bool {
     }
     let keywords: &[&str] = match cat {
         SettingsCategory::Appearance => &[
-            "theme", "dark", "light", "language", "locale", "density", "compact", "zoom", "scale",
-            "font", "size", "缩放", "字体",
+            "theme",
+            "dark",
+            "light",
+            "language",
+            "locale",
+            "density",
+            "compact",
+            "zoom",
+            "scale",
+            "font",
+            "size",
+            "open project",
+            "new window",
+            "this window",
+            "current window",
+            "window",
+            "缩放",
+            "字体",
+            "打开项目",
+            "新窗口",
+            "当前窗口",
+            "窗口",
         ],
         SettingsCategory::Notifications => &[
             "notification",
@@ -974,6 +994,71 @@ impl GraftWindow {
                         .collect(),
                     cx,
                 );
+                let cur_open_in = draft.open_project_in;
+                let open_project_label = match cur_open_in {
+                    ProjectOpenBehavior::Ask => translate("settings.open_project_ask"),
+                    ProjectOpenBehavior::NewWindow => translate("settings.open_project_new_window"),
+                    ProjectOpenBehavior::ThisWindow => {
+                        translate("settings.open_project_this_window")
+                    }
+                };
+                let open_project_ctrl = combo_box(
+                    SettingsDropdown::OpenProjectIn,
+                    "set-dd-open-project-in",
+                    "set-dd-open-project-in-menu",
+                    open_project_label,
+                    vec![
+                        (
+                            IntDropdownOption::new(
+                                "set-open-project-ask",
+                                translate("settings.open_project_ask"),
+                                cur_open_in == ProjectOpenBehavior::Ask,
+                            ),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_overlay.open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.open_project_in = ProjectOpenBehavior::Ask,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
+                                "set-open-project-new",
+                                translate("settings.open_project_new_window"),
+                                cur_open_in == ProjectOpenBehavior::NewWindow,
+                            ),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_overlay.open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.open_project_in = ProjectOpenBehavior::NewWindow,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                        (
+                            IntDropdownOption::new(
+                                "set-open-project-this",
+                                translate("settings.open_project_this_window"),
+                                cur_open_in == ProjectOpenBehavior::ThisWindow,
+                            ),
+                            Box::new(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.settings_overlay.open_dropdown = None;
+                                this.update_settings_draft(
+                                    |d| d.open_project_in = ProjectOpenBehavior::ThisWindow,
+                                    Some(window),
+                                    cx,
+                                );
+                            })),
+                        ),
+                    ],
+                    cx,
+                );
                 div()
                     .flex()
                     .flex_col()
@@ -987,6 +1072,10 @@ impl GraftWindow {
                     ))
                     .child(form_row(translate("settings.ui_font_size"), ui_font_ctrl))
                     .child(form_row(translate("settings.density"), density_ctrl))
+                    .child(form_row(
+                        translate("settings.open_project_in"),
+                        open_project_ctrl,
+                    ))
                     .into_any_element()
             }
             SettingsCategory::Notifications => {
@@ -2171,6 +2260,144 @@ impl GraftWindow {
                     })),
             )
             .into_any_element()
+    }
+
+    /// IntelliJ IDEA-style "Open Project" dialog asking whether to open in This Window
+    /// or New Window, with a persistent "Don't ask again" checkbox.
+    pub(crate) fn render_open_project_modal(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(modal) = self.modals.pending_open_project.as_ref() else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let repo_name = modal
+            .repo_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| modal.repo_root.display().to_string());
+        let repo_path_str = modal.repo_root.display().to_string();
+        let message = translate("open_project_modal.message").replace("{name}", &repo_name);
+        let dont_ask_state = if modal.dont_ask_again {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+
+        IntModalDialog::new(
+            "open-project-dialog",
+            translate("open_project_modal.title"),
+            p,
+        )
+        .width(460.0)
+        .on_close(cx.listener(|this, _, _, cx| {
+            this.modals.pending_open_project = None;
+            cx.notify();
+        }))
+        .body(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(p.s(12.0))
+                .child(
+                    div()
+                        .w(p.s(32.0))
+                        .h(p.s(32.0))
+                        .rounded(p.s(8.0))
+                        .bg(rgb(t.hover_surface))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(p.icon("icons/ui/folder.svg", IconSize::Md, t.accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(p.s(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(p.font(13.0))
+                                .text_color(rgb(t.text_primary))
+                                .child(message),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .font_family(p.mono_font.clone())
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(t.text_muted))
+                                .truncate()
+                                .child(repo_path_str),
+                        )
+                        .child(
+                            div()
+                                .id("open-project-dont-ask-row")
+                                .pt(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(8.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(m) = this.modals.pending_open_project.as_mut() {
+                                        m.dont_ask_again = !m.dont_ask_again;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(IntCheckbox::new(
+                                    "chk-open-project-dont-ask",
+                                    dont_ask_state,
+                                    p,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(translate("open_project_modal.dont_ask")),
+                                ),
+                        ),
+                ),
+        )
+        .footer(
+            IntButton::new("btn-open-project-cancel", translate("dialog.cancel"), p)
+                .variant(IntButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.modals.pending_open_project = None;
+                    cx.notify();
+                })),
+        )
+        .footer(
+            IntButton::new(
+                "btn-open-project-new-window",
+                translate("open_project_modal.new_window"),
+                p,
+            )
+            .variant(IntButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.action_confirm_open_project(true, cx);
+            })),
+        )
+        .footer(
+            IntButton::new(
+                "btn-open-project-this-window",
+                translate("open_project_modal.this_window"),
+                p,
+            )
+            .variant(IntButtonVariant::Primary)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.action_confirm_open_project(false, cx);
+            })),
+        )
+        .into_any_element()
     }
 
     /// Top warning banner when a Merge / Rebase / Cherry-Pick / Revert is in progress.
@@ -5345,6 +5572,7 @@ impl GraftWindow {
                 let delete_name = name.clone();
                 let filter_name = name.clone();
                 let compare_name = name.clone();
+                let update_name = name.clone();
                 let push_name = name.clone();
                 let tag_name = name.clone();
                 let wt_name = name.clone();
@@ -5422,10 +5650,9 @@ impl GraftWindow {
                             translate("context.update_branch"),
                         )
                         .with_icon("icons/ui/pull.svg")
-                        .disabled(!is_current)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.context_menu = None;
-                            this.action_pull(cx);
+                            this.action_update_branch(update_name.clone(), cx);
                         })),
                     );
                     items.push(
@@ -6443,8 +6670,37 @@ impl GraftWindow {
         .with_priority(4)
         .into_any_element()
     }
+}
 
-    /// Interactive IntelliJ-style Git Blame hover popover (selectable, click-to-copy, non-overflowing).
+/// Compute a screen position for the Git Blame hover popover that keeps the card inside the
+/// viewport AND never covers the hovered blame row (flips cleanly above the row near the bottom).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_blame_popover_position(
+    left_px: f32,
+    anchor_y: f32,
+    row_height_px: f32,
+    card_w: f32,
+    card_h: f32,
+    vp_w: f32,
+    vp_h: f32,
+    margin: f32,
+) -> (f32, f32) {
+    let left = left_px
+        .min((vp_w - card_w - margin).max(margin))
+        .max(margin);
+    let clearance = (row_height_px * 0.65).max(12.0) + 6.0;
+    let below_top = anchor_y + clearance;
+    let top = if below_top + card_h + margin <= vp_h {
+        below_top
+    } else {
+        (anchor_y - card_h - clearance).max(margin)
+    };
+    (left, top)
+}
+
+impl GraftWindow {
+    /// Interactive IntelliJ-style Git Blame hover popover (auto-dismissing on leave,
+    /// positioned off the hovered blame row, with click-to-jump commit link and copy actions).
     pub(crate) fn render_blame_popover(
         &self,
         p: &IntUiPalette,
@@ -6459,16 +6715,18 @@ impl GraftWindow {
         let vp_w = f32::from(vp.width);
         let vp_h = f32::from(vp.height);
         let card_w = p.s_f32(460.0);
-        let card_h = p.s_f32(195.0);
+        let card_h = p.s_f32(220.0);
         let margin = p.s_f32(12.0);
-        let left = pop
-            .left_px
-            .min((vp_w - card_w - margin).max(margin))
-            .max(margin);
-        let top = pop
-            .top_px
-            .min((vp_h - card_h - margin).max(margin))
-            .max(margin);
+        let (left, top) = compute_blame_popover_position(
+            pop.left_px,
+            pop.anchor_y,
+            pop.row_height_px,
+            card_w,
+            card_h,
+            vp_w,
+            vp_h,
+            margin,
+        );
 
         let author_line = if pop.author_email.is_empty() {
             format!("Author: {}", pop.author)
@@ -6488,7 +6746,10 @@ impl GraftWindow {
             }
         };
 
+        let has_commit = GraftWindow::is_valid_blame_commit_oid(&pop.oid);
+        let oid_jump = pop.oid.clone();
         let oid_copy = pop.oid.clone();
+        let path_jump = (!pop.path.is_empty()).then(|| pop.path.clone());
         let author_copy = if pop.author_email.is_empty() {
             pop.author.clone()
         } else {
@@ -6499,8 +6760,9 @@ impl GraftWindow {
         let summary_copy = pop.summary.clone();
 
         // Render via IntPopoverCard in non-occluding mode so dragging splitters/scrollbars and
-        // scrolling never conflict with an active blame tooltip.
+        // clicking blame gutter rows never conflict with an active blame tooltip.
         let content = div()
+            .id("blame-popover-body")
             .w_full()
             .px(p.s(8.0))
             .py(p.s(8.0))
@@ -6511,33 +6773,68 @@ impl GraftWindow {
             .text_size(p.font(12.0))
             .line_height(p.s(16.0))
             .text_color(rgb(t.text_primary))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.set_blame_popover_hovered(*hovered, cx);
+            }))
             .child(
                 div()
-                    .id("blame-pop-oid")
                     .w_full()
                     .flex()
                     .items_center()
                     .gap(p.s(4.0))
-                    .rounded(p.s(4.0))
-                    .px(p.s(6.0))
-                    .py(p.s(3.0))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(t.hover_surface)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_to_clipboard_silent(oid_copy.clone(), cx);
-                    }))
-                    .child("commit")
                     .child(
                         div()
+                            .id("blame-pop-oid")
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .font_family(p.mono_font.clone())
-                            .text_color(rgb(t.link))
-                            .child(pop.oid.clone()),
-                    ),
+                            .flex()
+                            .items_center()
+                            .gap(p.s(4.0))
+                            .rounded(p.s(4.0))
+                            .px(p.s(6.0))
+                            .py(p.s(3.0))
+                            .when(has_commit, |d| {
+                                d.cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.jump_to_commit_from_blame(
+                                            oid_jump.clone(),
+                                            path_jump.clone(),
+                                            cx,
+                                        );
+                                    }))
+                            })
+                            .child("commit")
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .font_family(p.mono_font.clone())
+                                    .text_color(rgb(t.link))
+                                    .child(pop.oid.clone()),
+                            ),
+                    )
+                    .when(has_commit, |row| {
+                        row.child(
+                            IntButton::new(
+                                "blame-pop-copy-oid",
+                                translate("diff.blame.copy_hash"),
+                                p,
+                            )
+                            .variant(IntButtonVariant::Ghost)
+                            .compact()
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.copy_to_clipboard_silent(oid_copy.clone(), cx);
+                                },
+                            )),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -6640,10 +6937,37 @@ impl GraftWindow {
             .width(460.0)
             .screen_position(left, top)
             .non_occluding()
+            .advertiser(translate("diff.blame.click_hint"))
             .on_dismiss(cx.listener(|this, _, _, cx| {
                 this.dismiss_blame_popover(cx);
             }))
             .child(content)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod blame_popover_tests {
+    use super::compute_blame_popover_position;
+
+    #[test]
+    fn blame_popover_places_below_row_without_covering_hovered_line() {
+        let (left, top) =
+            compute_blame_popover_position(200.0, 300.0, 20.0, 460.0, 220.0, 1440.0, 900.0, 12.0);
+        assert_eq!(left, 200.0);
+        assert!(
+            top > 300.0 + 12.0,
+            "expected popover cleanly below hovered row y=300, got top={top}"
+        );
+    }
+
+    #[test]
+    fn blame_popover_flips_above_row_near_bottom_edge_instead_of_overlapping() {
+        let (_, top) =
+            compute_blame_popover_position(200.0, 820.0, 20.0, 460.0, 220.0, 1440.0, 900.0, 12.0);
+        assert!(
+            top + 220.0 < 820.0 - 12.0,
+            "expected popover flipped cleanly above hovered row y=820, got top={top}"
+        );
     }
 }

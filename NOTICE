@@ -12,3 +12,4 @@ Third-Party Attributions & References:
 - herdr-core (`hc`) (https://github.com/herdrdev/herdr-core) — Apache License 2.0
 - alacritty_terminal (https://github.com/alacritty/alacritty) — Apache License 2.0
 - portable-pty (https://github.com/wezterm/wezterm) — MIT License
+- limn-hl (https://crates.io/crates/limn-hl) — MIT License

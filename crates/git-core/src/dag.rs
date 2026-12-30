@@ -27,23 +27,124 @@ pub struct DagSegment {
     pub color_index: u8,
 }
 
+/// Inline-first storage for per-row DAG segments (`size_of == 24`, identical to `Vec`),
+/// eliminating two heap allocations per commit row for all rows with `<= 7` segments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DagSegments {
+    Inline { len: u8, items: [DagSegment; 7] },
+    Heap(Box<Vec<DagSegment>>),
+}
+
+impl Default for DagSegments {
+    #[inline]
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DagSegments {
+    const INLINE_CAP: usize = 7;
+
+    #[inline]
+    pub const fn new() -> Self {
+        Self::Inline {
+            len: 0,
+            items: [DagSegment {
+                top_lane_x2: 0,
+                bottom_lane_x2: 0,
+                color_index: 0,
+            }; Self::INLINE_CAP],
+        }
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[DagSegment] {
+        match self {
+            Self::Inline { len, items } => &items[..(*len as usize)],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        match self {
+            Self::Inline { len, .. } => *len = 0,
+            Self::Heap(_) => *self = Self::new(),
+        }
+    }
+
+    #[inline]
+    pub fn push_unique(&mut self, seg: DagSegment) {
+        if self.as_slice().contains(&seg) {
+            return;
+        }
+        match self {
+            Self::Inline { len, items } => {
+                let n = *len as usize;
+                if n < Self::INLINE_CAP {
+                    items[n] = seg;
+                    *len = (n + 1) as u8;
+                } else {
+                    let mut v = Vec::with_capacity(Self::INLINE_CAP + 4);
+                    v.extend_from_slice(&items[..Self::INLINE_CAP]);
+                    v.push(seg);
+                    *self = Self::Heap(Box::new(v));
+                }
+            }
+            Self::Heap(vec) => vec.push(seg),
+        }
+    }
+
+    #[inline]
+    pub fn shrink_to_fit(&mut self) {
+        if let Self::Heap(vec) = self {
+            if vec.len() <= Self::INLINE_CAP {
+                let mut inline = Self::new();
+                for &seg in vec.iter() {
+                    inline.push_unique(seg);
+                }
+                *self = inline;
+            } else {
+                vec.shrink_to_fit();
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for DagSegments {
+    type Target = [DagSegment];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.as_slice()
+    }
+}
+
+impl<'a> IntoIterator for &'a DagSegments {
+    type Item = &'a DagSegment;
+    type IntoIter = std::slice::Iter<'a, DagSegment>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DagRowLayout {
     pub lane: u16,
     pub color_index: u8,
     pub is_merge: bool,
     /// Compact half-row stroke segments from `top_y` to `mid_y` (IntelliJ IDEA straight-diagonal geometry).
-    pub top_segments: Vec<DagSegment>,
+    pub top_segments: DagSegments,
     /// Compact half-row stroke segments from `mid_y` to `bot_y` (IntelliJ IDEA straight-diagonal geometry).
-    pub bottom_segments: Vec<DagSegment>,
+    pub bottom_segments: DagSegments,
 }
 
 /// Push a segment only if an identical `(top, bottom, color)` segment is not already present.
 #[inline]
-fn push_unique_segment(segments: &mut Vec<DagSegment>, seg: DagSegment) {
-    if !segments.contains(&seg) {
-        segments.push(seg);
-    }
+fn push_unique_segment(segments: &mut DagSegments, seg: DagSegment) {
+    segments.push_unique(seg);
 }
 
 /// Incremental topological lane allocator for virtualized Commit Log Canvas DAG rendering.
@@ -112,7 +213,7 @@ impl DagLaneState {
 
             // Stitch the seam between the previous row and this row using `prev_links` and
             // `incoming_merges`, clamping and deduplicating segments to `MAX_RENDER_LANES`.
-            let mut top_segments = Vec::new();
+            let mut top_segments = DagSegments::new();
             if let Some(prev_row) = rows.last_mut() {
                 prev_row.bottom_segments.clear();
                 for &(from_lane, mut to_lane, color_index) in &self.prev_links {
@@ -188,7 +289,7 @@ impl DagLaneState {
 
             // Populate tentative `bottom_segments` for this row (finalized when the next row
             // arrives, or left as-is for the last row in the list).
-            let mut bottom_segments = Vec::new();
+            let mut bottom_segments = DagSegments::new();
             for &(from_lane, to_lane, color_index) in &links {
                 let c_from = from_lane.min(max_lane);
                 let c_to = to_lane.min(max_lane);
@@ -238,6 +339,36 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dag_segments_stays_inline_and_24_bytes_for_typical_rows() {
+        assert_eq!(std::mem::size_of::<DagSegments>(), 24);
+        let mut segs = DagSegments::new();
+        for i in 0..7u8 {
+            segs.push_unique(DagSegment {
+                top_lane_x2: i * 2,
+                bottom_lane_x2: i * 2,
+                color_index: i % 6,
+            });
+        }
+        assert!(matches!(segs, DagSegments::Inline { len: 7, .. }));
+        assert_eq!(segs.len(), 7);
+        // Duplicate push is ignored without spilling to heap.
+        segs.push_unique(DagSegment {
+            top_lane_x2: 0,
+            bottom_lane_x2: 0,
+            color_index: 0,
+        });
+        assert!(matches!(segs, DagSegments::Inline { len: 7, .. }));
+        // 8th distinct segment spills cleanly to heap.
+        segs.push_unique(DagSegment {
+            top_lane_x2: 14,
+            bottom_lane_x2: 14,
+            color_index: 1,
+        });
+        assert!(matches!(segs, DagSegments::Heap(_)));
+        assert_eq!(segs.len(), 8);
+    }
 
     #[test]
     fn allocates_lanes_for_merge_topology() {

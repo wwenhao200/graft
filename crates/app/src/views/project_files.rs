@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::views::diff::{LineCaptures, resolve_captures_style};
+use crate::views::diff::resolve_captures_style;
 use crate::workbench::{CenterTab, GraftWindow, run_bg};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -9,7 +9,7 @@ use gpui_kit::*;
 use graft_diff_engine::{DiffLineKind, DiffOptions, build_unified_hunks};
 use graft_git_core::pool::{ChangeKind, FileStatusEntry};
 use graft_i18n::translate;
-use graft_syntax::{LanguageId, detect_language};
+use graft_syntax::{HighlightedLines, LanguageId, detect_language};
 use graft_ui_shell::components::{
     IconSize, IntBadge, IntButton, IntButtonVariant, IntCodeEditor, IntIconButton, IntScrollbar,
     IntSpeedSearchBar, IntTextField, IntUiPalette, ScrollableElement,
@@ -36,7 +36,7 @@ pub(crate) struct ProjectFsEntry {
 pub(crate) enum FileViewerContent {
     Text {
         lines: Vec<String>,
-        syntax_lines: Vec<LineCaptures>,
+        syntax_lines: HighlightedLines,
         total_lines: usize,
         truncated: bool,
     },
@@ -365,20 +365,20 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
 
     let first_line = text.lines().next();
     let language = detect_language(Path::new(rel_path), first_line);
-    let all_lines: Vec<String> = text
-        .lines()
-        .map(|l| l.trim_end_matches('\r').to_string())
-        .collect();
-    let total_lines = all_lines.len();
+    // Count total lines without allocating `String`s beyond `MAX_VIEWER_LINES`.
+    let mut total_lines = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if total_lines < MAX_VIEWER_LINES {
+            lines.push(line.trim_end_matches('\r').to_string());
+        }
+        total_lines += 1;
+    }
+    lines.shrink_to_fit();
     let truncated = total_lines > MAX_VIEWER_LINES;
-    let lines = if truncated {
-        all_lines[..MAX_VIEWER_LINES].to_vec()
-    } else {
-        all_lines
-    };
     // Active text file tabs are bound to `IntCodeEditor` (`sync_file_editor_for_view`),
-    // which provides live Tree-sitter highlighting; avoid duplicate eager highlighting here.
-    let syntax_lines = Vec::new();
+    // which provides live `limn-hl` incremental highlighting; avoid duplicate eager highlighting here.
+    let syntax_lines = HighlightedLines::default();
 
     CenterFileTab {
         rel_path: rel_path.to_string(),
@@ -2308,10 +2308,10 @@ impl GraftWindow {
                                                 } else {
                                                     line.clone()
                                                 };
-                                                let highlights = syntax_lines
-                                                    .get(idx)
-                                                    .map(|caps| resolve_captures_style(caps, theme))
-                                                    .unwrap_or_default();
+                                                let highlights = resolve_captures_style(
+                                                    syntax_lines.line(idx),
+                                                    theme,
+                                                );
                                                 let styled = if highlights.is_empty() {
                                                     StyledText::new(display_line)
                                                 } else {
@@ -2461,10 +2461,7 @@ impl GraftWindow {
                             } else {
                                 line.clone()
                             };
-                            let highlights = syntax_lines
-                                .get(idx)
-                                .map(|caps| resolve_captures_style(caps, theme))
-                                .unwrap_or_default();
+                            let highlights = resolve_captures_style(syntax_lines.line(idx), theme);
                             let styled = if highlights.is_empty() {
                                 StyledText::new(display_line)
                             } else {

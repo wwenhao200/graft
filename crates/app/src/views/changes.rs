@@ -996,7 +996,7 @@ impl GraftWindow {
             0.0
         };
         let avail_panel_h_window = (vp_h - bottom_dock_h - p.s_f32(140.0)).max(p.s_f32(220.0));
-        let avail_panel_h_logical = avail_panel_h_window / p.s_f32(1.0).max(0.5);
+        let avail_panel_h_logical = avail_panel_h_window / p.ui_scale().max(0.5);
         let effective_composer_h = clamp_commit_composer_height(
             self.state.commit_composer_height_px,
             Some(avail_panel_h_logical),
@@ -1971,7 +1971,7 @@ impl GraftWindow {
                 } else {
                     IntButtonVariant::Secondary
                 };
-                let drag_scale = p.s_f32(1.0);
+                let drag_scale = p.ui_scale();
                 let drag_start_h = effective_composer_h.round() as u32;
                 el.child(
                     div()

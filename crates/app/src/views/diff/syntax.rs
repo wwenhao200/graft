@@ -3,137 +3,168 @@
 
 //! Syntax highlighting, word-diff highlight composition, whitespace visualization, and blame gutter helpers.
 
-use gpui_kit::base::input::HighlightStyleResolver;
+use gpui_kit::base::input::{
+    EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
+    InputHighlighterFactory,
+};
 use gpui_kit::component::Rope;
-use gpui_kit::component::highlighter::SyntaxHighlighter;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::*;
 use graft_diff_engine::InlineSpan;
-use graft_syntax::{LanguageId, should_highlight};
-use std::collections::HashMap;
+use graft_syntax::{
+    CompactToken, HighlightedLines, IncrementalHighlighter, KIND_COUNT, LanguageId,
+    MAX_HIGHLIGHT_FILE_BYTES, highlight_lines, token_kind_capture_name,
+};
 use std::ops::Range;
-use std::sync::Mutex;
+use std::rc::Rc;
 
-pub(crate) type LineCaptures = Vec<(Range<usize>, SharedString)>;
-
-/// Cached per-line capture spans for the active diff view (immediately dropped on file switch).
+/// Cached flat-buffer per-line syntax tokens for the active diff view
+/// (immediately dropped on file switch).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DiffSyntaxCache {
-    pub old_lines: Vec<LineCaptures>,
-    pub new_lines: Vec<LineCaptures>,
+    pub old_lines: HighlightedLines,
+    pub new_lines: HighlightedLines,
 }
 
-/// Theme-independent capture name recorder used to extract capture names from
-/// `gpui-kit`'s `SyntaxHighlighter` without binding to a concrete `Theme`.
-/// Each distinct capture name is assigned a 1-based integer index encoded in
-/// `Hsla.h` (exact for all integers <= 2^24 in IEEE-754 `f32`).
-#[derive(Default)]
-struct CaptureIndexResolver {
-    inner: Mutex<CaptureIndexTable>,
+#[inline]
+fn push_merged_style(
+    out: &mut Vec<(Range<usize>, HighlightStyle)>,
+    range: Range<usize>,
+    style: HighlightStyle,
+) {
+    if range.is_empty() {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && last.0.end == range.start
+        && last.1 == style
+    {
+        last.0.end = range.end;
+        return;
+    }
+    out.push((range, style));
 }
 
-#[derive(Default)]
-struct CaptureIndexTable {
-    names: Vec<SharedString>,
-    by_name: HashMap<String, usize>,
+/// Ultra-low-memory `gpui-base` `InputHighlighter` backed by `graft_syntax::IncrementalHighlighter`
+/// (`limn-hl`, zero AST, sparse checkpoints every 64 lines).
+pub(crate) struct LimnInputHighlighter {
+    lang_name: SharedString,
+    inner: IncrementalHighlighter,
 }
 
-impl CaptureIndexResolver {
-    fn name_for(&self, style: &HighlightStyle) -> Option<SharedString> {
-        let idx = style.color?.h.round() as usize;
-        if idx == 0 {
+impl LimnInputHighlighter {
+    pub(crate) fn new(lang: LanguageId) -> Self {
+        Self {
+            lang_name: SharedString::from(lang.gpui_language_name().unwrap_or("text")),
+            inner: IncrementalHighlighter::new(lang),
+        }
+    }
+
+    fn update_from_rope(&mut self, edit_start: Option<usize>, text: &Rope) {
+        let len = text.len();
+        if len == 0 || len > MAX_HIGHLIGHT_FILE_BYTES {
+            self.inner.clear();
+            return;
+        }
+        let src = text.to_string();
+        self.inner.update(&src, edit_start);
+    }
+
+    pub(crate) fn styles_for_range(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let mut kind_styles: [Option<Option<HighlightStyle>>; KIND_COUNT] = [None; KIND_COUNT];
+        let mut out = Vec::new();
+        let mut cursor = range.start;
+
+        self.inner.emit_range(range, |tok_range, kind| {
+            let start = tok_range.start.max(cursor).min(range.end);
+            let end = tok_range.end.min(range.end);
+            if end <= start {
+                return;
+            }
+            let style = kind_styles[kind as usize]
+                .get_or_insert_with(|| {
+                    let name = token_kind_capture_name(kind);
+                    (!name.is_empty()).then(|| resolver.style(name)).flatten()
+                })
+                .unwrap_or_default();
+            if start > cursor {
+                push_merged_style(&mut out, cursor..start, HighlightStyle::default());
+            }
+            push_merged_style(&mut out, start..end, style);
+            cursor = end;
+        });
+
+        if cursor < range.end {
+            push_merged_style(&mut out, cursor..range.end, HighlightStyle::default());
+        }
+        out
+    }
+}
+
+impl InputHighlighter for LimnInputHighlighter {
+    fn language(&self) -> SharedString {
+        self.lang_name.clone()
+    }
+
+    fn update(
+        &mut self,
+        edit: Option<InputEdit>,
+        text: &Rope,
+        _folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<EditorState>,
+    ) {
+        self.update_from_rope(edit.map(|e| e.start_byte), text);
+    }
+
+    fn update_batch(
+        &mut self,
+        edits: &[(InputEdit, Rope)],
+        _folding: bool,
+        _window: &mut Window,
+        _cx: &mut Context<EditorState>,
+    ) {
+        let Some((_, final_text)) = edits.last() else {
+            return;
+        };
+        let min_start = edits.iter().map(|(e, _)| e.start_byte).min();
+        self.update_from_rope(min_start, final_text);
+    }
+
+    fn styles(
+        &self,
+        range: &Range<usize>,
+        resolver: &dyn HighlightStyleResolver,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.styles_for_range(range, resolver)
+    }
+
+    fn fold_ranges(&self, _text: &Rope) -> Vec<FoldRange> {
+        Vec::new()
+    }
+}
+
+/// Factory installing [`LimnInputHighlighter`] on `EditorState` instances so editors never
+/// allocate tree-sitter grammars or ASTs.
+pub(crate) fn limn_highlighter_factory() -> InputHighlighterFactory {
+    Rc::new(|lang_name: &str| {
+        let lang = LanguageId::from_name(lang_name);
+        if lang == LanguageId::PlainText {
             return None;
         }
-        let table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        table.names.get(idx - 1).cloned()
-    }
+        Some(Box::new(LimnInputHighlighter::new(lang)))
+    })
 }
 
-impl HighlightStyleResolver for CaptureIndexResolver {
-    fn style(&self, name: &str) -> Option<HighlightStyle> {
-        let mut table = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let idx = if let Some(&existing) = table.by_name.get(name) {
-            existing
-        } else {
-            let next = table.names.len() + 1;
-            table.names.push(SharedString::from(name.to_owned()));
-            table.by_name.insert(name.to_owned(), next);
-            next
-        };
-        Some(HighlightStyle {
-            color: Some(Hsla {
-                h: idx as f32,
-                s: 0.0,
-                l: 0.0,
-                a: 1.0,
-            }),
-            ..Default::default()
-        })
-    }
-}
-
-pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> Vec<LineCaptures> {
-    if text.is_empty() || !should_highlight(text) {
-        return Vec::new();
-    }
-    let Some(lang_name) = lang.gpui_language_name() else {
-        return Vec::new();
-    };
-
-    let mut highlighter = SyntaxHighlighter::new(lang_name);
-    let rope = Rope::from(text);
-    highlighter.update(None, &rope, None);
-
-    let resolver = CaptureIndexResolver::default();
-    let doc_spans = highlighter.styles(&(0..text.len()), &resolver);
-
-    let mut line_bounds: Vec<(usize, usize)> = Vec::new();
-    let mut offset = 0usize;
-    for raw_line in text.split_inclusive('\n') {
-        let content_len = raw_line.trim_end_matches(['\r', '\n']).len();
-        line_bounds.push((offset, offset + content_len));
-        offset += raw_line.len();
-    }
-
-    let mut result: Vec<LineCaptures> = vec![Vec::new(); line_bounds.len()];
-    for (span_range, style) in doc_spans {
-        let Some(capture_name) = resolver.name_for(&style) else {
-            continue;
-        };
-        if span_range.is_empty() {
-            continue;
-        }
-        // Binary-search the first line whose content ends after `span_range.start`
-        // so out-of-order injected-language spans can never skip earlier lines.
-        let mut cur_line =
-            line_bounds.partition_point(|&(_, line_end)| line_end <= span_range.start);
-        while cur_line < line_bounds.len() {
-            let (line_start, line_end) = line_bounds[cur_line];
-            if line_start >= span_range.end {
-                break;
-            }
-            let seg_start = span_range.start.max(line_start);
-            let seg_end = span_range.end.min(line_end);
-            if seg_end > seg_start {
-                let local_start = seg_start - line_start;
-                let local_end = seg_end - line_start;
-                let line_caps = &mut result[cur_line];
-                if let Some(last) = line_caps.last_mut()
-                    && last.1 == capture_name
-                    && last.0.end == local_start
-                {
-                    last.0.end = local_end;
-                } else {
-                    line_caps.push((local_start..local_end, capture_name.clone()));
-                }
-            }
-            if span_range.end <= line_end {
-                break;
-            }
-            cur_line += 1;
-        }
-    }
-    result
+pub(crate) fn highlight_text_lines(text: &str, lang: LanguageId) -> HighlightedLines {
+    highlight_lines(text, lang)
 }
 
 pub(crate) fn build_diff_syntax_cache(
@@ -178,17 +209,26 @@ pub(crate) fn compose_line_highlights(
 }
 
 pub(crate) fn resolve_captures_style(
-    caps: &[(Range<usize>, SharedString)],
+    tokens: &[CompactToken],
     theme: &Theme,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    caps.iter()
-        .filter_map(|(range, name)| {
-            theme
-                .highlight_theme
-                .style(name.as_ref())
-                .map(|st| (range.clone(), st))
-        })
-        .collect()
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut kind_styles: [Option<Option<HighlightStyle>>; KIND_COUNT] = [None; KIND_COUNT];
+    let mut out = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        let style = *kind_styles[tok.kind as usize].get_or_insert_with(|| {
+            let name = token_kind_capture_name(tok.kind);
+            (!name.is_empty())
+                .then(|| theme.highlight_theme.style(name))
+                .flatten()
+        });
+        if let Some(st) = style {
+            out.push((tok.byte_range(), st));
+        }
+    }
+    out
 }
 
 pub(super) fn resolve_line_syntax(
@@ -205,10 +245,7 @@ pub(super) fn resolve_line_syntax(
     } else {
         &cache.old_lines
     };
-    let Some(caps) = lines.get(ln.saturating_sub(1)) else {
-        return Vec::new();
-    };
-    resolve_captures_style(caps, theme)
+    resolve_captures_style(lines.line(ln.saturating_sub(1)), theme)
 }
 
 pub(crate) fn styled_code_line(
@@ -361,8 +398,9 @@ pub(crate) fn styled_code_line_with_ws(
     styled_code_line_with_selection(text, syntax, word_spans, word_bg, show_whitespaces, None)
 }
 
-/// Maximum number of shaped diff lines retained in `DiffShapedLineCache`.
-const MAX_DIFF_SHAPED_LINES: usize = 2_048;
+/// Maximum number of shaped diff lines retained in `DiffShapedLineCache`
+/// (covers >10 full viewports while keeping DirectWrite/GPUI glyph retention lean).
+const MAX_DIFF_SHAPED_LINES: usize = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiffFontContext {
@@ -432,6 +470,16 @@ impl DiffShapedLineCache {
 thread_local! {
     static DIFF_SHAPED_LINE_CACHE: std::cell::RefCell<DiffShapedLineCache> =
         std::cell::RefCell::new(DiffShapedLineCache::default());
+}
+
+/// Release all retained `ShapedLine` entries from the thread-local diff shaping cache
+/// (called when closing all diff tabs, switching repositories, or closing a project window).
+pub(crate) fn clear_diff_shaped_line_cache() {
+    DIFF_SHAPED_LINE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.entries.clear();
+        cache.entries.shrink_to_fit();
+    });
 }
 
 fn mix_hsla(h: &mut u64, c: Hsla) {
@@ -888,11 +936,12 @@ mod shaped_diff_cache_tests {
         let rust_caps = highlight_text_lines("fn main() {\n    let x = 42;\n}\n", LanguageId::Rust);
         assert_eq!(rust_caps.len(), 3);
         assert!(
-            rust_caps[0]
+            rust_caps
+                .line(0)
                 .iter()
-                .any(|(_, name)| name.contains("keyword")),
+                .any(|tok| token_kind_capture_name(tok.kind).contains("keyword")),
             "expected Rust keyword capture, got {:?}",
-            rust_caps[0]
+            rust_caps.line(0)
         );
 
         let java_caps = highlight_text_lines(
@@ -901,20 +950,21 @@ mod shaped_diff_cache_tests {
         );
         assert_eq!(java_caps.len(), 3);
         assert!(
-            java_caps[0]
+            java_caps
+                .line(0)
                 .iter()
-                .any(|(_, name)| name.contains("keyword")),
+                .any(|tok| token_kind_capture_name(tok.kind).contains("keyword")),
             "expected Java keyword capture, got {:?}",
-            java_caps[0]
+            java_caps.line(0)
         );
 
         let md_caps =
             highlight_text_lines("# Heading\n\nSome `inline` code\n", LanguageId::Markdown);
         assert_eq!(md_caps.len(), 3);
         assert!(
-            !md_caps[0].is_empty(),
+            !md_caps.line(0).is_empty(),
             "expected Markdown heading captures, got {:?}",
-            md_caps
+            md_caps.line(0)
         );
 
         let sql_caps = highlight_text_lines(
@@ -923,9 +973,9 @@ mod shaped_diff_cache_tests {
         );
         assert_eq!(sql_caps.len(), 1);
         assert!(
-            !sql_caps[0].is_empty(),
+            !sql_caps.line(0).is_empty(),
             "expected SQL captures, got {:?}",
-            sql_caps
+            sql_caps.line(0)
         );
     }
 
@@ -935,12 +985,14 @@ mod shaped_diff_cache_tests {
         let lines = ["let msg = \"你好世界\";", "let n = 42;"];
         let caps = highlight_text_lines(src, LanguageId::Rust);
         assert_eq!(caps.len(), 2);
-        for (line_idx, (line, line_caps)) in lines.iter().zip(caps.iter()).enumerate() {
+        for (line_idx, line) in lines.iter().enumerate() {
+            let line_caps = caps.line(line_idx);
             assert!(
                 !line_caps.is_empty(),
                 "expected captures on line {line_idx}"
             );
-            for (range, _) in line_caps {
+            for tok in line_caps {
+                let range = tok.byte_range();
                 assert!(
                     range.start < range.end && range.end <= line.len(),
                     "span {range:?} out of bounds for line {line_idx} (len {})",
@@ -965,11 +1017,12 @@ mod shaped_diff_cache_tests {
             (2, "line three */".len()),
         ] {
             assert!(
-                caps[idx]
-                    .iter()
-                    .any(|(r, name)| name.contains("comment") && r.end <= expected_len),
+                caps.line(idx).iter().any(|tok| {
+                    token_kind_capture_name(tok.kind).contains("comment")
+                        && tok.byte_range().end <= expected_len
+                }),
                 "expected comment capture on line {idx}, got {:?}",
-                caps[idx]
+                caps.line(idx)
             );
         }
     }
@@ -980,5 +1033,51 @@ mod shaped_diff_cache_tests {
         assert!(highlight_text_lines("plain text line\n", LanguageId::PlainText).is_empty());
         let huge_line = "a".repeat(20_000);
         assert!(highlight_text_lines(&huge_line, LanguageId::Rust).is_empty());
+    }
+
+    struct StaticTestResolver;
+
+    impl HighlightStyleResolver for StaticTestResolver {
+        fn style(&self, name: &str) -> Option<HighlightStyle> {
+            let color = match name {
+                "keyword" => rgb(0xCF8E6D).into(),
+                "string" => rgb(0x6AAB73).into(),
+                "comment" => rgb(0x7A7E85).into(),
+                "number" => rgb(0x2AACB8).into(),
+                _ => return None,
+            };
+            Some(HighlightStyle {
+                color: Some(color),
+                ..Default::default()
+            })
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn limn_input_highlighter_covers_requested_range_contiguously() {
+        let src = "fn main() {\n    let msg = \"hi\"; // note\n}\n";
+        let rope = Rope::from(src);
+        let mut hl = LimnInputHighlighter::new(LanguageId::Rust);
+        hl.update_from_rope(None, &rope);
+
+        let range = 0..src.len();
+        let runs = hl.styles_for_range(&range, &StaticTestResolver);
+        assert!(!runs.is_empty());
+        let mut cursor = range.start;
+        let mut saw_colored = false;
+        for (r, st) in &runs {
+            assert_eq!(r.start, cursor, "expected contiguous runs, got {runs:?}");
+            assert!(r.end > r.start);
+            if st.color.is_some() {
+                saw_colored = true;
+            }
+            cursor = r.end;
+        }
+        assert_eq!(cursor, range.end);
+        assert!(saw_colored, "expected colored syntax runs in {runs:?}");
+
+        let factory = limn_highlighter_factory();
+        assert!(factory("rust").is_some());
+        assert!(factory("text").is_none());
     }
 }

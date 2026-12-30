@@ -115,6 +115,9 @@ impl GraftWindow {
                     this.shell.toggle_left_panel(panel);
                     if this.shell.active_left_panel == Some(ToolPanel::Project) {
                         this.ensure_project_dir_loaded_async(String::new(), cx);
+                    } else if this.shell.active_left_panel == Some(ToolPanel::Branches) {
+                        this.load_tags(cx);
+                        this.load_submodules(cx);
                     }
                     cx.notify();
                 }));

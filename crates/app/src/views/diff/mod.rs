@@ -34,8 +34,8 @@ pub(crate) use continuous::MultiFileDiffState;
 use side_by_side::compute_sbs_divider_bands;
 use side_by_side::{SbsChangeKind, classify_sbs_row};
 pub(crate) use syntax::{
-    DiffSyntaxCache, LineCaptures, build_diff_syntax_cache, highlight_text_lines,
-    resolve_captures_style, styled_code_line,
+    DiffSyntaxCache, build_diff_syntax_cache, clear_diff_shaped_line_cache, highlight_text_lines,
+    limn_highlighter_factory, resolve_captures_style, styled_code_line,
 };
 #[cfg(test)]
 use syntax::{compose_line_highlights, format_blame_gutter, visualize_whitespace_with_ranges};
@@ -53,6 +53,9 @@ pub(crate) struct DiffStats {
 
 /// Precomputed per-hunk Side-by-Side rows and word-level inline diff spans so `render()`
 /// never re-runs alignment or word diffing on hover/scroll/selection frames.
+///
+/// `old_word_map` / `new_word_map` store indices into `sbs_word_spans` instead of cloning
+/// each `Vec<InlineSpan>` a second time.
 #[derive(Debug, Clone)]
 pub(crate) struct DiffPrecomputedHunk {
     pub sbs_rows: Vec<graft_diff_engine::SideBySideRow>,
@@ -60,8 +63,28 @@ pub(crate) struct DiffPrecomputedHunk {
         Vec<graft_diff_engine::InlineSpan>,
         Vec<graft_diff_engine::InlineSpan>,
     )>,
-    pub old_word_map: std::collections::HashMap<usize, Vec<graft_diff_engine::InlineSpan>>,
-    pub new_word_map: std::collections::HashMap<usize, Vec<graft_diff_engine::InlineSpan>>,
+    pub old_word_map: std::collections::HashMap<usize, usize>,
+    pub new_word_map: std::collections::HashMap<usize, usize>,
+}
+
+impl DiffPrecomputedHunk {
+    #[inline]
+    pub(crate) fn old_word_spans(&self, line_no: usize) -> &[graft_diff_engine::InlineSpan] {
+        self.old_word_map
+            .get(&line_no)
+            .and_then(|&idx| self.sbs_word_spans.get(idx))
+            .map(|(old, _)| old.as_slice())
+            .unwrap_or(&[])
+    }
+
+    #[inline]
+    pub(crate) fn new_word_spans(&self, line_no: usize) -> &[graft_diff_engine::InlineSpan] {
+        self.new_word_map
+            .get(&line_no)
+            .and_then(|&idx| self.sbs_word_spans.get(idx))
+            .map(|(_, new)| new.as_slice())
+            .unwrap_or(&[])
+    }
 }
 
 /// Shared immutable render cache built once per diff update (off the UI thread when async).
@@ -79,36 +102,40 @@ impl DiffRenderCache {
         let mut max_right_chars = 0usize;
         let mut total_rows = 0usize;
 
-        for hunk in hunks {
+        for hunk in hunks.iter() {
             if total_rows >= MAX_DIFF_LINES {
                 break;
             }
             let mut sbs_rows = build_side_by_side_rows(hunk);
             let remaining = MAX_DIFF_LINES.saturating_sub(total_rows);
             sbs_rows.truncate(remaining);
+            sbs_rows.shrink_to_fit();
             total_rows += sbs_rows.len();
 
             let mut sbs_word_spans = Vec::with_capacity(sbs_rows.len());
             let mut old_word_map = std::collections::HashMap::new();
             let mut new_word_map = std::collections::HashMap::new();
 
-            for r in &sbs_rows {
+            for (row_idx, r) in sbs_rows.iter().enumerate() {
                 max_left_chars = max_left_chars.max(r.left_text.chars().count());
                 max_right_chars = max_right_chars.max(r.right_text.chars().count());
                 if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
                     let (ow, nw) =
                         graft_diff_engine::compute_inline_diff_spans(&r.left_text, &r.right_text);
                     if let Some(lno) = r.left_line_no {
-                        old_word_map.insert(lno, ow.clone());
+                        old_word_map.insert(lno, row_idx);
                     }
                     if let Some(rno) = r.right_line_no {
-                        new_word_map.insert(rno, nw.clone());
+                        new_word_map.insert(rno, row_idx);
                     }
                     sbs_word_spans.push((ow, nw));
                 } else {
                     sbs_word_spans.push((Vec::new(), Vec::new()));
                 }
             }
+            sbs_word_spans.shrink_to_fit();
+            old_word_map.shrink_to_fit();
+            new_word_map.shrink_to_fit();
 
             out_hunks.push(DiffPrecomputedHunk {
                 sbs_rows,
@@ -129,6 +156,25 @@ impl DiffRenderCache {
 /// Clamp the Side-by-Side Diff left pane ratio to a safe `[0.18, 0.82]` range.
 pub(crate) fn clamp_diff_split_ratio(ratio: f32) -> f32 {
     ratio.clamp(0.18, 0.82)
+}
+
+pub(crate) const COMMIT_DETAILS_MIN_HEIGHT_PX: f32 = 84.0;
+pub(crate) const COMMIT_DETAILS_MAX_HEIGHT_PX: f32 = 560.0;
+/// Minimum logical space reserved above the Commit Description pane (toolbar + splitter + files list).
+pub(crate) const COMMIT_DETAILS_TOP_RESERVE_PX: f32 = 108.0;
+
+/// Clamp the right-dock Commit Description pane logical height so it never overflows
+/// the panel or collapses the Changed Files pane above it.
+pub(crate) fn clamp_commit_details_height(
+    height_px: f32,
+    avail_panel_h_logical: Option<f32>,
+) -> f32 {
+    let max_h = match avail_panel_h_logical {
+        Some(avail) => (avail - COMMIT_DETAILS_TOP_RESERVE_PX)
+            .clamp(COMMIT_DETAILS_MIN_HEIGHT_PX, COMMIT_DETAILS_MAX_HEIGHT_PX),
+        None => COMMIT_DETAILS_MAX_HEIGHT_PX,
+    };
+    height_px.clamp(COMMIT_DETAILS_MIN_HEIGHT_PX, max_h)
 }
 
 /// Apply proportional flex sizing (`flex_grow: ratio, flex_shrink: 1, flex_basis: 0`) to a div.
@@ -393,6 +439,7 @@ impl GraftWindow {
     pub(crate) fn render_commit_details_only_pane(
         &self,
         p: &IntUiPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -654,7 +701,7 @@ impl GraftWindow {
             );
 
         // Upper pane: Changed Files tree (grouped by Module or Directory) or flat list
-        let files_pane = if self.commit_details_ui.files_group_by_dir
+        let files_scroll = if self.commit_details_ui.files_group_by_dir
             || self.commit_details_ui.files_group_by_module
         {
             let tree = if self.commit_details_ui.files_group_by_module {
@@ -673,9 +720,7 @@ impl GraftWindow {
 
             div()
                 .id("commit-files-tree-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .size_full()
                 .p(p.s(4.0))
                 .flex()
                 .flex_col()
@@ -807,9 +852,7 @@ impl GraftWindow {
         } else {
             div()
                 .id("commit-files-flat-scroll")
-                .flex_1()
-                .min_h_0()
-                .w_full()
+                .size_full()
                 .p(p.s(4.0))
                 .flex()
                 .flex_col()
@@ -848,6 +891,38 @@ impl GraftWindow {
                 .overflow_scrollbar()
                 .into_any_element()
         };
+        let files_pane = div()
+            .w_full()
+            .min_w_0()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(files_scroll);
+
+        // Compute exact logical height limits for the bottom Commit Description pane using the
+        // measured pane height and true `p.ui_scale()` so dragging tracks the mouse cursor 1:1.
+        let drag_scale = p.ui_scale().max(0.5);
+        let bottom_dock_h = if self.shell.active_bottom_panel.is_some() {
+            self.shell.docks.bottom_height_px as f32
+        } else {
+            0.0
+        };
+        let fallback_pane_h =
+            (f32::from(window.viewport_size().height) - bottom_dock_h - p.s_f32(84.0))
+                .max(p.s_f32(200.0));
+        let measured_h = self.commit_details_ui.measured_pane_height_px.get();
+        let pane_h_window = if measured_h > 40.0 {
+            measured_h
+        } else {
+            fallback_pane_h
+        };
+        let avail_panel_h_logical = pane_h_window / drag_scale;
+        let max_desc_h = (avail_panel_h_logical - COMMIT_DETAILS_TOP_RESERVE_PX)
+            .clamp(COMMIT_DETAILS_MIN_HEIGHT_PX, COMMIT_DETAILS_MAX_HEIGHT_PX);
+        let effective_desc_h = clamp_commit_details_height(
+            self.commit_details_ui.height_px,
+            Some(avail_panel_h_logical),
+        );
 
         // Draggable horizontal splitter between Changed Files (top) and Commit Description (bottom)
         let dragging = self.commit_details_ui.drag.is_some();
@@ -861,9 +936,15 @@ impl GraftWindow {
             .cursor_row_resize()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.begin_commit_details_drag(f32::from(ev.position.y), cx);
+                    this.begin_commit_details_drag(
+                        f32::from(ev.position.y),
+                        effective_desc_h,
+                        drag_scale,
+                        max_desc_h,
+                        cx,
+                    );
                 }),
             )
             .child(
@@ -885,7 +966,7 @@ impl GraftWindow {
         let copy_oid = details.oid.clone();
         let description_pane = div()
             .w_full()
-            .h(p.s(self.commit_details_ui.height_px))
+            .h(p.s(effective_desc_h))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -893,10 +974,7 @@ impl GraftWindow {
             .child(
                 div()
                     .id("commit-details-desc-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .w_full()
+                    .size_full()
                     .px(p.s(12.0))
                     .py(p.s(10.0))
                     .flex()
@@ -1063,6 +1141,20 @@ impl GraftWindow {
                     .overflow_y_scrollbar(),
             );
 
+        let measured_pane_h = std::rc::Rc::clone(&self.commit_details_ui.measured_pane_height_px);
+        let pane_height_probe = div().absolute().inset_0().child(
+            canvas(
+                move |bounds, _, _| {
+                    let h = f32::from(bounds.size.height);
+                    if h > 1.0 {
+                        measured_pane_h.set(h);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .size_full(),
+        );
+
         div()
             .id("right-commit-details-pane")
             .relative()
@@ -1075,6 +1167,7 @@ impl GraftWindow {
                 this.commit_details_ui.view_menu_open = false;
                 cx.notify();
             }))
+            .child(pane_height_probe)
             .child(toolbar)
             .child(files_pane)
             .when(self.commit_details_ui.show_description, |el| {
@@ -2697,6 +2790,9 @@ impl GraftWindow {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
+                                    .on_scroll(cx.listener(|this, _, _, cx| {
+                                        this.dismiss_blame_popover(cx);
+                                    }))
                                     .child(graft_ui_shell::components::scrollable_y_with_handle(
                                         div().id(scroll_id).child(body),
                                         scroll_handle,
@@ -2981,7 +3077,7 @@ impl GraftWindow {
         let mut lines_out = Vec::new();
         let mut global_idx = 0usize;
         let is_sbs = self.diff_opts.view_mode == DiffViewMode::SideBySide;
-        for hunk in hunks {
+        for hunk in hunks.iter() {
             if global_idx >= MAX_DIFF_LINES {
                 break;
             }
@@ -3255,9 +3351,11 @@ mod tests {
         let src = "pub fn greet() -> &'static str { \"hello\" }\n";
         let cache = build_diff_syntax_cache(src, src, LanguageId::Rust);
         assert_eq!(cache.new_lines.len(), 1);
-        let captures: Vec<&str> = cache.new_lines[0]
+        let captures: Vec<&str> = cache
+            .new_lines
+            .line(0)
             .iter()
-            .map(|(_, cap)| cap.as_ref())
+            .map(|tok| graft_syntax::token_kind_capture_name(tok.kind))
             .collect();
         assert!(
             captures.contains(&"keyword"),
@@ -3371,5 +3469,31 @@ mod tests {
             "2024/01/15  Ada"
         );
         assert_eq!(super::format_blame_gutter(&blame, None), "");
+    }
+
+    #[test]
+    fn commit_details_height_clamps_to_available_pane_and_tracks_cursor_1_to_1() {
+        assert_eq!(
+            super::clamp_commit_details_height(40.0, Some(500.0)),
+            super::COMMIT_DETAILS_MIN_HEIGHT_PX
+        );
+        assert_eq!(
+            super::clamp_commit_details_height(500.0, Some(400.0)),
+            400.0 - super::COMMIT_DETAILS_TOP_RESERVE_PX
+        );
+
+        // Verify 1:1 cursor tracking at default 16px UI font scale (16/13 ≈ 1.2308) and 150% zoom.
+        for scale in [1.0_f32, 16.0 / 13.0, 1.5, 2.0] {
+            let start_h = 200.0_f32;
+            let drag_dy_px = 120.0_f32; // cursor moved upward 120 window px
+            let next_h = start_h + drag_dy_px / scale;
+            let rendered_before = (start_h * scale).round();
+            let rendered_after = (next_h * scale).round();
+            assert!(
+                ((rendered_after - rendered_before) - drag_dy_px).abs() <= 1.0,
+                "expected 1:1 drag at scale {scale}: delta={}",
+                rendered_after - rendered_before
+            );
+        }
     }
 }

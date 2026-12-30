@@ -784,6 +784,11 @@ impl GraftWindow {
                                     .hover(move |s| s.bg(rgb(t.hover_surface)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.branches_tree.tags_expanded = !this.branches_tree.tags_expanded;
+                                        if this.branches_tree.tags_expanded
+                                            && this.repo_data.tags.is_empty()
+                                        {
+                                            this.load_tags(cx);
+                                        }
                                         cx.notify();
                                     }))
                                     .child(p.icon(

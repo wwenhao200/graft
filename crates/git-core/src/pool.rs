@@ -255,7 +255,7 @@ impl GitReadPool {
             repo,
             &[
                 "for-each-ref",
-                "--format=%(refname)\x1f%(refname:short)\x1f%(objectname:short)\x1f%(upstream:short)\x1f%(upstream:track)",
+                "--format=%(refname)\x1f%(refname:short)\x1f%(objectname:short)\x1f%(upstream)\x1f%(upstream:track)",
                 "refs/heads",
                 "refs/remotes",
             ],
@@ -393,7 +393,7 @@ impl GitReadPool {
         Ok(parse_combined_commit_details(&out.stdout, oid))
     }
 
-    /// Read `(<oid>^:<path>, <oid>:<path>)` full file blobs concurrently so commit Diff gets complete Tree-sitter context.
+    /// Read `(<oid>^:<path>, <oid>:<path>)` full file blobs concurrently so commit Diff gets complete syntax context.
     pub async fn read_commit_file_pair(
         &self,
         repo: &Path,
@@ -512,20 +512,36 @@ pub fn parse_branches(raw: &str) -> Vec<BranchInfo> {
             if full_ref.starts_with("refs/remotes/") && full_ref.ends_with("/HEAD") {
                 return None;
             }
-            let name = fields.next()?.to_string();
+            let short_name = fields.next()?;
+            // Always derive canonical branch names from `full_ref` instead of `%(refname:short)`:
+            // when a tag or other ref shares the same name as a branch (e.g. `refs/heads/release`
+            // and `refs/tags/release`), Git disambiguates `%(refname:short)` to `heads/release`,
+            // which would otherwise create a bogus `heads/` folder and break HEAD matching.
+            let is_remote = full_ref.starts_with("refs/remotes/");
+            let name = if let Some(local) = full_ref.strip_prefix("refs/heads/") {
+                local.to_string()
+            } else if let Some(remote) = full_ref.strip_prefix("refs/remotes/") {
+                remote.to_string()
+            } else {
+                short_name.to_string()
+            };
             let short_oid = fields.next().unwrap_or("").to_string();
             let upstream_raw = fields.next().unwrap_or("").trim();
-            let upstream = if upstream_raw.is_empty() {
+            let upstream_clean = upstream_raw
+                .strip_prefix("refs/remotes/")
+                .or_else(|| upstream_raw.strip_prefix("refs/heads/"))
+                .unwrap_or(upstream_raw);
+            let upstream = if upstream_clean.is_empty() {
                 None
             } else {
-                Some(upstream_raw.to_string())
+                Some(upstream_clean.to_string())
             };
             let track = fields.next().unwrap_or("");
             let (ahead, behind) = parse_upstream_track(track);
             Some(BranchInfo {
                 name,
                 short_oid,
-                is_remote: full_ref.starts_with("refs/remotes/"),
+                is_remote,
                 upstream,
                 ahead,
                 behind,
@@ -1018,5 +1034,47 @@ mod tests {
             assert_eq!(a.oid, b.oid);
             assert_eq!(a.summary, b.summary);
         }
+    }
+
+    #[test]
+    fn parse_branches_ignores_disambiguated_heads_prefix_when_ref_is_ambiguous() {
+        let raw = "refs/heads/release\x1fheads/release\x1f1a2b3c4\x1frefs/remotes/origin/release\x1f[behind 44]\n\
+                   refs/remotes/origin/release\x1fremotes/origin/release\x1f9e8d7c6\x1f\x1f\n";
+        let branches = parse_branches(raw);
+        assert_eq!(branches.len(), 2);
+        assert_eq!(branches[0].name, "release");
+        assert!(!branches[0].is_remote);
+        assert_eq!(branches[0].upstream.as_deref(), Some("origin/release"));
+        assert_eq!(branches[0].behind, 44);
+        assert_eq!(branches[1].name, "origin/release");
+        assert!(branches[1].is_remote);
+    }
+
+    #[tokio::test]
+    async fn list_branches_keeps_canonical_name_when_tag_shares_branch_name() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "release"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("README.md"), "# Release\n").unwrap();
+        run_git(dir.path(), &["add", "README.md"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "initial"])
+            .await
+            .unwrap();
+        // Create a tag with the exact same name as the branch (`refs/tags/release`),
+        // which causes `git for-each-ref %(refname:short)` to emit `heads/release`.
+        run_git(dir.path(), &["tag", "release"]).await.unwrap();
+
+        let pool = GitReadPool::default();
+        let branches = pool.list_branches(dir.path()).await.unwrap();
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].name, "release");
+        assert!(!branches[0].is_remote);
     }
 }

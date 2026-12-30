@@ -318,6 +318,9 @@ impl DiffEngine {
         ],
     )?;
 
+    // Tag on HEAD so Branches panel and Branch Picker tag loading can be verified end-to-end
+    run_git(&main_repo, &["tag", "v0.1.0-fixture"])?;
+
     // Linked worktree on `review/v2-polish`
     run_git(
         &main_repo,
@@ -766,6 +769,7 @@ fn dispatch_scroll(window: &mut Window, cx: &mut App, x: f32, y: f32, dx: f32, d
 pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
     let fixture = build_capture_fixture_repo()?;
     let main_repo = fixture.main_repo.clone();
+    let second_repo_check = fixture._linked_worktree.clone();
     let settings_path = fixture.settings_path.clone();
     let state_path = fixture.state_path.clone();
 
@@ -1930,6 +1934,12 @@ pub fn max_workers() -> usize {
                                 if !v.save_active_file_editor(cx) {
                                     return Err(anyhow!("save_active_file_editor returned false"));
                                 }
+                                Ok(())
+                            })
+                        })??;
+                        settle(150, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
                                 if v.file_editor.dirty {
                                     return Err(anyhow!("file_editor_dirty should clear after save"));
                                 }
@@ -1940,7 +1950,7 @@ pub fn max_workers() -> usize {
                                 Ok(())
                             })
                         })??;
-                        settle(150, cx).await;
+                        settle(60, cx).await;
 
                         let edited_disk =
                             fs::read_to_string(main_repo_check.join("src/new_panel.rs"))?;
@@ -2167,6 +2177,11 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.reload_repo(cx);
+                            });
+                        })?;
+                        settle(150, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
                                 if v.has_valid_repo {
                                     return Err(anyhow!(
                                         "deleted active repo must proactively return to Welcome Dashboard"
@@ -2229,14 +2244,24 @@ pub fn max_workers() -> usize {
                         })?;
                         settle(40, cx).await;
 
-                        // 12c. Left dock Branches panel: hover rows, right-click menu hover, dual-axis scroll
+                        // 12c. Left dock Branches panel: verify tags auto-loaded, hover rows, right-click menu hover, dual-axis scroll
                         handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
                                 v.shell.active_left_panel = Some(ToolPanel::Branches);
                                 cx.notify();
                             });
                         })?;
-                        settle(80, cx).await;
+                        settle(120, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            let tags = view_task.read(cx).repo_data.tags.clone();
+                            if !tags.iter().any(|t| t == "v0.1.0-fixture") {
+                                return Err(anyhow!(
+                                    "Expected Branches panel to auto-load local tag 'v0.1.0-fixture', got {:?}",
+                                    tags
+                                ));
+                            }
+                            Ok(())
+                        })??;
                         for y in [140.0_f32, 168.0, 196.0, 224.0, 252.0, 280.0] {
                             handle.update(cx, |_, window, cx| {
                                 dispatch_move(window, cx, 140.0, y);
@@ -2296,6 +2321,44 @@ pub fn max_workers() -> usize {
                         handle.update(cx, |_, window, cx| {
                             dispatch_scroll(window, cx, 1140.0, 420.0, 0.0, -120.0);
                         })?;
+                        settle(40, cx).await;
+                        // Verify right-dock Commit Details vertical splitter tracks cursor 1:1 at active ui_scale
+                        handle.update(cx, |_, _, cx| {
+                            let ui_scale = graft_ui_shell::components::IntUiPalette::from_theme(
+                                gpui_kit::component::theme::Theme::global(cx),
+                            )
+                            .ui_scale()
+                            .max(0.5);
+                            view_task.update(cx, |v, cx| {
+                                let pane_h = v.commit_details_ui.measured_pane_height_px.get();
+                                if pane_h <= 40.0 {
+                                    return Err(anyhow!(
+                                        "Expected right Commit Details pane height to be measured (>40px), got {pane_h}"
+                                    ));
+                                }
+                                let start_h = v.commit_details_ui.height_px;
+                                let max_h = (pane_h / ui_scale
+                                    - crate::views::diff::COMMIT_DETAILS_TOP_RESERVE_PX)
+                                    .clamp(
+                                        crate::views::diff::COMMIT_DETAILS_MIN_HEIGHT_PX,
+                                        crate::views::diff::COMMIT_DETAILS_MAX_HEIGHT_PX,
+                                    );
+                                let drag_dy = 60.0_f32;
+                                v.begin_commit_details_drag(500.0, start_h, ui_scale, max_h, cx);
+                                v.update_commit_details_drag(500.0 - drag_dy, cx);
+                                v.finish_commit_details_drag(cx);
+                                let rendered_delta =
+                                    (v.commit_details_ui.height_px - start_h) * ui_scale;
+                                if (rendered_delta - drag_dy).abs() > 1.5 {
+                                    return Err(anyhow!(
+                                        "Commit Details vertical drag did not track cursor 1:1 at ui_scale={ui_scale}: expected ~{drag_dy}px, got {rendered_delta}px"
+                                    ));
+                                }
+                                v.commit_details_ui.height_px = start_h;
+                                cx.notify();
+                                Ok(())
+                            })
+                        })??;
                         settle(40, cx).await;
 
                         // 12f. File Viewer readonly -> Edit -> Done scroll-preservation & hover sweep
@@ -2806,6 +2869,176 @@ pub fn max_workers() -> usize {
                             });
                         })?;
                         settle(60, cx).await;
+
+                        // === L3 Scenario 16: Multi-Window Open Project Dialog, Don't Ask Again & Settings ===
+                        let second_repo = second_repo_check.clone();
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.settings.open_project_in =
+                                    crate::config::ProjectOpenBehavior::Ask;
+                                v.request_open_repository(second_repo.clone(), cx);
+                                if v.modals.pending_open_project.is_none() {
+                                    return Err(anyhow!(
+                                        "request_open_repository in Ask mode did not open Open Project modal"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            // Pointer hover over Open Project modal (checkbox & buttons)
+                            for (x, y) in [(660.0, 460.0), (760.0, 520.0), (850.0, 520.0)] {
+                                dispatch_move(window, cx, x, y);
+                            }
+                            view_task.update(cx, |v, cx| {
+                                if let Some(m) = v.modals.pending_open_project.as_mut() {
+                                    m.dont_ask_again = true;
+                                }
+                                v.action_confirm_open_project(true, cx);
+                                if v.settings.open_project_in
+                                    != crate::config::ProjectOpenBehavior::NewWindow
+                                {
+                                    return Err(anyhow!(
+                                        "Don't ask again + New Window did not persist ProjectOpenBehavior::NewWindow"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(240, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            let second_windows: Vec<AnyWindowHandle> = cx
+                                .try_global::<crate::workbench::ProjectWindowsRegistry>()
+                                .map(|reg| {
+                                    let main_id = view_task.read(cx).own_window_id;
+                                    reg.windows
+                                        .iter()
+                                        .filter(|(id, _, w)| *id != main_id && w.upgrade().is_some())
+                                        .map(|(_, h, _)| *h)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if second_windows.is_empty() {
+                                return Err(anyhow!(
+                                    "Confirming New Window did not open a second GraftWindow"
+                                ));
+                            }
+                            // Verify Settings -> Appearance can change `open_project_in` back to Ask
+                            view_task.update(cx, |v, cx| {
+                                v.open_settings_at(
+                                    crate::workbench::SettingsCategory::Appearance,
+                                    cx,
+                                );
+                                v.update_settings_draft(
+                                    |d| d.open_project_in = crate::config::ProjectOpenBehavior::Ask,
+                                    Some(window),
+                                    cx,
+                                );
+                                v.apply_settings_draft(true, Some(window), cx);
+                                if v.settings.open_project_in
+                                    != crate::config::ProjectOpenBehavior::Ask
+                                {
+                                    return Err(anyhow!(
+                                        "Settings did not reset open_project_in back to Ask"
+                                    ));
+                                }
+                                Ok(())
+                            })?;
+                            for h in second_windows {
+                                let _ = h.update(cx, |_, w, _| w.remove_window());
+                            }
+                            Ok(())
+                        })??;
+                        settle(80, cx).await;
+
+                        // === L3 Scenario 17: Git Blame Gutter Click-to-Jump & Conflict-Free Hover Popover ===
+                        let blame_oid = handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.diff_opts.show_blame = true;
+                                v.diff_opts.view_mode = crate::workbench::DiffViewMode::SideBySide;
+                                v.open_working_diff_tab("src/engine.rs".to_string(), cx);
+                                v.select_working_file(
+                                    "src/engine.rs".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                                v.load_diff_blame_if_needed(cx);
+                                v.workbench.commits.first().map(|c| c.oid.clone())
+                            })
+                        })?;
+                        settle(350, cx).await;
+
+                        if let Some(target_oid) = blame_oid {
+                            // 1. Open blame hover popover and sweep pointer across popover + diff without panics.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.blame_hover.popover =
+                                        Some(crate::workbench::ActiveBlamePopover {
+                                            left_px: 640.0,
+                                            anchor_y: 300.0,
+                                            row_height_px: 20.0,
+                                            oid: target_oid.clone(),
+                                            author: "Verify Bot".to_string(),
+                                            author_email: "bot@graft.dev".to_string(),
+                                            date_str: "2026/09/03 10:00".to_string(),
+                                            path: "src/engine.rs".to_string(),
+                                            summary: "Verify blame click jump".to_string(),
+                                        });
+                                    cx.notify();
+                                })
+                            })?;
+                            settle(80, cx).await;
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 680.0, 340.0);
+                            })?;
+                            settle(40, cx).await;
+
+                            // 2. Jump from blame dismisses popover, opens right Commit Details, and preserves center Diff tab.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.jump_to_commit_from_blame(
+                                        target_oid.clone(),
+                                        Some("src/engine.rs".to_string()),
+                                        cx,
+                                    );
+                                    if v.blame_hover.popover.is_some() {
+                                        return Err(anyhow!(
+                                            "jump_to_commit_from_blame must dismiss blame hover popover"
+                                        ));
+                                    }
+                                    if v.commit_selection.selected_oid.as_deref()
+                                        != Some(target_oid.as_str())
+                                    {
+                                        return Err(anyhow!(
+                                            "jump_to_commit_from_blame did not select target commit"
+                                        ));
+                                    }
+                                    if v.shell.active_right_panel != Some(RightPanel::Diff) {
+                                        return Err(anyhow!(
+                                            "jump_to_commit_from_blame must open RightPanel::Diff Commit Details"
+                                        ));
+                                    }
+                                    if !matches!(
+                                        v.center_tabs.active,
+                                        crate::workbench::CenterTab::Diff(_)
+                                    ) {
+                                        return Err(anyhow!(
+                                            "jump_to_commit_from_blame should keep the active center Diff tab open"
+                                        ));
+                                    }
+                                    Ok(())
+                                })
+                            })??;
+                            settle(250, cx).await;
+                            // Sweep right Commit Details panel & blame gutter to verify zero prepaint/paint hazards.
+                            handle.update(cx, |_, window, cx| {
+                                dispatch_move(window, cx, 720.0, 300.0);
+                                dispatch_move(window, cx, 1280.0, 300.0);
+                            })?;
+                            settle(60, cx).await;
+                        }
 
                         Ok(())
                     }

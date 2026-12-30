@@ -95,8 +95,8 @@ fn render_bezier_gutter(bands: Vec<RibbonBand>, is_left_gutter: bool) -> AnyElem
     .into_any_element()
 }
 
-/// Pre-compute syntax captures for the Left and Right 3-Way Merge panes once per conflict open
-/// (prevents re-running Tree-sitter highlighting on every hover/keystroke frame).
+/// Pre-compute compact syntax tokens for the Left and Right 3-Way Merge panes once per conflict open
+/// (prevents re-running syntax scanning on every hover/keystroke frame).
 pub(crate) fn build_merge_syntax_cache(
     file_path: &str,
     session: &MergeSession,
@@ -224,19 +224,19 @@ impl GraftWindow {
         let file_label = file_path.clone();
         let line_h = p.code_s_f32(21.0);
 
-        let empty_syn: &[crate::views::diff::LineCaptures] = &[];
+        let empty_syn = graft_syntax::HighlightedLines::default();
         let left_syntax = self
             .merge
             .syntax_cache
             .as_ref()
-            .map(|c| c.left_lines.as_slice())
-            .unwrap_or(empty_syn);
+            .map(|c| &c.left_lines)
+            .unwrap_or(&empty_syn);
         let right_syntax = self
             .merge
             .syntax_cache
             .as_ref()
-            .map(|c| c.right_lines.as_slice())
-            .unwrap_or(empty_syn);
+            .map(|c| &c.right_lines)
+            .unwrap_or(&empty_syn);
         let theme = Theme::global(cx);
         let transparent_bg: Hsla = Hsla::transparent_black();
 
@@ -352,7 +352,7 @@ impl GraftWindow {
                                      compare_lines: &[&str],
                                      start_ln: &mut usize,
                                      is_empty: bool,
-                                     syn_lines: &[crate::views::diff::LineCaptures],
+                                     syn_lines: &graft_syntax::HighlightedLines,
                                      bar_col: Option<u32>,
                                      word_bg: Hsla,
                                      compute_words: bool| {
@@ -363,10 +363,8 @@ impl GraftWindow {
                     } else {
                         let cur = *start_ln;
                         *start_ln += 1;
-                        let runs = syn_lines
-                            .get(cur.saturating_sub(1))
-                            .map(|caps| resolve_captures_style(caps, theme))
-                            .unwrap_or_default();
+                        let runs =
+                            resolve_captures_style(syn_lines.line(cur.saturating_sub(1)), theme);
                         let spans = if compute_words {
                             if let Some(&peer_line) = compare_lines.get(line_idx) {
                                 if peer_line != line {

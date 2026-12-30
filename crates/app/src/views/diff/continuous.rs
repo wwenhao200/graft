@@ -1455,8 +1455,7 @@ impl GraftWindow {
                 let syn = resolve_line_syntax(syn_cache, true, new_line_no, theme);
                 let ws = if show_words {
                     new_line_no
-                        .and_then(|ln| pre.and_then(|p| p.new_word_map.get(&ln)))
-                        .map(|v| v.as_slice())
+                        .and_then(|ln| pre.map(|p| p.new_word_spans(ln)))
                         .unwrap_or(&[])
                 } else {
                     &[]
@@ -1473,8 +1472,7 @@ impl GraftWindow {
                 let syn = resolve_line_syntax(syn_cache, false, old_line_no, theme);
                 let ws = if show_words {
                     old_line_no
-                        .and_then(|ln| pre.and_then(|p| p.old_word_map.get(&ln)))
-                        .map(|v| v.as_slice())
+                        .and_then(|ln| pre.map(|p| p.old_word_spans(ln)))
                         .unwrap_or(&[])
                 } else {
                     &[]
@@ -1601,10 +1599,10 @@ mod tests {
     #[test]
     fn continuous_rows_build_and_sticky_lookup_across_many_files() {
         let mut sections = make_sections(60);
-        let hunks = vec![sample_hunk(5)];
+        let hunks = Arc::new(vec![sample_hunk(5)]);
         let render_cache = Some(Arc::new(DiffRenderCache::from_hunks(&hunks)));
         sections[0].state = MultiFileSectionState::Loaded {
-            content: DiffContent::Hunks(hunks.clone()),
+            content: DiffContent::Hunks(Arc::clone(&hunks)),
             syntax: None,
             render_cache: render_cache.clone(),
             stats: DiffStats {
@@ -1684,7 +1682,7 @@ mod tests {
         let mut sections = make_sections(60);
         for sec in &mut sections {
             sec.state = MultiFileSectionState::Loaded {
-                content: DiffContent::Hunks(Vec::new()),
+                content: DiffContent::Hunks(Arc::new(Vec::new())),
                 syntax: None,
                 render_cache: None,
                 stats: DiffStats {

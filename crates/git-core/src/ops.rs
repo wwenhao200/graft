@@ -840,19 +840,172 @@ pub async fn fetch(repo: &Path, remote: &str) -> Result<()> {
     fetch_remote(repo, remote, true).await
 }
 
-/// Fetch updates from a specific remote, optionally pruning stale remote-tracking refs.
+/// Fetch updates from a specific remote (including remote tags), optionally pruning stale remote-tracking refs.
 pub async fn fetch_remote(repo: &Path, remote: &str, prune: bool) -> Result<()> {
     let remote = validate_git_ref_arg("remote name", remote)?;
     let args: Vec<&str> = if prune {
-        vec!["fetch", remote, "--prune"]
+        vec!["fetch", remote, "--prune", "--tags"]
     } else {
-        vec!["fetch", remote]
+        vec!["fetch", remote, "--tags"]
     };
-    let out = run_git(repo, &args).await?;
+    let mut out = run_git(repo, &args).await?;
+    // If a local tag diverges from a remote tag, `--tags` rejects clobbering it;
+    // fall back to standard fetch so branch tracking refs still update safely.
+    if !out.success() && out.stderr.contains("would clobber existing tag") {
+        let fallback: Vec<&str> = if prune {
+            vec!["fetch", remote, "--prune"]
+        } else {
+            vec!["fetch", remote]
+        };
+        out = run_git(repo, &fallback).await?;
+    }
     if !out.success() {
         bail!("git fetch failed: {}", out.stderr.trim());
     }
     Ok(())
+}
+
+/// Resolve `(remote, remote_branch)` for a local branch by checking:
+/// 1. `git config branch.<branch>.remote` and `branch.<branch>.merge`
+/// 2. Optional `upstream_hint` (e.g. `"origin/main"`)
+/// 3. Optional `fallback_remote` when `refs/remotes/<fallback_remote>/<branch>` exists
+pub async fn resolve_branch_upstream(
+    repo: &Path,
+    branch: &str,
+    upstream_hint: Option<&str>,
+    fallback_remote: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    let branch = validate_git_ref_arg("branch name", branch)?;
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let cfg_remote = run_git(repo, &["config", "--get", &remote_key])
+        .await
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout.trim().to_string())
+        .filter(|s| !s.is_empty() && s != ".");
+    let cfg_merge = run_git(repo, &["config", "--get", &merge_key])
+        .await
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let (Some(remote), Some(merge_ref)) = (cfg_remote, cfg_merge) {
+        let remote_branch = merge_ref
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&merge_ref)
+            .to_string();
+        if !remote_branch.is_empty() {
+            return Ok(Some((remote, remote_branch)));
+        }
+    }
+
+    if let Some(hint) = upstream_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = hint
+            .strip_prefix("refs/remotes/")
+            .or_else(|| hint.strip_prefix("refs/heads/"))
+            .unwrap_or(hint);
+        if let Some((remote, remote_branch)) = clean.split_once('/')
+            && !remote.is_empty()
+            && !remote_branch.is_empty()
+        {
+            return Ok(Some((remote.to_string(), remote_branch.to_string())));
+        }
+    }
+
+    if let Some(remote) = fallback_remote.map(str::trim).filter(|s| !s.is_empty()) {
+        let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+        let exists = run_git(repo, &["show-ref", "--verify", "--quiet", &tracking_ref])
+            .await
+            .is_ok_and(|o| o.success());
+        if exists {
+            return Ok(Some((remote.to_string(), branch.to_string())));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Fast-forward update a non-current local branch from its upstream remote without checking it out.
+///
+/// 1. Fetches the remote branch into `refs/remotes/<remote>/<remote_branch>`.
+/// 2. If the remote tip is already an ancestor of `refs/heads/<branch>` (equal or local is ahead),
+///    reports already up to date without error.
+/// 3. If `refs/heads/<branch>` is an ancestor of the remote tip, fast-forwards `refs/heads/<branch>`
+///    via local refspec fetch (`git fetch . refs/remotes/...:refs/heads/...`), preserving Git's
+///    worktree-checked-out safety guard.
+/// 4. If the branches have diverged, returns an actionable error without losing local commits.
+pub async fn update_local_branch(
+    repo: &Path,
+    branch: &str,
+    upstream_hint: Option<&str>,
+    fallback_remote: Option<&str>,
+) -> Result<String> {
+    let branch = validate_git_ref_arg("branch name", branch)?;
+    let Some((remote, remote_branch)) =
+        resolve_branch_upstream(repo, branch, upstream_hint, fallback_remote).await?
+    else {
+        bail!(
+            "Branch '{branch}' has no upstream tracking branch. Push it with upstream tracking or checkout to pull."
+        );
+    };
+    let remote = validate_git_ref_arg("remote name", &remote)?;
+    let remote_branch = validate_git_ref_arg("remote branch", &remote_branch)?;
+
+    let tracking_ref = format!("refs/remotes/{remote}/{remote_branch}");
+    let local_ref = format!("refs/heads/{branch}");
+    let local_exists = run_git(repo, &["show-ref", "--verify", "--quiet", &local_ref])
+        .await
+        .is_ok_and(|o| o.success());
+    if !local_exists {
+        bail!("Local branch '{branch}' does not exist");
+    }
+    let fetch_refspec = format!("+refs/heads/{remote_branch}:{tracking_ref}");
+    let fetch_out = run_git(repo, &["fetch", remote, &fetch_refspec]).await?;
+    if !fetch_out.success() {
+        bail!(
+            "git fetch {remote} {remote_branch} failed: {}",
+            fetch_out.stderr.trim()
+        );
+    }
+
+    // Already up to date (or local has unpushed commits ahead of remote).
+    let remote_in_local = run_git(
+        repo,
+        &["merge-base", "--is-ancestor", &tracking_ref, &local_ref],
+    )
+    .await
+    .is_ok_and(|o| o.success());
+    if remote_in_local {
+        return Ok(format!(
+            "Branch '{branch}' is already up to date with {remote}/{remote_branch}"
+        ));
+    }
+
+    // Fast-forward possible only when local tip is an ancestor of remote tip.
+    let local_in_remote = run_git(
+        repo,
+        &["merge-base", "--is-ancestor", &local_ref, &tracking_ref],
+    )
+    .await
+    .is_ok_and(|o| o.success());
+    if !local_in_remote {
+        bail!(
+            "Cannot fast-forward '{branch}' from '{remote}/{remote_branch}' because the branches have diverged. Switch to '{branch}' and pull/rebase to reconcile."
+        );
+    }
+
+    let ff_refspec = format!("{tracking_ref}:{local_ref}");
+    let ff_out = run_git(repo, &["fetch", ".", &ff_refspec]).await?;
+    if !ff_out.success() {
+        bail!(
+            "Failed to fast-forward '{branch}' to '{remote}/{remote_branch}': {}",
+            ff_out.stderr.trim()
+        );
+    }
+
+    Ok(format!("Updated '{branch}' from {remote}/{remote_branch}"))
 }
 
 pub async fn pull(repo: &Path, remote: &str, branch: &str) -> Result<()> {
@@ -3990,5 +4143,231 @@ filename main.rs
                 .iter()
                 .any(|m| m.path == "new.rs" && m.snippet.contains("FIXME brand new"))
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_remote_fetches_remote_tags_and_lists_them() {
+        let dir = tempdir().unwrap();
+        let remote_bare = dir.path().join("remote.git");
+        let producer = dir.path().join("producer");
+        let consumer = dir.path().join("consumer");
+        run_git(
+            dir.path(),
+            &[
+                "init",
+                "--bare",
+                "-b",
+                "main",
+                remote_bare.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                remote_bare.to_str().unwrap(),
+                producer.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        run_git(&producer, &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(&producer, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        run_git(&producer, &["checkout", "-b", "main"])
+            .await
+            .unwrap();
+        fs::write(producer.join("a.txt"), "v1\n").unwrap();
+        run_git(&producer, &["add", "a.txt"]).await.unwrap();
+        run_git(&producer, &["commit", "-m", "initial"])
+            .await
+            .unwrap();
+        run_git(&producer, &["push", "-u", "origin", "main"])
+            .await
+            .unwrap();
+
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                remote_bare.to_str().unwrap(),
+                consumer.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(list_tags(&consumer).await.unwrap().is_empty());
+
+        // Create and push a tag on remote after consumer already cloned (no new commits).
+        run_git(&producer, &["tag", "v1.0.0"]).await.unwrap();
+        run_git(&producer, &["push", "origin", "v1.0.0"])
+            .await
+            .unwrap();
+
+        fetch_remote(&consumer, "origin", true).await.unwrap();
+        let tags = list_tags(&consumer).await.unwrap();
+        assert_eq!(tags, vec!["v1.0.0".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn update_local_branch_fast_forwards_without_switching_head_and_rejects_diverged() {
+        let dir = tempdir().unwrap();
+        let remote_bare = dir.path().join("remote.git");
+        let producer = dir.path().join("producer");
+        let consumer = dir.path().join("consumer");
+        run_git(
+            dir.path(),
+            &[
+                "init",
+                "--bare",
+                "-b",
+                "main",
+                remote_bare.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                remote_bare.to_str().unwrap(),
+                producer.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        run_git(&producer, &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(&producer, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        run_git(&producer, &["checkout", "-b", "main"])
+            .await
+            .unwrap();
+        fs::write(producer.join("a.txt"), "v1\n").unwrap();
+        run_git(&producer, &["add", "a.txt"]).await.unwrap();
+        run_git(&producer, &["commit", "-m", "init"]).await.unwrap();
+        run_git(&producer, &["push", "-u", "origin", "main"])
+            .await
+            .unwrap();
+        run_git(&producer, &["checkout", "-b", "release"])
+            .await
+            .unwrap();
+        run_git(&producer, &["push", "-u", "origin", "release"])
+            .await
+            .unwrap();
+
+        run_git(
+            dir.path(),
+            &[
+                "clone",
+                remote_bare.to_str().unwrap(),
+                consumer.to_str().unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+        run_git(&consumer, &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(&consumer, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        // Consumer checks out `release` while `main` stays non-current.
+        run_git(&consumer, &["checkout", "-b", "release", "origin/release"])
+            .await
+            .unwrap();
+        // Also add a tag named `main` to verify ambiguous refnames don't break non-current update!
+        run_git(&consumer, &["tag", "main"]).await.unwrap();
+
+        // Advance `main` on remote via producer.
+        run_git(&producer, &["checkout", "main"]).await.unwrap();
+        fs::write(producer.join("a.txt"), "v2\n").unwrap();
+        run_git(&producer, &["add", "a.txt"]).await.unwrap();
+        run_git(&producer, &["commit", "-m", "upstream update"])
+            .await
+            .unwrap();
+        run_git(&producer, &["push", "origin", "main"])
+            .await
+            .unwrap();
+        let remote_tip = run_git(&producer, &["rev-parse", "refs/heads/main"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        // 1. Update non-current `main` without switching away from `release`.
+        let msg = update_local_branch(&consumer, "main", Some("origin/main"), Some("origin"))
+            .await
+            .unwrap();
+        assert!(msg.contains("Updated 'main'"));
+
+        let head_branch = run_git(&consumer, &["symbolic-ref", "--short", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        assert_eq!(head_branch, "release", "HEAD must remain on release");
+
+        let local_main = run_git(&consumer, &["rev-parse", "refs/heads/main"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        let remote_main = run_git(&consumer, &["rev-parse", "refs/remotes/origin/main"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        assert_eq!(local_main, remote_tip);
+        assert_eq!(remote_main, remote_tip);
+
+        // 2. Updating again when already up to date succeeds cleanly.
+        let up_to_date =
+            update_local_branch(&consumer, "main", Some("origin/main"), Some("origin"))
+                .await
+                .unwrap();
+        assert!(up_to_date.contains("already up to date"));
+
+        // 3. Local ahead of remote also reports already up to date (no spurious non-ff error).
+        run_git(&consumer, &["checkout", "main"]).await.unwrap();
+        fs::write(consumer.join("local.txt"), "local\n").unwrap();
+        run_git(&consumer, &["add", "local.txt"]).await.unwrap();
+        run_git(&consumer, &["commit", "-m", "local ahead"])
+            .await
+            .unwrap();
+        run_git(&consumer, &["checkout", "release"]).await.unwrap();
+        let ahead_msg = update_local_branch(&consumer, "main", Some("origin/main"), Some("origin"))
+            .await
+            .unwrap();
+        assert!(ahead_msg.contains("already up to date"));
+
+        // 4. Truly diverged branch fails cleanly with actionable error and preserves local commit.
+        fs::write(producer.join("remote.txt"), "remote\n").unwrap();
+        run_git(&producer, &["add", "remote.txt"]).await.unwrap();
+        run_git(&producer, &["commit", "-m", "remote diverge"])
+            .await
+            .unwrap();
+        run_git(&producer, &["push", "origin", "main"])
+            .await
+            .unwrap();
+
+        let err = update_local_branch(&consumer, "main", Some("origin/main"), Some("origin"))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("diverged"));
     }
 }

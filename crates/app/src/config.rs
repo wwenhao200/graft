@@ -141,6 +141,19 @@ impl Default for TelemetryConfig {
     }
 }
 
+/// IntelliJ IDEA-style preference for opening a project when another project is already open.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectOpenBehavior {
+    /// Prompt the user to choose between This Window and New Window (default).
+    #[default]
+    Ask,
+    /// Always open projects in a new OS window without prompting.
+    NewWindow,
+    /// Always replace the project in the current window without prompting.
+    ThisWindow,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppSettings {
     pub schema_version: u32,
@@ -149,6 +162,8 @@ pub struct AppSettings {
     pub worktree_path_template: String,
     #[serde(default)]
     pub compact_density: bool,
+    #[serde(default)]
+    pub open_project_in: ProjectOpenBehavior,
     #[serde(default)]
     pub git_log_placement_bottom: bool,
     #[serde(default = "default_true")]
@@ -207,6 +222,7 @@ impl Default for AppSettings {
             locale: AppLocale::detect_system(),
             worktree_path_template: "../<repo>-worktrees/<branch>".to_string(),
             compact_density: false,
+            open_project_in: ProjectOpenBehavior::Ask,
             git_log_placement_bottom: false,
             auto_refresh: true,
             ui_zoom_percent: UI_ZOOM_DEFAULT_PERCENT,
@@ -785,5 +801,23 @@ mod tests {
             serde_json::from_str(legacy_settings).expect("parse legacy settings");
         assert!(!cfg.commit_check_todo);
         assert!(!cfg.commit_check_line_length);
+        assert_eq!(cfg.open_project_in, ProjectOpenBehavior::Ask);
+    }
+
+    #[test]
+    fn project_open_behavior_roundtrips_all_variants() {
+        for mode in [
+            ProjectOpenBehavior::Ask,
+            ProjectOpenBehavior::NewWindow,
+            ProjectOpenBehavior::ThisWindow,
+        ] {
+            let settings = AppSettings {
+                open_project_in: mode,
+                ..Default::default()
+            };
+            let raw = serde_json::to_string(&settings).expect("serialize");
+            let parsed: AppSettings = serde_json::from_str(&raw).expect("deserialize");
+            assert_eq!(parsed.open_project_in, mode);
+        }
     }
 }

@@ -16,7 +16,7 @@ use graft_ui_shell::{ActivePane, GitLogPlacement, STRIPE_WIDTH_PX, TOOLBAR_HEIGH
 use std::path::{Path, PathBuf};
 
 /// Compare two repository paths cleanly (case-insensitive & slash-normalized on Windows).
-fn same_repo_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_repo_path(a: &Path, b: &Path) -> bool {
     let norm = |p: &Path| {
         let s = p.to_string_lossy();
         let trimmed = s.trim().trim_end_matches(['/', '\\']);
@@ -868,7 +868,7 @@ impl GraftWindow {
                         .items_center()
                         .gap(p.s(4.0))
                         .flex_shrink_0()
-                        .when(!is_current, |el| {
+                        .when(!is_current && !row_id.starts_with("open-win-"), |el| {
                             el.child(
                                 div()
                                     .flex()
@@ -905,6 +905,14 @@ impl GraftWindow {
         } else {
             None
         };
+        let other_open_repos = self.other_open_project_repos(cx);
+        let is_open_anywhere = |candidate: &str| -> bool {
+            let p_cand = Path::new(candidate);
+            (self.has_valid_repo && same_repo_path(&self.repo_root, p_cand))
+                || other_open_repos
+                    .iter()
+                    .any(|other| same_repo_path(Path::new(other), p_cand))
+        };
 
         let mut grouped_keys = std::collections::HashSet::new();
         let mut recent_items: Vec<AnyElement> = Vec::new();
@@ -913,7 +921,7 @@ impl GraftWindow {
             for r in &grp.repos {
                 let key = crate::config::normalize_repo_key(r);
                 grouped_keys.insert(key);
-                if !(self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(r))) {
+                if !is_open_anywhere(r) {
                     members.push(r.clone());
                 }
             }
@@ -973,7 +981,7 @@ impl GraftWindow {
             if grouped_keys.contains(&key) {
                 continue;
             }
-            if self.has_valid_repo && same_repo_path(&self.repo_root, Path::new(repo_str)) {
+            if is_open_anywhere(repo_str) {
                 continue;
             }
             let row_selected = recent_kbd_idx == kbd_sel;
@@ -1055,33 +1063,53 @@ impl GraftWindow {
                                 })),
                         )
                     })
-                    .when_some(current_repo_str, |el, cur_path| {
-                        el.child(
-                            div()
-                                .mx(p.s(4.0))
-                                .my(p.s(5.0))
-                                .h(px(1.0))
-                                .bg(rgb(t.hairline_border)),
-                        )
-                        .child(
-                            div()
-                                .px(p.s(8.0))
-                                .pt(p.s(2.0))
-                                .pb(p.s(4.0))
-                                .text_size(p.font(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(t.text_secondary))
-                                .child(translate("project.open_projects")),
-                        )
-                        .child(render_picker_repo_row(
-                            "current".to_string(),
-                            cur_path,
-                            true,
-                            false,
-                            current_kbd_idx == Some(kbd_sel),
-                            cx,
-                        ))
-                    })
+                    .when(
+                        current_repo_str.is_some() || !other_open_repos.is_empty(),
+                        |el| {
+                            el.child(
+                                div()
+                                    .mx(p.s(4.0))
+                                    .my(p.s(5.0))
+                                    .h(px(1.0))
+                                    .bg(rgb(t.hairline_border)),
+                            )
+                            .child(
+                                div()
+                                    .px(p.s(8.0))
+                                    .pt(p.s(2.0))
+                                    .pb(p.s(4.0))
+                                    .text_size(p.font(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(t.text_secondary))
+                                    .child(translate("project.open_projects")),
+                            )
+                            .when_some(current_repo_str, |inner, cur_path| {
+                                inner.child(render_picker_repo_row(
+                                    "current".to_string(),
+                                    cur_path,
+                                    true,
+                                    false,
+                                    current_kbd_idx == Some(kbd_sel),
+                                    cx,
+                                ))
+                            })
+                            .children(
+                                other_open_repos
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(i, other_path)| {
+                                        render_picker_repo_row(
+                                            format!("open-win-{i}"),
+                                            other_path,
+                                            false,
+                                            false,
+                                            false,
+                                            cx,
+                                        )
+                                    }),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .mx(p.s(4.0))

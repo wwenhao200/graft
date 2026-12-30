@@ -53,14 +53,11 @@ impl GraftWindow {
             }
             prev_old_end = hunk.old_start + hunk.old_count;
 
-            // Reuse precomputed word-level inline diffs when available.
+            // Reuse precomputed word-level inline diffs without cloning when available.
+            let pre = render_cache.and_then(|c| c.hunks.get(hunk_idx));
             let mut fallback_old: HashMap<usize, Vec<InlineSpan>> = HashMap::new();
             let mut fallback_new: HashMap<usize, Vec<InlineSpan>> = HashMap::new();
-            let (old_word_map, new_word_map) = if let Some(pre) =
-                render_cache.and_then(|c| c.hunks.get(hunk_idx))
-            {
-                (&pre.old_word_map, &pre.new_word_map)
-            } else {
+            if pre.is_none() {
                 let sbs_rows = build_side_by_side_rows(hunk);
                 for r in &sbs_rows {
                     if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
@@ -73,8 +70,7 @@ impl GraftWindow {
                         }
                     }
                 }
-                (&fallback_old, &fallback_new)
-            };
+            }
 
             let mut old_ln = hunk.old_start;
             let mut new_ln = hunk.new_start;
@@ -89,7 +85,11 @@ impl GraftWindow {
                             let ln = new_ln;
                             new_ln += 1;
                             let syn = resolve_line_syntax(cache, true, Some(ln), Theme::global(cx));
-                            let ws = new_word_map.get(&ln).cloned().unwrap_or_default();
+                            let ws: &[InlineSpan] = if let Some(p) = pre {
+                                p.new_word_spans(ln)
+                            } else {
+                                fallback_new.get(&ln).map(Vec::as_slice).unwrap_or(&[])
+                            };
                             (
                                 String::new(),
                                 format!("{ln:>3}"),
@@ -105,7 +105,11 @@ impl GraftWindow {
                             old_ln += 1;
                             let syn =
                                 resolve_line_syntax(cache, false, Some(ln), Theme::global(cx));
-                            let ws = old_word_map.get(&ln).cloned().unwrap_or_default();
+                            let ws: &[InlineSpan] = if let Some(p) = pre {
+                                p.old_word_spans(ln)
+                            } else {
+                                fallback_old.get(&ln).map(Vec::as_slice).unwrap_or(&[])
+                            };
                             (
                                 format!("{ln:>3}"),
                                 String::new(),
@@ -129,7 +133,7 @@ impl GraftWindow {
                                 t.editor_bg,
                                 None,
                                 syn,
-                                Vec::new(),
+                                &[][..],
                                 add_word_bg,
                             )
                         }
@@ -142,7 +146,7 @@ impl GraftWindow {
                     bg
                 };
                 let effective_words: &[InlineSpan] = if hl_mode == DiffHighlightMode::Words {
-                    &word_spans
+                    word_spans
                 } else {
                     &[]
                 };
