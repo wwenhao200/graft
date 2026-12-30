@@ -8,7 +8,7 @@ use super::syntax::{
     byte_index_from_x, cached_diff_code_line, resolve_line_syntax, word_byte_range_at,
 };
 use super::{DIFF_LINE_HEIGHT_PX, MAX_DIFF_LINES};
-use crate::workbench::{DiffHighlightMode, DiffSource, DiffStagedScope, GraftWindow};
+use crate::workbench::{DiffContent, DiffHighlightMode, DiffSource, DiffStagedScope, GraftWindow};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -18,7 +18,124 @@ use graft_diff_engine::{
 use graft_ui_shell::components::IntUiPalette;
 use std::collections::HashMap;
 
+#[derive(Debug, Clone, Copy)]
+struct UnifiedRowHitTarget {
+    hunk_idx: usize,
+    line_idx: usize,
+    global_row: usize,
+    pad_left_px: f32,
+    char_w: f32,
+}
+
 impl GraftWindow {
+    fn handle_unified_code_mouse_down(
+        &mut self,
+        target: UnifiedRowHitTarget,
+        ev: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let UnifiedRowHitTarget {
+            hunk_idx,
+            line_idx,
+            global_row,
+            pad_left_px,
+            char_w,
+        } = target;
+        self.diff_viewport.selected_header_text = None;
+        let rel_x =
+            f32::from(ev.position.x) - self.diff_viewport.unified_code_origin_x.get() - pad_left_px;
+        let text: &str = match &self.diff_data.content {
+            DiffContent::Hunks(hunks) => hunks
+                .get(hunk_idx)
+                .and_then(|h| h.lines.get(line_idx))
+                .map(|(_, s)| s.as_str())
+                .unwrap_or(""),
+            _ => "",
+        };
+        let col = byte_index_from_x(text, rel_x, char_w);
+        if ev.click_count >= 3 {
+            self.diff_viewport.selection = Some(crate::workbench::DiffTextSelection {
+                is_right: true,
+                anchor_row: global_row,
+                anchor_col: 0,
+                head_row: global_row,
+                head_col: text.len(),
+            });
+            self.diff_viewport.selecting_lines = false;
+        } else if ev.click_count == 2 {
+            let wr = word_byte_range_at(text, col);
+            self.diff_viewport.selection = Some(crate::workbench::DiffTextSelection {
+                is_right: true,
+                anchor_row: global_row,
+                anchor_col: wr.start,
+                head_row: global_row,
+                head_col: wr.end,
+            });
+            self.diff_viewport.selecting_lines = false;
+        } else if ev.modifiers.shift {
+            let (anchor_row, anchor_col) = match self.diff_viewport.selection {
+                Some(s) => (s.anchor_row, s.anchor_col),
+                None => (global_row, col),
+            };
+            self.diff_viewport.selection = Some(crate::workbench::DiffTextSelection {
+                is_right: true,
+                anchor_row,
+                anchor_col,
+                head_row: global_row,
+                head_col: col,
+            });
+            self.diff_viewport.selecting_lines = false;
+        } else {
+            self.diff_viewport.selection = Some(crate::workbench::DiffTextSelection {
+                is_right: true,
+                anchor_row: global_row,
+                anchor_col: col,
+                head_row: global_row,
+                head_col: col,
+            });
+            self.diff_viewport.selecting_lines = true;
+        }
+        cx.notify();
+    }
+
+    fn handle_unified_code_mouse_move(
+        &mut self,
+        target: UnifiedRowHitTarget,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let UnifiedRowHitTarget {
+            hunk_idx,
+            line_idx,
+            global_row,
+            pad_left_px,
+            char_w,
+        } = target;
+        if self.diff_viewport.selecting_lines
+            && ev.pressed_button == Some(MouseButton::Left)
+            && let Some(mut sel) = self.diff_viewport.selection
+        {
+            let rel_x = f32::from(ev.position.x)
+                - self.diff_viewport.unified_code_origin_x.get()
+                - pad_left_px;
+            let text: &str = match &self.diff_data.content {
+                DiffContent::Hunks(hunks) => hunks
+                    .get(hunk_idx)
+                    .and_then(|h| h.lines.get(line_idx))
+                    .map(|(_, s)| s.as_str())
+                    .unwrap_or(""),
+                _ => "",
+            };
+            let col = byte_index_from_x(text, rel_x, char_w);
+            if sel.head_row != global_row || sel.head_col != col {
+                sel.head_row = global_row;
+                sel.head_col = col;
+                self.diff_viewport.selection = Some(sel);
+                self.notify_diff_viewer(cx);
+            }
+        }
+    }
+
     pub(super) fn render_unified_hunks(
         &self,
         hunks: &[DiffHunk],
@@ -35,11 +152,11 @@ impl GraftWindow {
             None
         };
         let render_cache = self.diff_data.render_cache.as_deref();
-        let working_info: Option<(String, DiffStagedScope)> = match &self.diff_data.source {
-            DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
+        let working_scope: Option<DiffStagedScope> = match &self.diff_data.source {
+            DiffSource::WorkingFile { scope, .. } => Some(*scope),
             _ => None,
         };
-        let is_working = working_info.is_some();
+        let is_working = working_scope.is_some();
         let mut rendered: Vec<AnyElement> = Vec::new();
         let mut prev_old_end = 1usize;
 
@@ -159,40 +276,60 @@ impl GraftWindow {
                     .diff_viewport
                     .selection
                     .and_then(|sel| sel.row_byte_range(true, global_row, text.len()));
-                let text_down = text.clone();
-                let text_move = text.clone();
-                let origin_down = self.diff_viewport.unified_code_origin_x.clone();
-                let origin_move = self.diff_viewport.unified_code_origin_x.clone();
                 let is_first_row = global_row == 0;
-                let origin_track = self.diff_viewport.unified_code_origin_x.clone();
+                let origin_track =
+                    is_first_row.then(|| self.diff_viewport.unified_code_origin_x.clone());
 
                 let is_changed_line = matches!(kind, DiffLineKind::Added | DiffLineKind::Removed);
-                let line_actions: Option<AnyElement> =
-                    working_info.as_ref().map(|(file_path, scope)| {
-                        let is_staged = *scope == DiffStagedScope::Staged;
-                        if !is_changed_line {
-                            return div()
-                                .w(p.code_s(28.0))
-                                .h_full()
-                                .flex_shrink_0()
-                                .into_any_element();
-                        }
-                        let fp_stage = file_path.clone();
-                        let fp_revert = file_path.clone();
-                        let hk_stage = hunk.clone();
-                        let hk_revert = hunk.clone();
-                        div()
+                let line_actions: Option<AnyElement> = working_scope.map(|scope| {
+                    let is_staged = scope == DiffStagedScope::Staged;
+                    if !is_changed_line {
+                        return div()
                             .w(p.code_s(28.0))
                             .h_full()
                             .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(1.0))
-                            .child(
+                            .into_any_element();
+                    }
+                    div()
+                        .w(p.code_s(28.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "uni-stage-line-{hunk_idx}-{line_idx}"
+                                )))
+                                .w(p.code_s(13.0))
+                                .h(p.code_s(15.0))
+                                .rounded(p.code_s(2.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(p.code_font(11.0))
+                                .text_color(rgb(t.text_muted))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg)))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if is_staged {
+                                        this.action_unstage_lines_by_idx(hunk_idx, &[line_idx], cx);
+                                    } else {
+                                        this.action_stage_lines_by_idx(hunk_idx, &[line_idx], cx);
+                                    }
+                                }))
+                                .child(if is_staged { "−" } else { "+" }),
+                        )
+                        .when(!is_staged, |row| {
+                            row.child(
                                 div()
                                     .id(SharedString::from(format!(
-                                        "uni-stage-line-{hunk_idx}-{line_idx}"
+                                        "uni-revert-line-{hunk_idx}-{line_idx}"
                                     )))
                                     .w(p.code_s(13.0))
                                     .h(p.code_s(15.0))
@@ -204,64 +341,19 @@ impl GraftWindow {
                                     .text_color(rgb(t.text_muted))
                                     .cursor_pointer()
                                     .hover(move |s| {
-                                        s.bg(rgb(t.accent)).text_color(rgb(t.accent_fg))
+                                        s.bg(rgb(t.danger)).text_color(rgb(t.danger_fg))
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation();
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_staged {
-                                            this.action_unstage_lines(
-                                                fp_stage.clone(),
-                                                hk_stage.clone(),
-                                                vec![line_idx],
-                                                cx,
-                                            );
-                                        } else {
-                                            this.action_stage_lines(
-                                                fp_stage.clone(),
-                                                hk_stage.clone(),
-                                                vec![line_idx],
-                                                cx,
-                                            );
-                                        }
+                                        this.action_revert_lines_by_idx(hunk_idx, &[line_idx], cx);
                                     }))
-                                    .child(if is_staged { "−" } else { "+" }),
+                                    .child("×"),
                             )
-                            .when(!is_staged, |row| {
-                                row.child(
-                                    div()
-                                        .id(SharedString::from(format!(
-                                            "uni-revert-line-{hunk_idx}-{line_idx}"
-                                        )))
-                                        .w(p.code_s(13.0))
-                                        .h(p.code_s(15.0))
-                                        .rounded(p.code_s(2.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(p.code_font(11.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .cursor_pointer()
-                                        .hover(move |s| {
-                                            s.bg(rgb(t.danger)).text_color(rgb(t.danger_fg))
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.action_revert_lines(
-                                                fp_revert.clone(),
-                                                hk_revert.clone(),
-                                                vec![line_idx],
-                                                cx,
-                                            );
-                                        }))
-                                        .child("×"),
-                                )
-                            })
-                            .into_any_element()
-                    });
+                        })
+                        .into_any_element()
+                });
 
                 // Official JetBrains Unified Diff: Dual Old|New line numbers + optional line actions + 3px vertical VCS bar + clean code margin
                 rendered.push(
@@ -336,7 +428,7 @@ impl GraftWindow {
                                 .pr(p.code_s(16.0))
                                 .when(!soft_wrap, |d| d.whitespace_nowrap())
                                 .text_color(rgb(t.text_primary))
-                                .when(is_first_row, |el| {
+                                .when_some(origin_track, |el, origin_track| {
                                     el.child(
                                         div()
                                             .absolute()
@@ -356,78 +448,32 @@ impl GraftWindow {
                                     MouseButton::Left,
                                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
-                                        this.diff_viewport.selected_header_text = None;
-                                        let rel_x = f32::from(ev.position.x)
-                                            - origin_down.get()
-                                            - pad_left_px;
-                                        let col = byte_index_from_x(&text_down, rel_x, char_w);
-                                        if ev.click_count >= 3 {
-                                            this.diff_viewport.selection =
-                                                Some(crate::workbench::DiffTextSelection {
-                                                    is_right: true,
-                                                    anchor_row: global_row,
-                                                    anchor_col: 0,
-                                                    head_row: global_row,
-                                                    head_col: text_down.len(),
-                                                });
-                                            this.diff_viewport.selecting_lines = false;
-                                        } else if ev.click_count == 2 {
-                                            let wr = word_byte_range_at(&text_down, col);
-                                            this.diff_viewport.selection =
-                                                Some(crate::workbench::DiffTextSelection {
-                                                    is_right: true,
-                                                    anchor_row: global_row,
-                                                    anchor_col: wr.start,
-                                                    head_row: global_row,
-                                                    head_col: wr.end,
-                                                });
-                                            this.diff_viewport.selecting_lines = false;
-                                        } else if ev.modifiers.shift {
-                                            let (anchor_row, anchor_col) =
-                                                match this.diff_viewport.selection {
-                                                    Some(s) => (s.anchor_row, s.anchor_col),
-                                                    None => (global_row, col),
-                                                };
-                                            this.diff_viewport.selection =
-                                                Some(crate::workbench::DiffTextSelection {
-                                                    is_right: true,
-                                                    anchor_row,
-                                                    anchor_col,
-                                                    head_row: global_row,
-                                                    head_col: col,
-                                                });
-                                            this.diff_viewport.selecting_lines = false;
-                                        } else {
-                                            this.diff_viewport.selection =
-                                                Some(crate::workbench::DiffTextSelection {
-                                                    is_right: true,
-                                                    anchor_row: global_row,
-                                                    anchor_col: col,
-                                                    head_row: global_row,
-                                                    head_col: col,
-                                                });
-                                            this.diff_viewport.selecting_lines = true;
-                                        }
-                                        cx.notify();
+                                        this.handle_unified_code_mouse_down(
+                                            UnifiedRowHitTarget {
+                                                hunk_idx,
+                                                line_idx,
+                                                global_row,
+                                                pad_left_px,
+                                                char_w,
+                                            },
+                                            ev,
+                                            cx,
+                                        );
                                     }),
                                 )
                                 .on_mouse_move(cx.listener(
                                     move |this, ev: &MouseMoveEvent, _, cx| {
-                                        if this.diff_viewport.selecting_lines
-                                            && ev.pressed_button == Some(MouseButton::Left)
-                                            && let Some(mut sel) = this.diff_viewport.selection
-                                        {
-                                            let rel_x = f32::from(ev.position.x)
-                                                - origin_move.get()
-                                                - pad_left_px;
-                                            let col = byte_index_from_x(&text_move, rel_x, char_w);
-                                            if sel.head_row != global_row || sel.head_col != col {
-                                                sel.head_row = global_row;
-                                                sel.head_col = col;
-                                                this.diff_viewport.selection = Some(sel);
-                                                this.notify_diff_viewer(cx);
-                                            }
-                                        }
+                                        this.handle_unified_code_mouse_move(
+                                            UnifiedRowHitTarget {
+                                                hunk_idx,
+                                                line_idx,
+                                                global_row,
+                                                pad_left_px,
+                                                char_w,
+                                            },
+                                            ev,
+                                            cx,
+                                        );
                                     },
                                 ))
                                 .child(cached_diff_code_line(

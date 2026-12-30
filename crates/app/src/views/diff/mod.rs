@@ -70,6 +70,9 @@ pub(crate) struct DiffPrecomputedHunk {
     >,
     pub old_word_map: std::collections::HashMap<usize, usize>,
     pub new_word_map: std::collections::HashMap<usize, usize>,
+    /// Sparse mapping from `sbs_rows` index -> `(removed_hunk_line_idx, added_hunk_line_idx)`
+    /// for per-line stage/unstage/revert without re-scanning `hunk.lines` during render.
+    pub row_hunk_line_indices: std::collections::HashMap<usize, (Option<usize>, Option<usize>)>,
 }
 
 impl DiffPrecomputedHunk {
@@ -82,6 +85,14 @@ impl DiffPrecomputedHunk {
         Vec<graft_diff_engine::InlineSpan>,
     )> {
         self.sbs_word_spans.get(&row_idx)
+    }
+
+    #[inline]
+    pub(crate) fn row_line_indices(
+        &self,
+        row_idx: usize,
+    ) -> Option<(Option<usize>, Option<usize>)> {
+        self.row_hunk_line_indices.get(&row_idx).copied()
     }
 
     #[inline]
@@ -131,10 +142,45 @@ impl DiffRenderCache {
             let mut sbs_word_spans = std::collections::HashMap::new();
             let mut old_word_map = std::collections::HashMap::new();
             let mut new_word_map = std::collections::HashMap::new();
+            let mut old_ln_to_idx = std::collections::HashMap::new();
+            let mut new_ln_to_idx = std::collections::HashMap::new();
+            {
+                let mut o_ln = hunk.old_start;
+                let mut n_ln = hunk.new_start;
+                for (l_idx, (kind, _)) in hunk.lines.iter().enumerate() {
+                    match kind {
+                        DiffLineKind::Removed => {
+                            old_ln_to_idx.insert(o_ln, l_idx);
+                            o_ln += 1;
+                        }
+                        DiffLineKind::Added => {
+                            new_ln_to_idx.insert(n_ln, l_idx);
+                            n_ln += 1;
+                        }
+                        DiffLineKind::Context => {
+                            o_ln += 1;
+                            n_ln += 1;
+                        }
+                        DiffLineKind::Padding => {}
+                    }
+                }
+            }
+            let mut row_hunk_line_indices = std::collections::HashMap::new();
 
             for (row_idx, r) in sbs_rows.iter().enumerate() {
                 max_left_chars = max_left_chars.max(r.left_text.chars().count());
                 max_right_chars = max_right_chars.max(r.right_text.chars().count());
+                let removed_idx = (r.left_kind == DiffLineKind::Removed)
+                    .then_some(r.left_line_no)
+                    .flatten()
+                    .and_then(|ln| old_ln_to_idx.get(&ln).copied());
+                let added_idx = (r.right_kind == DiffLineKind::Added)
+                    .then_some(r.right_line_no)
+                    .flatten()
+                    .and_then(|ln| new_ln_to_idx.get(&ln).copied());
+                if removed_idx.is_some() || added_idx.is_some() {
+                    row_hunk_line_indices.insert(row_idx, (removed_idx, added_idx));
+                }
                 if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
                     let (ow, nw) =
                         graft_diff_engine::compute_inline_diff_spans(&r.left_text, &r.right_text);
@@ -152,12 +198,14 @@ impl DiffRenderCache {
             sbs_word_spans.shrink_to_fit();
             old_word_map.shrink_to_fit();
             new_word_map.shrink_to_fit();
+            row_hunk_line_indices.shrink_to_fit();
 
             out_hunks.push(DiffPrecomputedHunk {
                 sbs_rows,
                 sbs_word_spans,
                 old_word_map,
                 new_word_map,
+                row_hunk_line_indices,
             });
         }
 
@@ -242,7 +290,11 @@ pub(crate) fn author_monogram(author: &str) -> String {
     }
 }
 
-fn compute_overview_markers(hunks: &[DiffHunk], p: &IntUiPalette) -> Vec<OverviewMarker> {
+fn compute_overview_markers(
+    hunks: &[DiffHunk],
+    render_cache: Option<&DiffRenderCache>,
+    p: &IntUiPalette,
+) -> Vec<OverviewMarker> {
     let t = p.tokens;
     let mut total_rows = 0usize;
     let mut emitted_code_rows = 0usize;
@@ -259,8 +311,16 @@ fn compute_overview_markers(hunks: &[DiffHunk], p: &IntUiPalette) -> Vec<Overvie
         }
         prev_old_end = hunk.old_start + hunk.old_count;
 
-        let mut rows = build_side_by_side_rows(hunk);
-        rows.truncate(MAX_DIFF_LINES.saturating_sub(emitted_code_rows));
+        let fallback_rows;
+        let rows: &[graft_diff_engine::SideBySideRow] =
+            if let Some(pre) = render_cache.and_then(|c| c.hunks.get(hunk_idx)) {
+                &pre.sbs_rows
+            } else {
+                let mut r = build_side_by_side_rows(hunk);
+                r.truncate(MAX_DIFF_LINES.saturating_sub(emitted_code_rows));
+                fallback_rows = r;
+                &fallback_rows
+            };
         emitted_code_rows += rows.len();
 
         let base = total_rows;
@@ -1637,7 +1697,9 @@ impl GraftWindow {
             _ => None,
         };
         let overview_markers = match &self.diff_data.content {
-            DiffContent::Hunks(hunks) => compute_overview_markers(hunks, p),
+            DiffContent::Hunks(hunks) => {
+                compute_overview_markers(hunks, self.diff_data.render_cache.as_deref(), p)
+            }
             _ => Vec::new(),
         };
         let parent_oid = self
@@ -3396,8 +3458,20 @@ impl GraftWindow {
             prev_old_end = hunk.old_start + hunk.old_count;
             let budget = MAX_DIFF_LINES.saturating_sub(total_rows);
             if is_sbs {
-                let mut rows = build_side_by_side_rows(hunk);
-                rows.truncate(budget);
+                let fallback_rows;
+                let rows: &[graft_diff_engine::SideBySideRow] = if let Some(pre) = self
+                    .diff_data
+                    .render_cache
+                    .as_deref()
+                    .and_then(|c| c.hunks.get(i))
+                {
+                    &pre.sbs_rows
+                } else {
+                    let mut r = build_side_by_side_rows(hunk);
+                    r.truncate(budget);
+                    fallback_rows = r;
+                    &fallback_rows
+                };
                 let mut in_change = false;
                 for (row_idx, row) in rows.iter().enumerate() {
                     let is_chg = classify_sbs_row(row).is_some();
@@ -3478,14 +3552,26 @@ impl GraftWindow {
         let mut lines_out = Vec::new();
         let mut global_idx = 0usize;
         let is_sbs = self.diff_opts.view_mode == DiffViewMode::SideBySide;
-        for hunk in hunks.iter() {
+        for (hunk_idx, hunk) in hunks.iter().enumerate() {
             if global_idx >= MAX_DIFF_LINES {
                 break;
             }
             let budget = MAX_DIFF_LINES.saturating_sub(global_idx);
             if is_sbs {
-                let mut rows = build_side_by_side_rows(hunk);
-                rows.truncate(budget);
+                let fallback_rows;
+                let rows: &[graft_diff_engine::SideBySideRow] = if let Some(pre) = self
+                    .diff_data
+                    .render_cache
+                    .as_deref()
+                    .and_then(|c| c.hunks.get(hunk_idx))
+                {
+                    &pre.sbs_rows
+                } else {
+                    let mut r = build_side_by_side_rows(hunk);
+                    r.truncate(budget);
+                    fallback_rows = r;
+                    &fallback_rows
+                };
                 for row in rows {
                     if global_idx >= lo && global_idx <= hi {
                         let line = if sel.is_right {
@@ -3520,12 +3606,10 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let working_info = match &self.diff_data.source {
-            DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
+        let working_scope = match &self.diff_data.source {
+            DiffSource::WorkingFile { scope, .. } => Some(*scope),
             _ => None,
         };
-        let hunk_for_stage = hunk.clone();
-        let hunk_for_revert = hunk.clone();
 
         let fold_label = if skipped_lines > 0 {
             format!(
@@ -3595,8 +3679,7 @@ impl GraftWindow {
                     )
                     .child(div().flex_1().h(px(1.0)).bg(rgb(t.diff_gutter_border))),
             )
-            .when_some(working_info, |el, (file_path, scope)| {
-                let fp_revert = file_path.clone();
+            .when_some(working_scope, |el, scope| {
                 let is_staged_view = scope == DiffStagedScope::Staged;
                 el.child(
                     div()
@@ -3616,11 +3699,7 @@ impl GraftWindow {
                                 .icon_colored("icons/ui/rollback.svg", t.danger)
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.action_revert_hunk(
-                                            fp_revert.clone(),
-                                            hunk_for_revert.clone(),
-                                            cx,
-                                        );
+                                        this.action_revert_hunk_by_idx(hunk_idx, cx);
                                     },
                                 )),
                             )
@@ -3640,17 +3719,9 @@ impl GraftWindow {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if is_staged_view {
-                                        this.action_unstage_hunk(
-                                            file_path.clone(),
-                                            hunk_for_stage.clone(),
-                                            cx,
-                                        );
+                                        this.action_unstage_hunk_by_idx(hunk_idx, cx);
                                     } else {
-                                        this.action_stage_hunk(
-                                            file_path.clone(),
-                                            hunk_for_stage.clone(),
-                                            cx,
-                                        );
+                                        this.action_stage_hunk_by_idx(hunk_idx, cx);
                                     }
                                 },
                             )),
@@ -3927,5 +3998,22 @@ mod tests {
         assert!(pre.row_word_spans(0).is_none());
         assert!(!pre.old_word_spans(101).is_empty());
         assert!(!pre.new_word_spans(101).is_empty());
+        // Sparse line-index lookup maps only changed rows back to `hunk.lines`.
+        assert_eq!(pre.row_hunk_line_indices.len(), 1);
+        assert!(pre.row_line_indices(0).is_none());
+        let (rem_idx, add_idx) = pre
+            .row_line_indices(100)
+            .expect("modified row 100 should have hunk line indices");
+        let rem_idx = rem_idx.expect("removed index");
+        let add_idx = add_idx.expect("added index");
+        assert_eq!(hunks[0].lines[rem_idx].0, DiffLineKind::Removed);
+        assert_eq!(hunks[0].lines[add_idx].0, DiffLineKind::Added);
+        // Cached overview markers match uncached computation exactly.
+        let p = IntUiPalette::from_mode(IntUiMode::Dark);
+        let uncached = super::compute_overview_markers(&hunks, None, &p);
+        let cached = super::compute_overview_markers(&hunks, Some(&cache), &p);
+        assert_eq!(uncached.len(), cached.len());
+        assert_eq!(uncached.len(), 1);
+        assert_eq!(uncached[0].color, cached[0].color);
     }
 }

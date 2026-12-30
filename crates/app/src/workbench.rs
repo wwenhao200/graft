@@ -9611,6 +9611,17 @@ impl GraftWindow {
         cx.notify();
     }
 
+    fn active_working_diff_path_and_hunk(&self, hunk_idx: usize) -> Option<(String, &DiffHunk)> {
+        let DiffSource::WorkingFile { path, .. } = &self.diff_data.source else {
+            return None;
+        };
+        let DiffContent::Hunks(hunks) = &self.diff_data.content else {
+            return None;
+        };
+        let hunk = hunks.get(hunk_idx)?;
+        Some((path.clone(), hunk))
+    }
+
     pub(crate) fn action_stage_hunk(
         &mut self,
         file_path: String,
@@ -9630,14 +9641,33 @@ impl GraftWindow {
         );
     }
 
-    pub(crate) fn action_unstage_hunk(
-        &mut self,
-        file_path: String,
-        hunk: DiffHunk,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn action_stage_hunk_by_idx(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
+        let Some((file_path, patch)) = self
+            .active_working_diff_path_and_hunk(hunk_idx)
+            .map(|(path, hunk)| (path.clone(), format_hunk_patch(&path, hunk)))
+        else {
+            return;
+        };
         let repo = self.active_repo_path();
-        let patch = format_hunk_patch(&file_path, &hunk);
+        self.run_git_write_action(
+            format!("git apply --cached ({file_path})"),
+            format!("Staging hunk in {file_path}..."),
+            async move {
+                ops::stage_hunk_patch(&repo, &patch).await?;
+                Ok(format!("Staged hunk in {file_path}"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_unstage_hunk_by_idx(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
+        let Some((file_path, patch)) = self
+            .active_working_diff_path_and_hunk(hunk_idx)
+            .map(|(path, hunk)| (path.clone(), format_hunk_patch(&path, hunk)))
+        else {
+            return;
+        };
+        let repo = self.active_repo_path();
         self.run_git_write_action(
             format!("git apply --cached --reverse ({file_path})"),
             format!("Unstaging hunk in {file_path}..."),
@@ -9649,14 +9679,14 @@ impl GraftWindow {
         );
     }
 
-    pub(crate) fn action_revert_hunk(
-        &mut self,
-        file_path: String,
-        hunk: DiffHunk,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn action_revert_hunk_by_idx(&mut self, hunk_idx: usize, cx: &mut Context<Self>) {
+        let Some((file_path, patch)) = self
+            .active_working_diff_path_and_hunk(hunk_idx)
+            .map(|(path, hunk)| (path.clone(), format_hunk_patch(&path, hunk)))
+        else {
+            return;
+        };
         let repo = self.active_repo_path();
-        let patch = format_hunk_patch(&file_path, &hunk);
         self.run_git_write_action(
             format!("git apply --reverse ({file_path})"),
             format!("Reverting hunk in {file_path}..."),
@@ -9668,14 +9698,18 @@ impl GraftWindow {
         );
     }
 
-    pub(crate) fn action_stage_lines(
+    pub(crate) fn action_stage_lines_by_idx(
         &mut self,
-        file_path: String,
-        hunk: DiffHunk,
-        line_indices: Vec<usize>,
+        hunk_idx: usize,
+        line_indices: &[usize],
         cx: &mut Context<Self>,
     ) {
-        let Some(patch) = format_line_patch(&file_path, &hunk, &line_indices, false) else {
+        let Some((file_path, patch)) =
+            self.active_working_diff_path_and_hunk(hunk_idx)
+                .and_then(|(path, hunk)| {
+                    format_line_patch(&path, hunk, line_indices, false).map(|patch| (path, patch))
+                })
+        else {
             return;
         };
         let repo = self.active_repo_path();
@@ -9691,14 +9725,18 @@ impl GraftWindow {
         );
     }
 
-    pub(crate) fn action_unstage_lines(
+    pub(crate) fn action_unstage_lines_by_idx(
         &mut self,
-        file_path: String,
-        hunk: DiffHunk,
-        line_indices: Vec<usize>,
+        hunk_idx: usize,
+        line_indices: &[usize],
         cx: &mut Context<Self>,
     ) {
-        let Some(patch) = format_line_patch(&file_path, &hunk, &line_indices, true) else {
+        let Some((file_path, patch)) =
+            self.active_working_diff_path_and_hunk(hunk_idx)
+                .and_then(|(path, hunk)| {
+                    format_line_patch(&path, hunk, line_indices, true).map(|patch| (path, patch))
+                })
+        else {
             return;
         };
         let repo = self.active_repo_path();
@@ -9714,14 +9752,18 @@ impl GraftWindow {
         );
     }
 
-    pub(crate) fn action_revert_lines(
+    pub(crate) fn action_revert_lines_by_idx(
         &mut self,
-        file_path: String,
-        hunk: DiffHunk,
-        line_indices: Vec<usize>,
+        hunk_idx: usize,
+        line_indices: &[usize],
         cx: &mut Context<Self>,
     ) {
-        let Some(patch) = format_line_patch(&file_path, &hunk, &line_indices, true) else {
+        let Some((file_path, patch)) =
+            self.active_working_diff_path_and_hunk(hunk_idx)
+                .and_then(|(path, hunk)| {
+                    format_line_patch(&path, hunk, line_indices, true).map(|patch| (path, patch))
+                })
+        else {
             return;
         };
         let repo = self.active_repo_path();

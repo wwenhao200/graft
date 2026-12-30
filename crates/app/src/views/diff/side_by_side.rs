@@ -13,8 +13,8 @@ use super::{
     with_split_flex,
 };
 use crate::workbench::{
-    ActiveBlamePopover, ContextMenuTarget, DiffHighlightMode, DiffSource, DiffStagedScope,
-    DiffTextSelection, GraftWindow,
+    ActiveBlamePopover, ContextMenuTarget, DiffContent, DiffHighlightMode, DiffSource,
+    DiffStagedScope, DiffTextSelection, GraftWindow,
 };
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -154,7 +154,186 @@ fn render_sbs_bezier_divider(bands: Vec<SbsDividerBand>) -> AnyElement {
     .into_any_element()
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SbsRowHitTarget {
+    hunk_idx: usize,
+    row_idx: usize,
+    global_row: usize,
+    is_right: bool,
+    pad_px: f32,
+    char_w: f32,
+}
+
 impl GraftWindow {
+    fn handle_sbs_code_mouse_down(
+        &mut self,
+        target: SbsRowHitTarget,
+        ev: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let SbsRowHitTarget {
+            hunk_idx,
+            row_idx,
+            global_row,
+            is_right,
+            pad_px,
+            char_w,
+        } = target;
+        self.diff_viewport.selected_header_text = None;
+        let origin_x = if is_right {
+            self.diff_viewport.right_code_origin_x.get()
+        } else {
+            self.diff_viewport.left_code_origin_x.get()
+        };
+        let rel_x = f32::from(ev.position.x) - origin_x - pad_px;
+        let fallback_text: Option<String>;
+        let text: &str = if let Some(row) = self
+            .diff_data
+            .render_cache
+            .as_deref()
+            .and_then(|rc| rc.hunks.get(hunk_idx))
+            .and_then(|h| h.sbs_rows.get(row_idx))
+        {
+            if is_right {
+                &row.right_text
+            } else {
+                &row.left_text
+            }
+        } else if let DiffContent::Hunks(hunks) = &self.diff_data.content
+            && let Some(hunk) = hunks.get(hunk_idx)
+        {
+            let rows = build_side_by_side_rows(hunk);
+            fallback_text = rows.get(row_idx).map(|r| {
+                if is_right {
+                    r.right_text.clone()
+                } else {
+                    r.left_text.clone()
+                }
+            });
+            fallback_text.as_deref().unwrap_or("")
+        } else {
+            ""
+        };
+        let col = byte_index_from_x(text, rel_x, char_w);
+        if ev.click_count >= 3 {
+            self.diff_viewport.selection = Some(DiffTextSelection {
+                is_right,
+                anchor_row: global_row,
+                anchor_col: 0,
+                head_row: global_row,
+                head_col: text.len(),
+            });
+            self.diff_viewport.selecting_lines = false;
+        } else if ev.click_count == 2 {
+            let wr = word_byte_range_at(text, col);
+            self.diff_viewport.selection = Some(DiffTextSelection {
+                is_right,
+                anchor_row: global_row,
+                anchor_col: wr.start,
+                head_row: global_row,
+                head_col: wr.end,
+            });
+            self.diff_viewport.selecting_lines = false;
+        } else if ev.modifiers.shift {
+            let (anchor_row, anchor_col) = match self.diff_viewport.selection {
+                Some(s) if s.is_right == is_right => (s.anchor_row, s.anchor_col),
+                _ => (global_row, col),
+            };
+            self.diff_viewport.selection = Some(DiffTextSelection {
+                is_right,
+                anchor_row,
+                anchor_col,
+                head_row: global_row,
+                head_col: col,
+            });
+            self.diff_viewport.selecting_lines = false;
+        } else {
+            self.diff_viewport.selection = Some(DiffTextSelection {
+                is_right,
+                anchor_row: global_row,
+                anchor_col: col,
+                head_row: global_row,
+                head_col: col,
+            });
+            self.diff_viewport.selecting_lines = true;
+        }
+        cx.notify();
+    }
+
+    fn handle_sbs_code_mouse_move(
+        &mut self,
+        target: SbsRowHitTarget,
+        ev: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let SbsRowHitTarget {
+            hunk_idx,
+            row_idx,
+            global_row,
+            is_right,
+            pad_px,
+            char_w,
+        } = target;
+        if self.diff_viewport.selecting_lines
+            && ev.pressed_button == Some(MouseButton::Left)
+            && let Some(mut sel) = self.diff_viewport.selection
+            && sel.is_right == is_right
+        {
+            let origin_x = if is_right {
+                self.diff_viewport.right_code_origin_x.get()
+            } else {
+                self.diff_viewport.left_code_origin_x.get()
+            };
+            let rel_x = f32::from(ev.position.x) - origin_x - pad_px;
+            let fallback_text: Option<String>;
+            let text: &str = if let Some(row) = self
+                .diff_data
+                .render_cache
+                .as_deref()
+                .and_then(|rc| rc.hunks.get(hunk_idx))
+                .and_then(|h| h.sbs_rows.get(row_idx))
+            {
+                if is_right {
+                    &row.right_text
+                } else {
+                    &row.left_text
+                }
+            } else if let DiffContent::Hunks(hunks) = &self.diff_data.content
+                && let Some(hunk) = hunks.get(hunk_idx)
+            {
+                let rows = build_side_by_side_rows(hunk);
+                fallback_text = rows.get(row_idx).map(|r| {
+                    if is_right {
+                        r.right_text.clone()
+                    } else {
+                        r.left_text.clone()
+                    }
+                });
+                fallback_text.as_deref().unwrap_or("")
+            } else {
+                ""
+            };
+            let col = byte_index_from_x(text, rel_x, char_w);
+            if sel.head_row != global_row || sel.head_col != col {
+                sel.head_row = global_row;
+                sel.head_col = col;
+                self.diff_viewport.selection = Some(sel);
+                self.notify_diff_viewer(cx);
+            }
+        }
+    }
+
+    fn active_diff_rel_path(&self) -> Option<String> {
+        match &self.diff_data.source {
+            DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. }
+                if !path.is_empty() =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Official JetBrains Side-by-Side Diff:
     /// Left Editor | Canvas Bezier Divider (`»` / `×` inline hunk controls) | Right Editor
     /// using authentic JetBrains colors (Modified = Blue, Inserted = Green, Deleted = Slate Gray).
@@ -175,15 +354,9 @@ impl GraftWindow {
             None
         };
         let render_cache = self.diff_data.render_cache.as_deref();
-        let working_info = match &self.diff_data.source {
-            DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
+        let working_scope: Option<DiffStagedScope> = match &self.diff_data.source {
+            DiffSource::WorkingFile { scope, .. } => Some(*scope),
             _ => None,
-        };
-        let active_rel_path: String = match &self.diff_data.source {
-            DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
-                path.clone()
-            }
-            DiffSource::None => String::new(),
         };
         let (left_content_w, right_content_w) = if let Some(rc) = render_cache {
             let char_w = p.code_s_f32(7.5);
@@ -248,20 +421,20 @@ impl GraftWindow {
             let mut right_gutter_rows = Vec::with_capacity(rows.len());
             let mut right_code_rows = Vec::with_capacity(rows.len());
 
-            // Map hunk old/new line numbers back to `hunk.lines` indices for per-line staging.
-            let mut old_ln_to_idx: HashMap<usize, usize> = HashMap::new();
-            let mut new_ln_to_idx: HashMap<usize, usize> = HashMap::new();
-            if working_info.is_some() {
+            // Fallback mapping when `render_cache` is absent (precomputed cache already holds sparse row indices).
+            let mut fallback_old_ln_to_idx: HashMap<usize, usize> = HashMap::new();
+            let mut fallback_new_ln_to_idx: HashMap<usize, usize> = HashMap::new();
+            if working_scope.is_some() && precomputed.is_none() {
                 let mut o_ln = hunk.old_start;
                 let mut n_ln = hunk.new_start;
                 for (l_idx, (kind, _)) in hunk.lines.iter().enumerate() {
                     match kind {
                         DiffLineKind::Removed => {
-                            old_ln_to_idx.insert(o_ln, l_idx);
+                            fallback_old_ln_to_idx.insert(o_ln, l_idx);
                             o_ln += 1;
                         }
                         DiffLineKind::Added => {
-                            new_ln_to_idx.insert(n_ln, l_idx);
+                            fallback_new_ln_to_idx.insert(n_ln, l_idx);
                             n_ln += 1;
                         }
                         DiffLineKind::Context => {
@@ -372,14 +545,23 @@ impl GraftWindow {
                     .diff_viewport
                     .selection
                     .and_then(|sel| sel.row_byte_range(true, global_row, row.right_text.len()));
-                let left_text_down = row.left_text.clone();
-                let left_text_move = row.left_text.clone();
-                let right_text_down = row.right_text.clone();
-                let right_text_move = row.right_text.clone();
-                let left_origin_down = self.diff_viewport.left_code_origin_x.clone();
-                let left_origin_move = self.diff_viewport.left_code_origin_x.clone();
-                let right_origin_down = self.diff_viewport.right_code_origin_x.clone();
-                let right_origin_move = self.diff_viewport.right_code_origin_x.clone();
+
+                let left_target = SbsRowHitTarget {
+                    hunk_idx,
+                    row_idx,
+                    global_row,
+                    is_right: false,
+                    pad_px: left_pad_px,
+                    char_w,
+                };
+                let right_target = SbsRowHitTarget {
+                    hunk_idx,
+                    row_idx,
+                    global_row,
+                    is_right: true,
+                    pad_px: right_pad_px,
+                    char_w,
+                };
 
                 left_code_rows.push(
                     div()
@@ -399,72 +581,11 @@ impl GraftWindow {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                this.diff_viewport.selected_header_text = None;
-                                let rel_x =
-                                    f32::from(ev.position.x) - left_origin_down.get() - left_pad_px;
-                                let col = byte_index_from_x(&left_text_down, rel_x, char_w);
-                                if ev.click_count >= 3 {
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: false,
-                                        anchor_row: global_row,
-                                        anchor_col: 0,
-                                        head_row: global_row,
-                                        head_col: left_text_down.len(),
-                                    });
-                                    this.diff_viewport.selecting_lines = false;
-                                } else if ev.click_count == 2 {
-                                    let wr = word_byte_range_at(&left_text_down, col);
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: false,
-                                        anchor_row: global_row,
-                                        anchor_col: wr.start,
-                                        head_row: global_row,
-                                        head_col: wr.end,
-                                    });
-                                    this.diff_viewport.selecting_lines = false;
-                                } else if ev.modifiers.shift {
-                                    let (anchor_row, anchor_col) =
-                                        match this.diff_viewport.selection {
-                                            Some(s) if !s.is_right => (s.anchor_row, s.anchor_col),
-                                            _ => (global_row, col),
-                                        };
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: false,
-                                        anchor_row,
-                                        anchor_col,
-                                        head_row: global_row,
-                                        head_col: col,
-                                    });
-                                    this.diff_viewport.selecting_lines = false;
-                                } else {
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: false,
-                                        anchor_row: global_row,
-                                        anchor_col: col,
-                                        head_row: global_row,
-                                        head_col: col,
-                                    });
-                                    this.diff_viewport.selecting_lines = true;
-                                }
-                                cx.notify();
+                                this.handle_sbs_code_mouse_down(left_target, ev, cx);
                             }),
                         )
                         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                            if this.diff_viewport.selecting_lines
-                                && ev.pressed_button == Some(MouseButton::Left)
-                                && let Some(mut sel) = this.diff_viewport.selection
-                                && !sel.is_right
-                            {
-                                let rel_x =
-                                    f32::from(ev.position.x) - left_origin_move.get() - left_pad_px;
-                                let col = byte_index_from_x(&left_text_move, rel_x, char_w);
-                                if sel.head_row != global_row || sel.head_col != col {
-                                    sel.head_row = global_row;
-                                    sel.head_col = col;
-                                    this.diff_viewport.selection = Some(sel);
-                                    this.notify_diff_viewer(cx);
-                                }
-                            }
+                            this.handle_sbs_code_mouse_move(left_target, ev, cx);
                         }))
                         .child(cached_diff_code_line(
                             &row.left_text,
@@ -518,11 +639,11 @@ impl GraftWindow {
                         .border_color(rgb(t.diff_gutter_border))
                         .when(show_blame, |el| {
                             let bg_hex = blame_bg(row.right_line_no, r_changed);
-                            let blame_entry = row
-                                .right_line_no
-                                .and_then(|ln| self.diff_data.blame_lines.get(&ln))
-                                .cloned();
-                            let tip_path = active_rel_path.clone();
+                            let blame_line = row.right_line_no.and_then(|ln| {
+                                self.diff_data.blame_lines.get(&ln).map(|entry| {
+                                    (ln, GraftWindow::is_valid_blame_commit_oid(&entry.oid))
+                                })
+                            });
                             el.child(
                                 div()
                                     .id(SharedString::from(format!(
@@ -536,13 +657,7 @@ impl GraftWindow {
                                     .border_color(rgb(t.diff_gutter_border))
                                     .flex()
                                     .items_center()
-                                    .when_some(blame_entry, |cell, entry| {
-                                        let has_commit =
-                                            GraftWindow::is_valid_blame_commit_oid(&entry.oid);
-                                        let entry_hover = entry.clone();
-                                        let path_hover = tip_path.clone();
-                                        let oid_click = entry.oid;
-                                        let path_click = tip_path;
+                                    .when_some(blame_line, |cell, (blame_ln, has_commit)| {
                                         cell.when(has_commit, |c| {
                                             c.cursor_pointer()
                                                 .hover(move |s| s.bg(rgb(t.selected_inactive)))
@@ -561,24 +676,27 @@ impl GraftWindow {
                                                     this.dismiss_blame_popover(cx);
                                                     return;
                                                 }
-                                                this.schedule_blame_hover(
-                                                    ActiveBlamePopover {
-                                                        left_px: f32::from(ev.position.x) + 16.0,
-                                                        anchor_y: f32::from(ev.position.y),
-                                                        row_height_px: line_h,
-                                                        oid: entry_hover.oid.to_string(),
-                                                        author: entry_hover.author.to_string(),
-                                                        author_email: entry_hover
-                                                            .author_email
-                                                            .to_string(),
-                                                        date_str: format_blame_datetime(
-                                                            entry_hover.timestamp,
-                                                        ),
-                                                        path: path_hover.clone(),
-                                                        summary: entry_hover.summary.to_string(),
-                                                    },
-                                                    cx,
-                                                );
+                                                let Some(entry) =
+                                                    this.diff_data.blame_lines.get(&blame_ln)
+                                                else {
+                                                    return;
+                                                };
+                                                let path =
+                                                    this.active_diff_rel_path().unwrap_or_default();
+                                                let popover = ActiveBlamePopover {
+                                                    left_px: f32::from(ev.position.x) + 16.0,
+                                                    anchor_y: f32::from(ev.position.y),
+                                                    row_height_px: line_h,
+                                                    oid: entry.oid.to_string(),
+                                                    author: entry.author.to_string(),
+                                                    author_email: entry.author_email.to_string(),
+                                                    date_str: format_blame_datetime(
+                                                        entry.timestamp,
+                                                    ),
+                                                    path,
+                                                    summary: entry.summary.to_string(),
+                                                };
+                                                this.schedule_blame_hover(popover, cx);
                                             },
                                         ))
                                         .when(
@@ -588,11 +706,17 @@ impl GraftWindow {
                                                     MouseButton::Left,
                                                     cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
+                                                        let Some(oid) = this
+                                                            .diff_data
+                                                            .blame_lines
+                                                            .get(&blame_ln)
+                                                            .map(|e| e.oid.to_string())
+                                                        else {
+                                                            return;
+                                                        };
+                                                        let path = this.active_diff_rel_path();
                                                         this.jump_to_commit_from_blame(
-                                                            oid_click.to_string(),
-                                                            (!path_click.is_empty())
-                                                                .then(|| path_click.clone()),
-                                                            cx,
+                                                            oid, path, cx,
                                                         );
                                                     }),
                                                 )
@@ -624,30 +748,24 @@ impl GraftWindow {
                                     .child(r_num),
                             )
                         })
-                        .when_some(working_info.as_ref(), |el, (file_path, scope)| {
-                            let is_staged = *scope == DiffStagedScope::Staged;
-                            let mut row_line_indices = Vec::new();
-                            if row.left_kind == DiffLineKind::Removed
-                                && let Some(ln) = row.left_line_no
-                                && let Some(&idx) = old_ln_to_idx.get(&ln)
-                            {
-                                row_line_indices.push(idx);
-                            }
-                            if row.right_kind == DiffLineKind::Added
-                                && let Some(ln) = row.right_line_no
-                                && let Some(&idx) = new_ln_to_idx.get(&ln)
-                            {
-                                row_line_indices.push(idx);
-                            }
-                            if row_line_indices.is_empty() {
+                        .when_some(working_scope, |el, scope| {
+                            let is_staged = scope == DiffStagedScope::Staged;
+                            let (removed_idx, added_idx) = if let Some(pre) = precomputed {
+                                pre.row_line_indices(row_idx).unwrap_or((None, None))
+                            } else {
+                                let rem = (row.left_kind == DiffLineKind::Removed)
+                                    .then_some(row.left_line_no)
+                                    .flatten()
+                                    .and_then(|ln| fallback_old_ln_to_idx.get(&ln).copied());
+                                let add = (row.right_kind == DiffLineKind::Added)
+                                    .then_some(row.right_line_no)
+                                    .flatten()
+                                    .and_then(|ln| fallback_new_ln_to_idx.get(&ln).copied());
+                                (rem, add)
+                            };
+                            if removed_idx.is_none() && added_idx.is_none() {
                                 return el.child(div().w(p.code_s(28.0)).h_full().flex_shrink_0());
                             }
-                            let fp_stage = file_path.clone();
-                            let fp_revert = file_path.clone();
-                            let hk_stage = hunk.clone();
-                            let hk_revert = hunk.clone();
-                            let idx_stage = row_line_indices.clone();
-                            let idx_revert = row_line_indices;
                             el.child(
                                 div()
                                     .w(p.code_s(28.0))
@@ -678,18 +796,26 @@ impl GraftWindow {
                                                 cx.stop_propagation();
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                let mut indices = [0usize; 2];
+                                                let mut len = 0;
+                                                if let Some(i) = removed_idx {
+                                                    indices[len] = i;
+                                                    len += 1;
+                                                }
+                                                if let Some(i) = added_idx {
+                                                    indices[len] = i;
+                                                    len += 1;
+                                                }
                                                 if is_staged {
-                                                    this.action_unstage_lines(
-                                                        fp_stage.clone(),
-                                                        hk_stage.clone(),
-                                                        idx_stage.clone(),
+                                                    this.action_unstage_lines_by_idx(
+                                                        hunk_idx,
+                                                        &indices[..len],
                                                         cx,
                                                     );
                                                 } else {
-                                                    this.action_stage_lines(
-                                                        fp_stage.clone(),
-                                                        hk_stage.clone(),
-                                                        idx_stage.clone(),
+                                                    this.action_stage_lines_by_idx(
+                                                        hunk_idx,
+                                                        &indices[..len],
                                                         cx,
                                                     );
                                                 }
@@ -718,10 +844,19 @@ impl GraftWindow {
                                                     cx.stop_propagation();
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.action_revert_lines(
-                                                        fp_revert.clone(),
-                                                        hk_revert.clone(),
-                                                        idx_revert.clone(),
+                                                    let mut indices = [0usize; 2];
+                                                    let mut len = 0;
+                                                    if let Some(i) = removed_idx {
+                                                        indices[len] = i;
+                                                        len += 1;
+                                                    }
+                                                    if let Some(i) = added_idx {
+                                                        indices[len] = i;
+                                                        len += 1;
+                                                    }
+                                                    this.action_revert_lines_by_idx(
+                                                        hunk_idx,
+                                                        &indices[..len],
                                                         cx,
                                                     );
                                                 }))
@@ -756,74 +891,11 @@ impl GraftWindow {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                this.diff_viewport.selected_header_text = None;
-                                let rel_x = f32::from(ev.position.x)
-                                    - right_origin_down.get()
-                                    - right_pad_px;
-                                let col = byte_index_from_x(&right_text_down, rel_x, char_w);
-                                if ev.click_count >= 3 {
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: true,
-                                        anchor_row: global_row,
-                                        anchor_col: 0,
-                                        head_row: global_row,
-                                        head_col: right_text_down.len(),
-                                    });
-                                    this.diff_viewport.selecting_lines = false;
-                                } else if ev.click_count == 2 {
-                                    let wr = word_byte_range_at(&right_text_down, col);
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: true,
-                                        anchor_row: global_row,
-                                        anchor_col: wr.start,
-                                        head_row: global_row,
-                                        head_col: wr.end,
-                                    });
-                                    this.diff_viewport.selecting_lines = false;
-                                } else if ev.modifiers.shift {
-                                    let (anchor_row, anchor_col) =
-                                        match this.diff_viewport.selection {
-                                            Some(s) if s.is_right => (s.anchor_row, s.anchor_col),
-                                            _ => (global_row, col),
-                                        };
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: true,
-                                        anchor_row,
-                                        anchor_col,
-                                        head_row: global_row,
-                                        head_col: col,
-                                    });
-                                    this.diff_viewport.selecting_lines = false;
-                                } else {
-                                    this.diff_viewport.selection = Some(DiffTextSelection {
-                                        is_right: true,
-                                        anchor_row: global_row,
-                                        anchor_col: col,
-                                        head_row: global_row,
-                                        head_col: col,
-                                    });
-                                    this.diff_viewport.selecting_lines = true;
-                                }
-                                cx.notify();
+                                this.handle_sbs_code_mouse_down(right_target, ev, cx);
                             }),
                         )
                         .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                            if this.diff_viewport.selecting_lines
-                                && ev.pressed_button == Some(MouseButton::Left)
-                                && let Some(mut sel) = this.diff_viewport.selection
-                                && sel.is_right
-                            {
-                                let rel_x = f32::from(ev.position.x)
-                                    - right_origin_move.get()
-                                    - right_pad_px;
-                                let col = byte_index_from_x(&right_text_move, rel_x, char_w);
-                                if sel.head_row != global_row || sel.head_col != col {
-                                    sel.head_row = global_row;
-                                    sel.head_col = col;
-                                    this.diff_viewport.selection = Some(sel);
-                                    this.notify_diff_viewer(cx);
-                                }
-                            }
+                            this.handle_sbs_code_mouse_move(right_target, ev, cx);
                         }))
                         .child(cached_diff_code_line(
                             &row.right_text,
@@ -841,12 +913,8 @@ impl GraftWindow {
             }
 
             // Inline JetBrains divider action triggers (`»` Stage/Unstage & `×` Revert) for WorkingFile diffs
-            let divider_actions = working_info.as_ref().map(|(file_path, scope)| {
-                let is_staged = *scope == DiffStagedScope::Staged;
-                let fp_stage = file_path.clone();
-                let fp_revert = file_path.clone();
-                let hk_stage = hunk.clone();
-                let hk_revert = hunk.clone();
+            let divider_actions = working_scope.map(|scope| {
+                let is_staged = scope == DiffStagedScope::Staged;
                 div()
                     .absolute()
                     .top(px(first_change_y + 1.0))
@@ -875,13 +943,9 @@ impl GraftWindow {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if is_staged {
-                                    this.action_unstage_hunk(
-                                        fp_stage.clone(),
-                                        hk_stage.clone(),
-                                        cx,
-                                    );
+                                    this.action_unstage_hunk_by_idx(hunk_idx, cx);
                                 } else {
-                                    this.action_stage_hunk(fp_stage.clone(), hk_stage.clone(), cx);
+                                    this.action_stage_hunk_by_idx(hunk_idx, cx);
                                 }
                             }))
                             .child(if is_staged { "«" } else { "»" }),
@@ -904,11 +968,7 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.action_revert_hunk(
-                                        fp_revert.clone(),
-                                        hk_revert.clone(),
-                                        cx,
-                                    );
+                                    this.action_revert_hunk_by_idx(hunk_idx, cx);
                                 }))
                                 .child("×"),
                         )
@@ -1308,7 +1368,17 @@ impl GraftWindow {
         if self.diff_opts.soft_wrap {
             return None;
         }
-        let (left_content_w, right_content_w) = compute_sbs_content_widths(hunks, p);
+        let (left_content_w, right_content_w) =
+            if let Some(rc) = self.diff_data.render_cache.as_deref() {
+                let char_w = p.code_s_f32(7.5);
+                let pad = p.code_s_f32(28.0);
+                (
+                    (rc.max_left_chars as f32) * char_w + pad,
+                    (rc.max_right_chars as f32) * char_w + pad,
+                )
+            } else {
+                compute_sbs_content_widths(hunks, p)
+            };
         let approx_pane_w = p.code_s_f32(360.0);
         let max_left = (left_content_w - approx_pane_w).max(0.0);
         let max_right = (right_content_w - approx_pane_w).max(0.0);

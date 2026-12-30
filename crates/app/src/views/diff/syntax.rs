@@ -697,13 +697,21 @@ pub(crate) fn cached_diff_code_line(
     };
 
     canvas(
-        move |_bounds, window, _cx| {
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            // Skip shaping and cache churn for rows strictly outside the active clip rect.
+            let mask = window.content_mask().bounds;
+            if mask.size.height > px(0.0)
+                && (bounds.bottom() < mask.top() || bounds.top() > mask.bottom())
+            {
+                return;
+            }
             let ctx = DiffFontContext {
                 font_family: font_family.clone(),
                 font_size_bits: f32::from(font_size).to_bits(),
                 scale_factor_bits: window.scale_factor().to_bits(),
             };
-            DIFF_SHAPED_LINE_CACHE.with(|cell| {
+            let shaped = DIFF_SHAPED_LINE_CACHE.with(|cell| {
                 cell.borrow_mut().get_or_shape(ctx, row_hash, || {
                     let text_runs =
                         build_diff_text_runs(display.len(), &runs, &base_font, default_fg);
@@ -714,9 +722,7 @@ pub(crate) fn cached_diff_code_line(
                         None,
                     )
                 })
-            })
-        },
-        move |bounds, shaped, window, cx| {
+            });
             let _ = shaped.paint(bounds.origin, line_h, TextAlign::Left, None, window, cx);
         },
     )

@@ -3478,5 +3478,22 @@ mod tests {
                 "Commit panel regression: sync_commit_checked_paths must borrow status_entries as a slice instead of cloning the full Vec"
             );
         }
+
+        // 5. Diff viewer quadratic memory regression guardrail:
+        //    never clone a full DiffHunk inside diff render loops or click closures
+        //    (capture `hunk_idx: usize` and look up `&DiffHunk` on click instead).
+        let diff_dir = workspace_root.join("crates/app/src/views/diff");
+        let mut diff_rs = Vec::new();
+        collect_rs_files(&diff_dir, &mut diff_rs);
+        assert!(!diff_rs.is_empty(), "expected diff view source files");
+        for file in &diff_rs {
+            let src = fs::read_to_string(file).expect("read diff view rs");
+            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            assert!(
+                !code_before_tests.contains("hunk.clone()"),
+                "Diff viewer quadratic memory hazard in {}: do not call `hunk.clone()` during render; capture `hunk_idx: usize` and use `action_*_by_idx` instead.",
+                file.display()
+            );
+        }
     }
 }
