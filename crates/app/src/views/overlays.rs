@@ -17,8 +17,8 @@ use graft_theme_intui::IntUiMode;
 use graft_ui_shell::components::{
     CheckState, IconSize, IntAlertDialog, IntAlertKind, IntBadge, IntButton, IntButtonVariant,
     IntCheckbox, IntContextMenu, IntDropdown, IntDropdownOption, IntIconButton, IntLink,
-    IntListRow, IntMenuItem, IntModalDialog, IntPopoverBackdrop, IntPopoverCard, IntTextField,
-    IntToast, IntUiPalette, ScrollableElement,
+    IntListRow, IntMenuItem, IntModalDialog, IntPopoverBackdrop, IntPopoverCard, IntScrollbar,
+    IntTextField, IntToast, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::keymap::{CommandId, filter_commands, shortcut_for, speed_search_matches};
 use graft_ui_shell::{RightPanel, ToolPanel};
@@ -2922,7 +2922,6 @@ impl GraftWindow {
             &mut flat_rows,
         );
 
-        let commits_snapshot = modal.commits.clone();
         let header_selected = selected_commit_oid.is_none();
         let sep_color = if header_selected {
             t.text_bright
@@ -3075,7 +3074,7 @@ impl GraftWindow {
                                 .child(translate("push_modal.loading")),
                         )
                     })
-                    .when(!is_loading && commits_snapshot.is_empty(), |el| {
+                    .when(!is_loading && modal.commits.is_empty(), |el| {
                         el.child(
                             div()
                                 .px(p.s(22.0))
@@ -3085,7 +3084,7 @@ impl GraftWindow {
                                 .child(translate("push_modal.empty")),
                         )
                     })
-                    .children(commits_snapshot.into_iter().enumerate().map(|(idx, c)| {
+                    .children(modal.commits.iter().enumerate().map(|(idx, c)| {
                         let is_sel = selected_commit_oid.as_deref() == Some(c.oid.as_str());
                         let oid_pick = c.oid.clone();
                         div()
@@ -3127,7 +3126,7 @@ impl GraftWindow {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .child(c.summary),
+                                    .child(c.summary.clone()),
                             )
                             .child(
                                 div()
@@ -3139,7 +3138,7 @@ impl GraftWindow {
                                     } else {
                                         t.text_muted
                                     }))
-                                    .child(c.short_oid),
+                                    .child(c.short_oid.clone()),
                             )
                     })),
             );
@@ -4784,8 +4783,9 @@ impl GraftWindow {
             translate("compare_commits.files_count")
                 .replace("{count}", &cmp.files.len().to_string())
         );
-        let files = cmp.files.clone();
-        let selected_file = cmp.selected_file.clone();
+        let file_count = cmp.files.len();
+        let scroll_handle = cmp.scroll_handle.clone();
+        let p_vlist = p.clone();
         let old_line = format!("{}  {}", cmp.old_short, cmp.old_summary);
         let new_line = format!("{}  {}", cmp.new_short, cmp.new_summary);
 
@@ -4842,6 +4842,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("commit-compare-file-list")
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .w_full()
@@ -4852,9 +4853,7 @@ impl GraftWindow {
                             .p(p.s(4.0))
                             .flex()
                             .flex_col()
-                            .gap(p.s(2.0))
-                            .overflow_scrollbar()
-                            .when(files.is_empty(), |el| {
+                            .when(file_count == 0, |el| {
                                 el.child(
                                     div()
                                         .px(p.s(8.0))
@@ -4864,56 +4863,105 @@ impl GraftWindow {
                                         .child(translate("compare_commits.empty")),
                                 )
                             })
-                            .children(files.into_iter().enumerate().map(
-                                |(idx, (status, path))| {
-                                    let is_sel = selected_file.as_deref() == Some(path.as_str());
-                                    let path_click = path.clone();
-                                    let status_col = if status.starts_with('A') {
-                                        t.git_added
-                                    } else if status.starts_with('D') {
-                                        t.git_deleted
-                                    } else {
-                                        t.git_modified
-                                    };
-                                    div()
-                                        .id(SharedString::from(format!("cmp-file-{idx}")))
-                                        .w_full()
-                                        .h(p.s(26.0))
-                                        .px(p.s(8.0))
-                                        .rounded(p.s(4.0))
-                                        .flex()
-                                        .items_center()
-                                        .gap(p.s(8.0))
-                                        .cursor_pointer()
-                                        .when(is_sel, |s| s.bg(rgb(t.selected_active)))
-                                        .when(!is_sel, |s| {
-                                            s.hover(move |h| h.bg(rgb(t.hover_surface)))
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.select_compare_commit_file(path_click.clone(), cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .w(p.s(24.0))
-                                                .flex_shrink_0()
-                                                .font_family(p.mono_font.clone())
-                                                .text_size(p.font(11.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(status_col))
-                                                .child(status),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(p.font(12.0))
-                                                .text_color(rgb(t.text_primary))
-                                                .truncate()
-                                                .child(path),
-                                        )
-                                },
-                            )),
+                            .when(file_count > 0, |el| {
+                                el.child(
+                                    uniform_list(
+                                        "commit-compare-file-vlist",
+                                        file_count,
+                                        cx.processor(
+                                            move |this,
+                                                  range: std::ops::Range<usize>,
+                                                  _,
+                                                  cx| {
+                                                let Some(cmp) = this.modals.commit_compare.as_ref()
+                                                else {
+                                                    return Vec::new();
+                                                };
+                                                let p = &p_vlist;
+                                                let t = p.tokens;
+                                                range
+                                                    .filter_map(|idx| {
+                                                        let (status, path) = cmp.files.get(idx)?;
+                                                        let is_sel = cmp
+                                                            .selected_file
+                                                            .as_deref()
+                                                            == Some(path.as_str());
+                                                        let path_click = path.clone();
+                                                        let status_col = if status.starts_with('A')
+                                                        {
+                                                            t.git_added
+                                                        } else if status.starts_with('D') {
+                                                            t.git_deleted
+                                                        } else {
+                                                            t.git_modified
+                                                        };
+                                                        Some(
+                                                            div()
+                                                                .id(SharedString::from(format!(
+                                                                    "cmp-file-{idx}"
+                                                                )))
+                                                                .w_full()
+                                                                .h(p.s(26.0))
+                                                                .px(p.s(8.0))
+                                                                .rounded(p.s(4.0))
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(p.s(8.0))
+                                                                .cursor_pointer()
+                                                                .when(is_sel, |s| {
+                                                                    s.bg(rgb(t.selected_active))
+                                                                })
+                                                                .when(!is_sel, |s| {
+                                                                    s.hover(move |h| {
+                                                                        h.bg(rgb(t.hover_surface))
+                                                                    })
+                                                                })
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        cx.stop_propagation();
+                                                                        this.select_compare_commit_file(
+                                                                            path_click.clone(),
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    div()
+                                                                        .w(p.s(24.0))
+                                                                        .flex_shrink_0()
+                                                                        .font_family(
+                                                                            p.mono_font.clone(),
+                                                                        )
+                                                                        .text_size(p.font(11.0))
+                                                                        .font_weight(
+                                                                            FontWeight::SEMIBOLD,
+                                                                        )
+                                                                        .text_color(rgb(status_col))
+                                                                        .child(status.clone()),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .text_size(p.font(12.0))
+                                                                        .text_color(rgb(
+                                                                            t.text_primary,
+                                                                        ))
+                                                                        .truncate()
+                                                                        .child(path.clone()),
+                                                                )
+                                                                .into_any_element(),
+                                                        )
+                                                    })
+                                                    .collect()
+                                            },
+                                        ),
+                                    )
+                                    .size_full()
+                                    .track_scroll(&scroll_handle),
+                                )
+                                .child(IntScrollbar::vertical(&scroll_handle))
+                            }),
                     ),
             )
             .footer(
@@ -5382,8 +5430,9 @@ impl GraftWindow {
             translate("context.show_repo_at_revision"),
             rb.short_oid
         );
-        let files = rb.files.clone();
-        let selected_file = rb.selected_file.clone();
+        let file_count = rb.files.len();
+        let scroll_handle = rb.scroll_handle.clone();
+        let p_vlist = p.clone();
         let preview_text = rb.preview_text.clone();
 
         IntModalDialog::new("revision-browser-dialog", title, p)
@@ -5404,25 +5453,57 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("rev-browser-file-list")
+                            .relative()
                             .w(p.s(260.0))
                             .h_full()
                             .border_r_1()
                             .border_color(rgb(t.hairline_border))
                             .p(p.s(6.0))
-                            .flex()
-                            .flex_col()
-                            .gap(p.s(2.0))
-                            .children(files.into_iter().enumerate().map(|(i, fpath)| {
-                                let active = selected_file.as_deref() == Some(fpath.as_str());
-                                let pick = fpath.clone();
-                                IntListRow::new(SharedString::from(format!("rev-file-{i}")), p)
-                                    .selected(active, true)
-                                    .label(fpath)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_revision_browser_file(pick.clone(), cx);
-                                    }))
-                            }))
-                            .overflow_scrollbar(),
+                            .child(
+                                uniform_list(
+                                    "rev-browser-file-vlist",
+                                    file_count,
+                                    cx.processor(
+                                        move |this, range: std::ops::Range<usize>, _, cx| {
+                                            let Some(rb) = this.modals.revision_browser.as_ref()
+                                            else {
+                                                return Vec::new();
+                                            };
+                                            let p = &p_vlist;
+                                            range
+                                                .filter_map(|i| {
+                                                    let fpath = rb.files.get(i)?;
+                                                    let active = rb.selected_file.as_deref()
+                                                        == Some(fpath.as_str());
+                                                    let pick = fpath.clone();
+                                                    Some(
+                                                        IntListRow::new(
+                                                            SharedString::from(format!(
+                                                                "rev-file-{i}"
+                                                            )),
+                                                            p,
+                                                        )
+                                                        .selected(active, true)
+                                                        .label(fpath.clone())
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.select_revision_browser_file(
+                                                                    pick.clone(),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        ))
+                                                        .into_any_element(),
+                                                    )
+                                                })
+                                                .collect()
+                                        },
+                                    ),
+                                )
+                                .size_full()
+                                .track_scroll(&scroll_handle),
+                            )
+                            .child(IntScrollbar::vertical(&scroll_handle)),
                     )
                     .child(
                         div()

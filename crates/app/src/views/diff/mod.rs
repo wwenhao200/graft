@@ -36,8 +36,8 @@ pub(crate) use continuous::MultiFileDiffState;
 use side_by_side::compute_sbs_divider_bands;
 use side_by_side::{SbsChangeKind, classify_sbs_row};
 pub(crate) use syntax::{
-    DiffSyntaxCache, build_diff_syntax_cache, clear_diff_shaped_line_cache, highlight_text_lines,
-    limn_highlighter_factory, resolve_captures_style, styled_code_line,
+    DiffSyntaxCache, build_diff_syntax_cache, cached_diff_code_line, clear_diff_shaped_line_cache,
+    highlight_text_lines, limn_highlighter_factory, resolve_captures_style,
 };
 #[cfg(test)]
 use syntax::{compose_line_highlights, format_blame_gutter, visualize_whitespace_with_ranges};

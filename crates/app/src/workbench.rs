@@ -9287,6 +9287,7 @@ impl GraftWindow {
                             compare_with_local: false,
                             files,
                             selected_file: first_file.clone(),
+                            scroll_handle: UniformListScrollHandle::new(),
                         });
                         if let Some(path) = first_file {
                             view.select_compare_commit_file(path, cx);
@@ -9440,7 +9441,8 @@ impl GraftWindow {
                             short_oid,
                             files,
                             selected_file,
-                            preview_text,
+                            preview_text: SharedString::from(preview_text),
+                            scroll_handle: UniformListScrollHandle::new(),
                         });
                         cx.notify();
                     }
@@ -9464,7 +9466,7 @@ impl GraftWindow {
         };
         if let Some(ref mut rb) = self.modals.revision_browser {
             rb.selected_file = Some(path.clone());
-            rb.preview_text = "Loading...".to_string();
+            rb.preview_text = SharedString::from("Loading...");
         }
         cx.notify();
         let repo = self.active_repo_path();
@@ -9487,7 +9489,7 @@ impl GraftWindow {
                 if let Some(ref mut rb) = view.modals.revision_browser
                     && rb.selected_file.as_deref() == Some(path_check.as_str())
                 {
-                    rb.preview_text = text;
+                    rb.preview_text = SharedString::from(text);
                     cx.notify();
                 }
             });
@@ -9538,6 +9540,7 @@ impl GraftWindow {
                                 compare_with_local: true,
                                 files: entries,
                                 selected_file: Some(first_path.clone()),
+                                scroll_handle: UniformListScrollHandle::new(),
                             });
                             view.select_compare_commit_file(first_path, cx);
                             view.show_balloon_toast(

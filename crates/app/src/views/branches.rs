@@ -915,7 +915,7 @@ impl GraftWindow {
                             })
                             // Submodules collapsible section (visible when repo has submodules)
                             .when(!self.branches_tree.submodules.is_empty(), |el| {
-                                let subs = self.branches_tree.submodules.clone();
+                                let subs = self.branches_tree.submodules.as_slice();
                                 el.child(
                                     div()
                                         .id("branches-sec-submodules")
@@ -971,7 +971,7 @@ impl GraftWindow {
                                         ),
                                 )
                                 .when(self.branches_tree.submodules_expanded || filter_active, |list| {
-                                    list.children(subs.into_iter().enumerate().map(|(idx, sub)| {
+                                    list.children(subs.iter().enumerate().map(|(idx, sub)| {
                                         let (state_label, state_color) = match sub.state {
                                             graft_git_core::ops::SubmoduleState::Clean => {
                                                 ("clean", t.git_added)
@@ -1017,7 +1017,7 @@ impl GraftWindow {
                                                     .text_size(p.font(12.0))
                                                     .text_color(rgb(t.text_primary))
                                                     .truncate()
-                                                    .child(sub.path),
+                                                    .child(sub.path.clone()),
                                             )
                                             .child(
                                                 div()

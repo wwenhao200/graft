@@ -3315,13 +3315,28 @@ mod tests {
             }
         }
 
+        /// Strip only the trailing `#[cfg(test)] mod ...` block without truncating
+        /// files that declare `#[cfg(test)] use ...` or `#[cfg(test)] fn ...` near the top.
+        fn strip_test_module(src: &str) -> &str {
+            let mut offset = 0usize;
+            while let Some(pos) = src[offset..].find("#[cfg(test)]") {
+                let abs = offset + pos;
+                let after = src[abs + "#[cfg(test)]".len()..].trim_start();
+                if after.starts_with("mod ") {
+                    return &src[..abs];
+                }
+                offset = abs + "#[cfg(test)]".len();
+            }
+            src
+        }
+
         // 1. Prevent GPUI 0.3 `must call prepaint before paint` panic:
         //    never pair `.hidden()` with `.group_hover(` in any crate.
         let mut all_rs = Vec::new();
         collect_rs_files(&crates_dir, &mut all_rs);
         for file in &all_rs {
             let src = fs::read_to_string(file).expect("read rs");
-            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            let code_before_tests = strip_test_module(&src);
             if code_before_tests.contains(".hidden()")
                 && code_before_tests.contains(".group_hover(")
             {
@@ -3338,7 +3353,7 @@ mod tests {
         assert!(!view_rs.is_empty(), "expected view source files");
         for file in &view_rs {
             let src = fs::read_to_string(file).expect("read view rs");
-            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            let code_before_tests = strip_test_module(&src);
             for (needle, reason) in [
                 (
                     "gpui_kit::component::input",
@@ -3417,7 +3432,7 @@ mod tests {
         let assets = crate::assets::GraftAssets;
         for file in &all_rs {
             let src = fs::read_to_string(file).expect("read rs");
-            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            let code_before_tests = strip_test_module(&src);
             let mut rest = code_before_tests;
             while let Some(idx) = rest.find("\"icons/") {
                 let after_quote = &rest[idx + 1..];
@@ -3449,10 +3464,7 @@ mod tests {
         // 4. Commit panel virtualization & allocation regression guardrails.
         let changes_rs = fs::read_to_string(workspace_root.join("crates/app/src/views/changes.rs"))
             .expect("read views/changes.rs");
-        let changes_code = changes_rs
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap_or(&changes_rs);
+        let changes_code = strip_test_module(&changes_rs);
         assert!(
             changes_code.contains("uniform_list(")
                 && changes_code.contains("\"changes-tree-vlist\""),
@@ -3488,12 +3500,34 @@ mod tests {
         assert!(!diff_rs.is_empty(), "expected diff view source files");
         for file in &diff_rs {
             let src = fs::read_to_string(file).expect("read diff view rs");
-            let code_before_tests = src.split("#[cfg(test)]").next().unwrap_or(&src);
+            let code_before_tests = strip_test_module(&src);
             assert!(
                 !code_before_tests.contains("hunk.clone()"),
                 "Diff viewer quadratic memory hazard in {}: do not call `hunk.clone()` during render; capture `hunk_idx: usize` and use `action_*_by_idx` instead.",
                 file.display()
             );
         }
+
+        // 6. Virtualization & full-buffer clone guardrails for high-cardinality views.
+        let agents_rs = fs::read_to_string(workspace_root.join("crates/app/src/views/agents.rs"))
+            .expect("read views/agents.rs");
+        let agents_code = strip_test_module(&agents_rs);
+        assert!(
+            agents_code.contains("\"agent-log-vlist\"") && !agents_code.contains("logs.snapshot()"),
+            "Agent Logs regression: agents.rs must virtualize log lines via `agent-log-vlist` without calling `logs.snapshot()` per frame"
+        );
+        let overlays_rs =
+            fs::read_to_string(workspace_root.join("crates/app/src/views/overlays.rs"))
+                .expect("read views/overlays.rs");
+        let overlays_code = strip_test_module(&overlays_rs);
+        assert!(
+            overlays_code.contains("\"rev-browser-file-vlist\"")
+                && overlays_code.contains("\"commit-compare-file-vlist\""),
+            "Modal virtualization regression: RevisionBrowser and CommitCompare file lists must use `uniform_list`"
+        );
+        assert!(
+            !changes_code.contains("patch_preview.clone()"),
+            "Changes regression: render must borrow `self.modals.patch_preview.as_ref()` instead of cloning the full patch every frame"
+        );
     }
 }

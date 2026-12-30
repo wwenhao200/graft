@@ -811,6 +811,7 @@ pub(crate) struct CommitCompareModalState {
     pub(crate) compare_with_local: bool,
     pub(crate) files: Vec<(String, String)>,
     pub(crate) selected_file: Option<String>,
+    pub(crate) scroll_handle: UniformListScrollHandle,
 }
 
 #[derive(Debug, Clone)]
@@ -872,7 +873,8 @@ pub(crate) struct RevisionBrowserState {
     pub(crate) short_oid: String,
     pub(crate) files: Vec<String>,
     pub(crate) selected_file: Option<String>,
-    pub(crate) preview_text: String,
+    pub(crate) preview_text: gpui_kit::SharedString,
+    pub(crate) scroll_handle: UniformListScrollHandle,
 }
 
 #[derive(Debug, Clone)]
@@ -1265,6 +1267,7 @@ pub(crate) struct AgentRuntimeState {
     pub(crate) detected_presets: Vec<DetectedAgentPreset>,
     pub(crate) herdr_runtime: Arc<dyn AgentRuntime>,
     pub(crate) input: Entity<InputState>,
+    pub(crate) log_scroll_handle: UniformListScrollHandle,
 }
 
 impl AgentRuntimeState {
@@ -1282,6 +1285,7 @@ impl AgentRuntimeState {
             detected_presets,
             herdr_runtime,
             input,
+            log_scroll_handle: UniformListScrollHandle::new(),
         }
     }
 }

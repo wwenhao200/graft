@@ -248,15 +248,6 @@ pub(super) fn resolve_line_syntax(
     resolve_captures_style(lines.line(ln.saturating_sub(1)), theme)
 }
 
-pub(crate) fn styled_code_line(
-    text: &str,
-    syntax: &[(Range<usize>, HighlightStyle)],
-    word_spans: &[InlineSpan],
-    word_bg: Hsla,
-) -> AnyElement {
-    styled_code_line_with_ws(text, syntax, word_spans, word_bg, false)
-}
-
 /// Remap byte ranges when replacing `' '` with `'·'` and `'\t'` with `"→   "` for visible whitespace mode.
 #[allow(clippy::type_complexity)]
 pub(crate) fn visualize_whitespace_with_ranges(
@@ -386,16 +377,6 @@ pub(crate) fn word_byte_range_at(text: &str, byte_idx: usize) -> Range<usize> {
     };
     let _ = &mut chars;
     start_byte..end_byte
-}
-
-pub(crate) fn styled_code_line_with_ws(
-    text: &str,
-    syntax: &[(Range<usize>, HighlightStyle)],
-    word_spans: &[InlineSpan],
-    word_bg: Hsla,
-    show_whitespaces: bool,
-) -> AnyElement {
-    styled_code_line_with_selection(text, syntax, word_spans, word_bg, show_whitespaces, None)
 }
 
 /// Maximum number of shaped diff lines retained in `DiffShapedLineCache`

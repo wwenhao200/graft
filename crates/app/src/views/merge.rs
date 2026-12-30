@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::views::diff::{highlight_text_lines, resolve_captures_style, styled_code_line};
+use crate::views::diff::{cached_diff_code_line, highlight_text_lines, resolve_captures_style};
 use crate::workbench::{GraftWindow, MergeSyntaxCache};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -15,6 +15,12 @@ use graft_ui_shell::components::{
     IconSize, IntBadge, IntButton, IntButtonVariant, IntCodeEditor, IntUiPalette, ScrollableElement,
 };
 use std::path::Path;
+
+/// Cap eagerly constructed read-only merge lines per side so huge conflicted files never hang layout.
+const MAX_MERGE_RENDER_LINES: usize = 2_000;
+/// Cap per-frame inline word-diff computations in 3-Way Merge so typing in the center editor stays 60fps.
+const MAX_MERGE_WORD_DIFF_LINES: usize = 256;
+const MAX_MERGE_WORD_DIFF_LINE_BYTES: usize = 512;
 
 #[derive(Clone)]
 struct RibbonBand {
@@ -254,19 +260,37 @@ impl GraftWindow {
 
         let mut left_line_no: usize = 1;
         let mut right_line_no: usize = 1;
+        let mut left_rendered_lines: usize = 0;
+        let mut right_rendered_lines: usize = 0;
+        let mut word_diff_budget: usize = MAX_MERGE_WORD_DIFF_LINES;
 
         for (idx, chunk) in session.chunks.iter().enumerate() {
+            if left_rendered_lines >= MAX_MERGE_RENDER_LINES
+                && right_rendered_lines >= MAX_MERGE_RENDER_LINES
+            {
+                break;
+            }
             let cid = chunk.id;
-            let l_split: Vec<&str> = if chunk.left.is_empty() {
+            let l_split_full: Vec<&str> = if chunk.left.is_empty() {
                 vec![""]
             } else {
                 chunk.left.trim_end_matches('\n').split('\n').collect()
             };
-            let r_split: Vec<&str> = if chunk.right.is_empty() {
+            let r_split_full: Vec<&str> = if chunk.right.is_empty() {
                 vec![""]
             } else {
                 chunk.right.trim_end_matches('\n').split('\n').collect()
             };
+            let l_take = l_split_full
+                .len()
+                .min(MAX_MERGE_RENDER_LINES.saturating_sub(left_rendered_lines));
+            let r_take = r_split_full
+                .len()
+                .min(MAX_MERGE_RENDER_LINES.saturating_sub(right_rendered_lines));
+            let l_split = &l_split_full[..l_take];
+            let r_split = &r_split_full[..r_take];
+            left_rendered_lines += l_split.len();
+            right_rendered_lines += r_split.len();
             let l_h = (l_split.len() as f32) * line_h;
             let r_h = (r_split.len() as f32) * line_h;
 
@@ -348,151 +372,172 @@ impl GraftWindow {
             .into();
             let right_word_bg: Hsla = rgb(t.diff_add_word_bg).into();
 
-            let render_side_lines = |lines: &[&str],
-                                     compare_lines: &[&str],
-                                     start_ln: &mut usize,
-                                     is_empty: bool,
-                                     syn_lines: &graft_syntax::HighlightedLines,
-                                     bar_col: Option<u32>,
-                                     word_bg: Hsla,
-                                     compute_words: bool| {
-                let mut rows = Vec::with_capacity(lines.len());
-                for (line_idx, &line) in lines.iter().enumerate() {
-                    let (ln_label, syn_runs, word_spans) = if is_empty {
-                        (String::new(), Vec::new(), Vec::new())
-                    } else {
-                        let cur = *start_ln;
-                        *start_ln += 1;
-                        let runs =
-                            resolve_captures_style(syn_lines.line(cur.saturating_sub(1)), theme);
-                        let spans = if compute_words {
-                            if let Some(&peer_line) = compare_lines.get(line_idx) {
-                                if peer_line != line {
-                                    let (_, new_spans) = compute_inline_diff_spans(peer_line, line);
-                                    new_spans
+            let mut render_side_lines =
+                |lines: &[&str],
+                 compare_lines: &[&str],
+                 start_ln: &mut usize,
+                 is_empty: bool,
+                 syn_lines: &graft_syntax::HighlightedLines,
+                 bar_col: Option<u32>,
+                 word_bg: Hsla,
+                 compute_words: bool| {
+                    let mut rows = Vec::with_capacity(lines.len());
+                    for (line_idx, &line) in lines.iter().enumerate() {
+                        let (ln_label, syn_runs, word_spans) = if is_empty {
+                            (String::new(), Vec::new(), Vec::new())
+                        } else {
+                            let cur = *start_ln;
+                            *start_ln += 1;
+                            let runs = resolve_captures_style(
+                                syn_lines.line(cur.saturating_sub(1)),
+                                theme,
+                            );
+                            let spans = if compute_words
+                                && word_diff_budget > 0
+                                && line.len() <= MAX_MERGE_WORD_DIFF_LINE_BYTES
+                            {
+                                if let Some(&peer_line) = compare_lines.get(line_idx) {
+                                    if peer_line != line
+                                        && peer_line.len() <= MAX_MERGE_WORD_DIFF_LINE_BYTES
+                                    {
+                                        word_diff_budget -= 1;
+                                        let (_, new_spans) =
+                                            compute_inline_diff_spans(peer_line, line);
+                                        new_spans
+                                    } else {
+                                        Vec::new()
+                                    }
                                 } else {
                                     Vec::new()
                                 }
                             } else {
                                 Vec::new()
-                            }
-                        } else {
-                            Vec::new()
+                            };
+                            (format!("{cur:>3}"), runs, spans)
                         };
-                        (format!("{cur:>3}"), runs, spans)
-                    };
-                    rows.push(
-                        div()
-                            .w_full()
-                            .h(px(line_h))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .w(p.code_s(38.0))
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .flex_shrink_0()
-                                    .bg(rgb(t.diff_gutter_bg))
-                                    .child(
-                                        div()
-                                            .w(p.code_s(34.0))
-                                            .pr(p.code_s(6.0))
-                                            .flex()
-                                            .justify_end()
-                                            .text_size(p.code_font(11.0))
-                                            .text_color(rgb(t.text_muted))
-                                            .child(ln_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(p.s(3.0))
-                                            .h_full()
-                                            .when_some(bar_col, |el, col| el.bg(rgb(col))),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .pl(p.code_s(8.0))
-                                    .pr(p.code_s(12.0))
-                                    .whitespace_nowrap()
-                                    .text_size(p.code_font(13.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .child(styled_code_line(
-                                        line,
-                                        &syn_runs,
-                                        &word_spans,
-                                        if word_spans.is_empty() {
-                                            transparent_bg
-                                        } else {
-                                            word_bg
-                                        },
-                                    )),
-                            ),
-                    );
-                }
-                rows
-            };
+                        rows.push(
+                            div()
+                                .w_full()
+                                .h(px(line_h))
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w(p.code_s(38.0))
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .bg(rgb(t.diff_gutter_bg))
+                                        .child(
+                                            div()
+                                                .w(p.code_s(34.0))
+                                                .pr(p.code_s(6.0))
+                                                .flex()
+                                                .justify_end()
+                                                .text_size(p.code_font(11.0))
+                                                .text_color(rgb(t.text_muted))
+                                                .child(ln_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(p.s(3.0))
+                                                .h_full()
+                                                .when_some(bar_col, |el, col| el.bg(rgb(col))),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .pl(p.code_s(8.0))
+                                        .pr(p.code_s(12.0))
+                                        .whitespace_nowrap()
+                                        .text_size(p.code_font(13.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .child(cached_diff_code_line(
+                                            line,
+                                            &syn_runs,
+                                            &word_spans,
+                                            if word_spans.is_empty() {
+                                                transparent_bg
+                                            } else {
+                                                word_bg
+                                            },
+                                            false,
+                                            None,
+                                            false,
+                                            p,
+                                            t.text_primary,
+                                            px(line_h),
+                                        )),
+                                ),
+                        );
+                    }
+                    rows
+                };
 
             let left_peer: &[&str] = if !base_split.is_empty() {
                 &base_split
             } else {
-                &r_split
+                r_split
             };
             let right_peer: &[&str] = if !base_split.is_empty() {
                 &base_split
             } else {
-                &l_split
+                l_split
             };
 
-            left_chunk_cards.push(
-                div()
-                    .w_full()
-                    .h(px(l_h))
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(l_bg))
-                    .when(is_active_conflict, |el| {
-                        el.border_y_1().border_color(rgb(t.accent))
-                    })
-                    .font_family(p.mono_font.clone())
-                    .children(render_side_lines(
-                        &l_split,
-                        left_peer,
-                        &mut left_line_no,
-                        chunk.left.is_empty(),
-                        left_syntax,
-                        l_gutter_bar,
-                        left_word_bg,
-                        is_actionable && has_left_change,
-                    )),
-            );
+            if !l_split.is_empty() {
+                left_chunk_cards.push(
+                    div()
+                        .w_full()
+                        .h(px(l_h))
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(l_bg))
+                        .when(is_active_conflict, |el| {
+                            el.border_y_1().border_color(rgb(t.accent))
+                        })
+                        .font_family(p.mono_font.clone())
+                        .children(render_side_lines(
+                            l_split,
+                            left_peer,
+                            &mut left_line_no,
+                            chunk.left.is_empty(),
+                            left_syntax,
+                            l_gutter_bar,
+                            left_word_bg,
+                            is_actionable && has_left_change,
+                        )),
+                );
+            }
 
-            right_chunk_cards.push(
-                div()
-                    .w_full()
-                    .h(px(r_h))
-                    .flex()
-                    .flex_col()
-                    .bg(rgb(r_bg))
-                    .when(is_active_conflict, |el| {
-                        el.border_y_1().border_color(rgb(t.accent))
-                    })
-                    .font_family(p.mono_font.clone())
-                    .children(render_side_lines(
-                        &r_split,
-                        right_peer,
-                        &mut right_line_no,
-                        chunk.right.is_empty(),
-                        right_syntax,
-                        r_gutter_bar,
-                        right_word_bg,
-                        is_actionable && has_right_change,
-                    )),
-            );
+            if !r_split.is_empty() {
+                right_chunk_cards.push(
+                    div()
+                        .w_full()
+                        .h(px(r_h))
+                        .flex()
+                        .flex_col()
+                        .bg(rgb(r_bg))
+                        .when(is_active_conflict, |el| {
+                            el.border_y_1().border_color(rgb(t.accent))
+                        })
+                        .font_family(p.mono_font.clone())
+                        .children(render_side_lines(
+                            r_split,
+                            right_peer,
+                            &mut right_line_no,
+                            chunk.right.is_empty(),
+                            right_syntax,
+                            r_gutter_bar,
+                            right_word_bg,
+                            is_actionable && has_right_change,
+                        )),
+                );
+            }
 
             if is_actionable {
                 let top_l = left_y + 1.0;

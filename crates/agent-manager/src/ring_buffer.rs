@@ -33,11 +33,27 @@ impl LogRingBuffer {
         self.current_bytes
     }
 
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn get(&self, idx: usize) -> Option<&str> {
+        self.lines.get(idx).map(String::as_str)
+    }
+
     pub fn push_chunk(&mut self, chunk: &str) {
         let cleaned = strip_ansi(chunk);
         for line in cleaned.lines() {
             let line_str = if line.len() > self.max_bytes {
-                line[..self.max_bytes].to_string()
+                let mut end = self.max_bytes.min(line.len());
+                while end > 0 && !line.is_char_boundary(end) {
+                    end -= 1;
+                }
+                line[..end].to_string()
             } else {
                 line.to_string()
             };
@@ -111,5 +127,17 @@ mod tests {
         buf.push_chunk("123456\n789012\nabcdef\n");
         assert!(buf.current_bytes() <= 12);
         assert_eq!(buf.snapshot(), vec!["789012", "abcdef"]);
+        assert_eq!(buf.len(), 2);
+        assert_eq!(buf.get(0), Some("789012"));
+    }
+
+    #[test]
+    fn truncates_oversized_multibyte_utf8_lines_without_panicking() {
+        let mut buf = LogRingBuffer::with_limits(8, 10);
+        // Each CJK char is 3 bytes; byte 10 lands mid-codepoint (bytes 9..12).
+        buf.push_chunk("你好世界测试数据\n");
+        assert_eq!(buf.len(), 1);
+        assert_eq!(buf.get(0), Some("你好世"));
+        assert!(buf.current_bytes() <= 10);
     }
 }

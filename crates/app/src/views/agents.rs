@@ -9,8 +9,8 @@ use graft_agent_manager::presets::AgentPreset;
 use graft_agent_manager::state::AgentState;
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IconSize, IntButton, IntButtonVariant, IntPanelHeader, IntSpeedSearchBar, IntTextField,
-    IntUiPalette, ScrollableElement,
+    IconSize, IntButton, IntButtonVariant, IntPanelHeader, IntScrollbar, IntSpeedSearchBar,
+    IntTextField, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{ActivePane, RightPanel, ToolPanel};
 
@@ -509,9 +509,12 @@ impl GraftWindow {
         let header_title = selected_agent
             .map(|a| format!("{} ({})", a.spec.name, a.spec.program))
             .unwrap_or_else(|| translate("panel.agent_logs"));
-        let log_lines: Vec<String> = selected_agent
-            .map(|a| a.logs.snapshot())
-            .unwrap_or_default();
+        let log_count = selected_agent.map(|a| a.logs.len()).unwrap_or(0);
+        let log_line_h = p.code_s(18.0);
+        let log_font = p.mono_font.clone();
+        let log_font_size = p.code_font(12.0);
+        let log_text_color = t.text_primary;
+        let log_pad_x = p.s(10.0);
 
         let mut header = IntPanelHeader::new(header_title, p);
         if let Some(aid) = selected_id.clone() {
@@ -561,23 +564,47 @@ impl GraftWindow {
             }))
             .child(header)
             .child(
-                div().flex_1().min_h_0().child(
-                    div()
-                        .id("agent-log-scroll")
-                        .size_full()
-                        .p(p.s(10.0))
-                        .flex()
-                        .flex_col()
-                        .gap(p.s(2.0))
-                        .font_family(p.mono_font.clone())
-                        .text_size(p.code_font(12.0))
-                        .children(
-                            log_lines
-                                .into_iter()
-                                .map(|line| div().text_color(rgb(t.text_primary)).child(line)),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .py(p.s(6.0))
+                    .child(
+                        uniform_list(
+                            "agent-log-vlist",
+                            log_count,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+                                let agent = this.agents.selected_id.as_deref().and_then(|id| {
+                                    this.workbench.agents.iter().find(|a| a.id == id)
+                                });
+                                range
+                                    .map(|idx| {
+                                        let line = agent
+                                            .and_then(|a| a.logs.get(idx))
+                                            .unwrap_or("")
+                                            .to_string();
+                                        div()
+                                            .w_full()
+                                            .h(log_line_h)
+                                            .px(log_pad_x)
+                                            .flex()
+                                            .items_center()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .font_family(log_font.clone())
+                                            .text_size(log_font_size)
+                                            .text_color(rgb(log_text_color))
+                                            .child(line)
+                                            .into_any_element()
+                                    })
+                                    .collect()
+                            }),
                         )
-                        .overflow_scrollbar(),
-                ),
+                        .size_full()
+                        .track_scroll(&self.agents.log_scroll_handle),
+                    )
+                    .child(IntScrollbar::vertical(&self.agents.log_scroll_handle)),
             )
             .when_some(selected_id, |el, aid| {
                 let aid_approve = aid.clone();

@@ -1469,7 +1469,7 @@ impl GraftWindow {
             )
             // Official IntelliJ Commit Tree (`Changes` + separate `Unversioned Files` node), Shelf, or Stash Browser tab
             .when(self.commit_composer.panel_tab == 1, |el| {
-                let shelves = self.repo_data.shelves.clone();
+                let shelves = self.repo_data.shelves.as_slice();
                 let checked_count = self.changes_tree.checked_paths.len();
                 el.child(
                     div().flex_1().min_h_0().child(
@@ -1539,7 +1539,7 @@ impl GraftWindow {
                                         .child(translate("shelf.empty")),
                                 )
                             })
-                            .children(shelves.into_iter().enumerate().map(|(idx, entry)| {
+                            .children(shelves.iter().enumerate().map(|(idx, entry)| {
                                 let id_unshelve = entry.id.clone();
                                 let id_preview = entry.id.clone();
                                 let name_preview = entry.name.clone();
@@ -1570,7 +1570,7 @@ impl GraftWindow {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(t.text_primary))
                                                     .truncate()
-                                                    .child(entry.name),
+                                                    .child(entry.name.clone()),
                                             )
                                             .child(
                                                 div()
@@ -1644,7 +1644,7 @@ impl GraftWindow {
                 )
             })
             .when(self.commit_composer.panel_tab == 2, |el| {
-                let stashes = self.repo_data.stashes.clone();
+                let stashes = self.repo_data.stashes.as_slice();
                 el.child(
                     div()
                         .w_full()
@@ -1671,7 +1671,7 @@ impl GraftWindow {
                                         .child(translate("stash.empty")),
                                 )
                             })
-                            .children(stashes.into_iter().map(|entry| {
+                            .children(stashes.iter().map(|entry| {
                                 let sel_preview = entry.selector.clone();
                                 let sel_apply = entry.selector.clone();
                                 let sel_pop = entry.selector.clone();
@@ -1706,7 +1706,7 @@ impl GraftWindow {
                                             .text_size(p.font(12.0))
                                             .text_color(rgb(t.text_primary))
                                             .truncate()
-                                            .child(entry.message),
+                                            .child(entry.message.clone()),
                                     )
                                     .child(
                                         div()
@@ -1786,7 +1786,9 @@ impl GraftWindow {
                 (self.commit_composer.panel_tab == 1 || self.commit_composer.panel_tab == 2)
                     && self.modals.patch_preview.is_some(),
                 |el| {
-                    let preview = self.modals.patch_preview.clone().unwrap();
+                    let Some(preview) = self.modals.patch_preview.as_ref() else {
+                        return el;
+                    };
                     let snippet: String = preview
                         .patch
                         .lines()
@@ -1856,7 +1858,7 @@ impl GraftWindow {
                                         .flex()
                                         .flex_wrap()
                                         .gap(p.s(4.0))
-                                        .children(preview.files.into_iter().take(6).map(|f| {
+                                        .children(preview.files.iter().take(6).map(|f| {
                                             div()
                                                 .px(p.s(5.0))
                                                 .py(p.s(1.0))
@@ -1865,7 +1867,7 @@ impl GraftWindow {
                                                 .font_family(p.mono_font.clone())
                                                 .text_size(p.font(11.0))
                                                 .text_color(rgb(t.text_secondary))
-                                                .child(f)
+                                                .child(f.clone())
                                         })),
                                 )
                             })
