@@ -29,7 +29,7 @@ pub use list_row::{IntListRow, selection_background, split_highlight_segments};
 pub use overlay::{
     AlertButtonSlot, IntAlertDialog, IntAlertKind, IntModalDialog, IntNativeDialogOptions,
     IntNativeDialogWindow, IntPopoverBackdrop, IntPopoverCard, open_native_dialog_window,
-    popover_step_index,
+    popover_step_index, scaled_native_dialog_size,
 };
 pub use palette::{IconSize, IntUiPalette, icon_svg_sized};
 pub use panel_header::{IntPanelHeader, IntPanelTab};

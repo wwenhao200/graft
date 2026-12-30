@@ -97,6 +97,24 @@ pub(crate) fn reclaim_diff_and_os_heap() {
     }
 }
 
+/// Coalesce heap pages AND ask Windows Memory Manager to trim unused resident pages from the
+/// process working set (`SetProcessWorkingSetSize(-1, -1)`). Reserved for coarse lifecycle
+/// boundaries (window blur/background, repo switch/close, closing all diff/file tabs) so
+/// active scrolling/typing never pays page-fault overhead while idle/background RAM drops sharply.
+pub(crate) fn trim_os_working_set() {
+    reclaim_diff_and_os_heap();
+    #[cfg(target_os = "windows")]
+    unsafe {
+        let process = windows::Win32::System::Threading::GetCurrentProcess();
+        let _ = windows::Win32::System::Memory::SetProcessWorkingSetSizeEx(
+            process,
+            usize::MAX,
+            usize::MAX,
+            windows::Win32::System::Memory::SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
+    }
+}
+
 /// Return the shared process-wide bounded Tokio runtime so opening multiple project
 /// windows never spawns duplicate worker thread pools or extra OS thread stacks.
 pub(crate) fn shared_bg_runtime() -> Arc<tokio::runtime::Runtime> {
@@ -760,11 +778,11 @@ impl GraftWindow {
                 InputEvent::Change => {
                     this.file_find.query = input.read(cx).value().to_string();
                     this.file_find.match_idx = 0;
-                    this.sync_file_viewer_find_selection();
+                    this.sync_file_viewer_find_selection(cx);
                     this.notify_file_editor(cx);
                 }
                 InputEvent::PressEnter { .. } => {
-                    this.step_file_viewer_find(1);
+                    this.step_file_viewer_find(1, cx);
                     this.notify_file_editor(cx);
                 }
                 _ => {}
@@ -3120,8 +3138,7 @@ impl GraftWindow {
         self.center_tabs.active = CenterTab::File(rel_path.clone());
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
         self.evict_inactive_file_tab_lines();
-        let needs_reload = self.file_editor.dirty
-            && self.file_editor.loaded_path.as_deref() != Some(rel_path.as_str())
+        let needs_reload = self.file_editor.loaded_path.as_deref() != Some(rel_path.as_str())
             && self.center_tabs.files.iter().any(|tab| {
                 tab.rel_path == rel_path
                     && matches!(
@@ -3171,6 +3188,28 @@ impl GraftWindow {
         }
     }
 
+    /// Drop heavy active diff payloads (`old_bytes`, `new_bytes`, hunks, syntax/render caches,
+    /// blame lines, continuous diff state) whenever no diff surface is currently visible.
+    pub(crate) fn clear_diff_data_if_hidden(&mut self) {
+        let diff_visible = self.windows.diff.is_some()
+            || matches!(self.center_tabs.active, CenterTab::Diff(_))
+            || self.shell.git_log_placement == GitLogPlacement::BottomDock
+            || (self.shell.active_right_panel == Some(RightPanel::Diff)
+                && self.commit_details_ui.show_diff_preview);
+        if !diff_visible {
+            self.diff_data.source = DiffSource::None;
+            self.diff_data.content = DiffContent::Empty;
+            self.diff_data.syntax_cache = None;
+            self.diff_data.render_cache = None;
+            self.diff_data.blame_lines.clear();
+            self.diff_data.blame_lines.shrink_to_fit();
+            self.diff_data.blame_loaded_for = None;
+            self.diff_data.continuous_state = None;
+        } else if !self.diff_opts.all_files_mode {
+            self.diff_data.continuous_state = None;
+        }
+    }
+
     /// Reclaim non-essential cached buffers when a project window loses OS focus so multiple
     /// open project windows keep steady-state RAM low without affecting visible UI state.
     pub(crate) fn trim_background_window_caches(&mut self) {
@@ -3199,23 +3238,7 @@ impl GraftWindow {
             self.diff_data.blame_lines.shrink_to_fit();
             self.diff_data.blame_loaded_for = None;
         }
-        let diff_visible = self.windows.diff.is_some()
-            || matches!(self.center_tabs.active, CenterTab::Diff(_))
-            || self.shell.git_log_placement == GitLogPlacement::BottomDock
-            || (self.shell.active_right_panel == Some(RightPanel::Diff)
-                && self.commit_details_ui.show_diff_preview);
-        if !diff_visible {
-            self.diff_data.source = DiffSource::None;
-            self.diff_data.content = DiffContent::Empty;
-            self.diff_data.syntax_cache = None;
-            self.diff_data.render_cache = None;
-            self.diff_data.blame_lines.clear();
-            self.diff_data.blame_lines.shrink_to_fit();
-            self.diff_data.blame_loaded_for = None;
-            self.diff_data.continuous_state = None;
-        } else if !self.diff_opts.all_files_mode {
-            self.diff_data.continuous_state = None;
-        }
+        self.clear_diff_data_if_hidden();
         if !matches!(self.center_tabs.active, CenterTab::GitLog)
             && self.shell.git_log_placement != GitLogPlacement::BottomDock
         {
@@ -3227,7 +3250,7 @@ impl GraftWindow {
         if !self.diff_right_editor.dirty && self.diff_right_editor.path.is_none() {
             self.diff_right_editor.release_editor();
         }
-        reclaim_diff_and_os_heap();
+        trim_os_working_set();
     }
 
     /// Reset transient `Difference X of Y` status text when leaving or switching Diff tabs.
@@ -3394,12 +3417,13 @@ impl GraftWindow {
                 return;
             } else {
                 self.diff_right_editor.release_editor();
-                if self.windows.diff.is_none() {
-                    reclaim_diff_and_os_heap();
-                }
                 self.center_tabs.active = CenterTab::GitLog;
                 self.shell
                     .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
+                self.clear_diff_data_if_hidden();
+                if self.windows.diff.is_none() {
+                    trim_os_working_set();
+                }
             }
         }
         cx.notify();
@@ -3705,23 +3729,30 @@ impl GraftWindow {
             self.file_editor.release_editor();
         }
         if self.center_tabs.active == CenterTab::File(rel_path.to_string()) {
-            if let Some(next_file) = self.center_tabs.files.get(idx).or_else(|| {
-                idx.checked_sub(1)
-                    .and_then(|i| self.center_tabs.files.get(i))
-            }) {
-                self.center_tabs.active = CenterTab::File(next_file.rel_path.clone());
-                self.shell.set_active_pane(ActivePane::DiffOrMerge);
+            if let Some(next_path) = self
+                .center_tabs
+                .files
+                .get(idx)
+                .or_else(|| {
+                    idx.checked_sub(1)
+                        .and_then(|i| self.center_tabs.files.get(i))
+                })
+                .map(|f| f.rel_path.clone())
+            {
+                self.activate_center_file_tab(next_path, cx);
+                return;
             } else if let Some(last_diff) = self.center_tabs.diffs.last().cloned() {
                 self.activate_center_diff_tab(last_diff.key, cx);
                 return;
             } else {
                 self.diff_right_editor.release_editor();
-                if self.windows.diff.is_none() {
-                    reclaim_diff_and_os_heap();
-                }
                 self.center_tabs.active = CenterTab::GitLog;
                 self.shell
                     .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
+                self.clear_diff_data_if_hidden();
+                if self.windows.diff.is_none() {
+                    trim_os_working_set();
+                }
             }
         }
         cx.notify();
@@ -3750,6 +3781,7 @@ impl GraftWindow {
             }
             CenterTab::File(keep_path) => {
                 self.center_tabs.diffs.clear();
+                self.diff_right_editor.release_editor();
                 let dirty_other = if self.file_editor.dirty
                     && self.file_editor.path.as_deref() != Some(keep_path.as_str())
                 {
@@ -3760,16 +3792,29 @@ impl GraftWindow {
                 self.center_tabs.files.retain(|t| {
                     t.rel_path == *keep_path || dirty_other.as_deref() == Some(t.rel_path.as_str())
                 });
-                self.center_tabs.active = CenterTab::File(keep_path.clone());
-                self.shell.set_active_pane(ActivePane::DiffOrMerge);
-                cx.notify();
+                self.activate_center_file_tab(keep_path.clone(), cx);
+                self.clear_diff_data_if_hidden();
+                if self.windows.diff.is_none() {
+                    trim_os_working_set();
+                }
                 if let Some(dirty) = dirty_other {
                     self.close_center_file_tab(&dirty, cx);
                 }
             }
             CenterTab::Terminal(keep_id) => {
                 self.center_tabs.diffs.clear();
-                self.center_tabs.files.clear();
+                self.diff_right_editor.release_editor();
+                let dirty_path = if self.file_editor.dirty {
+                    self.file_editor.path.clone()
+                } else {
+                    None
+                };
+                self.center_tabs
+                    .files
+                    .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
+                if dirty_path.is_none() {
+                    self.file_editor.release_editor();
+                }
                 for tab in &self.center_tabs.terminals {
                     if &tab.id != keep_id {
                         tab.detach(cx);
@@ -3778,7 +3823,14 @@ impl GraftWindow {
                 self.center_tabs.terminals.retain(|t| &t.id == keep_id);
                 self.center_tabs.active = CenterTab::Terminal(keep_id.clone());
                 self.shell.set_active_pane(ActivePane::DiffOrMerge);
+                self.clear_diff_data_if_hidden();
+                if self.windows.diff.is_none() {
+                    trim_os_working_set();
+                }
                 cx.notify();
+                if let Some(dirty) = dirty_path {
+                    self.close_center_file_tab(&dirty, cx);
+                }
             }
             CenterTab::GitLog => {
                 self.close_all_center_tabs(cx);
@@ -3964,14 +4016,15 @@ impl GraftWindow {
             .files
             .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
         self.diff_right_editor.release_editor();
-        if self.windows.diff.is_none() {
-            reclaim_diff_and_os_heap();
-        }
         if dirty_path.is_none() {
             self.file_editor.release_editor();
             self.center_tabs.active = CenterTab::GitLog;
             self.shell
                 .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
+        }
+        self.clear_diff_data_if_hidden();
+        if self.windows.diff.is_none() {
+            trim_os_working_set();
         }
         cx.notify();
         if let Some(dirty) = dirty_path {
@@ -4932,7 +4985,9 @@ impl GraftWindow {
         self.commit_selection.details = None;
         self.commit_selection.selected_file = None;
         self.commit_selection.details_cache.clear();
+        self.commit_selection.details_cache.shrink_to_fit();
         self.commit_selection.file_pair_cache.clear();
+        self.commit_selection.file_pair_cache.shrink_to_fit();
         self.selected_file_path = None;
         self.agents.selected_id = None;
         self.diff_data.source = DiffSource::None;
@@ -4943,6 +4998,7 @@ impl GraftWindow {
         *self.commit_log_paging.render_cache.borrow_mut() = None;
         self.diff_data.active_hunk_idx = 0;
         self.diff_data.blame_lines.clear();
+        self.diff_data.blame_lines.shrink_to_fit();
         self.diff_data.blame_loaded_for = None;
         self.repo_data.stashes.clear();
         self.repo_data.shelves.clear();
@@ -4965,7 +5021,6 @@ impl GraftWindow {
         self.center_tabs.tab_overflow_open = false;
         self.file_editor.release_editor();
         self.diff_right_editor.release_editor();
-        reclaim_diff_and_os_heap();
         self.file_find.open = false;
         self.file_find.query.clear();
         self.file_find.match_idx = 0;
@@ -4976,8 +5031,10 @@ impl GraftWindow {
         self.file_find.goto_open = false;
         self.project_tree.expanded_dirs.clear();
         self.project_tree.dir_cache.clear();
+        self.project_tree.dir_cache.shrink_to_fit();
         self.project_tree.loading_dirs.clear();
         self.project_tree.flat_rows.clear();
+        self.project_tree.flat_rows.shrink_to_fit();
         self.project_tree.git_tint_files.clear();
         self.project_tree.git_tint_dirs.clear();
         self.project_tree.selected_path = None;
@@ -4987,12 +5044,15 @@ impl GraftWindow {
         self.merge.syntax_cache = None;
         self.merge.release_editor();
         self.repo_data.console_logs.clear();
+        self.repo_data.console_logs.shrink_to_fit();
         self.repo_data.reflog_entries.clear();
+        self.repo_data.reflog_entries.shrink_to_fit();
         self.modals.pending_confirm = None;
         self.modals.pending_open_project = None;
         self.modals.pending_confirm_exit = None;
         self.changes_tree.selected_node = None;
         self.changes_tree.checked_paths.clear();
+        trim_os_working_set();
         self.changes_tree.known_status_paths.clear();
         self.changes_tree.cache_key = None;
         self.changes_tree.flat_cache = Arc::new(crate::views::changes::ChangesFlatCache::default());
@@ -7650,13 +7710,33 @@ impl GraftWindow {
             DialogWindowKind::Push => (920.0, 560.0),
             DialogWindowKind::Settings => (800.0, 560.0),
             DialogWindowKind::Diagnostics => (740.0, 520.0),
-            DialogWindowKind::Remotes => (580.0, 440.0),
-            DialogWindowKind::InteractiveRebase => (600.0, 520.0),
-            DialogWindowKind::CommitCompare => (620.0, 500.0),
+            DialogWindowKind::Remotes => (560.0, 340.0),
+            DialogWindowKind::InteractiveRebase => (580.0, 440.0),
+            DialogWindowKind::CommitCompare => (600.0, 440.0),
             DialogWindowKind::RevisionBrowser => (840.0, 560.0),
-            DialogWindowKind::BranchFilter => (440.0, 460.0),
-            DialogWindowKind::ResetMode => (480.0, 360.0),
-            DialogWindowKind::TextPrompt => (480.0, 220.0),
+            DialogWindowKind::BranchFilter => (440.0, 380.0),
+            DialogWindowKind::ResetMode => (460.0, 336.0),
+            DialogWindowKind::TextPrompt => {
+                let has_second_row = match self.modals.pending_prompt.as_ref() {
+                    Some(PendingTextPrompt::NewBranch { .. })
+                    | Some(PendingTextPrompt::RenameProjectEntry { .. })
+                    | Some(PendingTextPrompt::CloneRepository) => true,
+                    Some(PendingTextPrompt::ShelveChanges { paths }) => !paths.is_empty(),
+                    Some(PendingTextPrompt::SetBranchUpstream {
+                        current_upstream, ..
+                    }) => current_upstream.is_some(),
+                    Some(PendingTextPrompt::NewProjectFile { parent_dir })
+                    | Some(PendingTextPrompt::NewProjectFolder { parent_dir }) => {
+                        !parent_dir.is_empty()
+                    }
+                    _ => false,
+                };
+                if has_second_row {
+                    (460.0, 152.0)
+                } else {
+                    (460.0, 116.0)
+                }
+            }
         }
     }
 
@@ -7774,8 +7854,22 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         if let Some(&handle) = self.windows.dialogs.get(&kind) {
+            let (width_px, height_px) = self.dialog_window_size(kind);
+            let ui_scale = IntUiPalette::from_theme(Theme::global(cx)).ui_scale();
+            let max_size = cx.primary_display().map(|display| {
+                let bounds = display.bounds();
+                let w: f32 = bounds.size.width.into();
+                let h: f32 = bounds.size.height.into();
+                ((w * 0.92).round(), (h * 0.88).round())
+            });
+            let (win_w, win_h) = graft_ui_shell::components::scaled_native_dialog_size(
+                width_px, height_px, ui_scale, max_size,
+            );
             let reused = handle
                 .update(cx, |_, window, _| {
+                    if kind == DialogWindowKind::TextPrompt {
+                        window.resize(size(px(win_w), px(win_h)));
+                    }
                     window.activate_window();
                     window.refresh();
                 })

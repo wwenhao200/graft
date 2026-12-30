@@ -24,6 +24,7 @@ pub struct IntTextField {
     compact: bool,
     focused: bool,
     disabled: bool,
+    bg_color: Option<u32>,
     leading_icon: Option<&'static str>,
     leading_widget: Option<AnyElement>,
     trailing_extension: Option<AnyElement>,
@@ -41,6 +42,7 @@ impl IntTextField {
             compact: false,
             focused: false,
             disabled: false,
+            bg_color: None,
             leading_icon: None,
             leading_widget: None,
             trailing_extension: None,
@@ -64,6 +66,12 @@ impl IntTextField {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Overrides the resting input background (e.g. `t.combo_bg` inside dialogs per `comp-search.json`).
+    pub fn bg_color(mut self, color: u32) -> Self {
+        self.bg_color = Some(color);
         self
     }
 
@@ -187,7 +195,7 @@ impl RenderOnce for IntTextField {
             .bg(rgb(if self.disabled {
                 t.disabled_input_bg
             } else {
-                t.island_bg
+                self.bg_color.unwrap_or(t.island_bg)
             }))
             .border_1()
             .border_color(rgb(border_col))
@@ -255,6 +263,7 @@ pub struct IntTextArea {
     flex_fill: bool,
     focused: bool,
     disabled: bool,
+    bg_color: Option<u32>,
     monospace: bool,
     column_guide_chars: Option<usize>,
     palette: IntUiPalette,
@@ -269,6 +278,7 @@ impl IntTextArea {
             flex_fill: false,
             focused: false,
             disabled: false,
+            bg_color: None,
             monospace: false,
             column_guide_chars: None,
             palette: palette.clone(),
@@ -299,6 +309,12 @@ impl IntTextArea {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Overrides the resting input background (e.g. `t.combo_bg` inside dialogs per `comp-search.json`).
+    pub fn bg_color(mut self, color: u32) -> Self {
+        self.bg_color = Some(color);
         self
     }
 
@@ -378,7 +394,7 @@ impl RenderOnce for IntTextArea {
             .bg(rgb(if self.disabled {
                 t.disabled_input_bg
             } else {
-                t.island_bg
+                self.bg_color.unwrap_or(t.island_bg)
             }))
             .border_1()
             .border_color(rgb(border_col))

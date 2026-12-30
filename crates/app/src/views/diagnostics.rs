@@ -540,12 +540,12 @@ impl GraftWindow {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(p.s(8.0))
+                    .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32))
                             .child(export_btn)
                             .child(open_logs_btn)
                             .child(copy_btn),

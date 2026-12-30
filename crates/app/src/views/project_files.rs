@@ -792,25 +792,65 @@ pub(crate) fn build_git_status_kind_maps(
 
 impl GraftWindow {
     /// Syncs the active file tab's `selected_line` to the current in-file find match.
-    pub(crate) fn sync_file_viewer_find_selection(&mut self) {
+    /// Collect matching 1-based line numbers for `active_path`, reading live text from
+    /// `self.file_editor.editor` whenever the active file is editor-backed so we never retain
+    /// a duplicate `Vec<String>` copy in `tab.content`.
+    fn collect_file_viewer_find_matches(
+        &self,
+        active_path: &str,
+        cx: &Context<Self>,
+    ) -> Result<Vec<usize>, String> {
+        let query = &self.file_find.query;
+        let case_sensitive = self.file_find.case_sensitive;
+        let use_regex = self.file_find.regex;
+        let editor_backed = self.file_editor.path.as_deref() == Some(active_path)
+            || self.file_editor.loaded_path.as_deref() == Some(active_path);
+        if editor_backed && let Some(ed) = self.file_editor.editor.as_ref() {
+            let live_lines: Vec<String> = ed
+                .read(cx)
+                .value()
+                .lines()
+                .map(|l| l.trim_end_matches('\r').to_string())
+                .collect();
+            return find_matching_line_numbers_with_options(
+                &live_lines,
+                query,
+                case_sensitive,
+                use_regex,
+            );
+        }
+        if let Some(tab) = self
+            .center_tabs
+            .files
+            .iter()
+            .find(|t| t.rel_path == active_path)
+            && let FileViewerContent::Text { lines, .. } = &tab.content
+        {
+            return find_matching_line_numbers_with_options(
+                lines,
+                query,
+                case_sensitive,
+                use_regex,
+            );
+        }
+        Ok(Vec::new())
+    }
+
+    pub(crate) fn sync_file_viewer_find_selection(&mut self, cx: &Context<Self>) {
         let crate::workbench::CenterTab::File(active_path) = &self.center_tabs.active else {
             return;
         };
         let active_path = active_path.clone();
-        let query = self.file_find.query.clone();
-        let case_sensitive = self.file_find.case_sensitive;
-        let use_regex = self.file_find.regex;
+        let matches = self
+            .collect_file_viewer_find_matches(&active_path, cx)
+            .unwrap_or_default();
         let mut target_line = None;
         if let Some(tab) = self
             .center_tabs
             .files
             .iter_mut()
             .find(|t| t.rel_path == active_path)
-            && let FileViewerContent::Text { lines, .. } = &tab.content
         {
-            let matches =
-                find_matching_line_numbers_with_options(lines, &query, case_sensitive, use_regex)
-                    .unwrap_or_default();
             if matches.is_empty() {
                 self.file_find.match_idx = 0;
             } else {
@@ -827,40 +867,33 @@ impl GraftWindow {
     }
 
     /// Steps forward (`delta > 0`) or backward (`delta < 0`) through in-file find matches.
-    pub(crate) fn step_file_viewer_find(&mut self, delta: isize) {
+    pub(crate) fn step_file_viewer_find(&mut self, delta: isize, cx: &Context<Self>) {
         let crate::workbench::CenterTab::File(active_path) = &self.center_tabs.active else {
             return;
         };
         let active_path = active_path.clone();
-        let query = self.file_find.query.clone();
-        let case_sensitive = self.file_find.case_sensitive;
-        let use_regex = self.file_find.regex;
-        let mut target_line = None;
+        let matches = self
+            .collect_file_viewer_find_matches(&active_path, cx)
+            .unwrap_or_default();
+        if matches.is_empty() {
+            self.file_find.match_idx = 0;
+            return;
+        }
+        let len = matches.len() as isize;
+        let cur = (self.file_find.match_idx % matches.len()) as isize;
+        let next = (cur + delta).rem_euclid(len) as usize;
+        self.file_find.match_idx = next;
+        let target_line = matches[next];
         if let Some(tab) = self
             .center_tabs
             .files
             .iter_mut()
             .find(|t| t.rel_path == active_path)
-            && let FileViewerContent::Text { lines, .. } = &tab.content
         {
-            let matches =
-                find_matching_line_numbers_with_options(lines, &query, case_sensitive, use_regex)
-                    .unwrap_or_default();
-            if matches.is_empty() {
-                self.file_find.match_idx = 0;
-                return;
-            }
-            let len = matches.len() as isize;
-            let cur = (self.file_find.match_idx % matches.len()) as isize;
-            let next = (cur + delta).rem_euclid(len) as usize;
-            self.file_find.match_idx = next;
-            tab.selected_line = Some(matches[next]);
-            target_line = Some(matches[next]);
+            tab.selected_line = Some(target_line);
         }
-        if let Some(ln) = target_line {
-            self.file_viewer_scroll_handle
-                .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
-        }
+        self.file_viewer_scroll_handle
+            .scroll_to_item(target_line.saturating_sub(1), ScrollStrategy::Center);
     }
 
     /// Open Find (or Find & Replace) bar in the active File Editor tab.
@@ -880,7 +913,7 @@ impl GraftWindow {
             .read(cx)
             .focus_handle(cx)
             .focus(window, cx);
-        self.sync_file_viewer_find_selection();
+        self.sync_file_viewer_find_selection(cx);
         cx.notify();
     }
 
@@ -1017,7 +1050,7 @@ impl GraftWindow {
                         updated
                     };
                 }
-                self.sync_file_viewer_find_selection();
+                self.sync_file_viewer_find_selection(cx);
                 self.push_toast(
                     translate("file_viewer.replace"),
                     format!("{count} {}", translate("file_viewer.replaced_toast")),
@@ -1649,31 +1682,7 @@ impl GraftWindow {
         let lang = detect_language(Path::new(rel_path), text.lines().next())
             .gpui_language_name()
             .unwrap_or("text");
-        if let Some(tab) = self
-            .center_tabs
-            .files
-            .iter_mut()
-            .find(|t| t.rel_path == rel_path)
-            && let FileViewerContent::Text {
-                lines,
-                total_lines,
-                truncated,
-                ..
-            } = &mut tab.content
-            && lines.is_empty()
-            && *total_lines > 0
-        {
-            let mut count = 0usize;
-            for line in text.lines() {
-                if count < MAX_VIEWER_LINES {
-                    lines.push(line.trim_end_matches('\r').to_string());
-                }
-                count += 1;
-            }
-            lines.shrink_to_fit();
-            *total_lines = count;
-            *truncated = count > MAX_VIEWER_LINES;
-        }
+        let total_line_count = text.lines().count();
         let file_editor = self.ensure_file_editor(window, cx);
         self.file_editor.syncing = true;
         file_editor.update(cx, |ed, cx| {
@@ -1683,6 +1692,27 @@ impl GraftWindow {
         self.file_editor.syncing = false;
         self.file_editor.loaded_path = Some(rel_path.to_string());
         self.file_editor.crlf = uses_crlf;
+        // Once `EditorState` owns the active file's Rope + incremental highlighter, drop the
+        // redundant per-line `Vec<String>` and `HighlightedLines` from `tab.content` so we never
+        // hold two full copies of the file and syntax tokens in RAM simultaneously.
+        if let Some(tab) = self
+            .center_tabs
+            .files
+            .iter_mut()
+            .find(|t| t.rel_path == rel_path)
+            && let FileViewerContent::Text {
+                lines,
+                syntax_lines,
+                total_lines,
+                truncated,
+            } = &mut tab.content
+        {
+            lines.clear();
+            lines.shrink_to_fit();
+            *syntax_lines = HighlightedLines::default();
+            *total_lines = total_line_count;
+            *truncated = total_line_count > MAX_VIEWER_LINES;
+        }
     }
 
     /// Enter inline edit mode for an open `CenterTab::File(path)` tab, preserving scroll and
@@ -1857,51 +1887,27 @@ impl GraftWindow {
         let path_select = tab.rel_path.clone();
         let path_edit_btn = tab.rel_path.clone();
 
-        let selected_line_text: Option<String> = match (&tab.content, selected_line) {
-            (FileViewerContent::Text { lines, .. }, Some(ln)) if ln >= 1 => {
-                lines.get(ln - 1).cloned()
+        let selected_line_text: Option<String> = match selected_line {
+            Some(ln) if ln >= 1 => {
+                if editor_backed && let Some(ed) = self.file_editor.editor.as_ref() {
+                    ed.read(cx)
+                        .value()
+                        .lines()
+                        .nth(ln - 1)
+                        .map(|l| l.trim_end_matches('\r').to_string())
+                } else if let FileViewerContent::Text { lines, .. } = &tab.content {
+                    lines.get(ln - 1).cloned()
+                } else {
+                    None
+                }
             }
             _ => None,
         };
 
         let (find_matches, find_regex_invalid): (Vec<usize>, bool) = if self.file_find.open {
-            if is_editing {
-                let live_lines: Vec<String> = self
-                    .file_editor
-                    .editor
-                    .as_ref()
-                    .map(|ed| {
-                        ed.read(cx)
-                            .value()
-                            .lines()
-                            .map(|l| l.trim_end_matches('\r').to_string())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                match find_matching_line_numbers_with_options(
-                    &live_lines,
-                    &self.file_find.query,
-                    self.file_find.case_sensitive,
-                    self.file_find.regex,
-                ) {
-                    Ok(m) => (m, false),
-                    Err(_) => (Vec::new(), true),
-                }
-            } else {
-                match &tab.content {
-                    FileViewerContent::Text { lines, .. } => {
-                        match find_matching_line_numbers_with_options(
-                            lines,
-                            &self.file_find.query,
-                            self.file_find.case_sensitive,
-                            self.file_find.regex,
-                        ) {
-                            Ok(m) => (m, false),
-                            Err(_) => (Vec::new(), true),
-                        }
-                    }
-                    _ => (Vec::new(), false),
-                }
+            match self.collect_file_viewer_find_matches(&tab.rel_path, cx) {
+                Ok(m) => (m, false),
+                Err(_) => (Vec::new(), true),
             }
         } else {
             (Vec::new(), false)
@@ -2734,7 +2740,7 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.file_find.case_sensitive = !this.file_find.case_sensitive;
                                     this.file_find.match_idx = 0;
-                                    this.sync_file_viewer_find_selection();
+                                    this.sync_file_viewer_find_selection(cx);
                                     cx.notify();
                                 })),
                         )
@@ -2750,7 +2756,7 @@ impl GraftWindow {
                                     cx.stop_propagation();
                                     this.file_find.regex = !this.file_find.regex;
                                     this.file_find.match_idx = 0;
-                                    this.sync_file_viewer_find_selection();
+                                    this.sync_file_viewer_find_selection(cx);
                                     cx.notify();
                                 })),
                         )
@@ -2775,7 +2781,7 @@ impl GraftWindow {
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.step_file_viewer_find(-1);
+                                    this.step_file_viewer_find(-1, cx);
                                     cx.notify();
                                 })),
                         )
@@ -2784,7 +2790,7 @@ impl GraftWindow {
                                 .compact()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.step_file_viewer_find(1);
+                                    this.step_file_viewer_find(1, cx);
                                     cx.notify();
                                 })),
                         )

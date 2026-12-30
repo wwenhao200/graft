@@ -26,6 +26,153 @@ impl IntBannerKind {
             Self::Success => "icons/ui/success.svg",
         }
     }
+
+    /// Renders an official JetBrains Int UI two-tone `16×16` filled status icon
+    /// (`comp-notification.json`: `status / info`, `status / warning`, `status / error`, `status / success`).
+    pub fn render_status_icon(self, p: &IntUiPalette) -> AnyElement {
+        let t = p.tokens;
+        let is_dark = p.is_dark();
+        match self {
+            Self::Info => {
+                let circle_bg = if is_dark { 0x3574F0 } else { 0x4682FA };
+                div()
+                    .w(p.s(16.0))
+                    .h(p.s(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(p.s(14.0))
+                            .h(p.s(14.0))
+                            .rounded_full()
+                            .bg(rgb(circle_bg))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(p.s(1.5))
+                            .child(
+                                div()
+                                    .w(p.s(2.0))
+                                    .h(p.s(2.0))
+                                    .rounded_full()
+                                    .bg(rgb(t.accent_fg)),
+                            )
+                            .child(
+                                div()
+                                    .w(p.s(1.8))
+                                    .h(p.s(5.0))
+                                    .rounded(p.s(1.0))
+                                    .bg(rgb(t.accent_fg)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Self::Warning => {
+                let tri_bg = if is_dark { 0xF2C55C } else { 0xFFAF0F };
+                let glyph_fg = if is_dark { 0x5E4D33 } else { t.accent_fg };
+                div()
+                    .relative()
+                    .w(p.s(16.0))
+                    .h(p.s(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(p.icon("icons/ui/warning-triangle.svg", IconSize::Md, tri_bg))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .pt(p.s(3.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(p.s(1.2))
+                            .child(
+                                div()
+                                    .w(p.s(1.8))
+                                    .h(p.s(4.6))
+                                    .rounded(p.s(1.0))
+                                    .bg(rgb(glyph_fg)),
+                            )
+                            .child(
+                                div()
+                                    .w(p.s(1.8))
+                                    .h(p.s(1.8))
+                                    .rounded_full()
+                                    .bg(rgb(glyph_fg)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Self::Error => {
+                let circle_bg = if is_dark { 0xDB5C5C } else { 0xE55765 };
+                div()
+                    .w(p.s(16.0))
+                    .h(p.s(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(p.s(14.0))
+                            .h(p.s(14.0))
+                            .rounded_full()
+                            .bg(rgb(circle_bg))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(p.s(1.5))
+                            .child(
+                                div()
+                                    .w(p.s(1.8))
+                                    .h(p.s(5.0))
+                                    .rounded(p.s(1.0))
+                                    .bg(rgb(t.accent_fg)),
+                            )
+                            .child(
+                                div()
+                                    .w(p.s(2.0))
+                                    .h(p.s(2.0))
+                                    .rounded_full()
+                                    .bg(rgb(t.accent_fg)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            Self::Success => div()
+                .w(p.s(16.0))
+                .h(p.s(16.0))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(p.s(14.0))
+                        .h(p.s(14.0))
+                        .rounded_full()
+                        .bg(rgb(t.success))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path("icons/ui/check.svg")
+                                .size(p.s(10.0))
+                                .text_color(rgb(t.accent_fg))
+                                .flex_shrink_0(),
+                        ),
+                )
+                .into_any_element(),
+        }
+    }
 }
 
 /// Int UI inline notification banner (`8px` radius inline card or borderless docked strip,
@@ -114,8 +261,7 @@ impl IntBanner {
 impl RenderOnce for IntBanner {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let t = self.palette.tokens;
-        let (bg, border, icon_col) = self.resolved_colors();
-        let icon_path = self.kind.icon_path();
+        let (bg, border, _icon_col) = self.resolved_colors();
 
         let p = &self.palette;
         let action_el = self.action_label.map(|label| {
@@ -172,7 +318,7 @@ impl RenderOnce for IntBanner {
                     .flex()
                     .items_center()
                     .gap(p.s(8.0))
-                    .child(p.icon(icon_path, IconSize::Md, icon_col))
+                    .child(self.kind.render_status_icon(p))
                     .child(
                         div()
                             .flex_1()

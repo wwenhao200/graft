@@ -122,19 +122,24 @@ impl IntButton {
         let t = self.palette.tokens;
         let is_dark = self.palette.is_dark();
         if self.disabled {
-            let (bg, border) = match self.variant {
-                IntButtonVariant::Ghost => (None, None),
-                IntButtonVariant::Secondary | IntButtonVariant::Toggle(_) => (
-                    if is_dark { None } else { Some(t.disabled_bg) },
-                    Some(t.disabled_border),
-                ),
-                IntButtonVariant::Primary | IntButtonVariant::Danger => (Some(t.disabled_bg), None),
+            let (bg, fg, border) = match self.variant {
+                IntButtonVariant::Ghost => (None, t.disabled_fg, None),
+                IntButtonVariant::Secondary
+                | IntButtonVariant::Toggle(_)
+                | IntButtonVariant::Primary
+                | IntButtonVariant::Danger => {
+                    if is_dark {
+                        (Some(t.control_border), 0x868A91, None)
+                    } else {
+                        (Some(t.disabled_bg), t.disabled_fg, None)
+                    }
+                }
             };
             return ResolvedButtonStyle {
                 bg,
                 hover_bg: None,
-                pressed_bg: t.disabled_bg,
-                fg: t.disabled_fg,
+                pressed_bg: bg.unwrap_or(t.disabled_bg),
+                fg,
                 border,
                 hover_border: None,
                 pressed_border: None,
@@ -1032,20 +1037,32 @@ mod tests {
             let p = IntUiPalette::from_mode(mode);
             let t = p.tokens;
 
+            let expected_dis_bg = if mode == IntUiMode::Dark {
+                t.control_border
+            } else {
+                t.disabled_bg
+            };
+            let expected_dis_fg = if mode == IntUiMode::Dark {
+                0x868A91
+            } else {
+                t.disabled_fg
+            };
+
             let prim_dis = IntButton::new("p", "Commit", &p)
                 .variant(IntButtonVariant::Primary)
                 .disabled(true);
             let s = prim_dis.resolved_style();
-            assert_eq!(s.bg, Some(t.disabled_bg));
-            assert_eq!(s.fg, t.disabled_fg);
+            assert_eq!(s.bg, Some(expected_dis_bg));
+            assert_eq!(s.fg, expected_dis_fg);
             assert_eq!(s.border, None);
 
             let sec_dis = IntButton::new("sd", "Apply", &p)
                 .variant(IntButtonVariant::Secondary)
                 .disabled(true);
             let s = sec_dis.resolved_style();
-            assert_eq!(s.fg, t.disabled_fg);
-            assert_eq!(s.border, Some(t.disabled_border));
+            assert_eq!(s.bg, Some(expected_dis_bg));
+            assert_eq!(s.fg, expected_dis_fg);
+            assert_eq!(s.border, None);
 
             let ghost_dis = IntButton::new("g", "Cancel", &p)
                 .variant(IntButtonVariant::Ghost)

@@ -226,6 +226,10 @@ const ICON_ENTRIES: &[(&str, &[u8])] = &[
         include_bytes!("../../../assets/icons/ui/warning.svg"),
     ),
     (
+        "icons/ui/warning-triangle.svg",
+        include_bytes!("../../../assets/icons/ui/warning-triangle.svg"),
+    ),
+    (
         "icons/ui/error.svg",
         include_bytes!("../../../assets/icons/ui/error.svg"),
     ),

@@ -693,18 +693,22 @@ impl GraftWindow {
                 .unwrap_or(SettingsCategory::Appearance)
         };
 
+        // Official Int UI `04-spacing.json` & `comp-dialog.json`:
+        // - Labelled input/dropdown row: 40px height (28px control + 6px top/bottom inset), 0px extra gap between related rows.
+        // - Group header (`comp-group-header.json`): 28px height, 13px/16px Medium text + 1px hairline separator.
         let form_row = |label: String, control: AnyElement| {
             div()
                 .w_full()
-                .min_h(p.s(32.0))
+                .h(p.s(40.0))
                 .flex()
                 .items_center()
-                .gap(p.s(16.0))
+                .gap(p.s(12.0))
                 .child(
                     div()
-                        .w(p.s(168.0))
+                        .w(p.s(132.0))
                         .flex_shrink_0()
                         .text_size(p.font(13.0))
+                        .line_height(p.line_height(16.0))
                         .text_color(rgb(t.text_primary))
                         .child(label),
                 )
@@ -716,6 +720,24 @@ impl GraftWindow {
                         .items_center()
                         .child(control),
                 )
+        };
+        let group_header = |title: String| {
+            div()
+                .w_full()
+                .h(p.s(28.0))
+                .flex()
+                .items_center()
+                .gap(p.s(8.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(p.font(13.0))
+                        .line_height(p.line_height(16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(t.text_primary))
+                        .child(title),
+                )
+                .child(div().flex_1().h(px(1.0)).bg(rgb(t.hairline_border)))
         };
 
         type DropdownOptionItem = (
@@ -1067,49 +1089,61 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(p.s(12.0))
-                    .child(form_row(translate("settings.theme"), theme_ctrl))
-                    .child(form_row(translate("settings.language"), lang_ctrl))
-                    .child(form_row(translate("settings.ui_zoom"), zoom_ctrl))
-                    .child(form_row(
-                        translate("settings.ui_font_family"),
-                        ui_family_ctrl,
-                    ))
-                    .child(form_row(translate("settings.ui_font_size"), ui_font_ctrl))
-                    .child(form_row(translate("settings.density"), density_ctrl))
-                    .child(form_row(
-                        translate("settings.open_project_in"),
-                        open_project_ctrl,
-                    ))
                     .child(
                         div()
-                            .id("set-confirm-before-exit-row")
-                            .min_h(p.s(28.0))
                             .flex()
-                            .items_center()
-                            .gap(p.s(8.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.update_settings_draft(
-                                    |d| {
-                                        d.confirm_before_exit = !d.confirm_before_exit;
-                                    },
-                                    Some(window),
-                                    cx,
-                                );
-                            }))
-                            .child(IntCheckbox::new(
-                                "set-confirm-before-exit",
-                                confirm_exit_state,
-                                p,
+                            .flex_col()
+                            .child(form_row(translate("settings.theme"), theme_ctrl))
+                            .child(form_row(translate("settings.language"), lang_ctrl))
+                            .child(form_row(translate("settings.ui_zoom"), zoom_ctrl))
+                            .child(form_row(
+                                translate("settings.ui_font_family"),
+                                ui_family_ctrl,
+                            ))
+                            .child(form_row(translate("settings.ui_font_size"), ui_font_ctrl))
+                            .child(form_row(translate("settings.density"), density_ctrl)),
+                    )
+                    .child(
+                        div()
+                            .pt(p.s(graft_ui_shell::FORM_GROUP_GAP_PX as f32))
+                            .flex()
+                            .flex_col()
+                            .child(group_header(translate("settings.group_system")))
+                            .child(form_row(
+                                translate("settings.open_project_in"),
+                                open_project_ctrl,
                             ))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(p.font(13.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .child(translate("settings.confirm_before_exit")),
+                                    .id("set-confirm-before-exit-row")
+                                    .h(p.s(32.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.update_settings_draft(
+                                            |d| {
+                                                d.confirm_before_exit = !d.confirm_before_exit;
+                                            },
+                                            Some(window),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(IntCheckbox::new(
+                                        "set-confirm-before-exit",
+                                        confirm_exit_state,
+                                        p,
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(p.font(13.0))
+                                            .line_height(p.line_height(16.0))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("settings.confirm_before_exit")),
+                                    ),
                             ),
                     )
                     .into_any_element()
@@ -1128,11 +1162,10 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(p.s(8.0))
                     .child(
                         div()
                             .id("set-notif-balloon-row")
-                            .min_h(p.s(28.0))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1151,6 +1184,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(t.text_primary))
                                     .whitespace_nowrap()
                                     .child(translate("settings.notifications_balloon")),
@@ -1159,7 +1193,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("set-notif-system-row")
-                            .min_h(p.s(28.0))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1178,6 +1212,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(t.text_primary))
                                     .whitespace_nowrap()
                                     .child(translate("settings.notifications_system")),
@@ -1251,7 +1286,6 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(p.s(12.0))
                     .child(form_row(
                         translate("settings.editor_font_family"),
                         code_family_ctrl,
@@ -1262,15 +1296,18 @@ impl GraftWindow {
                     ))
                     .child(
                         div()
+                            .pt(p.s(4.0))
+                            .pb(p.s(12.0))
                             .text_size(p.font(12.0))
+                            .line_height(p.line_height(16.0))
                             .text_color(rgb(t.text_muted))
                             .child(translate("settings.editor_font_hint")),
                     )
                     .child(
                         div()
-                            .p(p.s(10.0))
+                            .p(p.s(12.0))
                             .rounded(p.s(6.0))
-                            .bg(rgb(t.panel_surface))
+                            .bg(rgb(t.island_bg))
                             .border_1()
                             .border_color(rgb(t.hairline_border))
                             .flex()
@@ -1368,14 +1405,18 @@ impl GraftWindow {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(p.s(12.0))
                     .child(form_row(
                         translate("settings.git_log_placement"),
                         placement_ctrl,
                     ))
-                    .child(form_row(
-                        translate("settings.auto_refresh"),
-                        IntCheckbox::new("set-auto-refresh", auto_check, p)
+                    .child(
+                        div()
+                            .id("set-auto-refresh-row")
+                            .h(p.s(32.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.update_settings_draft(
                                     |d| d.auto_refresh = !d.auto_refresh,
@@ -1383,59 +1424,129 @@ impl GraftWindow {
                                     cx,
                                 );
                             }))
-                            .into_any_element(),
-                    ))
-                    .child(form_row(
-                        translate("changes.group_by_dir"),
-                        IntCheckbox::new("set-changes-tree", tree_check, p)
+                            .child(IntCheckbox::new("set-auto-refresh", auto_check, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(translate("settings.auto_refresh")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-changes-tree-row")
+                            .h(p.s(32.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_changes_tree_view(cx);
                             }))
-                            .into_any_element(),
-                    ))
+                            .child(IntCheckbox::new("set-changes-tree", tree_check, p))
+                            .child(
+                                div()
+                                    .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(translate("changes.group_by_dir")),
+                            ),
+                    )
                     .child(
                         div()
-                            .w_full()
-                            .h(px(1.0))
-                            .my(p.s(4.0))
-                            .bg(rgb(t.hairline_border)),
+                            .pt(p.s(graft_ui_shell::FORM_GROUP_GAP_PX as f32))
+                            .flex()
+                            .flex_col()
+                            .child(group_header(translate("settings.group_commit")))
+                            .child(
+                                div()
+                                    .id("set-commit-gpg-sign-row")
+                                    .h(p.s(32.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.update_settings_draft(
+                                            |d| d.commit_gpg_sign = !d.commit_gpg_sign,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(IntCheckbox::new(
+                                        "set-commit-gpg-sign",
+                                        gpg_sign_check,
+                                        p,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(13.0))
+                                            .line_height(p.line_height(16.0))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("changes.commit_gpg_sign")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("set-commit-check-todo-row")
+                                    .h(p.s(32.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.update_settings_draft(
+                                            |d| d.commit_check_todo = !d.commit_check_todo,
+                                            Some(window),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(IntCheckbox::new(
+                                        "set-commit-check-todo",
+                                        check_todo_state,
+                                        p,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(13.0))
+                                            .line_height(p.line_height(16.0))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("changes.opt_check_todo")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("set-commit-check-line-len-row")
+                                    .h(p.s(32.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(p.s(8.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.update_settings_draft(
+                                            |d| {
+                                                d.commit_check_line_length =
+                                                    !d.commit_check_line_length
+                                            },
+                                            Some(window),
+                                            cx,
+                                        );
+                                    }))
+                                    .child(IntCheckbox::new(
+                                        "set-commit-check-line-len",
+                                        check_line_len_state,
+                                        p,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(13.0))
+                                            .line_height(p.line_height(16.0))
+                                            .text_color(rgb(t.text_primary))
+                                            .child(translate("changes.opt_check_line_length")),
+                                    ),
+                            ),
                     )
-                    .child(form_row(
-                        translate("changes.commit_gpg_sign"),
-                        IntCheckbox::new("set-commit-gpg-sign", gpg_sign_check, p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.update_settings_draft(
-                                    |d| d.commit_gpg_sign = !d.commit_gpg_sign,
-                                    Some(window),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                    ))
-                    .child(form_row(
-                        translate("changes.opt_check_todo"),
-                        IntCheckbox::new("set-commit-check-todo", check_todo_state, p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.update_settings_draft(
-                                    |d| d.commit_check_todo = !d.commit_check_todo,
-                                    Some(window),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                    ))
-                    .child(form_row(
-                        translate("changes.opt_check_line_length"),
-                        IntCheckbox::new("set-commit-check-line-len", check_line_len_state, p)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.update_settings_draft(
-                                    |d| d.commit_check_line_length = !d.commit_check_line_length,
-                                    Some(window),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element(),
-                    ))
                     .into_any_element()
             }
             SettingsCategory::Worktrees => div()
@@ -1451,6 +1562,7 @@ impl GraftWindow {
                 )
                 .child(
                     IntTextField::new("set-wt-template-field", p)
+                        .bg_color(t.combo_bg)
                         .focused(
                             self.worktree_inputs
                                 .template_input
@@ -1461,9 +1573,9 @@ impl GraftWindow {
                 )
                 .child(
                     div()
-                        .p(p.s(10.0))
+                        .p(p.s(12.0))
                         .rounded(p.s(6.0))
-                        .bg(rgb(t.panel_surface))
+                        .bg(rgb(t.island_bg))
                         .border_1()
                         .border_color(rgb(t.hairline_border))
                         .flex()
@@ -1521,11 +1633,10 @@ impl GraftWindow {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(p.s(8.0))
                     .child(
                         div()
                             .id("set-diag-local-row")
-                            .min_h(p.s(28.0))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1544,6 +1655,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(t.text_primary))
                                     .child(translate("settings.diagnostics.local_enabled")),
                             ),
@@ -1551,8 +1663,8 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("set-diag-indicator-row")
-                            .pl(p.s(20.0))
-                            .min_h(p.s(28.0))
+                            .pl(p.s(graft_ui_shell::FORM_INDENT_PX as f32))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1577,6 +1689,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(if local_enabled {
                                         t.text_primary
                                     } else {
@@ -1587,16 +1700,15 @@ impl GraftWindow {
                     )
                     .child(
                         div()
-                            .pt(p.s(8.0))
-                            .text_size(p.font(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(t.text_secondary))
-                            .child(translate("settings.diagnostics.remote_section")),
+                            .pt(p.s(graft_ui_shell::FORM_GROUP_GAP_PX as f32))
+                            .child(group_header(translate(
+                                "settings.diagnostics.remote_section",
+                            ))),
                     )
                     .child(
                         div()
                             .id("set-diag-remote-row")
-                            .min_h(p.s(28.0))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1615,6 +1727,7 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(t.text_primary))
                                     .child(translate("settings.diagnostics.remote_enabled")),
                             ),
@@ -1622,8 +1735,8 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("set-diag-crashes-row")
-                            .pl(p.s(20.0))
-                            .min_h(p.s(26.0))
+                            .pl(p.s(graft_ui_shell::FORM_INDENT_PX as f32))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1644,9 +1757,10 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(p.font(12.0))
+                                    .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(if remote_enabled {
-                                        t.text_secondary
+                                        t.text_primary
                                     } else {
                                         t.disabled_fg
                                     }))
@@ -1656,8 +1770,8 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("set-diag-perf-row")
-                            .pl(p.s(20.0))
-                            .min_h(p.s(26.0))
+                            .pl(p.s(graft_ui_shell::FORM_INDENT_PX as f32))
+                            .h(p.s(32.0))
                             .flex()
                             .items_center()
                             .gap(p.s(8.0))
@@ -1681,9 +1795,10 @@ impl GraftWindow {
                             )
                             .child(
                                 div()
-                                    .text_size(p.font(12.0))
+                                    .text_size(p.font(13.0))
+                                    .line_height(p.line_height(16.0))
                                     .text_color(rgb(if remote_enabled {
-                                        t.text_secondary
+                                        t.text_primary
                                     } else {
                                         t.disabled_fg
                                     }))
@@ -1921,7 +2036,7 @@ impl GraftWindow {
             .native_window()
             .width(800.0)
             .height(560.0)
-            .card_bg(t.island_bg)
+            .card_bg(t.panel_surface)
             .header_bar(true)
             .flush_body()
             .flush_footer()
@@ -1934,7 +2049,9 @@ impl GraftWindow {
                     cx.notify();
                 }
             }))
-            // Two-Column Body (`210px` Int UI panel-surface sidebar + `island_bg` right pane)
+            // Official `int-ui-spec/comp-dialog.json` Two-Column Settings Layout:
+            // unified `t.panel_surface` (`#2B2D30` Dark / `#F7F8FA` Light) across title bar,
+            // sidebar, content pane, and footer separated by 1px `t.hairline_border`.
             .body(
                 div()
                     .flex_1()
@@ -1944,7 +2061,7 @@ impl GraftWindow {
                     .overflow_hidden()
                     .child(
                         div()
-                            .w(p.s(210.0))
+                            .w(p.s(220.0))
                             .h_full()
                             .flex_shrink_0()
                             .bg(rgb(t.panel_surface))
@@ -1954,16 +2071,15 @@ impl GraftWindow {
                             .flex_col()
                             .child(
                                 div()
-                                    .h(p.s(38.0))
-                                    .px(p.s(8.0))
-                                    .border_b_1()
-                                    .border_color(rgb(t.hairline_border))
+                                    .h(p.s(40.0))
+                                    .px(p.s(12.0))
                                     .flex()
                                     .items_center()
                                     .flex_shrink_0()
                                     .child(
                                         IntTextField::new("settings-search-field", p)
                                             .compact()
+                                            .bg_color(t.combo_bg)
                                             .focused(
                                                 self.settings_overlay
                                                     .search_input
@@ -1991,14 +2107,14 @@ impl GraftWindow {
                                     div()
                                         .id("settings-left-nav-scroll")
                                         .size_full()
-                                        .p(p.s(6.0))
+                                        .px(p.s(12.0))
+                                        .py(p.s(8.0))
                                         .flex()
                                         .flex_col()
-                                        .gap(p.s(2.0))
                                         .children(visible_categories.into_iter().map(|cat| {
                                             let selected = cat == active_cat;
                                             IntListRow::new(format!("set-cat-{cat:?}"), p)
-                                                .height(26)
+                                                .height(graft_ui_shell::ROW_HEIGHT_DEFAULT_PX)
                                                 .selected(selected, true)
                                                 .label(category_label(cat))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2016,23 +2132,23 @@ impl GraftWindow {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .bg(rgb(t.island_bg))
+                            .bg(rgb(t.panel_surface))
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .h(p.s(38.0))
-                                    .px(p.s(20.0))
-                                    .border_b_1()
-                                    .border_color(rgb(t.hairline_border))
-                                    .flex()
-                                    .items_center()
+                                    .pt(p.s(8.0))
+                                    .px(p.s(graft_ui_shell::DIALOG_PADDING_X_PX as f32))
                                     .flex_shrink_0()
                                     .child(
                                         div()
-                                            .text_size(p.font(14.0))
+                                            .h(p.s(28.0))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(p.font(13.0))
+                                            .line_height(p.line_height(16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(t.text_bright))
+                                            .text_color(rgb(t.text_primary))
                                             .child(category_label(active_cat)),
                                     ),
                             )
@@ -2041,24 +2157,24 @@ impl GraftWindow {
                                     div()
                                         .id("settings-right-scroll")
                                         .size_full()
-                                        .px(p.s(20.0))
-                                        .py(p.s(14.0))
+                                        .px(p.s(graft_ui_shell::DIALOG_PADDING_X_PX as f32))
+                                        .pt(p.s(8.0))
+                                        .pb(p.s(graft_ui_shell::DIALOG_PADDING_Y_PX as f32))
                                         .flex()
                                         .flex_col()
-                                        .gap(p.s(12.0))
                                         .child(right_body)
                                         .overflow_y_scrollbar(),
                                 ),
                             ),
                     ),
             )
-            // 48px Footer (`Reset to Defaults` left, OS-specific `OK / Cancel / Apply` right)
+            // 56px Dialog Footer per `int-ui-spec/comp-dialog.json` (`Reset to Defaults` left, OS-specific `OK / Cancel / Apply` right)
             .footer(
                 div()
-                    .h(p.s(48.0))
+                    .h(p.s(graft_ui_shell::DIALOG_FOOTER_HEIGHT_PX as f32))
                     .w_full()
-                    .px(p.s(16.0))
-                    .bg(rgb(t.popover_surface))
+                    .px(p.s(graft_ui_shell::DIALOG_PADDING_X_PX as f32))
+                    .bg(rgb(t.panel_surface))
                     .border_t_1()
                     .border_color(rgb(t.hairline_border))
                     .flex()
@@ -2291,6 +2407,7 @@ impl GraftWindow {
                     } else {
                         IntButtonVariant::Danger
                     })
+                    .focused(true)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.action_confirm_pending(cx);
                     })),
@@ -2324,94 +2441,68 @@ impl GraftWindow {
             CheckState::Unchecked
         };
 
-        IntModalDialog::new(
+        IntAlertDialog::new(
             "open-project-dialog",
             translate("open_project_modal.title"),
+            message,
             p,
         )
-        .width(460.0)
-        .on_close(cx.listener(|this, _, _, cx| {
+        .kind(IntAlertKind::Question)
+        .wide(true)
+        .on_cancel(cx.listener(|this, _, _, cx| {
             this.modals.pending_open_project = None;
             cx.notify();
         }))
-        .body(
+        .body_extra(
             div()
                 .w_full()
+                .font_family(p.mono_font.clone())
+                .text_size(p.font(11.0))
+                .text_color(rgb(t.text_muted))
+                .truncate()
+                .child(repo_path_str),
+        )
+        .checkbox(
+            div()
+                .id("open-project-dont-ask-row")
+                .pt(p.s(4.0))
+                .pb(p.s(2.0))
                 .flex()
-                .items_start()
-                .gap(p.s(12.0))
+                .items_center()
+                .gap(p.s(8.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(m) = this.modals.pending_open_project.as_mut() {
+                        m.dont_ask_again = !m.dont_ask_again;
+                        cx.notify();
+                    }
+                }))
+                .child(IntCheckbox::new(
+                    "chk-open-project-dont-ask",
+                    dont_ask_state,
+                    p,
+                ))
                 .child(
                     div()
-                        .w(p.s(32.0))
-                        .h(p.s(32.0))
-                        .rounded(p.s(8.0))
-                        .bg(rgb(t.hover_surface))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(p.icon("icons/ui/folder.svg", IconSize::Md, t.accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(p.s(8.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .text_size(p.font(13.0))
-                                .text_color(rgb(t.text_primary))
-                                .child(message),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .font_family(p.mono_font.clone())
-                                .text_size(p.font(11.0))
-                                .text_color(rgb(t.text_muted))
-                                .truncate()
-                                .child(repo_path_str),
-                        )
-                        .child(
-                            div()
-                                .id("open-project-dont-ask-row")
-                                .pt(p.s(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(p.s(8.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(m) = this.modals.pending_open_project.as_mut() {
-                                        m.dont_ask_again = !m.dont_ask_again;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(IntCheckbox::new(
-                                    "chk-open-project-dont-ask",
-                                    dont_ask_state,
-                                    p,
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(translate("open_project_modal.dont_ask")),
-                                ),
-                        ),
+                        .text_size(p.font(13.0))
+                        .line_height(p.line_height(16.0))
+                        .text_color(rgb(t.text_primary))
+                        .child(translate("open_project_modal.dont_ask")),
                 ),
         )
-        .footer(
-            IntButton::new("btn-open-project-cancel", translate("dialog.cancel"), p)
-                .variant(IntButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.modals.pending_open_project = None;
-                    cx.notify();
-                })),
+        .primary_action(
+            IntButton::new(
+                "btn-open-project-this-window",
+                translate("open_project_modal.this_window"),
+                p,
+            )
+            .variant(IntButtonVariant::Primary)
+            .focused(true)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.action_confirm_open_project(false, cx);
+            })),
         )
-        .footer(
+        .extra_action(
             IntButton::new(
                 "btn-open-project-new-window",
                 translate("open_project_modal.new_window"),
@@ -2422,21 +2513,19 @@ impl GraftWindow {
                 this.action_confirm_open_project(true, cx);
             })),
         )
-        .footer(
-            IntButton::new(
-                "btn-open-project-this-window",
-                translate("open_project_modal.this_window"),
-                p,
-            )
-            .variant(IntButtonVariant::Primary)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.action_confirm_open_project(false, cx);
-            })),
+        .secondary_action(
+            IntButton::new("btn-open-project-cancel", translate("dialog.cancel"), p)
+                .variant(IntButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.modals.pending_open_project = None;
+                    cx.notify();
+                })),
         )
         .into_any_element()
     }
 
-    /// IntelliJ IDEA-style "Confirm Exit" modal shown when closing the last open project window.
+    /// IntelliJ IDEA-style headless Alert Dialog (`int-ui-spec/comp-alert.json`) shown when
+    /// closing the last open project window.
     pub(crate) fn render_confirm_exit_modal(
         &self,
         p: &IntUiPalette,
@@ -2452,94 +2541,64 @@ impl GraftWindow {
             CheckState::Unchecked
         };
 
-        IntModalDialog::new(
+        IntAlertDialog::new(
             "confirm-exit-dialog",
             translate("confirm_exit_modal.title"),
+            translate("confirm_exit_modal.message"),
             p,
         )
-        .width(420.0)
-        .on_close(cx.listener(|this, _, _, cx| {
+        .kind(IntAlertKind::Question)
+        .on_cancel(cx.listener(|this, _, _, cx| {
             this.modals.pending_confirm_exit = None;
             cx.notify();
         }))
-        .body(
+        .checkbox(
             div()
-                .w_full()
+                .id("confirm-exit-dont-ask-row")
+                .pt(p.s(4.0))
+                .pb(p.s(2.0))
                 .flex()
-                .items_start()
-                .gap(p.s(12.0))
+                .items_center()
+                .gap(p.s(8.0))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(m) = this.modals.pending_confirm_exit.as_mut() {
+                        m.dont_ask_again = !m.dont_ask_again;
+                        cx.notify();
+                    }
+                }))
+                .child(IntCheckbox::new(
+                    "chk-confirm-exit-dont-ask",
+                    dont_ask_state,
+                    p,
+                ))
                 .child(
                     div()
-                        .w(p.s(32.0))
-                        .h(p.s(32.0))
-                        .rounded(p.s(8.0))
-                        .bg(rgb(t.hover_surface))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(p.icon("icons/ui/question.svg", IconSize::Md, t.accent)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(p.s(8.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .text_size(p.font(13.0))
-                                .text_color(rgb(t.text_primary))
-                                .child(translate("confirm_exit_modal.message")),
-                        )
-                        .child(
-                            div()
-                                .id("confirm-exit-dont-ask-row")
-                                .pt(p.s(4.0))
-                                .flex()
-                                .items_center()
-                                .gap(p.s(8.0))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(m) = this.modals.pending_confirm_exit.as_mut() {
-                                        m.dont_ask_again = !m.dont_ask_again;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(IntCheckbox::new(
-                                    "chk-confirm-exit-dont-ask",
-                                    dont_ask_state,
-                                    p,
-                                ))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .text_color(rgb(t.text_secondary))
-                                        .child(translate("confirm_exit_modal.dont_ask")),
-                                ),
-                        ),
+                        .text_size(p.font(13.0))
+                        .line_height(p.line_height(16.0))
+                        .text_color(rgb(t.text_primary))
+                        .child(translate("confirm_exit_modal.dont_ask")),
                 ),
         )
-        .footer(
-            IntButton::new("btn-confirm-exit-cancel", translate("dialog.cancel"), p)
-                .variant(IntButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.modals.pending_confirm_exit = None;
-                    cx.notify();
-                })),
-        )
-        .footer(
+        .primary_action(
             IntButton::new(
                 "btn-confirm-exit-ok",
                 translate("confirm_exit_modal.exit"),
                 p,
             )
             .variant(IntButtonVariant::Primary)
+            .focused(true)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.action_confirm_exit(window, cx);
             })),
+        )
+        .secondary_action(
+            IntButton::new("btn-confirm-exit-cancel", translate("dialog.cancel"), p)
+                .variant(IntButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.modals.pending_confirm_exit = None;
+                    cx.notify();
+                })),
         )
         .into_any_element()
     }
@@ -2664,98 +2723,99 @@ impl GraftWindow {
             ),
         ];
 
-        IntModalDialog::new("reset-mode-dialog", translate("reset_modal.title"), p)
-            .native_window()
-            .width(460.0)
-            .dismiss_on_backdrop(true)
-            .on_close(cx.listener(|this, _, _, cx| {
+        let cancel_btn = IntButton::new("btn-reset-cancel", translate("dialog.cancel"), p)
+            .variant(IntButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.modals.pending_reset = None;
                 cx.notify();
-            }))
-            .body(
-                div()
-                    .text_size(p.font(12.0))
-                    .text_color(rgb(t.text_muted))
-                    .truncate()
-                    .child(format!("{short_ref} · {}", modal.summary)),
-            )
-            .body(
-                div().flex().flex_col().gap(p.s(6.0)).children(
-                    options
-                        .into_iter()
-                        .enumerate()
-                        .map(|(idx, (mode, label, desc))| {
-                            let active = selected_mode == mode;
-                            let is_hard = mode == graft_git_core::ops::ResetMode::Hard;
-                            div()
-                                .id(SharedString::from(format!("reset-mode-opt-{idx}")))
-                                .w_full()
-                                .px(p.s(10.0))
-                                .py(p.s(8.0))
-                                .rounded(p.s(6.0))
-                                .border_1()
-                                .cursor_pointer()
-                                .when(active, |s| {
-                                    s.bg(rgb(t.selected_inactive)).border_color(rgb(if is_hard {
-                                        t.danger
-                                    } else {
-                                        t.accent
+            }));
+        let confirm_btn = IntButton::new("btn-reset-confirm", translate("reset_modal.confirm"), p)
+            .variant(if selected_mode == graft_git_core::ops::ResetMode::Hard {
+                IntButtonVariant::Danger
+            } else {
+                IntButtonVariant::Primary
+            })
+            .focused(true)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.modals.pending_reset = None;
+                this.action_reset_with_mode(target_ref_exec.clone(), selected_mode, cx);
+            }));
+
+        let mut dialog =
+            IntModalDialog::new("reset-mode-dialog", translate("reset_modal.title"), p)
+                .native_window()
+                .width(460.0)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.modals.pending_reset = None;
+                    cx.notify();
+                }))
+                .body(
+                    div()
+                        .text_size(p.font(12.0))
+                        .text_color(rgb(t.text_muted))
+                        .truncate()
+                        .child(format!("{short_ref} · {}", modal.summary)),
+                )
+                .body(
+                    div().flex().flex_col().gap(p.s(6.0)).children(
+                        options
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (mode, label, desc))| {
+                                let active = selected_mode == mode;
+                                let is_hard = mode == graft_git_core::ops::ResetMode::Hard;
+                                div()
+                                    .id(SharedString::from(format!("reset-mode-opt-{idx}")))
+                                    .w_full()
+                                    .px(p.s(10.0))
+                                    .py(p.s(8.0))
+                                    .rounded(p.s(6.0))
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .when(active, |s| {
+                                        s.bg(rgb(t.selected_inactive)).border_color(rgb(
+                                            if is_hard { t.danger } else { t.accent },
+                                        ))
+                                    })
+                                    .when(!active, |s| {
+                                        s.border_color(rgb(t.hairline_border))
+                                            .hover(move |h| h.bg(rgb(t.hover_surface)))
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(m) = this.modals.pending_reset.as_mut() {
+                                            m.mode = mode;
+                                            cx.notify();
+                                        }
                                     }))
-                                })
-                                .when(!active, |s| {
-                                    s.border_color(rgb(t.hairline_border))
-                                        .hover(move |h| h.bg(rgb(t.hover_surface)))
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.modals.pending_reset.as_mut() {
-                                        m.mode = mode;
-                                        cx.notify();
-                                    }
-                                }))
-                                .flex()
-                                .flex_col()
-                                .gap(p.s(2.0))
-                                .child(
-                                    div()
-                                        .text_size(p.font(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(if is_hard && active {
-                                            t.danger
-                                        } else {
-                                            t.text_bright
-                                        }))
-                                        .child(label),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(p.font(11.0))
-                                        .text_color(rgb(t.text_muted))
-                                        .child(desc),
-                                )
-                        }),
-                ),
-            )
-            .footer(
-                IntButton::new("btn-reset-cancel", translate("dialog.cancel"), p)
-                    .variant(IntButtonVariant::Secondary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.modals.pending_reset = None;
-                        cx.notify();
-                    })),
-            )
-            .footer(
-                IntButton::new("btn-reset-confirm", translate("reset_modal.confirm"), p)
-                    .variant(if selected_mode == graft_git_core::ops::ResetMode::Hard {
-                        IntButtonVariant::Danger
-                    } else {
-                        IntButtonVariant::Primary
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.modals.pending_reset = None;
-                        this.action_reset_with_mode(target_ref_exec.clone(), selected_mode, cx);
-                    })),
-            )
-            .into_any_element()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(p.s(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(p.font(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if is_hard && active {
+                                                t.danger
+                                            } else {
+                                                t.text_bright
+                                            }))
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(p.font(11.0))
+                                            .text_color(rgb(t.text_muted))
+                                            .child(desc),
+                                    )
+                            }),
+                    ),
+                );
+        if cfg!(target_os = "macos") {
+            dialog = dialog.footer(cancel_btn).footer(confirm_btn);
+        } else {
+            dialog = dialog.footer(confirm_btn).footer(cancel_btn);
+        }
+        dialog.into_any_element()
     }
 
     /// Push Options standalone native window body + footer supporting remote selection,
@@ -3674,12 +3734,12 @@ impl GraftWindow {
                 this.close_push_window(Some(window), cx);
             }));
 
-        // Flush IntelliJ-style footer bar: left Push tags + mode selector; right Cancel / Push split button
+        // Flush IntelliJ-style 56px footer bar per `int-ui-spec/comp-dialog.json`
         let footer_bar = div()
             .relative()
             .w_full()
-            .h(p.s(48.0))
-            .px(p.s(16.0))
+            .h(p.s(graft_ui_shell::DIALOG_FOOTER_HEIGHT_PX as f32))
+            .px(p.s(graft_ui_shell::DIALOG_PADDING_X_PX as f32))
             .border_t_1()
             .border_color(rgb(t.hairline_border))
             .flex()
@@ -3898,14 +3958,14 @@ impl GraftWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32))
                             .child(cancel_btn)
                             .child(push_split_btn)
                     } else {
                         div()
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32))
                             .child(push_split_btn)
                             .child(cancel_btn)
                     }),
@@ -3983,14 +4043,25 @@ impl GraftWindow {
         let t = p.tokens;
         let entries = modal.entries.clone();
         let total = entries.len();
-        IntModalDialog::new(
+        let cancel_btn = IntButton::new("btn-rebase-cancel", translate("dialog.cancel"), p)
+            .variant(IntButtonVariant::Secondary)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.modals.pending_rebase = None;
+                cx.notify();
+            }));
+        let start_btn = IntButton::new("btn-rebase-start", translate("rebase_modal.start"), p)
+            .variant(IntButtonVariant::Primary)
+            .focused(true)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.action_run_interactive_rebase(cx);
+            }));
+        let mut dialog = IntModalDialog::new(
             "interactive-rebase-dialog",
             translate("rebase_modal.title"),
             p,
         )
         .native_window()
         .width(560.0)
-        .dismiss_on_backdrop(true)
         .on_close(cx.listener(|this, _, _, cx| {
             this.modals.pending_rebase = None;
             cx.notify();
@@ -4004,9 +4075,9 @@ impl GraftWindow {
         .body(
             div()
                 .id("interactive-rebase-list")
+                .flex_1()
+                .min_h_0()
                 .w_full()
-                .min_h(p.s(120.0))
-                .max_h(p.s(300.0))
                 .flex()
                 .flex_col()
                 .gap(p.s(4.0))
@@ -4198,23 +4269,13 @@ impl GraftWindow {
                             ))
                         })
                 })),
-        )
-        .footer(
-            IntButton::new("btn-rebase-cancel", translate("dialog.cancel"), p)
-                .variant(IntButtonVariant::Secondary)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.modals.pending_rebase = None;
-                    cx.notify();
-                })),
-        )
-        .footer(
-            IntButton::new("btn-rebase-start", translate("rebase_modal.start"), p)
-                .variant(IntButtonVariant::Primary)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.action_run_interactive_rebase(cx);
-                })),
-        )
-        .into_any_element()
+        );
+        if cfg!(target_os = "macos") {
+            dialog = dialog.footer(cancel_btn).footer(start_btn);
+        } else {
+            dialog = dialog.footer(start_btn).footer(cancel_btn);
+        }
+        dialog.into_any_element()
     }
 
     /// Manage Remotes modal (`git remote add/set-url/rename/remove` + per-remote Fetch / Fetch & Prune).
@@ -4250,7 +4311,6 @@ impl GraftWindow {
             IntModalDialog::new("manage-remotes-dialog", translate("remotes_modal.title"), p)
                 .native_window()
                 .width(560.0)
-                .dismiss_on_backdrop(true)
                 .on_close(cx.listener(|this, _, _, cx| {
                     this.modals.pending_remotes = None;
                     cx.notify();
@@ -4258,6 +4318,8 @@ impl GraftWindow {
                 .body(
                     // IntelliJ IDEA Git Remotes bordered table card: [+ - edit] toolbar + [Name | URL] table
                     div()
+                        .flex_1()
+                        .min_h_0()
                         .w_full()
                         .rounded(p.s(4.0))
                         .border_1()
@@ -4455,9 +4517,9 @@ impl GraftWindow {
                         .child(
                             div()
                                 .id("manage-remotes-list")
+                                .flex_1()
+                                .min_h_0()
                                 .w_full()
-                                .min_h(p.s(140.0))
-                                .max_h(p.s(220.0))
                                 .flex()
                                 .flex_col()
                                 .overflow_scrollbar()
@@ -4613,7 +4675,7 @@ impl GraftWindow {
         let label_w = p.s(54.0);
         let mut define_dialog = IntModalDialog::new("define-remote-dialog", define_title, p)
             .width(440.0)
-            .dismiss_on_backdrop(true)
+            .header_bar(true)
             .on_close(cx.listener(|this, _, window, cx| {
                 if let Some(m) = this.modals.pending_remotes.as_mut() {
                     m.form_open = false;
@@ -4736,6 +4798,8 @@ impl GraftWindow {
             }))
             .body(
                 div()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
                     .flex()
                     .flex_col()
@@ -4743,6 +4807,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .w_full()
+                            .flex_shrink_0()
                             .p(p.s(8.0))
                             .rounded(p.s(4.0))
                             .border_1()
@@ -4777,8 +4842,9 @@ impl GraftWindow {
                     .child(
                         div()
                             .id("commit-compare-file-list")
+                            .flex_1()
+                            .min_h_0()
                             .w_full()
-                            .max_h(p.s(280.0))
                             .rounded(p.s(4.0))
                             .border_1()
                             .border_color(rgb(t.hairline_border))
@@ -4893,8 +4959,9 @@ impl GraftWindow {
             .body(
                 div()
                     .id("branch-filter-list")
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .max_h(p.s(300.0))
                     .rounded(p.s(4.0))
                     .border_1()
                     .border_color(rgb(t.hairline_border))
@@ -4979,47 +5046,41 @@ impl GraftWindow {
                                 }
                             })),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let cancel_btn =
+                            IntButton::new("btn-br-filter-cancel", translate("dialog.cancel"), p)
+                                .variant(IntButtonVariant::Secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.modals.branch_filter_modal = None;
+                                    cx.notify();
+                                }));
+                        let apply_btn = IntButton::new(
+                            "btn-br-filter-apply",
+                            translate("branch_filter.apply"),
+                            p,
+                        )
+                        .variant(IntButtonVariant::Primary)
+                        .focused(true)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(m) = this.modals.branch_filter_modal.take() {
+                                let mut chosen: Vec<String> = m.selected.into_iter().collect();
+                                chosen.sort();
+                                this.commit_log_filter.current_branch_only = false;
+                                this.commit_log_filter.branch_filter = None;
+                                this.commit_log_filter.multi_branch_filter = chosen;
+                                cx.notify();
+                            }
+                        }));
+                        let row = div()
                             .flex()
                             .items_center()
-                            .gap(p.s(6.0))
-                            .child(
-                                IntButton::new(
-                                    "btn-br-filter-cancel",
-                                    translate("dialog.cancel"),
-                                    p,
-                                )
-                                .variant(IntButtonVariant::Secondary)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.modals.branch_filter_modal = None;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                IntButton::new(
-                                    "btn-br-filter-apply",
-                                    translate("branch_filter.apply"),
-                                    p,
-                                )
-                                .variant(IntButtonVariant::Primary)
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if let Some(m) = this.modals.branch_filter_modal.take() {
-                                            let mut chosen: Vec<String> =
-                                                m.selected.into_iter().collect();
-                                            chosen.sort();
-                                            this.commit_log_filter.current_branch_only = false;
-                                            this.commit_log_filter.branch_filter = None;
-                                            this.commit_log_filter.multi_branch_filter = chosen;
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
-                    ),
+                            .gap(p.s(graft_ui_shell::BUTTON_GROUP_GAP_PX as f32));
+                        if cfg!(target_os = "macos") {
+                            row.child(cancel_btn).child(apply_btn)
+                        } else {
+                            row.child(apply_btn).child(cancel_btn)
+                        }
+                    }),
             )
             .into_any_element()
     }
@@ -5179,7 +5240,6 @@ impl GraftWindow {
         let mut dialog = IntModalDialog::new("text-prompt-dialog", title, p)
             .native_window()
             .width(460.0)
-            .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.modals.pending_prompt = None;
                 cx.notify();
@@ -5203,6 +5263,7 @@ impl GraftWindow {
                 .child(
                     div().flex_1().min_w_0().child(
                         IntTextField::new("text-prompt-input-wrap", p)
+                            .bg_color(t.combo_bg)
                             .focused(true)
                             .input(&self.modals.prompt_input),
                     ),
@@ -5288,6 +5349,7 @@ impl GraftWindow {
 
         let confirm_btn = IntButton::new("btn-prompt-confirm", confirm_label, p)
             .variant(IntButtonVariant::Primary)
+            .focused(true)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.submit_pending_prompt(cx);
             }));
@@ -5330,7 +5392,6 @@ impl GraftWindow {
             .height(540.0)
             .header_bar(true)
             .flush_body()
-            .dismiss_on_backdrop(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.modals.revision_browser = None;
                 cx.notify();

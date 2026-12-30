@@ -194,9 +194,9 @@ impl GraftWindow {
                                     .id(SharedString::from(format!(
                                         "uni-stage-line-{hunk_idx}-{line_idx}"
                                     )))
-                                    .w(px(13.0))
-                                    .h(px(15.0))
-                                    .rounded(px(2.0))
+                                    .w(p.code_s(13.0))
+                                    .h(p.code_s(15.0))
+                                    .rounded(p.code_s(2.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -234,9 +234,9 @@ impl GraftWindow {
                                         .id(SharedString::from(format!(
                                             "uni-revert-line-{hunk_idx}-{line_idx}"
                                         )))
-                                        .w(px(13.0))
-                                        .h(px(15.0))
-                                        .rounded(px(2.0))
+                                        .w(p.code_s(13.0))
+                                        .h(p.code_s(15.0))
+                                        .rounded(p.code_s(2.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()

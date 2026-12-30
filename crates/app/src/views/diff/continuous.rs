@@ -1312,8 +1312,7 @@ impl GraftWindow {
 
         let empty_spans: Vec<InlineSpan> = Vec::new();
         let (lw, rw) = if show_words {
-            pre.sbs_word_spans
-                .get(row_idx)
+            pre.row_word_spans(row_idx)
                 .map(|(a, b)| (a.as_slice(), b.as_slice()))
                 .unwrap_or((&empty_spans, &empty_spans))
         } else {

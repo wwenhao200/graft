@@ -587,16 +587,16 @@ impl RenderOnce for IntModalDialog {
                     .when(self.native_window, |el| {
                         el.flex_1().min_h_0().w_full().overflow_hidden()
                     })
-                    .px(p.s(16.0))
+                    .px(p.s(DIALOG_PADDING_X_PX as f32))
                     .pt(p.s(if self.header_bar || self.native_window {
                         DIALOG_PADDING_Y_PX as f32
                     } else {
-                        6.0
+                        8.0
                     }))
-                    .pb(p.s(12.0))
+                    .pb(p.s(16.0))
                     .flex()
                     .flex_col()
-                    .gap(p.s(10.0))
+                    .gap(p.s(12.0))
                     .children(self.body),
             );
         }
@@ -608,16 +608,14 @@ impl RenderOnce for IntModalDialog {
                 card = card.child(
                     div()
                         .flex_shrink_0()
-                        .px(p.s(16.0))
-                        .when(self.header_bar || self.native_window, |el| {
+                        .px(p.s(DIALOG_PADDING_X_PX as f32))
+                        .when(self.header_bar, |el| {
                             el.min_h(p.s(DIALOG_FOOTER_HEIGHT_PX as f32))
-                                .py(p.s(10.0))
+                                .py(p.s(12.0))
                                 .border_t_1()
                                 .border_color(rgb(t.hairline_border))
                         })
-                        .when(!self.header_bar && !self.native_window, |el| {
-                            el.pt(p.s(2.0)).pb(p.s(12.0))
-                        })
+                        .when(!self.header_bar, |el| el.pt(p.s(4.0)).pb(p.s(16.0)))
                         .flex()
                         .items_center()
                         .justify_end()
@@ -771,7 +769,7 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
             .child(
                 TitleBar::new()
                     .h(p.s(crate::DIALOG_TITLEBAR_HEIGHT_PX as f32))
-                    .bg(rgb(t.island_bg))
+                    .bg(rgb(t.panel_surface))
                     .border_b_1()
                     .border_color(rgb(t.hairline_border))
                     .when(!cfg!(target_os = "macos"), |el| {
@@ -1005,18 +1003,22 @@ pub fn alert_button_order(is_macos: bool) -> [AlertButtonSlot; 2] {
     }
 }
 
-/// Headless IntelliJ Int UI Alert Dialog (`370px` default / `440px` wide, `32×32` semantic icon,
-/// `15px SemiBold` title, `13px/18px` body, optional checkbox, OS-native button order).
+/// Headless IntelliJ Int UI Alert Dialog (`int-ui-spec/comp-alert.json`: `370px` default /
+/// `440px` wide, `28×28` semantic icon, `16px SemiBold` title, `13px/18px` body, optional
+/// detail line & checkbox, OS-native button order).
 #[derive(IntoElement)]
 pub struct IntAlertDialog {
     id: ElementId,
     title: SharedString,
     body: SharedString,
+    body_extra: Option<AnyElement>,
     kind: IntAlertKind,
     wide: bool,
+    dismiss_on_backdrop: bool,
     checkbox: Option<AnyElement>,
     primary_action: Option<AnyElement>,
     secondary_action: Option<AnyElement>,
+    extra_action: Option<AnyElement>,
     tertiary_action: Option<AnyElement>,
     on_cancel: Option<ClickHandler>,
     palette: IntUiPalette,
@@ -1033,11 +1035,14 @@ impl IntAlertDialog {
             id: id.into(),
             title: title.into(),
             body: body.into(),
+            body_extra: None,
             kind: IntAlertKind::Question,
             wide: false,
+            dismiss_on_backdrop: false,
             checkbox: None,
             primary_action: None,
             secondary_action: None,
+            extra_action: None,
             tertiary_action: None,
             on_cancel: None,
             palette: palette.clone(),
@@ -1054,6 +1059,17 @@ impl IntAlertDialog {
         self
     }
 
+    pub fn dismiss_on_backdrop(mut self, enabled: bool) -> Self {
+        self.dismiss_on_backdrop = enabled;
+        self
+    }
+
+    /// Optional extra content rendered directly beneath the body text (e.g. mono path).
+    pub fn body_extra(mut self, el: impl IntoElement) -> Self {
+        self.body_extra = Some(el.into_any_element());
+        self
+    }
+
     pub fn checkbox(mut self, el: impl IntoElement) -> Self {
         self.checkbox = Some(el.into_any_element());
         self
@@ -1066,6 +1082,12 @@ impl IntAlertDialog {
 
     pub fn secondary_action(mut self, el: impl IntoElement) -> Self {
         self.secondary_action = Some(el.into_any_element());
+        self
+    }
+
+    /// Optional middle action in 3-button alerts (e.g. "New Window" between Primary and Cancel).
+    pub fn extra_action(mut self, el: impl IntoElement) -> Self {
+        self.extra_action = Some(el.into_any_element());
         self
     }
 
@@ -1115,12 +1137,17 @@ impl RenderOnce for IntAlertDialog {
         };
 
         let mut primary = self.primary_action;
+        let mut extra = self.extra_action;
         let mut secondary = self.secondary_action;
-        let mut ordered_actions: Vec<AnyElement> = Vec::with_capacity(2);
-        for slot in alert_button_order(cfg!(target_os = "macos")) {
+        let mut ordered_actions: Vec<AnyElement> = Vec::with_capacity(3);
+        let is_macos = cfg!(target_os = "macos");
+        for slot in alert_button_order(is_macos) {
             match slot {
                 AlertButtonSlot::Primary => {
                     if let Some(el) = primary.take() {
+                        ordered_actions.push(el);
+                    }
+                    if !is_macos && let Some(el) = extra.take() {
                         ordered_actions.push(el);
                     }
                 }
@@ -1128,13 +1155,142 @@ impl RenderOnce for IntAlertDialog {
                     if let Some(el) = secondary.take() {
                         ordered_actions.push(el);
                     }
+                    if is_macos && let Some(el) = extra.take() {
+                        ordered_actions.push(el);
+                    }
                 }
             }
         }
+        if let Some(el) = extra.take() {
+            ordered_actions.push(el);
+        }
+
+        // Official Int UI `comp-alert.json`: 28×28 semantic icons
+        // (`questionDialog` / `infoDialog` filled blue `#4682FA`/`#3574F0`,
+        // `errorDialog` filled red `#E55765`, `warningDialog` amber warning triangle).
+        let semantic_icon: AnyElement = match self.kind {
+            IntAlertKind::Question => {
+                let circle_bg = if p.is_dark() { 0x4682FA } else { 0x3574F0 };
+                div()
+                    .w(p.s(28.0))
+                    .h(p.s(28.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(p.s(25.0))
+                            .h(p.s(25.0))
+                            .rounded_full()
+                            .bg(rgb(circle_bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(p.icon("icons/ui/question.svg", IconSize::Sm, t.accent_fg)),
+                    )
+                    .into_any_element()
+            }
+            IntAlertKind::Info => {
+                let circle_bg = if p.is_dark() { 0x4682FA } else { 0x3574F0 };
+                div()
+                    .w(p.s(28.0))
+                    .h(p.s(28.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(p.s(25.0))
+                            .h(p.s(25.0))
+                            .rounded_full()
+                            .bg(rgb(circle_bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(p.font(15.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(t.accent_fg))
+                            .child("i"),
+                    )
+                    .into_any_element()
+            }
+            IntAlertKind::Error => {
+                let circle_bg = 0xE55765;
+                div()
+                    .w(p.s(28.0))
+                    .h(p.s(28.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(p.s(25.0))
+                            .h(p.s(25.0))
+                            .rounded_full()
+                            .bg(rgb(circle_bg))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(p.font(15.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(t.accent_fg))
+                            .child("!"),
+                    )
+                    .into_any_element()
+            }
+            IntAlertKind::Warning => {
+                let tri_bg = if p.is_dark() { 0xF2C55C } else { 0xFFAF0F };
+                let glyph_fg = if p.is_dark() { 0x5E4D33 } else { t.accent_fg };
+                div()
+                    .relative()
+                    .w(p.s(28.0))
+                    .h(p.s(28.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path("icons/ui/warning-triangle.svg")
+                            .size(p.s(28.0))
+                            .text_color(rgb(tri_bg))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .pt(p.s(5.0))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(p.s(2.5))
+                            .child(
+                                div()
+                                    .w(p.s(2.8))
+                                    .h(p.s(8.0))
+                                    .rounded(p.s(1.4))
+                                    .bg(rgb(glyph_fg)),
+                            )
+                            .child(
+                                div()
+                                    .w(p.s(2.8))
+                                    .h(p.s(2.8))
+                                    .rounded_full()
+                                    .bg(rgb(glyph_fg)),
+                            ),
+                    )
+                    .into_any_element()
+            }
+        };
 
         let close_btn = self.on_cancel.as_ref().map(|cb| {
             let cb = Rc::clone(cb);
-            div().absolute().top(p.s(6.0)).right(p.s(6.0)).child(
+            div().absolute().top(p.s(8.0)).right(p.s(8.0)).child(
                 IntIconButton::new(
                     SharedString::from(format!("{}-close", self.id)),
                     "icons/ui/close.svg",
@@ -1160,7 +1316,7 @@ impl RenderOnce for IntAlertDialog {
             .shadow(p.overlay_shadow())
             .flex()
             .flex_col()
-            .gap(p.s(DIALOG_PADDING_Y_PX as f32))
+            .gap(p.s(18.0))
             .on_click(|_, _, cx| cx.stop_propagation())
             .when_some(close_btn, |el, btn| el.child(btn))
             .child(
@@ -1168,23 +1324,20 @@ impl RenderOnce for IntAlertDialog {
                     .w_full()
                     .flex()
                     .items_start()
-                    .gap(p.s(16.0))
-                    .child(p.icon(
-                        self.kind.icon_path(),
-                        IconSize::Xl,
-                        self.kind.icon_color(&t),
-                    ))
+                    .gap(p.s(12.0))
+                    .child(semantic_icon)
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .pr(p.s(18.0))
                             .flex()
                             .flex_col()
                             .gap(p.s(8.0))
                             .child(
                                 div()
-                                    .text_size(p.font(15.0))
-                                    .line_height(p.line_height(20.0))
+                                    .text_size(p.font(14.0))
+                                    .line_height(p.line_height(18.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(t.text_bright))
                                     .child(self.title),
@@ -1196,6 +1349,7 @@ impl RenderOnce for IntAlertDialog {
                                     .text_color(rgb(t.text_primary))
                                     .child(self.body),
                             )
+                            .when_some(self.body_extra, |el, extra| el.child(extra))
                             .when_some(self.checkbox, |el, cb| el.child(cb)),
                     ),
             )
@@ -1234,7 +1388,9 @@ impl RenderOnce for IntAlertDialog {
             .items_center()
             .justify_center();
 
-        if let Some(cb) = self.on_cancel {
+        if self.dismiss_on_backdrop
+            && let Some(cb) = self.on_cancel
+        {
             overlay = overlay.on_click(move |ev, window, cx| cb(ev, window, cx));
         } else {
             overlay = overlay.on_click(|_, _, cx| cx.stop_propagation());

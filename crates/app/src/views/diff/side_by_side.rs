@@ -285,7 +285,7 @@ impl GraftWindow {
                     && change_kind == Some(SbsChangeKind::Modified)
                 {
                     if let Some(cached_pair) =
-                        precomputed.and_then(|pre| pre.sbs_word_spans.get(row_idx))
+                        precomputed.and_then(|pre| pre.row_word_spans(row_idx))
                     {
                         cached_pair.clone()
                     } else {
@@ -662,9 +662,9 @@ impl GraftWindow {
                                             .id(SharedString::from(format!(
                                                 "sbs-stage-line-{hunk_idx}-{row_idx}"
                                             )))
-                                            .w(px(13.0))
-                                            .h(px(15.0))
-                                            .rounded(px(2.0))
+                                            .w(p.code_s(13.0))
+                                            .h(p.code_s(15.0))
+                                            .rounded(p.code_s(2.0))
                                             .flex()
                                             .items_center()
                                             .justify_center()
@@ -702,9 +702,9 @@ impl GraftWindow {
                                                 .id(SharedString::from(format!(
                                                     "sbs-revert-line-{hunk_idx}-{row_idx}"
                                                 )))
-                                                .w(px(13.0))
-                                                .h(px(15.0))
-                                                .rounded(px(2.0))
+                                                .w(p.code_s(13.0))
+                                                .h(p.code_s(15.0))
+                                                .rounded(p.code_s(2.0))
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
@@ -859,9 +859,9 @@ impl GraftWindow {
                     .child(
                         div()
                             .id(SharedString::from(format!("sbs-stage-hunk-{hunk_idx}")))
-                            .w(px(14.0))
-                            .h(px(16.0))
-                            .rounded(px(3.0))
+                            .w(p.code_s(14.0))
+                            .h(p.code_s(16.0))
+                            .rounded(p.code_s(3.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -890,9 +890,9 @@ impl GraftWindow {
                         row.child(
                             div()
                                 .id(SharedString::from(format!("sbs-revert-hunk-{hunk_idx}")))
-                                .w(px(14.0))
-                                .h(px(16.0))
-                                .rounded(px(3.0))
+                                .w(p.code_s(14.0))
+                                .h(p.code_s(16.0))
+                                .rounded(p.code_s(3.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1418,7 +1418,7 @@ impl GraftWindow {
             div()
                 .id("sbs-hscroll-bar")
                 .w_full()
-                .h(px(12.0))
+                .h(p.s(12.0))
                 .flex_shrink_0()
                 .flex()
                 .rounded_b(p.s(graft_ui_shell::ISLAND_RADIUS_PX as f32))

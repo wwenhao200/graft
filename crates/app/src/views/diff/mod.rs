@@ -53,28 +53,42 @@ pub(crate) struct DiffStats {
     pub deleted: usize,
 }
 
-/// Precomputed per-hunk Side-by-Side rows and word-level inline diff spans so `render()`
+/// Precomputed per-hunk Side-by-Side rows and sparse word-level inline diff spans so `render()`
 /// never re-runs alignment or word diffing on hover/scroll/selection frames.
 ///
-/// `old_word_map` / `new_word_map` store indices into `sbs_word_spans` instead of cloning
-/// each `Vec<InlineSpan>` a second time.
+/// Only modified rows (`Removed` paired with `Added`) are stored in `sbs_word_spans`, avoiding
+/// empty `(Vec, Vec)` allocations for unchanged lines in large files.
 #[derive(Debug, Clone)]
 pub(crate) struct DiffPrecomputedHunk {
     pub sbs_rows: Vec<graft_diff_engine::SideBySideRow>,
-    pub sbs_word_spans: Vec<(
-        Vec<graft_diff_engine::InlineSpan>,
-        Vec<graft_diff_engine::InlineSpan>,
-    )>,
+    pub sbs_word_spans: std::collections::HashMap<
+        usize,
+        (
+            Vec<graft_diff_engine::InlineSpan>,
+            Vec<graft_diff_engine::InlineSpan>,
+        ),
+    >,
     pub old_word_map: std::collections::HashMap<usize, usize>,
     pub new_word_map: std::collections::HashMap<usize, usize>,
 }
 
 impl DiffPrecomputedHunk {
     #[inline]
+    pub(crate) fn row_word_spans(
+        &self,
+        row_idx: usize,
+    ) -> Option<&(
+        Vec<graft_diff_engine::InlineSpan>,
+        Vec<graft_diff_engine::InlineSpan>,
+    )> {
+        self.sbs_word_spans.get(&row_idx)
+    }
+
+    #[inline]
     pub(crate) fn old_word_spans(&self, line_no: usize) -> &[graft_diff_engine::InlineSpan] {
         self.old_word_map
             .get(&line_no)
-            .and_then(|&idx| self.sbs_word_spans.get(idx))
+            .and_then(|idx| self.sbs_word_spans.get(idx))
             .map(|(old, _)| old.as_slice())
             .unwrap_or(&[])
     }
@@ -83,7 +97,7 @@ impl DiffPrecomputedHunk {
     pub(crate) fn new_word_spans(&self, line_no: usize) -> &[graft_diff_engine::InlineSpan] {
         self.new_word_map
             .get(&line_no)
-            .and_then(|&idx| self.sbs_word_spans.get(idx))
+            .and_then(|idx| self.sbs_word_spans.get(idx))
             .map(|(_, new)| new.as_slice())
             .unwrap_or(&[])
     }
@@ -114,7 +128,7 @@ impl DiffRenderCache {
             sbs_rows.shrink_to_fit();
             total_rows += sbs_rows.len();
 
-            let mut sbs_word_spans = Vec::with_capacity(sbs_rows.len());
+            let mut sbs_word_spans = std::collections::HashMap::new();
             let mut old_word_map = std::collections::HashMap::new();
             let mut new_word_map = std::collections::HashMap::new();
 
@@ -124,15 +138,15 @@ impl DiffRenderCache {
                 if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
                     let (ow, nw) =
                         graft_diff_engine::compute_inline_diff_spans(&r.left_text, &r.right_text);
-                    if let Some(lno) = r.left_line_no {
-                        old_word_map.insert(lno, row_idx);
+                    if !ow.is_empty() || !nw.is_empty() {
+                        if let Some(lno) = r.left_line_no {
+                            old_word_map.insert(lno, row_idx);
+                        }
+                        if let Some(rno) = r.right_line_no {
+                            new_word_map.insert(rno, row_idx);
+                        }
+                        sbs_word_spans.insert(row_idx, (ow, nw));
                     }
-                    if let Some(rno) = r.right_line_no {
-                        new_word_map.insert(rno, row_idx);
-                    }
-                    sbs_word_spans.push((ow, nw));
-                } else {
-                    sbs_word_spans.push((Vec::new(), Vec::new()));
                 }
             }
             sbs_word_spans.shrink_to_fit();
@@ -3882,5 +3896,36 @@ mod tests {
                 rendered_after - rendered_before
             );
         }
+    }
+
+    #[test]
+    fn diff_render_cache_stores_word_spans_sparsely_only_for_modified_rows() {
+        let mut old_lines = Vec::new();
+        let mut new_lines = Vec::new();
+        for i in 0..200 {
+            old_lines.push(format!("const LINE_{i}: usize = {i};"));
+            if i == 100 {
+                new_lines.push(format!("const LINE_{i}: usize = 999;"));
+            } else {
+                new_lines.push(format!("const LINE_{i}: usize = {i};"));
+            }
+        }
+        let hunks = graft_diff_engine::build_unified_hunks(
+            &old_lines.join("\n"),
+            &new_lines.join("\n"),
+            graft_diff_engine::DiffOptions {
+                context_lines: 1000,
+                ..Default::default()
+            },
+        );
+        let cache = super::DiffRenderCache::from_hunks(&hunks);
+        assert_eq!(cache.hunks.len(), 1);
+        let pre = &cache.hunks[0];
+        assert_eq!(pre.sbs_rows.len(), 200);
+        assert_eq!(pre.sbs_word_spans.len(), 1);
+        assert!(pre.row_word_spans(100).is_some());
+        assert!(pre.row_word_spans(0).is_none());
+        assert!(!pre.old_word_spans(101).is_empty());
+        assert!(!pre.new_word_spans(101).is_empty());
     }
 }
