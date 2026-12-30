@@ -43,7 +43,10 @@ const CONTINUOUS_KEEP_WINDOW_FILES: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MultiFileDiffScope {
-    Commit { oid: String },
+    Commit {
+        oid: String,
+        parent_oid: Option<String>,
+    },
     WorkingTree,
 }
 
@@ -61,6 +64,7 @@ pub(crate) enum MultiFileSectionState {
 #[derive(Debug, Clone)]
 pub(crate) struct MultiFileSection {
     pub path: String,
+    pub original_path: Option<String>,
     pub change_code: &'static str,
     pub staged_only: bool,
     pub collapsed: bool,
@@ -417,19 +421,42 @@ impl GraftWindow {
                 self.commit_selection.selected_oid.clone(),
                 self.commit_selection.details.as_ref(),
             ) {
-                if details.files.len() > 1 {
-                    let sections = details
-                        .files
+                let active_parent = self.commit_selection.selected_parent_oid.clone();
+                let active_files: &[graft_git_core::pool::CommitFileChange] =
+                    if details.parents.len() >= 2 && !details.merge_parents.is_empty() {
+                        active_parent
+                            .as_deref()
+                            .and_then(|p| {
+                                details
+                                    .merge_parents
+                                    .iter()
+                                    .find(|mp| mp.parent_oid == p)
+                                    .map(|mp| mp.files.as_slice())
+                            })
+                            .or_else(|| details.merge_parents.first().map(|mp| mp.files.as_slice()))
+                            .unwrap_or(&details.files)
+                    } else {
+                        &details.files
+                    };
+                if active_files.len() > 1 {
+                    let sections = active_files
                         .iter()
                         .map(|f| MultiFileSection {
                             path: f.path.clone(),
+                            original_path: f.original_path.clone(),
                             change_code: commit_change_code(f.status),
                             staged_only: false,
                             collapsed: false,
                             state: MultiFileSectionState::Pending,
                         })
                         .collect();
-                    Some((MultiFileDiffScope::Commit { oid }, sections))
+                    Some((
+                        MultiFileDiffScope::Commit {
+                            oid,
+                            parent_oid: active_parent,
+                        },
+                        sections,
+                    ))
                 } else {
                     None
                 }
@@ -444,6 +471,7 @@ impl GraftWindow {
                         .iter()
                         .map(|e| MultiFileSection {
                             path: e.path.clone(),
+                            original_path: e.original_path.clone(),
                             change_code: working_change_code(e.staged, e.unstaged),
                             staged_only: e.staged.is_some() && e.unstaged.is_none(),
                             collapsed: false,
@@ -520,14 +548,19 @@ impl GraftWindow {
         let generation = state.generation;
         let scope = state.scope.clone();
 
-        let mut targets: Vec<(usize, String, bool)> = Vec::new();
+        let mut targets: Vec<(usize, String, Option<String>, bool)> = Vec::new();
         for idx in file_indices {
             if let Some(sec) = state.sections.get(idx)
                 && matches!(sec.state, MultiFileSectionState::Pending)
                 && !state.loading_paths.contains(&sec.path)
             {
                 state.loading_paths.insert(sec.path.clone());
-                targets.push((idx, sec.path.clone(), sec.staged_only));
+                targets.push((
+                    idx,
+                    sec.path.clone(),
+                    sec.original_path.clone(),
+                    sec.staged_only,
+                ));
                 if targets.len() >= CONTINUOUS_BATCH_LIMIT {
                     break;
                 }
@@ -545,10 +578,16 @@ impl GraftWindow {
         cx.spawn(async move |this, cx| {
             let loaded = run_bg(&bg_rt, async move {
                 let mut results = Vec::with_capacity(targets.len());
-                for (idx, path, staged_only) in targets {
+                for (idx, path, original_path, staged_only) in targets {
                     let pair = match &scope {
-                        MultiFileDiffScope::Commit { oid } => pool
-                            .read_commit_file_pair(&repo, oid, &path)
+                        MultiFileDiffScope::Commit { oid, parent_oid } => pool
+                            .read_commit_file_pair_against_parent(
+                                &repo,
+                                parent_oid.as_deref(),
+                                oid,
+                                &path,
+                                original_path.as_deref(),
+                            )
                             .await
                             .unwrap_or_default(),
                         MultiFileDiffScope::WorkingTree => {
@@ -711,8 +750,8 @@ impl GraftWindow {
         self.diff_data.continuous_top_row.set(0);
 
         match scope {
-            MultiFileDiffScope::Commit { oid } => {
-                self.select_commit_file(oid, path, cx);
+            MultiFileDiffScope::Commit { oid, parent_oid } => {
+                self.select_commit_file_against_parent(oid, parent_oid, path, cx);
             }
             MultiFileDiffScope::WorkingTree => {
                 let s = if staged_only {
@@ -1588,6 +1627,7 @@ mod tests {
         (0..count)
             .map(|i| MultiFileSection {
                 path: format!("src/file_{i}.rs"),
+                original_path: None,
                 change_code: "M",
                 staged_only: false,
                 collapsed: false,
@@ -1663,6 +1703,7 @@ mod tests {
         let mut st = MultiFileDiffState::new(
             MultiFileDiffScope::Commit {
                 oid: "abc1234".into(),
+                parent_oid: None,
             },
             make_sections(60),
             1,
@@ -1694,6 +1735,7 @@ mod tests {
         let mut st = MultiFileDiffState::new(
             MultiFileDiffScope::Commit {
                 oid: "abc1234".into(),
+                parent_oid: None,
             },
             sections,
             1,

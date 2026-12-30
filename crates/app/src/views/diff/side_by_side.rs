@@ -566,16 +566,16 @@ impl GraftWindow {
                                                         left_px: f32::from(ev.position.x) + 16.0,
                                                         anchor_y: f32::from(ev.position.y),
                                                         row_height_px: line_h,
-                                                        oid: entry_hover.oid.clone(),
-                                                        author: entry_hover.author.clone(),
+                                                        oid: entry_hover.oid.to_string(),
+                                                        author: entry_hover.author.to_string(),
                                                         author_email: entry_hover
                                                             .author_email
-                                                            .clone(),
+                                                            .to_string(),
                                                         date_str: format_blame_datetime(
                                                             entry_hover.timestamp,
                                                         ),
                                                         path: path_hover.clone(),
-                                                        summary: entry_hover.summary.clone(),
+                                                        summary: entry_hover.summary.to_string(),
                                                     },
                                                     cx,
                                                 );
@@ -589,7 +589,7 @@ impl GraftWindow {
                                                     cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
                                                         this.jump_to_commit_from_blame(
-                                                            oid_click.clone(),
+                                                            oid_click.to_string(),
                                                             (!path_click.is_empty())
                                                                 .then(|| path_click.clone()),
                                                             cx,

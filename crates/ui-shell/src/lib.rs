@@ -31,6 +31,7 @@ pub const BUTTON_MIN_WIDTH_PX: u32 = 72;
 pub const BUTTON_MIN_WIDTH_COMPACT_PX: u32 = 60;
 pub const DIALOG_PADDING_X_PX: u32 = 20;
 pub const DIALOG_PADDING_Y_PX: u32 = 20;
+pub const DIALOG_TITLEBAR_HEIGHT_PX: u32 = 40;
 pub const DIALOG_FOOTER_HEIGHT_PX: u32 = 56;
 pub const ALERT_WIDTH_DEFAULT_PX: u32 = 370;
 pub const ALERT_WIDTH_WIDE_PX: u32 = 440;

@@ -4,8 +4,8 @@
 use crate::components::focus_ring::focus_ring_outlined_bordered;
 use crate::components::palette::{IconSize, IntUiPalette};
 use crate::{
-    BUTTON_HEIGHT_COMPACT_PX, CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX,
-    CONTROL_RADIUS_PX, INPUT_HEIGHT_PX,
+    CONTROL_GAP_PX, CONTROL_PADDING_X_COMPACT_PX, CONTROL_PADDING_X_PX, CONTROL_RADIUS_PX,
+    INPUT_HEIGHT_PX,
 };
 pub use gpui_kit::component::input::Editor as IntCodeEditor;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Int UI desktop text field container (`28px` default / `24px` compact, `4px` radius,
+/// Int UI desktop text field container (`28px` IDEA-standard height, `4px` radius,
 /// `t.island_bg` fill, `1px` `t.control_border`, zero-shift outer `2px` focus ring,
 /// optional leading icon, trailing clear button, and validation error state).
 #[derive(IntoElement)]
@@ -146,11 +146,10 @@ impl RenderOnce for IntTextField {
         let (border_col, ring_col) = self.resolved_border_and_ring();
         let p = &self.palette;
         let t = p.tokens;
-        let height_px = if self.compact {
-            BUTTON_HEIGHT_COMPACT_PX as f32
-        } else {
-            INPUT_HEIGHT_PX as f32
-        };
+        // Match IntelliJ IDEA New UI / Islands: single-line text fields (including toolbar
+        // search inputs like `Branch or tag` and `Text or hash`) always keep `28px` height;
+        // `.compact()` only tightens horizontal inset (`8px` vs `10px`).
+        let height_px = INPUT_HEIGHT_PX as f32;
         let pad_x = if self.compact {
             CONTROL_PADDING_X_COMPACT_PX as f32
         } else {

@@ -778,11 +778,12 @@ impl IntIconButton {
         self
     }
 
-    /// Native IntelliJ / Windows dialog titlebar close button (`40x32px` flush right, transparent at rest, red on hover).
+    /// Native IntelliJ / Windows dialog titlebar close button (`44x40px` flush right,
+    /// transparent at rest, red on hover), matching `DIALOG_TITLEBAR_HEIGHT_PX`.
     pub fn dialog_close(mut self) -> Self {
         self.dialog_close = true;
-        self.size_px = 32.0;
-        self.icon_size = IconSize::Md;
+        self.size_px = crate::DIALOG_TITLEBAR_HEIGHT_PX as f32;
+        self.icon_size = IconSize::Sm;
         self.radius_px = 0.0;
         self.icon_color = Some(self.palette.tokens.text_secondary);
         self
@@ -875,7 +876,7 @@ impl RenderOnce for IntIconButton {
         let cutout_ring_bg = bg.unwrap_or(t.island_frame_bg);
 
         let width_px = if self.dialog_close {
-            40.0
+            44.0
         } else {
             self.size_px
         };

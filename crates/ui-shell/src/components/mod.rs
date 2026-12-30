@@ -34,7 +34,8 @@ pub use overlay::{
 pub use palette::{IconSize, IntUiPalette, icon_svg_sized};
 pub use panel_header::{IntPanelHeader, IntPanelTab};
 pub use scroll::{
-    IntScrollbar, ScrollableElement, Scrollbar, ScrollbarAxis, scrollable_y_with_handle,
+    IntScrollbar, ScrollableElement, Scrollbar, ScrollbarAxis, scrollable_x_with_handle,
+    scrollable_y_with_handle,
 };
 pub use speed_search::IntSpeedSearchBar;
 pub use toast::IntToast;

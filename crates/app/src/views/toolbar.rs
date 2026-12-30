@@ -733,11 +733,11 @@ impl GraftWindow {
             div()
                 .id(SharedString::from(format!("proj-recent-{row_id}")))
                 .group(group_name.clone())
-                .h(p.s(54.0))
+                .min_h(p.s(54.0))
                 .w_full()
                 .pl(if indented { p.s(22.0) } else { p.s(8.0) })
                 .pr(p.s(8.0))
-                .py(p.s(6.0))
+                .py(p.s(8.0))
                 .rounded(p.s(6.0))
                 .flex()
                 .items_center()
@@ -790,8 +790,7 @@ impl GraftWindow {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(p.s(2.0))
-                                .line_height(p.s(16.0))
+                                .gap(p.s(3.0))
                                 .overflow_hidden()
                                 .child(
                                     div()
@@ -802,6 +801,7 @@ impl GraftWindow {
                                         .child(
                                             div()
                                                 .text_size(p.font(13.0))
+                                                .line_height(p.line_height(17.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(if is_missing {
                                                     t.text_muted
@@ -832,6 +832,7 @@ impl GraftWindow {
                                 .child(
                                     div()
                                         .text_size(p.font(11.0))
+                                        .line_height(p.line_height(15.0))
                                         .text_color(rgb(t.text_muted))
                                         .overflow_hidden()
                                         .text_ellipsis()
@@ -852,6 +853,7 @@ impl GraftWindow {
                                             .child(
                                                 div()
                                                     .text_size(p.font(11.0))
+                                                    .line_height(p.line_height(15.0))
                                                     .text_color(rgb(t.text_muted))
                                                     .overflow_hidden()
                                                     .text_ellipsis()
@@ -1076,8 +1078,8 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .px(p.s(8.0))
-                                    .pt(p.s(2.0))
-                                    .pb(p.s(4.0))
+                                    .pt(p.s(3.0))
+                                    .pb(p.s(6.0))
                                     .text_size(p.font(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(t.text_secondary))

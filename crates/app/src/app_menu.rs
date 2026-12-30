@@ -44,7 +44,7 @@ pub(crate) fn install_app_menus(locale: AppLocale, cx: &mut App) {
         KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
     ]);
 
-    cx.on_action(|_: &QuitApp, cx| cx.quit());
+    cx.on_action(|_: &QuitApp, cx| crate::workbench::request_quit_with_confirm(cx));
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
     cx.on_action(|_: &UnhideAllApps, cx| cx.unhide_other_apps());

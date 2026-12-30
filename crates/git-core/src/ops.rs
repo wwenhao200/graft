@@ -78,15 +78,15 @@ pub struct ShelfEntry {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Compact per-line Git Blame metadata sharing `Arc<str>` commit fields across all
+/// lines authored by the same commit (avoids thousands of duplicate heap `String`s).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlameLine {
-    pub oid: String,
-    pub author: String,
-    #[serde(default)]
-    pub author_email: String,
+    pub oid: std::sync::Arc<str>,
+    pub author: std::sync::Arc<str>,
+    pub author_email: std::sync::Arc<str>,
     pub timestamp: i64,
-    #[serde(default)]
-    pub summary: String,
+    pub summary: std::sync::Arc<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1917,10 +1917,17 @@ pub async fn blame_file(
     Ok(parse_blame_porcelain(&out.stdout))
 }
 
-/// Parse `git blame --porcelain` output into 1-based line metadata.
+/// Parse `git blame --porcelain` output into 1-based line metadata, sharing `Arc<str>`
+/// buffers across all lines originating from the same commit.
 pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
+    use std::sync::Arc;
+
+    type BlameCommitMeta = (Arc<str>, Arc<str>, i64, Arc<str>);
+
     let mut result = HashMap::new();
-    let mut commit_meta: HashMap<String, (String, String, i64, String)> = HashMap::new();
+    let mut commit_meta: HashMap<Arc<str>, BlameCommitMeta> = HashMap::new();
+    let unknown_author: Arc<str> = Arc::from("Unknown");
+    let empty_str: Arc<str> = Arc::from("");
     let mut cur_oid: Option<String> = None;
     let mut cur_line: usize = 0;
     let mut cur_author: Option<String> = None;
@@ -1930,21 +1937,50 @@ pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
 
     for line in raw.lines() {
         if line.starts_with('\t') {
-            if let Some(oid) = cur_oid.take() {
-                let (author, author_email, ts, summary) = if let Some(a) = cur_author.take() {
-                    let email = cur_email.take().unwrap_or_default();
+            if let Some(oid_str) = cur_oid.take() {
+                let (oid, author, author_email, ts, summary) = if let Some(a) = cur_author.take() {
+                    let oid_arc: Arc<str> = Arc::from(oid_str);
+                    let a_arc: Arc<str> = Arc::from(a);
+                    let email_arc: Arc<str> = cur_email
+                        .take()
+                        .map(Arc::from)
+                        .unwrap_or_else(|| Arc::clone(&empty_str));
                     let t = cur_ts.take().unwrap_or(0);
-                    let sum = cur_summary.take().unwrap_or_default();
-                    commit_meta.insert(oid.clone(), (a.clone(), email.clone(), t, sum.clone()));
-                    (a, email, t, sum)
+                    let sum_arc: Arc<str> = cur_summary
+                        .take()
+                        .map(Arc::from)
+                        .unwrap_or_else(|| Arc::clone(&empty_str));
+                    commit_meta.insert(
+                        Arc::clone(&oid_arc),
+                        (
+                            Arc::clone(&a_arc),
+                            Arc::clone(&email_arc),
+                            t,
+                            Arc::clone(&sum_arc),
+                        ),
+                    );
+                    (oid_arc, a_arc, email_arc, t, sum_arc)
                 } else {
                     cur_email = None;
                     cur_ts = None;
                     cur_summary = None;
-                    commit_meta
-                        .get(&oid)
-                        .cloned()
-                        .unwrap_or_else(|| ("Unknown".to_string(), String::new(), 0, String::new()))
+                    if let Some((k, (a, e, t, s))) = commit_meta.get_key_value(oid_str.as_str()) {
+                        (
+                            Arc::clone(k),
+                            Arc::clone(a),
+                            Arc::clone(e),
+                            *t,
+                            Arc::clone(s),
+                        )
+                    } else {
+                        (
+                            Arc::from(oid_str),
+                            Arc::clone(&unknown_author),
+                            Arc::clone(&empty_str),
+                            0,
+                            Arc::clone(&empty_str),
+                        )
+                    }
                 };
                 if cur_line > 0 {
                     result.insert(
@@ -2159,7 +2195,35 @@ pub async fn create_branch_at(repo: &Path, name: &str, start_point: Option<&str>
     create_branch_with_options(repo, name, start_point, true, false).await
 }
 
+/// Return `true` only when `start_point` actually resolves to a remote-tracking ref
+/// (`refs/remotes/<remote>/<new_branch>`) matching `new_branch`, so branching from a
+/// differently named remote branch or a local slash-branch (e.g. `feature/auth` -> `auth`)
+/// always passes `--no-track`.
+pub(crate) async fn is_matching_remote_branch(
+    repo: &Path,
+    start_point: &str,
+    new_branch: &str,
+) -> bool {
+    let trimmed_sp = start_point.trim();
+    let suffix = format!("/{new_branch}");
+    if !trimmed_sp.ends_with(&suffix) {
+        return false;
+    }
+    let full_ref = if trimmed_sp.starts_with("refs/remotes/") {
+        trimmed_sp.to_string()
+    } else {
+        format!("refs/remotes/{trimmed_sp}")
+    };
+    run_git(repo, &["show-ref", "--verify", "--quiet", &full_ref])
+        .await
+        .is_ok_and(|out| out.success())
+}
+
 /// Create a branch with IntelliJ-style `checkout` and `overwrite` options.
+///
+/// When branching from a start point that is not the same-named remote-tracking ref
+/// (e.g. creating `feature/foo` from `origin/release`), passes `--no-track` so
+/// Git's `branch.autoSetupMerge` does not silently bind `feature/foo` to `origin/release`.
 pub async fn create_branch_with_options(
     repo: &Path,
     name: &str,
@@ -2179,11 +2243,39 @@ pub async fn create_branch_with_options(
         None => None,
     };
     if let Some(sp) = sp_validated {
+        if !is_matching_remote_branch(repo, sp, trimmed).await {
+            args.push("--no-track");
+        }
         args.push(sp);
     }
     let out = run_git(repo, &args).await?;
     if !out.success() {
         bail!("git {} failed: {}", args.join(" "), out.stderr.trim());
+    }
+    Ok(())
+}
+
+/// Remove the configured upstream tracking branch from a local branch (`git branch --unset-upstream`).
+pub async fn unset_branch_upstream(repo: &Path, branch: &str) -> Result<()> {
+    let branch = validate_git_ref_arg("branch name", branch)?;
+    let out = run_git(repo, &["branch", "--unset-upstream", "--", branch]).await?;
+    if !out.success() {
+        bail!(
+            "git branch --unset-upstream {branch} failed: {}",
+            out.stderr.trim()
+        );
+    }
+    Ok(())
+}
+
+/// Bind a local branch to track `upstream` (`git branch --set-upstream-to=<upstream> <branch>`).
+pub async fn set_branch_upstream(repo: &Path, branch: &str, upstream: &str) -> Result<()> {
+    let branch = validate_git_ref_arg("branch name", branch)?;
+    let upstream = validate_git_ref_arg("upstream branch", upstream)?;
+    let flag = format!("--set-upstream-to={upstream}");
+    let out = run_git(repo, &["branch", flag.as_str(), "--", branch]).await?;
+    if !out.success() {
+        bail!("git branch {flag} {branch} failed: {}", out.stderr.trim());
     }
     Ok(())
 }
@@ -3162,10 +3254,12 @@ filename main.rs
 ";
         let blame = parse_blame_porcelain(sample);
         assert_eq!(blame.len(), 2);
-        assert_eq!(blame[&1].author, "Ada Lovelace");
+        assert_eq!(blame[&1].author.as_ref(), "Ada Lovelace");
         assert_eq!(blame[&1].timestamp, 1_705_278_600);
-        assert_eq!(blame[&2].author, "Ada Lovelace");
+        assert_eq!(blame[&2].author.as_ref(), "Ada Lovelace");
         assert_eq!(blame[&2].timestamp, 1_705_278_600);
+        assert!(std::sync::Arc::ptr_eq(&blame[&1].author, &blame[&2].author));
+        assert!(std::sync::Arc::ptr_eq(&blame[&1].oid, &blame[&2].oid));
     }
 
     #[tokio::test]
@@ -3187,11 +3281,11 @@ filename main.rs
             .await
             .unwrap();
         assert_eq!(
-            blame.get(&1).map(|b| b.author.as_str()),
+            blame.get(&1).map(|b| b.author.as_ref()),
             Some("Grace Hopper")
         );
         assert_eq!(
-            blame.get(&2).map(|b| b.author.as_str()),
+            blame.get(&2).map(|b| b.author.as_ref()),
             Some("Grace Hopper")
         );
 
@@ -4369,5 +4463,73 @@ filename main.rs
             .await
             .unwrap_err();
         assert!(err.to_string().contains("diverged"));
+    }
+
+    #[tokio::test]
+    async fn create_branch_from_different_remote_avoids_tracking_and_supports_set_unset_upstream() {
+        let dir = tempdir().expect("tempdir");
+        let bare = dir.path().join("remote.git");
+        let work = dir.path().join("work");
+        fs::create_dir_all(&bare).unwrap();
+        run_git(&bare, &["init", "--bare", "-b", "release"])
+            .await
+            .unwrap();
+        run_git(
+            dir.path(),
+            &["clone", bare.to_str().unwrap(), work.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        run_git(&work, &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(&work, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        fs::write(work.join("a.txt"), "v1\n").unwrap();
+        run_git(&work, &["add", "a.txt"]).await.unwrap();
+        run_git(&work, &["commit", "-m", "initial"]).await.unwrap();
+        run_git(&work, &["push", "-u", "origin", "release"])
+            .await
+            .unwrap();
+
+        // Creating a differently named feature branch from `origin/release` must NOT auto-track `origin/release`.
+        create_branch_with_options(
+            &work,
+            "feature/privacy-release",
+            Some("origin/release"),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+        let pool = crate::pool::GitReadPool::default();
+        let branches = pool.list_branches(&work).await.unwrap();
+        let feat = branches
+            .iter()
+            .find(|b| !b.is_remote && b.name == "feature/privacy-release")
+            .expect("feature branch present");
+        assert_eq!(feat.upstream, None);
+
+        // Explicitly setting upstream tracks `origin/release`, and unsetting clears it.
+        set_branch_upstream(&work, "feature/privacy-release", "origin/release")
+            .await
+            .unwrap();
+        let branches = pool.list_branches(&work).await.unwrap();
+        let feat = branches
+            .iter()
+            .find(|b| !b.is_remote && b.name == "feature/privacy-release")
+            .unwrap();
+        assert_eq!(feat.upstream.as_deref(), Some("origin/release"));
+
+        unset_branch_upstream(&work, "feature/privacy-release")
+            .await
+            .unwrap();
+        let branches = pool.list_branches(&work).await.unwrap();
+        let feat = branches
+            .iter()
+            .find(|b| !b.is_remote && b.name == "feature/privacy-release")
+            .unwrap();
+        assert_eq!(feat.upstream, None);
     }
 }

@@ -479,7 +479,7 @@ impl RenderOnce for IntModalDialog {
                     .border_color(rgba(0x00000028));
 
                 div()
-                    .h(p.s(36.0))
+                    .h(p.s(crate::DIALOG_TITLEBAR_HEIGHT_PX as f32))
                     .w_full()
                     .rounded_t(p.s((dialog_radius - 1.0).max(0.0)))
                     .px(p.s(14.0))
@@ -508,7 +508,7 @@ impl RenderOnce for IntModalDialog {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(p.s(6.0))
+                            .gap(p.s(10.0))
                             .when_some(self.title_icon, |el, icon| el.child(icon))
                             .child(
                                 div()
@@ -516,8 +516,8 @@ impl RenderOnce for IntModalDialog {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(p.font(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(t.text_primary))
                                     .child(self.title),
                             ),
                     )
@@ -532,10 +532,10 @@ impl RenderOnce for IntModalDialog {
                     close_btn = close_btn.on_click(move |ev, window, cx| cb(ev, window, cx));
                 }
                 div()
-                    .h(p.s(36.0))
+                    .h(p.s(crate::DIALOG_TITLEBAR_HEIGHT_PX as f32))
                     .w_full()
                     .rounded_t(p.s((dialog_radius - 1.0).max(0.0)))
-                    .pl(p.s(if has_icon { 12.0 } else { 16.0 }))
+                    .pl(p.s(if has_icon { 14.0 } else { 16.0 }))
                     .pr_0()
                     .when(self.header_bar, |el| {
                         el.bg(rgb(card_bg))
@@ -552,7 +552,7 @@ impl RenderOnce for IntModalDialog {
                             .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(10.0))
                             .when_some(self.title_icon, |el, icon| el.child(icon))
                             .child(
                                 div()
@@ -560,16 +560,8 @@ impl RenderOnce for IntModalDialog {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(p.font(13.0))
-                                    .font_weight(if has_icon {
-                                        FontWeight::NORMAL
-                                    } else {
-                                        FontWeight::SEMIBOLD
-                                    })
-                                    .text_color(rgb(if has_icon {
-                                        t.text_primary
-                                    } else {
-                                        t.text_bright
-                                    }))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(t.text_primary))
                                     .child(self.title),
                             ),
                     )
@@ -778,6 +770,10 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
             }))
             .child(
                 TitleBar::new()
+                    .h(p.s(crate::DIALOG_TITLEBAR_HEIGHT_PX as f32))
+                    .bg(rgb(t.island_bg))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
                     .when(!cfg!(target_os = "macos"), |el| {
                         el.window_controls(false).pl(px(0.0)).pr(px(0.0))
                     })
@@ -788,15 +784,11 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                         div()
                             .h_full()
                             .w_full()
-                            .pl(p.s(if cfg!(target_os = "macos") {
-                                12.0
-                            } else {
-                                10.0
-                            }))
-                            .pr(p.s(if cfg!(target_os = "macos") { 12.0 } else { 0.0 }))
+                            .pl(p.s(14.0))
+                            .pr(p.s(if cfg!(target_os = "macos") { 14.0 } else { 0.0 }))
                             .flex()
                             .items_center()
-                            .gap(p.s(8.0))
+                            .gap(p.s(10.0))
                             .overflow_hidden()
                             .when(!cfg!(target_os = "macos"), |el| {
                                 el.child(
@@ -821,8 +813,8 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(p.font(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(t.text_bright))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(t.text_primary))
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
@@ -832,14 +824,22 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                                 el.child(
                                     div()
                                         .id("int-native-dialog-win-close")
-                                        .w(p.s(40.0))
+                                        .group("native-dialog-close")
+                                        .w(p.s(44.0))
                                         .h_full()
                                         .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0xC42B1C)))
+                                        .hover(move |s| {
+                                            s.bg(rgb(t.dialog_close_hover_bg))
+                                                .text_color(rgb(t.dialog_close_hover_fg))
+                                        })
+                                        .active(move |s| {
+                                            s.bg(rgb(t.dialog_close_pressed_bg))
+                                                .text_color(rgb(t.dialog_close_hover_fg))
+                                        })
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation();
                                         })
@@ -851,11 +851,16 @@ impl<T: 'static> Render for IntNativeDialogWindow<T> {
                                             });
                                             window.remove_window();
                                         })
-                                        .child(p.icon(
-                                            "icons/ui/close.svg",
-                                            IconSize::Xs,
-                                            t.text_primary,
-                                        )),
+                                        .child(
+                                            svg()
+                                                .path("icons/ui/close.svg")
+                                                .size(p.s(IconSize::Sm.px_f32()))
+                                                .text_color(rgb(t.text_secondary))
+                                                .group_hover("native-dialog-close", move |s| {
+                                                    s.text_color(rgb(t.dialog_close_hover_fg))
+                                                })
+                                                .flex_shrink_0(),
+                                        ),
                                 )
                             }),
                     ),
@@ -883,7 +888,7 @@ pub fn scaled_native_dialog_size(
     ui_scale: f32,
     max_size: Option<(f32, f32)>,
 ) -> (f32, f32) {
-    const TITLEBAR_CHROME_HEIGHT_PX: f32 = 36.0;
+    const TITLEBAR_CHROME_HEIGHT_PX: f32 = crate::DIALOG_TITLEBAR_HEIGHT_PX as f32;
     let scale = ui_scale.clamp(0.75, 2.5);
     let mut w = (width_px * scale).round();
     let mut h = ((height_px + TITLEBAR_CHROME_HEIGHT_PX) * scale).round();
@@ -1282,7 +1287,7 @@ mod tests {
     #[::core::prelude::v1::test]
     fn scaled_native_dialog_size_respects_ui_scale_and_display_clamp() {
         let (w_1x, h_1x) = scaled_native_dialog_size(800.0, 560.0, 1.0, None);
-        assert_eq!((w_1x, h_1x), (800.0, 596.0));
+        assert_eq!((w_1x, h_1x), (800.0, 600.0));
 
         let scale_16px = 16.0 / 13.0;
         let (w_16, h_16) =

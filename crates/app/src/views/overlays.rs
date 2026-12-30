@@ -1059,6 +1059,11 @@ impl GraftWindow {
                     ],
                     cx,
                 );
+                let confirm_exit_state = if draft.confirm_before_exit {
+                    CheckState::Checked
+                } else {
+                    CheckState::Unchecked
+                };
                 div()
                     .flex()
                     .flex_col()
@@ -1076,6 +1081,37 @@ impl GraftWindow {
                         translate("settings.open_project_in"),
                         open_project_ctrl,
                     ))
+                    .child(
+                        div()
+                            .id("set-confirm-before-exit-row")
+                            .min_h(p.s(28.0))
+                            .flex()
+                            .items_center()
+                            .gap(p.s(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.update_settings_draft(
+                                    |d| {
+                                        d.confirm_before_exit = !d.confirm_before_exit;
+                                    },
+                                    Some(window),
+                                    cx,
+                                );
+                            }))
+                            .child(IntCheckbox::new(
+                                "set-confirm-before-exit",
+                                confirm_exit_state,
+                                p,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(p.font(13.0))
+                                    .text_color(rgb(t.text_primary))
+                                    .child(translate("settings.confirm_before_exit")),
+                            ),
+                    )
                     .into_any_element()
             }
             SettingsCategory::Notifications => {
@@ -2395,6 +2431,114 @@ impl GraftWindow {
             .variant(IntButtonVariant::Primary)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.action_confirm_open_project(false, cx);
+            })),
+        )
+        .into_any_element()
+    }
+
+    /// IntelliJ IDEA-style "Confirm Exit" modal shown when closing the last open project window.
+    pub(crate) fn render_confirm_exit_modal(
+        &self,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(modal) = self.modals.pending_confirm_exit else {
+            return div().into_any_element();
+        };
+        let t = p.tokens;
+        let dont_ask_state = if modal.dont_ask_again {
+            CheckState::Checked
+        } else {
+            CheckState::Unchecked
+        };
+
+        IntModalDialog::new(
+            "confirm-exit-dialog",
+            translate("confirm_exit_modal.title"),
+            p,
+        )
+        .width(420.0)
+        .on_close(cx.listener(|this, _, _, cx| {
+            this.modals.pending_confirm_exit = None;
+            cx.notify();
+        }))
+        .body(
+            div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(p.s(12.0))
+                .child(
+                    div()
+                        .w(p.s(32.0))
+                        .h(p.s(32.0))
+                        .rounded(p.s(8.0))
+                        .bg(rgb(t.hover_surface))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(p.icon("icons/ui/question.svg", IconSize::Md, t.accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(p.s(8.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .text_size(p.font(13.0))
+                                .text_color(rgb(t.text_primary))
+                                .child(translate("confirm_exit_modal.message")),
+                        )
+                        .child(
+                            div()
+                                .id("confirm-exit-dont-ask-row")
+                                .pt(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(8.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(m) = this.modals.pending_confirm_exit.as_mut() {
+                                        m.dont_ask_again = !m.dont_ask_again;
+                                        cx.notify();
+                                    }
+                                }))
+                                .child(IntCheckbox::new(
+                                    "chk-confirm-exit-dont-ask",
+                                    dont_ask_state,
+                                    p,
+                                ))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_secondary))
+                                        .child(translate("confirm_exit_modal.dont_ask")),
+                                ),
+                        ),
+                ),
+        )
+        .footer(
+            IntButton::new("btn-confirm-exit-cancel", translate("dialog.cancel"), p)
+                .variant(IntButtonVariant::Secondary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.modals.pending_confirm_exit = None;
+                    cx.notify();
+                })),
+        )
+        .footer(
+            IntButton::new(
+                "btn-confirm-exit-ok",
+                translate("confirm_exit_modal.exit"),
+                p,
+            )
+            .variant(IntButtonVariant::Primary)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.action_confirm_exit(window, cx);
             })),
         )
         .into_any_element()
@@ -4973,6 +5117,17 @@ impl GraftWindow {
                 None,
                 translate("dialog.prompt.rename"),
             ),
+            crate::workbench::PendingTextPrompt::SetBranchUpstream {
+                branch,
+                current_upstream,
+            } => (
+                translate("prompt.set_upstream_title").replace("{branch}", branch),
+                translate("prompt.upstream_branch"),
+                current_upstream
+                    .as_deref()
+                    .map(|u| translate("context.tracked_branch").replace("{upstream}", u)),
+                translate("dialog.prompt.track"),
+            ),
             crate::workbench::PendingTextPrompt::NewProjectFile { parent_dir } => (
                 translate("context.new_file"),
                 translate("prompt.file_name"),
@@ -5643,6 +5798,32 @@ impl GraftWindow {
                     })),
                 ];
                 if !remote {
+                    let tracked_upstream = self
+                        .workbench
+                        .branches
+                        .iter()
+                        .find(|b| !b.is_remote && b.name == name.as_str())
+                        .and_then(|b| b.upstream.clone());
+                    let preferred_origin = format!("origin/{name}");
+                    let matching_remote = self
+                        .workbench
+                        .branches
+                        .iter()
+                        .find(|b| b.is_remote && b.name == preferred_origin)
+                        .or_else(|| {
+                            self.workbench.branches.iter().find(|b| {
+                                b.is_remote
+                                    && b.name
+                                        .split_once('/')
+                                        .is_some_and(|(_, leaf)| leaf == name.as_str())
+                            })
+                        })
+                        .map(|b| b.name.clone());
+                    let untrack_name = name.clone();
+                    let track_branch_name = name.clone();
+                    let set_up_branch_name = name.clone();
+                    let set_up_current = tracked_upstream.clone();
+
                     items.push(IntMenuItem::Separator);
                     items.push(
                         IntMenuItem::action(
@@ -5662,6 +5843,70 @@ impl GraftWindow {
                                 this.context_menu = None;
                                 this.open_push_modal_for_branch(push_name.clone(), cx);
                             })),
+                    );
+                    items.push(IntMenuItem::Separator);
+                    if let Some(ref up) = tracked_upstream {
+                        items.push(
+                            IntMenuItem::action(
+                                "ctx-branch-tracked-info",
+                                translate("context.tracked_branch").replace("{upstream}", up),
+                            )
+                            .with_icon("icons/ui/remote-branch.svg")
+                            .disabled(true),
+                        );
+                        items.push(
+                            IntMenuItem::action(
+                                "ctx-branch-stop-tracking",
+                                translate("context.stop_tracking_branch").replace("{upstream}", up),
+                            )
+                            .with_icon("icons/ui/close.svg")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.action_unset_branch_upstream(untrack_name.clone(), cx);
+                                },
+                            )),
+                        );
+                    } else if let Some(remote_ref) = matching_remote {
+                        let remote_for_click = remote_ref.clone();
+                        items.push(
+                            IntMenuItem::action(
+                                "ctx-branch-track-matching",
+                                translate("context.track_remote_branch_named")
+                                    .replace("{upstream}", &remote_ref),
+                            )
+                            .with_icon("icons/ui/remote-branch.svg")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.context_menu = None;
+                                    this.action_set_branch_upstream(
+                                        track_branch_name.clone(),
+                                        remote_for_click.clone(),
+                                        cx,
+                                    );
+                                },
+                            )),
+                        );
+                    }
+                    items.push(
+                        IntMenuItem::action(
+                            "ctx-branch-set-upstream",
+                            translate("context.set_upstream_branch"),
+                        )
+                        .with_icon("icons/ui/remote-branch.svg")
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.context_menu = None;
+                                this.open_text_prompt(
+                                    crate::workbench::PendingTextPrompt::SetBranchUpstream {
+                                        branch: set_up_branch_name.clone(),
+                                        current_upstream: set_up_current.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     );
                 }
                 items.push(IntMenuItem::Separator);
@@ -6942,6 +7187,278 @@ impl GraftWindow {
                 this.dismiss_blame_popover(cx);
             }))
             .child(content)
+            .into_any_element()
+    }
+
+    /// IntelliJ IDEA-style "Show All Open Tabs" overflow dropdown pinned to the right
+    /// of the center editor tab bar so every open Diff, File, and Terminal tab is reachable
+    /// in one click even when dozens of tabs are open.
+    pub(crate) fn render_center_tabs_overflow_popover(
+        &self,
+        p: &IntUiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = p.tokens;
+        let vp = window.viewport_size();
+        let vp_w = f32::from(vp.width);
+        let right_dock_w = if self.shell.active_right_panel.is_some() {
+            p.s_f32(self.shell.docks.right_width_px as f32) + p.s_f32(48.0)
+        } else {
+            p.s_f32(48.0)
+        };
+        let card_w = p.s_f32(300.0);
+        let left = (vp_w - right_dock_w - card_w - p.s_f32(8.0)).max(p.s_f32(12.0));
+        let top = p.s_f32(graft_ui_shell::TOOLBAR_HEIGHT_PX as f32)
+            + p.s_f32(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32)
+            + p.s_f32(6.0);
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let git_log_active = self.center_tabs.active == crate::workbench::CenterTab::GitLog;
+        rows.push(
+            IntListRow::new("overflow-tab-git-log", p)
+                .height(26)
+                .selected(git_log_active, true)
+                .leading(p.icon(
+                    "icons/ui/stripe/git_log_20x20.svg",
+                    IconSize::Sm,
+                    if git_log_active {
+                        t.accent
+                    } else {
+                        t.text_muted
+                    },
+                ))
+                .label(translate("panel.git_log"))
+                .label_weight(if git_log_active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.center_tabs.tab_overflow_open = false;
+                    this.center_tabs.active = crate::workbench::CenterTab::GitLog;
+                    this.diff_data.compare_labels = None;
+                    this.clear_diff_hunk_status();
+                    this.shell
+                        .set_active_pane(crate::workbench::commit_log_pane_id_for(
+                            this.shell.git_log_placement,
+                        ));
+                    cx.notify();
+                }))
+                .into_any_element(),
+        );
+
+        let total_overflow_tabs = (self.center_tabs.diffs.len()
+            + self.center_tabs.files.len()
+            + self.center_tabs.terminals.len())
+        .max(1);
+        let tab_scroll_frac = |flat_idx: usize| -> f32 {
+            if total_overflow_tabs <= 1 {
+                0.0
+            } else {
+                (flat_idx as f32) / ((total_overflow_tabs - 1) as f32)
+            }
+        };
+
+        for (idx, tab) in self.center_tabs.diffs.iter().enumerate() {
+            let is_active =
+                self.center_tabs.active == crate::workbench::CenterTab::Diff(tab.key.clone());
+            let key_activate = tab.key.clone();
+            let key_close = tab.key.clone();
+            let scroll_frac = tab_scroll_frac(idx);
+            let sub = match &tab.key {
+                crate::workbench::DiffTabKey::WorkingFile { path } => path.clone(),
+                crate::workbench::DiffTabKey::CommitFile {
+                    oid,
+                    parent_oid,
+                    path,
+                } => match parent_oid {
+                    Some(p_oid) => format!(
+                        "{}..{} · {path}",
+                        &p_oid[..p_oid.len().min(7)],
+                        &oid[..oid.len().min(7)]
+                    ),
+                    None => format!("{} · {path}", &oid[..oid.len().min(7)]),
+                },
+            };
+            rows.push(
+                IntListRow::new(format!("overflow-tab-diff-{idx}"), p)
+                    .height(26)
+                    .selected(is_active, true)
+                    .leading(p.icon(
+                        "icons/ui/diff.svg",
+                        IconSize::Sm,
+                        if is_active {
+                            t.git_modified
+                        } else {
+                            t.text_muted
+                        },
+                    ))
+                    .label(tab.title.clone())
+                    .secondary(sub)
+                    .trailing(
+                        IntIconButton::new(
+                            format!("overflow-tab-diff-close-{idx}"),
+                            "icons/ui/close.svg",
+                            p,
+                        )
+                        .toolbar()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_center_diff_tab(&key_close, cx);
+                            if this.center_tabs.diffs.is_empty()
+                                && this.center_tabs.files.is_empty()
+                                && this.center_tabs.terminals.is_empty()
+                            {
+                                this.center_tabs.tab_overflow_open = false;
+                            }
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.center_tabs.tab_overflow_open = false;
+                        this.activate_center_diff_tab(key_activate.clone(), cx);
+                        this.scroll_center_tabs_to_fraction(scroll_frac);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let file_tab_offset = self.center_tabs.diffs.len();
+        for (idx, tab) in self.center_tabs.files.iter().enumerate() {
+            let is_active =
+                self.center_tabs.active == crate::workbench::CenterTab::File(tab.rel_path.clone());
+            let path_activate = tab.rel_path.clone();
+            let path_close = tab.rel_path.clone();
+            let scroll_frac = tab_scroll_frac(file_tab_offset + idx);
+            let sub = tab.rel_path.clone();
+            rows.push(
+                IntListRow::new(format!("overflow-tab-file-{idx}"), p)
+                    .height(26)
+                    .selected(is_active, true)
+                    .leading(p.icon(
+                        "icons/ui/file.svg",
+                        IconSize::Sm,
+                        if is_active { t.accent } else { t.text_muted },
+                    ))
+                    .label(tab.title.clone())
+                    .secondary(sub)
+                    .trailing(
+                        IntIconButton::new(
+                            format!("overflow-tab-file-close-{idx}"),
+                            "icons/ui/close.svg",
+                            p,
+                        )
+                        .toolbar()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_center_file_tab(&path_close, cx);
+                            if this.center_tabs.diffs.is_empty()
+                                && this.center_tabs.files.is_empty()
+                                && this.center_tabs.terminals.is_empty()
+                            {
+                                this.center_tabs.tab_overflow_open = false;
+                            }
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.center_tabs.tab_overflow_open = false;
+                        this.activate_center_file_tab(path_activate.clone(), cx);
+                        this.scroll_center_tabs_to_fraction(scroll_frac);
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let term_tab_offset = file_tab_offset + self.center_tabs.files.len();
+        for (idx, tab) in self.center_tabs.terminals.iter().enumerate() {
+            let is_active =
+                self.center_tabs.active == crate::workbench::CenterTab::Terminal(tab.id.clone());
+            let id_activate = tab.id.clone();
+            let id_close = tab.id.clone();
+            let scroll_frac = tab_scroll_frac(term_tab_offset + idx);
+            let (icon_path, icon_color) = Self::agent_preset_icon(tab.preset, p);
+            rows.push(
+                IntListRow::new(format!("overflow-tab-term-{idx}"), p)
+                    .height(26)
+                    .selected(is_active, true)
+                    .leading(p.icon(icon_path, IconSize::Sm, icon_color))
+                    .label(tab.title.clone())
+                    .trailing(
+                        IntIconButton::new(
+                            format!("overflow-tab-term-close-{idx}"),
+                            "icons/ui/close.svg",
+                            p,
+                        )
+                        .toolbar()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_center_terminal_tab(&id_close, cx);
+                            if this.center_tabs.diffs.is_empty()
+                                && this.center_tabs.files.is_empty()
+                                && this.center_tabs.terminals.is_empty()
+                            {
+                                this.center_tabs.tab_overflow_open = false;
+                            }
+                        })),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.center_tabs.tab_overflow_open = false;
+                        this.center_tabs.active =
+                            crate::workbench::CenterTab::Terminal(id_activate.clone());
+                        this.shell
+                            .set_active_pane(graft_ui_shell::ActivePane::DiffOrMerge);
+                        if let Some(t) = this
+                            .center_tabs
+                            .terminals
+                            .iter()
+                            .find(|t| t.id == id_activate)
+                        {
+                            t.focus(window, cx);
+                        }
+                        this.scroll_center_tabs_to_fraction(scroll_frac);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .w_full()
+                    .px(p.s(10.0))
+                    .py(p.s(6.0))
+                    .border_b_1()
+                    .border_color(rgb(t.hairline_border))
+                    .text_size(p.font(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(t.text_muted))
+                    .child(translate("center_tabs.open_tabs_title")),
+            )
+            .child(
+                div()
+                    .id("center-tabs-overflow-list")
+                    .w_full()
+                    .max_h(p.s(320.0))
+                    .p(p.s(4.0))
+                    .flex()
+                    .flex_col()
+                    .gap(p.s(1.0))
+                    .children(rows)
+                    .overflow_scrollbar(),
+            );
+
+        IntPopoverCard::new("center-tabs-overflow-popover", p)
+            .width(300.0)
+            .screen_position(left, top)
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.center_tabs.tab_overflow_open = false;
+                cx.notify();
+            }))
+            .child(body)
             .into_any_element()
     }
 }

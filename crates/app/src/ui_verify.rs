@@ -875,13 +875,32 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             use graft_git_core::pool::{ChangeKind, FileStatusEntry};
                             use std::time::Instant;
 
+                            // Pause FS auto-refresh and drain any in-flight reload before mounting
+                            // synthetic 5,000 entries so background status updates cannot race the gate.
+                            let saved_auto_refresh = handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, _| {
+                                    let prev = v.settings.auto_refresh;
+                                    v.settings.auto_refresh = false;
+                                    prev
+                                })
+                            })?;
+                            settle(280, cx).await;
+                            for _ in 0..20 {
+                                let loading = handle.update(cx, |_, _, cx| {
+                                    view_task.read_with(cx, |v, _| v.is_loading)
+                                })?;
+                                if !loading {
+                                    break;
+                                }
+                                settle(50, cx).await;
+                            }
+
                             let (
                                 saved_wt_path,
                                 saved_entries,
                                 saved_checked,
                                 saved_known,
                                 saved_tree_view,
-                                saved_auto_refresh,
                                 saved_commit_msg,
                                 key_before,
                                 cache_ptr_before,
@@ -900,12 +919,8 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                     let saved_checked = v.changes_tree.checked_paths.clone();
                                     let saved_known = v.changes_tree.known_status_paths.clone();
                                     let saved_tree_view = v.state.changes_tree_view;
-                                    let saved_auto_refresh = v.settings.auto_refresh;
                                     let saved_commit_msg =
                                         v.commit_composer.input.read(cx).value().to_string();
-
-                                    // Pause FS auto-refresh while synthetic 5,000 entries are mounted.
-                                    v.settings.auto_refresh = false;
 
                                     // Inject 5,000 synthetic changed/untracked files across 75 directories.
                                     let mut synth = Vec::with_capacity(5_000);
@@ -967,7 +982,6 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                                         saved_checked,
                                         saved_known,
                                         saved_tree_view,
-                                        saved_auto_refresh,
                                         saved_commit_msg,
                                         key_before,
                                         cache_ptr,
@@ -3039,6 +3053,170 @@ pub fn max_workers() -> usize {
                             })?;
                             settle(60, cx).await;
                         }
+
+                        // === L3 Scenario 18: Scrollable Center Tab Bar + Overflow Popover + Background Cache Trim ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                for i in 0..8 {
+                                    v.open_working_diff_tab(
+                                        format!("src/module_{i}/very_long_component_name_{i}.rs"),
+                                        cx,
+                                    );
+                                }
+                                v.center_tabs.tab_overflow_open = true;
+                                cx.notify();
+                            })
+                        })?;
+                        settle(120, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            // Sweep across the scrollable center tab strip and the open tabs overflow popover.
+                            dispatch_move(window, cx, 500.0, 56.0);
+                            dispatch_move(window, cx, 760.0, 56.0);
+                            dispatch_move(window, cx, 880.0, 140.0);
+                            view_task.update(cx, |v, cx| {
+                                v.trim_background_window_caches();
+                                v.center_tabs.tab_overflow_open = false;
+                                cx.notify();
+                            });
+                        })?;
+                        settle(80, cx).await;
+
+                        // === L3 Scenario 19: Compact References View Toggle + IDEA-Style Merge Commit Details ===
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.center_tabs.active = crate::workbench::CenterTab::GitLog;
+                                v.shell.active_right_panel = Some(RightPanel::Diff);
+                                v.commit_log_filter.compact_refs = true;
+                                v.notify_commit_log(cx);
+                                cx.notify();
+                            })
+                        })?;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            // Sweep Git Log filter toolbar and compact ref clusters.
+                            dispatch_move(window, cx, 520.0, 96.0);
+                            dispatch_move(window, cx, 720.0, 96.0);
+                            dispatch_move(window, cx, 560.0, 175.0);
+                            view_task.update(cx, |v, cx| {
+                                v.commit_log_filter.compact_refs = false;
+                                v.commit_selection.details = Some(
+                                    graft_git_core::pool::CommitDetails {
+                                        oid: "deadbeef1234567890abcdef1234567890abcdef".to_string(),
+                                        parents: vec![
+                                            "a3f1067c00000000000000000000000000000001".to_string(),
+                                            "b4e2178d00000000000000000000000000000002".to_string(),
+                                        ],
+                                        author: "Verify Bot".to_string(),
+                                        timestamp: 1_760_000_000,
+                                        summary: "Merge branch 'feat/ui' into 'main'".to_string(),
+                                        body: String::new(),
+                                        files: vec![graft_git_core::pool::CommitFileChange {
+                                            status: graft_git_core::pool::ChangeKind::Modified,
+                                            path: "crates/app/src/main.rs".to_string(),
+                                            original_path: None,
+                                        }],
+                                        merge_conflicts: Vec::new(),
+                                        merge_parents: vec![
+                                            graft_git_core::pool::MergeParentChanges {
+                                                parent_oid:
+                                                    "a3f1067c00000000000000000000000000000001"
+                                                        .to_string(),
+                                                parent_summary:
+                                                    "chore: reduce log noise".to_string(),
+                                                files: vec![
+                                                    graft_git_core::pool::CommitFileChange {
+                                                        status:
+                                                            graft_git_core::pool::ChangeKind::Modified,
+                                                        path: "crates/app/src/main.rs".to_string(),
+                                                        original_path: None,
+                                                    },
+                                                ],
+                                            },
+                                            graft_git_core::pool::MergeParentChanges {
+                                                parent_oid:
+                                                    "b4e2178d00000000000000000000000000000002"
+                                                        .to_string(),
+                                                parent_summary: "feat: add merge details"
+                                                    .to_string(),
+                                                files: vec![
+                                                    graft_git_core::pool::CommitFileChange {
+                                                        status:
+                                                            graft_git_core::pool::ChangeKind::Added,
+                                                        path: "crates/git-core/src/merge.rs"
+                                                            .to_string(),
+                                                        original_path: None,
+                                                    },
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                );
+                                v.notify_commit_log(cx);
+                                cx.notify();
+                            });
+                        })?;
+                        settle(100, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            // Sweep expanded ref pills and right-side Merge Commit Details pane.
+                            dispatch_move(window, cx, 560.0, 175.0);
+                            dispatch_move(window, cx, 1240.0, 130.0);
+                            dispatch_move(window, cx, 1240.0, 175.0);
+                            dispatch_move(window, cx, 1240.0, 220.0);
+                            // Also open local branch context menu to verify tracked upstream & Stop Tracking items render cleanly.
+                            view_task.update(cx, |v, cx| {
+                                if let Some(local_br) =
+                                    v.workbench.branches.iter().find(|b| !b.is_remote).cloned()
+                                {
+                                    v.open_context_menu(
+                                        260.0,
+                                        220.0,
+                                        crate::workbench::ContextMenuTarget::Branch {
+                                            name: local_br.name,
+                                            is_remote: false,
+                                        },
+                                        cx,
+                                    );
+                                }
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 310.0, 320.0);
+                            dispatch_move(window, cx, 310.0, 370.0);
+                            view_task.update(cx, |v, cx| {
+                                v.context_menu = None;
+                                // Verify closing the last open project window triggers Confirm Exit modal.
+                                let should_close_multi = v.handle_window_should_close(2, cx);
+                                if !should_close_multi || v.modals.pending_confirm_exit.is_some() {
+                                    return Err(anyhow!(
+                                        "Non-last project window must close without Confirm Exit modal"
+                                    ));
+                                }
+                                let should_close_last = v.handle_window_should_close(1, cx);
+                                if should_close_last || v.modals.pending_confirm_exit.is_none() {
+                                    return Err(anyhow!(
+                                        "Last open project window must show Confirm Exit modal"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        handle.update(cx, |_, window, cx| {
+                            // Sweep Confirm Exit modal and dismiss with Escape.
+                            dispatch_move(window, cx, 720.0, 450.0);
+                            dispatch_move(window, cx, 860.0, 500.0);
+                            view_task.update(cx, |v, cx| {
+                                v.handle_key_down(&synth_key("escape", None, false, false), window, cx);
+                                if v.modals.pending_confirm_exit.is_some() {
+                                    return Err(anyhow!(
+                                        "Escape failed to dismiss Confirm Exit modal"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(60, cx).await;
 
                         Ok(())
                     }

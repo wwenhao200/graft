@@ -54,6 +54,15 @@ pub struct CommitFileChange {
     pub original_path: Option<String>,
 }
 
+/// Per-parent changed files for a merge commit (`git diff-tree <parent> <merge>`),
+/// matching IntelliJ IDEA's `Changes to <parent_short_oid> <parent_summary>` sections.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MergeParentChanges {
+    pub parent_oid: String,
+    pub parent_summary: String,
+    pub files: Vec<CommitFileChange>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CommitDetails {
     pub oid: String,
@@ -63,6 +72,10 @@ pub struct CommitDetails {
     pub summary: String,
     pub body: String,
     pub files: Vec<CommitFileChange>,
+    #[serde(default)]
+    pub merge_conflicts: Vec<CommitFileChange>,
+    #[serde(default)]
+    pub merge_parents: Vec<MergeParentChanges>,
 }
 
 /// Bounded async read-only Git pool (`<= 4` concurrent subprocesses).
@@ -372,7 +385,12 @@ impl GitReadPool {
         Ok((old_bytes, new_bytes))
     }
 
-    /// Read full commit metadata and changed files list in a single `git show` subprocess.
+    /// Read full commit metadata and changed files list.
+    ///
+    /// For merge commits (`parents.len() >= 2`), also populates IntelliJ IDEA-style
+    /// `merge_conflicts` (combined diff `--cc` files edited during conflict resolution)
+    /// and per-parent `merge_parents` (`Changes to <parent> <summary>`), mirroring
+    /// Parent 1's changed files into `details.files` as a fallback.
     pub async fn read_commit_details(&self, repo: &Path, oid: &str) -> Result<CommitDetails> {
         let _permit = self.semaphore.acquire().await?;
         let out = run_git(
@@ -390,7 +408,101 @@ impl GitReadPool {
         if !out.success() {
             bail!("git show metadata failed: {}", out.stderr.trim());
         }
-        Ok(parse_combined_commit_details(&out.stdout, oid))
+        let mut details = parse_combined_commit_details(&out.stdout, oid);
+        if details.parents.len() >= 2 {
+            // 1. Fetch every parent's subject line in one fast `--no-walk` invocation.
+            let mut summary_args: Vec<&str> = vec!["log", "--no-walk", "--format=%H%x1f%s"];
+            for p in &details.parents {
+                summary_args.push(p.as_str());
+            }
+            let cc_args = [
+                "diff-tree",
+                "--cc",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "-z",
+                details.oid.as_str(),
+            ];
+            let (summaries_res, cc_res) =
+                tokio::join!(run_git(repo, &summary_args), run_git(repo, &cc_args),);
+            let mut summary_map = std::collections::HashMap::new();
+            if let Ok(sum_out) = summaries_res
+                && sum_out.success()
+            {
+                for line in sum_out.stdout.lines() {
+                    if let Some((h, s)) = line.split_once('\x1f') {
+                        summary_map.insert(h.trim().to_string(), s.trim().to_string());
+                    }
+                }
+            }
+
+            // 2. Fetch changed files relative to each parent (`git diff-tree <parent> <merge>`).
+            let mut merge_parents = Vec::with_capacity(details.parents.len());
+            for parent_oid in &details.parents {
+                let diff_out = run_git(
+                    repo,
+                    &[
+                        "diff-tree",
+                        "--no-commit-id",
+                        "--name-status",
+                        "-M",
+                        "-r",
+                        "-z",
+                        parent_oid.as_str(),
+                        details.oid.as_str(),
+                    ],
+                )
+                .await;
+                let files = match diff_out {
+                    Ok(o) if o.success() => parse_diff_tree_name_status_z(&o.stdout),
+                    _ => Vec::new(),
+                };
+                let parent_summary = summary_map.get(parent_oid).cloned().unwrap_or_default();
+                merge_parents.push(MergeParentChanges {
+                    parent_oid: parent_oid.clone(),
+                    parent_summary,
+                    files,
+                });
+            }
+
+            // 3. Populate combined merge conflict files (empty for clean merges -> "No merged conflicts").
+            let p1_files = merge_parents
+                .first()
+                .map(|p| p.files.as_slice())
+                .unwrap_or(&[]);
+            let mut merge_conflicts = Vec::new();
+            if let Ok(cc_out) = cc_res
+                && cc_out.success()
+            {
+                for path in cc_out
+                    .stdout
+                    .split('\0')
+                    .map(|s| s.trim_matches(['\r', '\n']))
+                    .filter(|s| !s.is_empty())
+                {
+                    let status = p1_files
+                        .iter()
+                        .find(|f| f.path == path)
+                        .map(|f| f.status)
+                        .unwrap_or(ChangeKind::Modified);
+                    merge_conflicts.push(CommitFileChange {
+                        status,
+                        path: path.to_string(),
+                        original_path: None,
+                    });
+                }
+            }
+
+            if details.files.is_empty()
+                && let Some(first) = merge_parents.first()
+            {
+                details.files = first.files.clone();
+            }
+            details.merge_conflicts = merge_conflicts;
+            details.merge_parents = merge_parents;
+        }
+        Ok(details)
     }
 
     /// Read `(<oid>^:<path>, <oid>:<path>)` full file blobs concurrently so commit Diff gets complete syntax context.
@@ -400,8 +512,26 @@ impl GitReadPool {
         oid: &str,
         file_path: &str,
     ) -> Result<(Vec<u8>, Vec<u8>)> {
+        self.read_commit_file_pair_against_parent(repo, None, oid, file_path, None)
+            .await
+    }
+
+    /// Read `(<parent_oid>:<original_or_path>, <oid>:<path>)` (falling back to `<oid>^:<original_or_path>`
+    /// when `parent_oid` is `None`) so merge commits and renamed files diff accurately against any parent.
+    pub async fn read_commit_file_pair_against_parent(
+        &self,
+        repo: &Path,
+        parent_oid: Option<&str>,
+        oid: &str,
+        file_path: &str,
+        original_path: Option<&str>,
+    ) -> Result<(Vec<u8>, Vec<u8>)> {
         let _permit = self.semaphore.acquire().await?;
-        let parent_spec = format!("{oid}^:{file_path}");
+        let old_path = original_path.unwrap_or(file_path);
+        let parent_spec = match parent_oid {
+            Some(p) if !p.is_empty() => format!("{p}:{old_path}"),
+            _ => format!("{oid}^:{old_path}"),
+        };
         let cur_spec = format!("{oid}:{file_path}");
         let old_args = ["show", parent_spec.as_str()];
         let new_args = ["show", cur_spec.as_str()];
@@ -612,6 +742,8 @@ pub fn parse_combined_commit_details(raw: &str, fallback_oid: &str) -> CommitDet
         summary,
         body,
         files,
+        merge_conflicts: Vec::new(),
+        merge_parents: Vec::new(),
     }
 }
 
@@ -1076,5 +1208,164 @@ mod tests {
         assert_eq!(branches.len(), 1);
         assert_eq!(branches[0].name, "release");
         assert!(!branches[0].is_remote);
+    }
+
+    #[tokio::test]
+    async fn read_commit_details_populates_merge_parents_and_conflicts() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Test"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+
+        // Base commit
+        fs::write(dir.path().join("shared.txt"), "base\n").unwrap();
+        run_git(dir.path(), &["add", "."]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "base commit"])
+            .await
+            .unwrap();
+
+        // Feature branch adding `feat.txt` (clean merge)
+        run_git(dir.path(), &["checkout", "-b", "feat"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("feat.txt"), "feature line\n").unwrap();
+        run_git(dir.path(), &["add", "."]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "add feat file"])
+            .await
+            .unwrap();
+
+        // Main branch adding `main.txt`
+        run_git(dir.path(), &["checkout", "main"]).await.unwrap();
+        fs::write(dir.path().join("main.txt"), "main line\n").unwrap();
+        run_git(dir.path(), &["add", "."]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "add main file"])
+            .await
+            .unwrap();
+
+        // Clean merge commit
+        run_git(
+            dir.path(),
+            &["merge", "--no-ff", "feat", "-m", "Merge feat into main"],
+        )
+        .await
+        .unwrap();
+        let clean_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        let pool = GitReadPool::default();
+        let clean_details = pool
+            .read_commit_details(dir.path(), &clean_oid)
+            .await
+            .unwrap();
+        assert_eq!(clean_details.parents.len(), 2);
+        assert!(clean_details.merge_conflicts.is_empty());
+        assert_eq!(clean_details.merge_parents.len(), 2);
+        assert_eq!(
+            clean_details.merge_parents[0].parent_summary,
+            "add main file"
+        );
+        assert_eq!(clean_details.merge_parents[0].files.len(), 1);
+        assert_eq!(clean_details.merge_parents[0].files[0].path, "feat.txt");
+        assert_eq!(
+            clean_details.merge_parents[1].parent_summary,
+            "add feat file"
+        );
+        assert_eq!(clean_details.merge_parents[1].files.len(), 1);
+        assert_eq!(clean_details.merge_parents[1].files[0].path, "main.txt");
+        assert_eq!(clean_details.files, clean_details.merge_parents[0].files);
+
+        // Diff against Parent 2 for `main.txt` returns (empty, "main line\n")
+        let (old_p2, new_p2) = pool
+            .read_commit_file_pair_against_parent(
+                dir.path(),
+                Some(&clean_details.merge_parents[1].parent_oid),
+                &clean_oid,
+                "main.txt",
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(old_p2.is_empty());
+        assert_eq!(String::from_utf8_lossy(&new_p2), "main line\n");
+
+        // Verify renamed file diffs fetch `<parent_oid>:<original_path>` vs `<oid>:<path>`.
+        fs::rename(
+            dir.path().join("feat.txt"),
+            dir.path().join("feat_renamed.txt"),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("feat_renamed.txt"),
+            "feature line\nsecond line\n",
+        )
+        .unwrap();
+        run_git(dir.path(), &["add", "-A"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "rename feat"])
+            .await
+            .unwrap();
+        let rename_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+        let (old_ren, new_ren) = pool
+            .read_commit_file_pair_against_parent(
+                dir.path(),
+                None,
+                &rename_oid,
+                "feat_renamed.txt",
+                Some("feat.txt"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&old_ren), "feature line\n");
+        assert_eq!(
+            String::from_utf8_lossy(&new_ren),
+            "feature line\nsecond line\n"
+        );
+
+        // Now create a conflicted merge commit on `shared.txt`
+        run_git(dir.path(), &["checkout", "-b", "conflict-side"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("shared.txt"), "from side\n").unwrap();
+        run_git(dir.path(), &["add", "."]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "side edit"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["checkout", "main"]).await.unwrap();
+        fs::write(dir.path().join("shared.txt"), "from main\n").unwrap();
+        run_git(dir.path(), &["add", "."]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "main edit"])
+            .await
+            .unwrap();
+        let _ = run_git(dir.path(), &["merge", "conflict-side"]).await;
+        fs::write(dir.path().join("shared.txt"), "resolved both\n").unwrap();
+        run_git(dir.path(), &["add", "shared.txt"]).await.unwrap();
+        run_git(dir.path(), &["commit", "-m", "Merge conflict-side"])
+            .await
+            .unwrap();
+        let conflict_oid = run_git(dir.path(), &["rev-parse", "HEAD"])
+            .await
+            .unwrap()
+            .stdout
+            .trim()
+            .to_string();
+
+        let conflict_details = pool
+            .read_commit_details(dir.path(), &conflict_oid)
+            .await
+            .unwrap();
+        assert_eq!(conflict_details.merge_conflicts.len(), 1);
+        assert_eq!(conflict_details.merge_conflicts[0].path, "shared.txt");
     }
 }

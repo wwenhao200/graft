@@ -85,6 +85,18 @@ pub(crate) fn create_code_editor(
     ed
 }
 
+/// Clear retained diff shaped-line entries and coalesce free Win32 heap pages so closing
+/// tabs, resetting repos, or backgrounding a window promptly returns memory to the OS.
+pub(crate) fn reclaim_diff_and_os_heap() {
+    crate::views::diff::clear_diff_shaped_line_cache();
+    #[cfg(target_os = "windows")]
+    unsafe {
+        if let Ok(heap) = windows::Win32::System::Memory::GetProcessHeap() {
+            let _ = windows::Win32::System::Memory::HeapCompact(heap, Default::default());
+        }
+    }
+}
+
 /// Return the shared process-wide bounded Tokio runtime so opening multiple project
 /// windows never spawns duplicate worker thread pools or extra OS thread stacks.
 pub(crate) fn shared_bg_runtime() -> Arc<tokio::runtime::Runtime> {
@@ -370,9 +382,9 @@ pub(crate) struct ActiveContextMenu {
 
 /// Maximum number of inactive center Diff tabs that retain full raw bytes,
 /// parsed hunks, syntax cache, and render cache in memory.
-const MAX_CACHED_DIFF_TABS: usize = 3;
+const MAX_CACHED_DIFF_TABS: usize = 2;
 /// Raw byte limit above which an inactive Diff tab drops its cached buffers immediately.
-const MAX_INACTIVE_DIFF_TAB_BYTES: usize = 512 * 1024;
+const MAX_INACTIVE_DIFF_TAB_BYTES: usize = 256 * 1024;
 
 static OPEN_PROJECT_WINDOW_COUNT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(1);
@@ -443,8 +455,61 @@ pub(crate) fn open_project_window_for_repo(
     .detach_and_log_err(cx);
 }
 
+/// Global `QuitApp` menu/Cmd+Q handler: if any open project window has `confirm_before_exit`
+/// enabled, focus that window and show the IntelliJ IDEA-style Confirm Exit modal instead of
+/// terminating immediately.
+pub(crate) fn request_quit_with_confirm(cx: &mut App) {
+    let target = cx.try_global::<ProjectWindowsRegistry>().and_then(|reg| {
+        if reg.quitting {
+            return None;
+        }
+        reg.windows.iter().find_map(|(_, handle, weak)| {
+            let entity = weak.upgrade()?;
+            let view = entity.read(cx);
+            if view.has_valid_repo
+                && view.settings.confirm_before_exit
+                && !view.allow_close_without_confirm
+            {
+                Some((*handle, entity))
+            } else {
+                None
+            }
+        })
+    });
+    if let Some((handle, entity)) = target {
+        entity.update(cx, |this, cx| {
+            let _ = this.handle_window_should_close(1, cx);
+        });
+        let _ = handle.update(cx, |_, window, _| {
+            window.activate_window();
+        });
+        return;
+    }
+    if cx.has_global::<ProjectWindowsRegistry>() {
+        cx.global_mut::<ProjectWindowsRegistry>().quitting = true;
+    }
+    cx.quit();
+}
+
+/// Decide whether closing a project window should show IntelliJ IDEA's Confirm Exit dialog.
+///
+/// Only prompts when the window currently has an open project, it is the last live project
+/// window, `confirm_before_exit` is enabled, and the user has not already confirmed exit.
+pub(crate) fn should_prompt_confirm_exit(
+    has_valid_repo: bool,
+    confirm_before_exit: bool,
+    allow_close_without_confirm: bool,
+    live_project_windows: usize,
+) -> bool {
+    has_valid_repo
+        && confirm_before_exit
+        && !allow_close_without_confirm
+        && live_project_windows <= 1
+}
+
 pub struct GraftWindow {
     pub(crate) own_window_id: WindowId,
+    pub(crate) allow_close_without_confirm: bool,
     pub(crate) repo_root: PathBuf,
     pub(crate) has_valid_repo: bool,
     pub(crate) repo_generation: u64,
@@ -831,6 +896,7 @@ impl GraftWindow {
         let initial_diff_split_ratio = state.diff_split_ratio();
         let mut view = Self {
             own_window_id,
+            allow_close_without_confirm: false,
             repo_root,
             has_valid_repo,
             repo_generation: 0,
@@ -935,6 +1001,35 @@ impl GraftWindow {
                 commit_author_sub,
             ],
         };
+        let activation_sub = cx.observe_window_activation(window, |this, window, _cx| {
+            if !window.is_window_active() {
+                this.trim_background_window_caches();
+            }
+        });
+        view._subscriptions.push(activation_sub);
+        let weak_for_close = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let Some(entity) = weak_for_close.upgrade() else {
+                return true;
+            };
+            let (already_quitting, live_project_windows) = cx
+                .try_global::<ProjectWindowsRegistry>()
+                .map(|reg| {
+                    let count = reg
+                        .windows
+                        .iter()
+                        .filter(|(_, _, w)| w.upgrade().is_some_and(|e| e.read(cx).has_valid_repo))
+                        .count();
+                    (reg.quitting, count)
+                })
+                .unwrap_or((false, 1));
+            if already_quitting {
+                return true;
+            }
+            entity.update(cx, |this, cx| {
+                this.handle_window_should_close(live_project_windows, cx)
+            })
+        });
         apply_intui_typography(
             view.settings.ui_zoom_percent,
             view.settings.ui_font_size_px,
@@ -2197,7 +2292,7 @@ impl GraftWindow {
         {
             self.commit_selection.details_cache.remove(pos);
         }
-        if self.commit_selection.details_cache.len() >= 16 {
+        if self.commit_selection.details_cache.len() >= 8 {
             self.commit_selection.details_cache.pop_front();
         }
         self.commit_selection
@@ -2205,9 +2300,13 @@ impl GraftWindow {
             .push_back((oid, details));
     }
 
-    fn cache_commit_file_pair(&mut self, key: (String, String), pair: (Arc<[u8]>, Arc<[u8]>)) {
-        const MAX_ENTRY_BYTES: usize = 512 * 1024;
-        const MAX_COMMIT_FILE_PAIR_CACHE_BYTES: usize = 2 * 1024 * 1024;
+    fn cache_commit_file_pair(
+        &mut self,
+        key: (String, Option<String>, String),
+        pair: (Arc<[u8]>, Arc<[u8]>),
+    ) {
+        const MAX_ENTRY_BYTES: usize = 384 * 1024;
+        const MAX_COMMIT_FILE_PAIR_CACHE_BYTES: usize = 1024 * 1024;
         let incoming_bytes = pair.0.len() + pair.1.len();
         // Respect the <100 MB RSS budget by skipping oversized blobs from the LRU cache.
         if incoming_bytes > MAX_ENTRY_BYTES {
@@ -2227,7 +2326,7 @@ impl GraftWindow {
             .iter()
             .map(|(_, (a, b))| a.len() + b.len())
             .sum();
-        while self.commit_selection.file_pair_cache.len() >= 8
+        while self.commit_selection.file_pair_cache.len() >= 4
             || (total_bytes + incoming_bytes > MAX_COMMIT_FILE_PAIR_CACHE_BYTES
                 && !self.commit_selection.file_pair_cache.is_empty())
         {
@@ -2238,25 +2337,66 @@ impl GraftWindow {
         self.commit_selection.file_pair_cache.push_back((key, pair));
     }
 
+    /// Reset merge-parent collapse state for a newly selected commit: expand Parent 1
+    /// (`__merge_parent_0`) by default and collapse Parent 2+ (`__merge_parent_1..`), matching IDEA.
+    fn reset_merge_parent_collapse_defaults(&mut self, details: &CommitDetails) {
+        self.commit_details_ui.collapsed_file_dirs.clear();
+        if details.merge_parents.len() >= 2 {
+            let p1_empty = details
+                .merge_parents
+                .first()
+                .is_none_or(|p| p.files.is_empty());
+            for p_idx in 1..details.merge_parents.len() {
+                if p1_empty && p_idx == 1 {
+                    continue;
+                }
+                self.commit_details_ui
+                    .collapsed_file_dirs
+                    .insert(format!("__merge_parent_{p_idx}"));
+            }
+        }
+    }
+
     fn load_commit_file_diff_async(
         &mut self,
         oid: String,
+        parent_oid: Option<String>,
         path: String,
         req_seq: u64,
         sync_tab: bool,
         cx: &mut Context<Self>,
     ) {
+        let original_path: Option<String> = self
+            .commit_selection
+            .details
+            .as_ref()
+            .filter(|d| d.oid == oid)
+            .and_then(|d| {
+                parent_oid
+                    .as_deref()
+                    .and_then(|p_oid| {
+                        d.merge_parents
+                            .iter()
+                            .find(|mp| mp.parent_oid == p_oid)
+                            .and_then(|mp| mp.files.iter().find(|f| f.path == path))
+                    })
+                    .or_else(|| d.files.iter().find(|f| f.path == path))
+                    .and_then(|f| f.original_path.clone())
+            });
         let cached_pair = self
             .commit_selection
             .file_pair_cache
             .iter()
-            .find(|((k_oid, k_path), _)| k_oid == &oid && k_path == &path)
+            .find(|((k_oid, k_parent, k_path), _)| {
+                k_oid == &oid && k_parent == &parent_oid && k_path == &path
+            })
             .map(|(_, pair)| pair.clone());
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         let diff_options = self.diff_data.options;
         let oid_bg = oid.clone();
+        let parent_bg = parent_oid.clone();
         let path_bg = path.clone();
 
         cx.spawn(async move |this, cx| {
@@ -2265,7 +2405,13 @@ impl GraftWindow {
                     Some(p) => (p, true),
                     None => {
                         let (a, b) = pool
-                            .read_commit_file_pair(&repo, &oid_bg, &path_bg)
+                            .read_commit_file_pair_against_parent(
+                                &repo,
+                                parent_bg.as_deref(),
+                                &oid_bg,
+                                &path_bg,
+                                original_path.as_deref(),
+                            )
                             .await
                             .unwrap_or_default();
                         ((Arc::from(a), Arc::from(b)), false)
@@ -2284,7 +2430,10 @@ impl GraftWindow {
                 }
                 if let Some((pair, was_cached, content, syntax, render_cache)) = result {
                     if !was_cached {
-                        view.cache_commit_file_pair((oid.clone(), path.clone()), pair.clone());
+                        view.cache_commit_file_pair(
+                            (oid.clone(), parent_oid.clone(), path.clone()),
+                            pair.clone(),
+                        );
                     }
                     view.diff_data.source = DiffSource::CommitFile {
                         path: path.clone(),
@@ -2298,7 +2447,11 @@ impl GraftWindow {
                         view.load_diff_blame_if_needed(cx);
                     }
                     if sync_tab {
-                        let tab_key = DiffTabKey::CommitFile { oid, path };
+                        let tab_key = DiffTabKey::CommitFile {
+                            oid,
+                            parent_oid,
+                            path,
+                        };
                         view.sync_diff_tab_cache(&tab_key);
                     }
                     cx.notify();
@@ -2415,6 +2568,8 @@ impl GraftWindow {
             .find(|(k, _)| k == &target_oid)
             .map(|(_, d)| d.clone())
         {
+            self.reset_merge_parent_collapse_defaults(&cached);
+            self.commit_selection.selected_parent_oid = cached.parents.first().cloned();
             self.commit_selection.selected_file = pick_selected_file(&cached);
             self.commit_selection.details = Some(cached);
             cx.notify();
@@ -2430,8 +2585,11 @@ impl GraftWindow {
                 summary: node.summary.clone(),
                 body: String::new(),
                 files: Vec::new(),
+                merge_conflicts: Vec::new(),
+                merge_parents: Vec::new(),
             });
             self.commit_selection.selected_file = None;
+            self.commit_selection.selected_parent_oid = node.parents.first().cloned();
             cx.notify();
         }
 
@@ -2455,12 +2613,14 @@ impl GraftWindow {
                     return;
                 }
                 if let Some(details) = details {
+                    view.reset_merge_parent_collapse_defaults(&details);
                     view.cache_commit_details(target_oid.clone(), details.clone());
                     let chosen = preferred_path
                         .as_deref()
                         .filter(|p| !p.is_empty() && details.files.iter().any(|f| f.path == *p))
                         .map(ToOwned::to_owned)
                         .or_else(|| details.files.first().map(|f| f.path.clone()));
+                    view.commit_selection.selected_parent_oid = details.parents.first().cloned();
                     view.commit_selection.selected_file = chosen;
                     view.commit_selection.details = Some(details);
                     cx.notify();
@@ -2598,11 +2758,14 @@ impl GraftWindow {
             .find(|(k, _)| k == &oid)
             .map(|(_, d)| d.clone())
         {
+            self.reset_merge_parent_collapse_defaults(&cached);
+            let default_parent = cached.parents.first().cloned();
             let first_file = cached.files.first().map(|f| f.path.clone());
             self.commit_selection.details = Some(cached);
+            self.commit_selection.selected_parent_oid = default_parent.clone();
             self.commit_selection.selected_file = first_file.clone();
             if let Some(path) = first_file {
-                self.load_commit_file_diff_async(oid, path, req_seq, false, cx);
+                self.load_commit_file_diff_async(oid, default_parent, path, req_seq, false, cx);
             } else {
                 self.diff_data.source = DiffSource::None;
                 self.diff_data.content = DiffContent::Empty;
@@ -2625,8 +2788,11 @@ impl GraftWindow {
                 summary: node.summary.clone(),
                 body: String::new(),
                 files: Vec::new(),
+                merge_conflicts: Vec::new(),
+                merge_parents: Vec::new(),
             });
             self.commit_selection.selected_file = None;
+            self.commit_selection.selected_parent_oid = node.parents.first().cloned();
             cx.notify();
         }
 
@@ -2635,7 +2801,7 @@ impl GraftWindow {
         let bg_rt = Arc::clone(&self.bg_rt);
         let oid_bg = oid.clone();
 
-        // Phase 1: single-process `git show` for metadata + changed files list; paints immediately.
+        // Phase 1: single-process `git show` (plus per-parent merge diffs when `parents >= 2`); paints immediately.
         cx.spawn(async move |this, cx| {
             let details = run_bg(&bg_rt, async move {
                 pool.read_commit_details(&repo, &oid_bg).await.ok()
@@ -2649,13 +2815,23 @@ impl GraftWindow {
                     return;
                 }
                 if let Some(details) = details {
+                    view.reset_merge_parent_collapse_defaults(&details);
+                    let default_parent = details.parents.first().cloned();
                     let first_file = details.files.first().map(|f| f.path.clone());
                     view.cache_commit_details(oid.clone(), details.clone());
                     view.commit_selection.details = Some(details);
+                    view.commit_selection.selected_parent_oid = default_parent.clone();
                     view.commit_selection.selected_file = first_file.clone();
                     if let Some(path) = first_file {
                         // Phase 2: concurrent blob fetch + off-UI-thread diff & syntax scan.
-                        view.load_commit_file_diff_async(oid, path, req_seq, false, cx);
+                        view.load_commit_file_diff_async(
+                            oid,
+                            default_parent,
+                            path,
+                            req_seq,
+                            false,
+                            cx,
+                        );
                     } else {
                         view.diff_data.source = DiffSource::None;
                         view.diff_data.content = DiffContent::Empty;
@@ -2673,10 +2849,21 @@ impl GraftWindow {
     }
 
     pub(crate) fn select_commit_file(&mut self, oid: String, path: String, cx: &mut Context<Self>) {
+        self.select_commit_file_against_parent(oid, None, path, cx);
+    }
+
+    pub(crate) fn select_commit_file_against_parent(
+        &mut self,
+        oid: String,
+        parent_oid: Option<String>,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
         self.diff_data.request_seq = self.diff_data.request_seq.wrapping_add(1);
         let req_seq = self.diff_data.request_seq;
         self.commit_selection.selected_file = Some(path.clone());
-        self.load_commit_file_diff_async(oid, path, req_seq, true, cx);
+        self.commit_selection.selected_parent_oid = parent_oid.clone();
+        self.load_commit_file_diff_async(oid, parent_oid, path, req_seq, true, cx);
     }
 
     pub(crate) fn select_working_file(
@@ -2866,7 +3053,25 @@ impl GraftWindow {
         path: String,
         cx: &mut Context<Self>,
     ) {
-        self.open_center_diff_tab(DiffTabKey::CommitFile { oid, path }, cx);
+        self.open_commit_diff_tab_against_parent(oid, None, path, cx);
+    }
+
+    /// Open (or focus existing) a commit file Diff tab comparing `parent_oid` against `oid`.
+    pub(crate) fn open_commit_diff_tab_against_parent(
+        &mut self,
+        oid: String,
+        parent_oid: Option<String>,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_center_diff_tab(
+            DiffTabKey::CommitFile {
+                oid,
+                parent_oid,
+                path,
+            },
+            cx,
+        );
     }
 
     /// Deduplicated center Diff tab opener: activates an already-open tab for `key` instead of duplicating it.
@@ -2891,8 +3096,138 @@ impl GraftWindow {
         self.diff_data.compare_labels = None;
         self.clear_diff_hunk_status();
         self.center_tabs.active = CenterTab::Diff(key);
+        self.evict_inactive_file_tab_lines();
+        self.scroll_center_tabs_to_end();
         self.shell.set_active_pane(ActivePane::DiffOrMerge);
         cx.notify();
+    }
+
+    /// Schedule scrolling the horizontal center tab strip to reveal newly appended tabs
+    /// on the right after GPUI completes layout for the current frame.
+    pub(crate) fn scroll_center_tabs_to_end(&mut self) {
+        self.scroll_center_tabs_to_fraction(1.0);
+    }
+
+    /// Schedule scrolling the horizontal center tab strip to a fractional offset (`0.0..=1.0`)
+    /// after GPUI finishes layout (so `max_offset().x` reflects newly added tabs).
+    pub(crate) fn scroll_center_tabs_to_fraction(&mut self, frac: f32) {
+        self.center_tabs.pending_tab_scroll_frac = Some(frac.clamp(0.0, 1.0));
+    }
+
+    /// Activate an open center file tab, reloading its cached text lines if it was evicted
+    /// while another file holds unsaved edits in `file_editor`.
+    pub(crate) fn activate_center_file_tab(&mut self, rel_path: String, cx: &mut Context<Self>) {
+        self.center_tabs.active = CenterTab::File(rel_path.clone());
+        self.shell.set_active_pane(ActivePane::DiffOrMerge);
+        self.evict_inactive_file_tab_lines();
+        let needs_reload = self.file_editor.dirty
+            && self.file_editor.loaded_path.as_deref() != Some(rel_path.as_str())
+            && self.center_tabs.files.iter().any(|tab| {
+                tab.rel_path == rel_path
+                    && matches!(
+                        &tab.content,
+                        crate::views::project_files::FileViewerContent::Text {
+                            lines,
+                            total_lines,
+                            ..
+                        } if lines.is_empty() && *total_lines > 0
+                    )
+            });
+        if needs_reload {
+            self.open_project_file_tab(rel_path.clone(), cx);
+            return;
+        }
+        self.load_file_tab_git_gutter(rel_path, cx);
+        cx.notify();
+    }
+
+    /// Drop cached per-line `Vec<String>` buffers from inactive `CenterFileTab`s while
+    /// preserving tab headers and line counts (`IntCodeEditor` reloads active files on demand).
+    /// Skipped while `file_editor.dirty` is true so switching to other tabs before saving
+    /// still renders their cached text instead of an empty fallback pane.
+    pub(crate) fn evict_inactive_file_tab_lines(&mut self) {
+        if self.file_editor.dirty {
+            return;
+        }
+        let active_file = match &self.center_tabs.active {
+            CenterTab::File(p) => Some(p.as_str()),
+            _ => None,
+        };
+        for tab in &mut self.center_tabs.files {
+            if Some(tab.rel_path.as_str()) == active_file {
+                continue;
+            }
+            if let crate::views::project_files::FileViewerContent::Text {
+                lines,
+                syntax_lines,
+                ..
+            } = &mut tab.content
+                && (!lines.is_empty() || !syntax_lines.is_empty())
+            {
+                lines.clear();
+                lines.shrink_to_fit();
+                *syntax_lines = graft_syntax::HighlightedLines::default();
+            }
+        }
+    }
+
+    /// Reclaim non-essential cached buffers when a project window loses OS focus so multiple
+    /// open project windows keep steady-state RAM low without affecting visible UI state.
+    pub(crate) fn trim_background_window_caches(&mut self) {
+        let active_diff_key = match &self.center_tabs.active {
+            CenterTab::Diff(k) => Some(k.clone()),
+            _ => None,
+        };
+        for tab in &mut self.center_tabs.diffs {
+            if active_diff_key.as_ref() == Some(&tab.key) {
+                continue;
+            }
+            tab.source = DiffSource::None;
+            tab.content = DiffContent::Empty;
+            tab.syntax_cache = None;
+            tab.render_cache = None;
+        }
+        self.evict_inactive_file_tab_lines();
+        self.commit_selection.file_pair_cache.clear();
+        self.commit_selection.file_pair_cache.shrink_to_fit();
+        while self.commit_selection.details_cache.len() > 4 {
+            self.commit_selection.details_cache.pop_front();
+        }
+        self.evict_collapsed_project_dir_cache();
+        if !self.diff_opts.show_blame {
+            self.diff_data.blame_lines.clear();
+            self.diff_data.blame_lines.shrink_to_fit();
+            self.diff_data.blame_loaded_for = None;
+        }
+        let diff_visible = self.windows.diff.is_some()
+            || matches!(self.center_tabs.active, CenterTab::Diff(_))
+            || self.shell.git_log_placement == GitLogPlacement::BottomDock
+            || (self.shell.active_right_panel == Some(RightPanel::Diff)
+                && self.commit_details_ui.show_diff_preview);
+        if !diff_visible {
+            self.diff_data.source = DiffSource::None;
+            self.diff_data.content = DiffContent::Empty;
+            self.diff_data.syntax_cache = None;
+            self.diff_data.render_cache = None;
+            self.diff_data.blame_lines.clear();
+            self.diff_data.blame_lines.shrink_to_fit();
+            self.diff_data.blame_loaded_for = None;
+            self.diff_data.continuous_state = None;
+        } else if !self.diff_opts.all_files_mode {
+            self.diff_data.continuous_state = None;
+        }
+        if !matches!(self.center_tabs.active, CenterTab::GitLog)
+            && self.shell.git_log_placement != GitLogPlacement::BottomDock
+        {
+            *self.commit_log_paging.render_cache.borrow_mut() = None;
+        }
+        if !self.file_editor.dirty && !matches!(self.center_tabs.active, CenterTab::File(_)) {
+            self.file_editor.release_editor();
+        }
+        if !self.diff_right_editor.dirty && self.diff_right_editor.path.is_none() {
+            self.diff_right_editor.release_editor();
+        }
+        reclaim_diff_and_os_heap();
     }
 
     /// Reset transient `Difference X of Y` status text when leaving or switching Diff tabs.
@@ -2939,8 +3274,11 @@ impl GraftWindow {
                 DiffTabKey::WorkingFile { path } => {
                     self.selected_file_path = Some(path.clone());
                 }
-                DiffTabKey::CommitFile { path, .. } => {
+                DiffTabKey::CommitFile {
+                    parent_oid, path, ..
+                } => {
                     self.commit_selection.selected_file = Some(path.clone());
+                    self.commit_selection.selected_parent_oid = parent_oid.clone();
                 }
             }
             if !matches!(tab.source, DiffSource::None) {
@@ -3013,8 +3351,17 @@ impl GraftWindow {
                         .detach();
                         return;
                     }
-                    DiffTabKey::CommitFile { oid, path } => {
-                        self.select_commit_file(oid.clone(), path.clone(), cx);
+                    DiffTabKey::CommitFile {
+                        oid,
+                        parent_oid,
+                        path,
+                    } => {
+                        self.select_commit_file_against_parent(
+                            oid.clone(),
+                            parent_oid.clone(),
+                            path.clone(),
+                            cx,
+                        );
                         return;
                     }
                 }
@@ -3048,7 +3395,7 @@ impl GraftWindow {
             } else {
                 self.diff_right_editor.release_editor();
                 if self.windows.diff.is_none() {
-                    crate::views::diff::clear_diff_shaped_line_cache();
+                    reclaim_diff_and_os_heap();
                 }
                 self.center_tabs.active = CenterTab::GitLog;
                 self.shell
@@ -3102,9 +3449,9 @@ impl GraftWindow {
     }
 
     /// Bound `project_dir_cache` memory in large monorepos by evicting collapsed
-    /// directories once cached directory count exceeds 256 (always keeping root and expanded dirs).
+    /// directories once cached directory count exceeds 64 (always keeping root and expanded dirs).
     fn evict_collapsed_project_dir_cache(&mut self) {
-        const MAX_PROJECT_DIR_CACHE_ENTRIES: usize = 128;
+        const MAX_PROJECT_DIR_CACHE_ENTRIES: usize = 64;
         if self.project_tree.dir_cache.len() <= MAX_PROJECT_DIR_CACHE_ENTRIES {
             return;
         }
@@ -3112,6 +3459,7 @@ impl GraftWindow {
         self.project_tree
             .dir_cache
             .retain(|dir, _| dir.is_empty() || expanded.contains(dir));
+        self.project_tree.dir_cache.shrink_to_fit();
     }
 
     pub(crate) fn refresh_project_tree(&mut self, cx: &mut Context<Self>) {
@@ -3311,6 +3659,8 @@ impl GraftWindow {
                     }
                     crate::logging::record_breadcrumb("open_project_file_tab");
                     view.center_tabs.active = CenterTab::File(rel_path.clone());
+                    view.evict_inactive_file_tab_lines();
+                    view.scroll_center_tabs_to_end();
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
                     view.load_file_tab_git_gutter(rel_path, cx);
                     view.sync_observability_counters();
@@ -3367,7 +3717,7 @@ impl GraftWindow {
             } else {
                 self.diff_right_editor.release_editor();
                 if self.windows.diff.is_none() {
-                    crate::views::diff::clear_diff_shaped_line_cache();
+                    reclaim_diff_and_os_heap();
                 }
                 self.center_tabs.active = CenterTab::GitLog;
                 self.shell
@@ -3615,7 +3965,7 @@ impl GraftWindow {
             .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
         self.diff_right_editor.release_editor();
         if self.windows.diff.is_none() {
-            crate::views::diff::clear_diff_shaped_line_cache();
+            reclaim_diff_and_os_heap();
         }
         if dirty_path.is_none() {
             self.file_editor.release_editor();
@@ -4612,9 +4962,10 @@ impl GraftWindow {
         self.modals.revision_browser = None;
         self.center_tabs.diffs.clear();
         self.center_tabs.files.clear();
+        self.center_tabs.tab_overflow_open = false;
         self.file_editor.release_editor();
         self.diff_right_editor.release_editor();
-        crate::views::diff::clear_diff_shaped_line_cache();
+        reclaim_diff_and_os_heap();
         self.file_find.open = false;
         self.file_find.query.clear();
         self.file_find.match_idx = 0;
@@ -4639,6 +4990,7 @@ impl GraftWindow {
         self.repo_data.reflog_entries.clear();
         self.modals.pending_confirm = None;
         self.modals.pending_open_project = None;
+        self.modals.pending_confirm_exit = None;
         self.changes_tree.selected_node = None;
         self.changes_tree.checked_paths.clear();
         self.changes_tree.known_status_paths.clear();
@@ -4929,6 +5281,63 @@ impl GraftWindow {
         self.sync_status_after_worktree_change();
         self.persist_state();
         cx.notify();
+    }
+
+    /// Intercept OS close (`×` / `Alt+F4` / `Cmd+W`) on the last open project window so the
+    /// user sees an IntelliJ IDEA-style Confirm Exit dialog before the entire app terminates.
+    pub(crate) fn handle_window_should_close(
+        &mut self,
+        live_project_windows: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if should_prompt_confirm_exit(
+            self.has_valid_repo,
+            self.settings.confirm_before_exit,
+            self.allow_close_without_confirm,
+            live_project_windows,
+        ) {
+            self.close_transient_popovers();
+            self.project_picker.open = false;
+            self.branch_picker.open = false;
+            self.modals.pending_confirm_exit =
+                Some(crate::window_state::PendingConfirmExitModal::default());
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
+    /// Execute the Confirm Exit dialog's primary action, persisting "Do not ask me again"
+    /// when checked and cleanly closing all windows + exiting Graft.
+    pub(crate) fn action_confirm_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.modals.pending_confirm_exit.take() else {
+            return;
+        };
+        if modal.dont_ask_again {
+            self.settings.confirm_before_exit = false;
+            if let Some(draft) = self.settings_overlay.draft.as_mut() {
+                draft.confirm_before_exit = false;
+            }
+            self.persist_settings();
+            self.sync_settings_to_other_windows(cx);
+        }
+        self.allow_close_without_confirm = true;
+        if cx.has_global::<ProjectWindowsRegistry>() {
+            cx.global_mut::<ProjectWindowsRegistry>().quitting = true;
+        }
+        let mut child_handles: Vec<AnyWindowHandle> = Vec::new();
+        if let Some(diff_h) = self.windows.diff.take() {
+            child_handles.push(diff_h);
+        }
+        for (_, h) in self.windows.dialogs.drain() {
+            child_handles.push(h);
+        }
+        self.windows.dialogs_opening.clear();
+        for handle in child_handles {
+            let _ = handle.update(cx, |_, w, _| w.remove_window());
+        }
+        window.remove_window();
+        cx.quit();
     }
 
     pub(crate) fn toggle_branch_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -6998,6 +7407,40 @@ impl GraftWindow {
         );
     }
 
+    pub(crate) fn action_unset_branch_upstream(&mut self, branch: String, cx: &mut Context<Self>) {
+        let repo = self.active_repo_path();
+        let b = branch.clone();
+        self.run_git_write_action(
+            format!("git branch --unset-upstream {branch}"),
+            format!("Stopping upstream tracking for '{branch}'..."),
+            async move {
+                ops::unset_branch_upstream(&repo, &b).await?;
+                Ok(format!("Stopped tracking remote branch for '{b}'"))
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn action_set_branch_upstream(
+        &mut self,
+        branch: String,
+        upstream: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.active_repo_path();
+        let b = branch.clone();
+        let u = upstream.clone();
+        self.run_git_write_action(
+            format!("git branch --set-upstream-to={upstream} {branch}"),
+            format!("Tracking '{upstream}' on '{branch}'..."),
+            async move {
+                ops::set_branch_upstream(&repo, &b, &u).await?;
+                Ok(format!("Branch '{b}' now tracks '{u}'"))
+            },
+            cx,
+        );
+    }
+
     pub(crate) fn action_delete_branch(
         &mut self,
         branch: String,
@@ -7163,6 +7606,9 @@ impl GraftWindow {
                     },
                     Some(PendingTextPrompt::RenameBranch { old_name }) => {
                         format!("{} ({old_name})", translate("context.rename_branch"))
+                    }
+                    Some(PendingTextPrompt::SetBranchUpstream { branch, .. }) => {
+                        translate("prompt.set_upstream_title").replace("{branch}", branch)
                     }
                     Some(PendingTextPrompt::NewTag { target_oid }) => format!(
                         "{} ({})",
@@ -8213,6 +8659,9 @@ impl GraftWindow {
             PendingTextPrompt::RenameBranch { .. } => {
                 translate("dialog.prompt.rename_branch_placeholder")
             }
+            PendingTextPrompt::SetBranchUpstream { .. } => {
+                translate("dialog.prompt.set_upstream_placeholder")
+            }
             PendingTextPrompt::NewProjectFile { .. } => {
                 translate("dialog.prompt.new_file_placeholder")
             }
@@ -8238,6 +8687,26 @@ impl GraftWindow {
             }
             PendingTextPrompt::EditCommitMessage { current_summary } => current_summary.clone(),
             PendingTextPrompt::RenameBranch { old_name } => old_name.clone(),
+            PendingTextPrompt::SetBranchUpstream {
+                branch,
+                current_upstream,
+            } => current_upstream.clone().unwrap_or_else(|| {
+                let preferred_origin = format!("origin/{branch}");
+                self.workbench
+                    .branches
+                    .iter()
+                    .find(|b| b.is_remote && b.name == preferred_origin)
+                    .or_else(|| {
+                        self.workbench.branches.iter().find(|b| {
+                            b.is_remote
+                                && b.name
+                                    .split_once('/')
+                                    .is_some_and(|(_, leaf)| leaf == branch.as_str())
+                        })
+                    })
+                    .map(|b| b.name.clone())
+                    .unwrap_or(preferred_origin)
+            }),
             PendingTextPrompt::RenameProjectEntry { old_rel, .. } => old_rel.clone(),
             PendingTextPrompt::RenameProjectGroup { old_name } => old_name.clone(),
             _ => String::new(),
@@ -8399,6 +8868,9 @@ impl GraftWindow {
                 if value != old_name {
                     self.action_rename_branch(old_name, value, cx);
                 }
+            }
+            PendingTextPrompt::SetBranchUpstream { branch, .. } => {
+                self.action_set_branch_upstream(branch, value, cx);
             }
             PendingTextPrompt::NewProjectFile { parent_dir } => {
                 let rel = if parent_dir.is_empty() {
@@ -8789,6 +9261,7 @@ impl GraftWindow {
                 }
                 let tab_key = DiffTabKey::CommitFile {
                     oid: new_oid_tab.clone(),
+                    parent_oid: None,
                     path: path.clone(),
                 };
                 view.open_commit_diff_tab(new_oid_tab, path.clone(), cx);
@@ -10049,6 +10522,16 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
+            if self.center_tabs.tab_overflow_open {
+                self.center_tabs.tab_overflow_open = false;
+                cx.notify();
+                return;
+            }
+            if self.modals.pending_confirm_exit.is_some() {
+                self.modals.pending_confirm_exit = None;
+                cx.notify();
+                return;
+            }
             if self.modals.pending_confirm.is_some() {
                 self.modals.pending_confirm = None;
                 cx.notify();
@@ -10146,6 +10629,12 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
+            return;
+        }
+
+        // Enter confirms the Confirm Exit dialog with its primary action ("Exit").
+        if key == "enter" && self.modals.pending_confirm_exit.is_some() {
+            self.action_confirm_exit(window, cx);
             return;
         }
 
@@ -10786,8 +11275,16 @@ impl GraftWindow {
             let needs_qualifier = title_counts.get(tab.title.as_str()).copied().unwrap_or(0) > 1;
             let qualifier = if needs_qualifier {
                 match &tab.key {
-                    DiffTabKey::CommitFile { oid, .. } => {
-                        Some(format!("@{} ", oid.chars().take(7).collect::<String>()))
+                    DiffTabKey::CommitFile {
+                        oid, parent_oid, ..
+                    } => {
+                        let oid_short: String = oid.chars().take(7).collect();
+                        if let Some(p_oid) = parent_oid {
+                            let p_short: String = p_oid.chars().take(7).collect();
+                            Some(format!("@{p_short}..{oid_short} "))
+                        } else {
+                            Some(format!("@{oid_short} "))
+                        }
                     }
                     DiffTabKey::WorkingFile { path } => {
                         crate::views::changes::split_file_dir_name(path)
@@ -11041,9 +11538,7 @@ impl GraftWindow {
                     }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.center_tabs.active = CenterTab::File(path_activate.clone());
-                    this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                    cx.notify();
+                    this.activate_center_file_tab(path_activate.clone(), cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Middle,
@@ -11298,6 +11793,41 @@ impl GraftWindow {
                     )
             });
 
+        let has_closable_tabs = !self.center_tabs.diffs.is_empty()
+            || !self.center_tabs.files.is_empty()
+            || !self.center_tabs.terminals.is_empty();
+        let tab_scroll_handle = self.center_tabs.tab_scroll_handle.clone();
+        let scrollable_tabs = graft_ui_shell::components::scrollable_x_with_handle(
+            div()
+                .id("center-editor-tab-strip")
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(p.s(4.0))
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                    let handle = &this.center_tabs.tab_scroll_handle;
+                    let max_x = f32::from(handle.max_offset().x).max(0.0);
+                    if max_x <= 0.5 {
+                        return;
+                    }
+                    let delta = ev.delta.pixel_delta(px(36.0));
+                    let dx = f32::from(delta.x);
+                    let dy = f32::from(delta.y);
+                    let step = if dx.abs() > 0.1 { dx } else { dy };
+                    if step.abs() > 0.01 {
+                        let cur_x = f32::from(handle.offset().x);
+                        let next_x = (cur_x + step).clamp(-max_x, 0.0);
+                        handle.set_offset(point(px(next_x), px(0.0)));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .children(diff_tabs)
+                .children(file_tabs)
+                .children(terminal_tabs),
+            &tab_scroll_handle,
+        );
+
         div()
             .id("center-editor-tab-bar")
             .h(p.s(graft_ui_shell::PANEL_HEADER_HEIGHT_PX as f32))
@@ -11313,9 +11843,32 @@ impl GraftWindow {
             .overflow_hidden()
             .flex_shrink_0()
             .child(pinned_git_log_tab)
-            .children(diff_tabs)
-            .children(file_tabs)
-            .children(terminal_tabs)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(scrollable_tabs),
+            )
+            .when(has_closable_tabs, |bar| {
+                bar.child(
+                    graft_ui_shell::components::IntIconButton::new(
+                        "center-tabs-overflow-btn",
+                        "icons/ui/chevron-down.svg",
+                        p,
+                    )
+                    .toolbar()
+                    .active(self.center_tabs.tab_overflow_open)
+                    .tooltip(translate("center_tabs.overflow_tooltip"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.center_tabs.tab_overflow_open = !this.center_tabs.tab_overflow_open;
+                        this.context_menu = None;
+                        cx.notify();
+                    })),
+                )
+            })
             .into_any_element()
     }
 
@@ -11558,6 +12111,17 @@ impl Render for GraftWindow {
             self.sync_file_editor_for_view(&active_file_path, window, cx);
         }
 
+        if let Some(frac) = self.center_tabs.pending_tab_scroll_frac.take() {
+            let handle = self.center_tabs.tab_scroll_handle.clone();
+            window.on_next_frame(move |_, _| {
+                let max_x = f32::from(handle.max_offset().x).max(0.0);
+                if max_x > 0.5 {
+                    let target_x = (max_x * frac).clamp(0.0, max_x);
+                    handle.set_offset(point(px(-target_x), px(0.0)));
+                }
+            });
+        }
+
         if has_repo && self.shell.active_left_panel == Some(ToolPanel::Commit) {
             self.ensure_changes_flat_cache();
         }
@@ -11667,7 +12231,8 @@ impl Render for GraftWindow {
 
         let has_modal = self.palette.open
             || self.modals.pending_confirm.is_some()
-            || self.modals.pending_open_project.is_some();
+            || self.modals.pending_open_project.is_some()
+            || self.modals.pending_confirm_exit.is_some();
 
         let workbench_shell = graft_ui_shell::components::TabStopScope::new(
             has_modal,
@@ -11742,9 +12307,27 @@ impl Render for GraftWindow {
                     }
                 }),
             )
-            .on_action(|_: &crate::app_menu::CloseWindow, window, _| {
-                window.remove_window();
-            })
+            .on_action(
+                cx.listener(|this, _: &crate::app_menu::CloseWindow, window, cx| {
+                    let other_open_projects = cx
+                        .try_global::<ProjectWindowsRegistry>()
+                        .map(|reg| {
+                            reg.windows
+                                .iter()
+                                .filter(|(id, _, w)| {
+                                    *id != this.own_window_id
+                                        && w.upgrade().is_some_and(|e| e.read(cx).has_valid_repo)
+                                })
+                                .count()
+                        })
+                        .unwrap_or(0);
+                    let live_project_windows =
+                        other_open_projects + usize::from(this.has_valid_repo);
+                    if this.handle_window_should_close(live_project_windows, cx) {
+                        window.remove_window();
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &crate::app_menu::GitFetch, _, cx| {
                 if this.has_valid_repo {
                     this.action_fetch(cx);
@@ -11922,11 +12505,17 @@ impl Render for GraftWindow {
             .when(self.modals.pending_open_project.is_some(), |el| {
                 el.child(self.render_open_project_modal(&p, cx))
             })
+            .when(self.modals.pending_confirm_exit.is_some(), |el| {
+                el.child(self.render_confirm_exit_modal(&p, cx))
+            })
             .when(self.commit_log_filter.ref_overflow_oid.is_some(), |el| {
                 el.child(self.render_log_ref_overflow_overlay(&p, window, cx))
             })
             .when(self.blame_hover.popover.is_some(), |el| {
                 el.child(self.render_blame_popover(&p, window, cx))
+            })
+            .when(self.center_tabs.tab_overflow_open, |el| {
+                el.child(self.render_center_tabs_overflow_popover(&p, window, cx))
             })
             .when(self.terminal_launcher.open, |el| {
                 el.child(self.render_terminal_launcher_popover(&p, cx))
@@ -12103,7 +12692,7 @@ pub fn run_gui(
                         }
                     }
                     if remaining_projects == 0 {
-                        crate::views::diff::clear_diff_shaped_line_cache();
+                        reclaim_diff_and_os_heap();
                         cx.global_mut::<ProjectWindowsRegistry>().quitting = true;
                         for handle in cx.windows() {
                             let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -12245,6 +12834,7 @@ impl Render for DetachedDiffWindow {
             })
             .child(
                 TitleBar::new()
+                    .h(p.s(graft_ui_shell::DIALOG_TITLEBAR_HEIGHT_PX as f32))
                     .when(cfg!(target_os = "macos") && window.is_fullscreen(), |el| {
                         el.pl(px(0.0))
                     })
@@ -12716,5 +13306,19 @@ mod review_fix_tests {
             format_commit_copy_text(&commits, &multi, Some("abcdef1234567890"), true),
             Some("abcdef1 feat: add copy\n1234567 fix: scroll".to_string())
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn confirm_exit_prompts_only_for_last_open_project_window() {
+        // Last open project window with setting enabled -> prompt!
+        assert!(should_prompt_confirm_exit(true, true, false, 1));
+        // Multiple open project windows -> close without prompting.
+        assert!(!should_prompt_confirm_exit(true, true, false, 2));
+        // Setting disabled ("Do not ask me again") -> close without prompting.
+        assert!(!should_prompt_confirm_exit(true, false, false, 1));
+        // Already confirmed exit -> close without prompting again.
+        assert!(!should_prompt_confirm_exit(true, true, true, 1));
+        // Welcome screen (no project open) -> close without prompting.
+        assert!(!should_prompt_confirm_exit(false, true, false, 1));
     }
 }

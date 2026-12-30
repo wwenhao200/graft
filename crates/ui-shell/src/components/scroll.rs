@@ -24,3 +24,15 @@ pub fn scrollable_y_with_handle(content: Stateful<Div>, handle: &ScrollHandle) -
         .child(IntScrollbar::vertical(handle))
         .into_any_element()
 }
+
+/// Wrap a stateful `Div` with horizontal scrolling bound to an explicit `ScrollHandle`
+/// and a paired `IntScrollbar::horizontal(handle)` overlay so programmatic `set_offset(...)`
+/// calls, mouse-wheel horizontal panning, and scrollbar dragging share the exact same handle.
+pub fn scrollable_x_with_handle(content: Stateful<Div>, handle: &ScrollHandle) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .child(content.overflow_x_scroll().track_scroll(handle).size_full())
+        .child(IntScrollbar::horizontal(handle))
+        .into_any_element()
+}

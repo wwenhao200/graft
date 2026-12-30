@@ -28,7 +28,9 @@ pub(crate) use commit_tree::{
     CommitFileTreeRow, build_commit_file_tree, collect_commit_file_dir_keys, commit_change_color,
     flatten_commit_file_tree, split_commit_body_and_trailers,
 };
-use commit_tree::{build_commit_file_module_tree, commit_change_code};
+use commit_tree::{
+    build_commit_file_module_tree, collect_commit_file_dir_keys_prefixed, commit_change_code,
+};
 pub(crate) use continuous::MultiFileDiffState;
 #[cfg(test)]
 use side_by_side::compute_sbs_divider_bands;
@@ -472,12 +474,55 @@ impl GraftWindow {
 
         let commit_oid = details.oid.clone();
         let short_oid: String = details.oid.chars().take(7).collect();
-        let all_dir_keys = collect_commit_file_dir_keys(&details.files);
-        let default_file_for_diff = self
-            .commit_selection
-            .selected_file
-            .clone()
-            .or_else(|| details.files.first().map(|f| f.path.clone()));
+        let is_merge_details = details.parents.len() >= 2 && !details.merge_parents.is_empty();
+        let group_by_module = self.commit_details_ui.files_group_by_module;
+        let all_dir_keys: Vec<String> = if is_merge_details {
+            let mut keys = Vec::new();
+            if !details.merge_conflicts.is_empty() {
+                keys.push("__merge_conflicts".to_string());
+                keys.extend(collect_commit_file_dir_keys_prefixed(
+                    &details.merge_conflicts,
+                    "__merge_conflicts",
+                    group_by_module,
+                ));
+            }
+            for (p_idx, parent) in details.merge_parents.iter().enumerate() {
+                let section_key = format!("__merge_parent_{p_idx}");
+                keys.push(section_key.clone());
+                keys.extend(collect_commit_file_dir_keys_prefixed(
+                    &parent.files,
+                    &section_key,
+                    group_by_module,
+                ));
+            }
+            keys
+        } else {
+            collect_commit_file_dir_keys_prefixed(&details.files, "", group_by_module)
+        };
+        let (default_file_for_diff, default_parent_for_diff) =
+            if let Some(selected) = self.commit_selection.selected_file.clone() {
+                let parent = self
+                    .commit_selection
+                    .selected_parent_oid
+                    .clone()
+                    .or_else(|| details.parents.first().cloned());
+                (Some(selected), parent)
+            } else if is_merge_details {
+                if let Some((path, parent_oid)) = details.merge_parents.iter().find_map(|mp| {
+                    mp.files
+                        .first()
+                        .map(|f| (f.path.clone(), mp.parent_oid.clone()))
+                }) {
+                    (Some(path), Some(parent_oid))
+                } else {
+                    (None, details.parents.first().cloned())
+                }
+            } else {
+                (
+                    details.files.first().map(|f| f.path.clone()),
+                    details.parents.first().cloned(),
+                )
+            };
 
         // Top IDEA toolbar: Show Diff | Rollback | History | View Options ... Expand All | Collapse All
         let oid_for_show_diff = commit_oid.clone();
@@ -593,12 +638,18 @@ impl GraftWindow {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 if let Some(path) = default_file_for_diff.clone() {
-                                    this.select_commit_file(
+                                    this.select_commit_file_against_parent(
                                         oid_for_show_diff.clone(),
+                                        default_parent_for_diff.clone(),
                                         path.clone(),
                                         cx,
                                     );
-                                    this.open_commit_diff_tab(oid_for_show_diff.clone(), path, cx);
+                                    this.open_commit_diff_tab_against_parent(
+                                        oid_for_show_diff.clone(),
+                                        default_parent_for_diff.clone(),
+                                        path,
+                                        cx,
+                                    );
                                 }
                             })),
                     )
@@ -700,194 +751,257 @@ impl GraftWindow {
                     ),
             );
 
-        // Upper pane: Changed Files tree (grouped by Module or Directory) or flat list
-        let files_scroll = if self.commit_details_ui.files_group_by_dir
-            || self.commit_details_ui.files_group_by_module
-        {
-            let tree = if self.commit_details_ui.files_group_by_module {
-                build_commit_file_module_tree(&details.files)
-            } else {
-                build_commit_file_tree(&details.files)
-            };
-            let mut rows = Vec::new();
-            flatten_commit_file_tree(
-                &tree,
-                "",
-                0,
-                &self.commit_details_ui.collapsed_file_dirs,
-                &mut rows,
-            );
+        // Upper pane: Merge commit parent sections (IntelliJ IDEA parity) OR regular Changed Files tree/flat list
+        let group_as_tree = self.commit_details_ui.files_group_by_dir
+            || self.commit_details_ui.files_group_by_module;
+        let files_scroll = if is_merge_details {
+            let mut section_items: Vec<AnyElement> = Vec::new();
+            let active_parent_oid = self
+                .commit_selection
+                .selected_parent_oid
+                .as_deref()
+                .or_else(|| details.parents.first().map(String::as_str));
 
-            div()
-                .id("commit-files-tree-scroll")
-                .size_full()
-                .p(p.s(4.0))
-                .flex()
-                .flex_col()
-                .gap(p.s(1.0))
-                .children(rows.into_iter().enumerate().map(|(idx, row)| match row {
-                    CommitFileTreeRow::Dir {
-                        key,
-                        label,
-                        file_count,
-                        depth,
-                        expanded,
-                    } => {
-                        let indent = p.s(6.0 + depth as f32 * 14.0);
-                        div()
-                            .id(SharedString::from(format!("commit-dir-{idx}")))
-                            .w_full()
-                            .h(p.s(22.0))
-                            .pl(indent)
-                            .pr(p.s(8.0))
-                            .rounded(p.s(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(5.0))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(t.hover_surface)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shell.set_active_pane(pane_id);
-                                if !this.commit_details_ui.collapsed_file_dirs.remove(&key) {
-                                    this.commit_details_ui
-                                        .collapsed_file_dirs
-                                        .insert(key.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .child(p.icon(
-                                if expanded {
-                                    "icons/ui/chevron-down.svg"
-                                } else {
-                                    "icons/ui/chevron-right.svg"
-                                },
-                                IconSize::Xs,
-                                t.text_muted,
-                            ))
-                            .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_muted))
-                            .child(
-                                div()
-                                    .text_size(p.font(12.0))
-                                    .text_color(rgb(t.text_primary))
-                                    .truncate()
-                                    .child(label),
-                            )
-                            .child(
-                                div()
-                                    .text_size(p.font(11.0))
-                                    .text_color(rgb(t.text_muted))
-                                    .whitespace_nowrap()
-                                    .child(if file_count == 1 {
-                                        "1 file".to_string()
-                                    } else {
-                                        format!("{file_count} files")
-                                    }),
-                            )
-                            .into_any_element()
-                    }
-                    CommitFileTreeRow::File {
-                        label,
-                        change,
-                        depth,
-                    } => {
-                        let indent = p.s(6.0 + depth as f32 * 14.0 + 16.0);
-                        let selected = self.commit_selection.selected_file.as_deref()
-                            == Some(change.path.as_str());
-                        let fpath = change.path.clone();
-                        let oid_click = commit_oid.clone();
-                        let col = commit_change_color(change.status, p);
-                        let code = commit_change_code(change.status);
-                        let sel_bg = if pane_active {
-                            rgb(t.selected_active)
-                        } else {
-                            rgb(t.selected_inactive)
-                        };
-                        div()
-                            .id(SharedString::from(format!("commit-file-tree-{idx}")))
-                            .w_full()
-                            .h(p.s(22.0))
-                            .pl(indent)
-                            .pr(p.s(8.0))
-                            .rounded(p.s(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(p.s(6.0))
-                            .cursor_pointer()
-                            .when(selected, |s| s.bg(sel_bg))
-                            .hover(move |s| {
-                                if selected {
-                                    s
-                                } else {
-                                    s.bg(rgb(t.hover_surface))
-                                }
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.shell.set_active_pane(pane_id);
-                                this.select_commit_file(oid_click.clone(), fpath.clone(), cx);
-                                this.open_commit_diff_tab(oid_click.clone(), fpath.clone(), cx);
-                            }))
-                            .child(p.icon("icons/ui/file.svg", IconSize::Sm, col))
-                            .child(
+            // 1. Top conflict status row (`No merged conflicts` or collapsible `Merged conflicts (N)`)
+            if details.merge_conflicts.is_empty() {
+                section_items.push(
+                    div()
+                        .id("merge-no-conflicts-row")
+                        .w_full()
+                        .h(p.s(22.0))
+                        .pl(p.s(22.0))
+                        .pr(p.s(8.0))
+                        .flex()
+                        .items_center()
+                        .text_size(p.font(12.0))
+                        .text_color(rgb(t.text_muted))
+                        .child(translate("commit_details.no_merged_conflicts"))
+                        .into_any_element(),
+                );
+            } else {
+                let conflicts_key = "__merge_conflicts".to_string();
+                let conflicts_expanded = !self
+                    .commit_details_ui
+                    .collapsed_file_dirs
+                    .contains(&conflicts_key);
+                let toggle_key = conflicts_key.clone();
+                let conflict_count = details.merge_conflicts.len();
+                section_items.push(
+                    div()
+                        .id("merge-conflicts-header")
+                        .w_full()
+                        .h(p.s(22.0))
+                        .pl(p.s(6.0))
+                        .pr(p.s(8.0))
+                        .rounded(p.s(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(5.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.shell.set_active_pane(pane_id);
+                            if !this
+                                .commit_details_ui
+                                .collapsed_file_dirs
+                                .remove(&toggle_key)
+                            {
+                                this.commit_details_ui
+                                    .collapsed_file_dirs
+                                    .insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(p.icon(
+                            if conflicts_expanded {
+                                "icons/ui/chevron-down.svg"
+                            } else {
+                                "icons/ui/chevron-right.svg"
+                            },
+                            IconSize::Xs,
+                            t.text_muted,
+                        ))
+                        .child(
+                            div()
+                                .text_size(p.font(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(t.git_conflict))
+                                .child(format!(
+                                    "{} ({conflict_count})",
+                                    translate("commit_details.merged_conflicts")
+                                )),
+                        )
+                        .into_any_element(),
+                );
+                if conflicts_expanded {
+                    let conflict_parent = details.parents.first().map(String::as_str);
+                    section_items.extend(self.render_commit_file_section_rows(
+                        &details.merge_conflicts,
+                        &commit_oid,
+                        conflict_parent,
+                        active_parent_oid,
+                        "merge-conf",
+                        &conflicts_key,
+                        1,
+                        Some(t.git_conflict),
+                        group_as_tree,
+                        group_by_module,
+                        pane_id,
+                        pane_active,
+                        p,
+                        cx,
+                    ));
+                }
+            }
+
+            // 2. Per-parent collapsible sections: `Changes to <parent_short_oid> <parent_summary>`
+            for (p_idx, parent) in details.merge_parents.iter().enumerate() {
+                let section_key = format!("__merge_parent_{p_idx}");
+                let expanded = !self
+                    .commit_details_ui
+                    .collapsed_file_dirs
+                    .contains(&section_key);
+                let toggle_key = section_key.clone();
+                let parent_short: String = parent.parent_oid.chars().take(8).collect();
+                let header_prefix = format!(
+                    "{} {parent_short}",
+                    translate("commit_details.changes_to_parent")
+                );
+                section_items.push(
+                    div()
+                        .id(SharedString::from(format!("merge-parent-hdr-{p_idx}")))
+                        .w_full()
+                        .h(p.s(22.0))
+                        .pl(p.s(6.0))
+                        .pr(p.s(8.0))
+                        .rounded(p.s(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(p.s(5.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(t.hover_surface)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.shell.set_active_pane(pane_id);
+                            if !this
+                                .commit_details_ui
+                                .collapsed_file_dirs
+                                .remove(&toggle_key)
+                            {
+                                this.commit_details_ui
+                                    .collapsed_file_dirs
+                                    .insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(p.icon(
+                            if expanded {
+                                "icons/ui/chevron-down.svg"
+                            } else {
+                                "icons/ui/chevron-right.svg"
+                            },
+                            IconSize::Xs,
+                            t.text_muted,
+                        ))
+                        .child(
+                            div()
+                                .text_size(p.font(12.0))
+                                .text_color(rgb(t.text_primary))
+                                .whitespace_nowrap()
+                                .child(header_prefix),
+                        )
+                        .when(!parent.parent_summary.is_empty(), |el| {
+                            el.child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(p.font(12.0))
-                                    .text_color(rgb(col))
+                                    .text_color(rgb(t.text_muted))
                                     .truncate()
-                                    .child(label),
+                                    .child(parent.parent_summary.clone()),
                             )
-                            .child(
-                                div()
-                                    .font_family(p.mono_font.clone())
-                                    .text_size(p.font(11.0))
-                                    .text_color(rgb(col))
-                                    .flex_shrink_0()
-                                    .child(code),
-                            )
-                            .into_any_element()
-                    }
-                }))
-                .overflow_scrollbar()
-                .into_any_element()
-        } else {
+                        })
+                        .into_any_element(),
+                );
+
+                if !expanded {
+                    continue;
+                }
+                if parent.files.is_empty() {
+                    section_items.push(
+                        div()
+                            .id(SharedString::from(format!("merge-parent-empty-{p_idx}")))
+                            .w_full()
+                            .h(p.s(22.0))
+                            .pl(p.s(28.0))
+                            .pr(p.s(8.0))
+                            .flex()
+                            .items_center()
+                            .text_size(p.font(12.0))
+                            .text_color(rgb(t.text_muted))
+                            .child(translate("commit_details.no_changes"))
+                            .into_any_element(),
+                    );
+                    continue;
+                }
+
+                let id_prefix = format!("merge-p{p_idx}");
+                section_items.extend(self.render_commit_file_section_rows(
+                    &parent.files,
+                    &commit_oid,
+                    Some(parent.parent_oid.as_str()),
+                    active_parent_oid,
+                    &id_prefix,
+                    &section_key,
+                    1,
+                    None,
+                    group_as_tree,
+                    group_by_module,
+                    pane_id,
+                    pane_active,
+                    p,
+                    cx,
+                ));
+            }
+
             div()
-                .id("commit-files-flat-scroll")
+                .id("commit-merge-files-scroll")
                 .size_full()
                 .p(p.s(4.0))
                 .flex()
                 .flex_col()
                 .gap(p.s(1.0))
-                .children(details.files.iter().enumerate().map(|(idx, f)| {
-                    let (fname, dir) = split_file_dir_name(&f.path);
-                    let selected =
-                        self.commit_selection.selected_file.as_deref() == Some(f.path.as_str());
-                    let fpath = f.path.clone();
-                    let oid_click = commit_oid.clone();
-                    let col = commit_change_color(f.status, p);
-                    let code = commit_change_code(f.status);
-                    let mut row = IntListRow::new(format!("commit-file-{idx}"), p)
-                        .height(22)
-                        .selected(selected, pane_active)
-                        .leading(p.icon("icons/ui/file.svg", IconSize::Sm, col))
-                        .label(fname.to_string())
-                        .label_color(col)
-                        .trailing(
-                            div()
-                                .font_family(p.mono_font.clone())
-                                .text_size(p.font(11.0))
-                                .text_color(rgb(col))
-                                .child(code),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.shell.set_active_pane(pane_id);
-                            this.select_commit_file(oid_click.clone(), fpath.clone(), cx);
-                            this.open_commit_diff_tab(oid_click.clone(), fpath.clone(), cx);
-                        }));
-                    if let Some(d) = dir {
-                        row = row.secondary(d.to_string());
-                    }
-                    row
-                }))
+                .children(section_items)
+                .overflow_scrollbar()
+                .into_any_element()
+        } else {
+            let rows = self.render_commit_file_section_rows(
+                &details.files,
+                &commit_oid,
+                None,
+                None,
+                "commit",
+                "",
+                0,
+                None,
+                group_as_tree,
+                group_by_module,
+                pane_id,
+                pane_active,
+                p,
+                cx,
+            );
+            div()
+                .id(if group_as_tree {
+                    "commit-files-tree-scroll"
+                } else {
+                    "commit-files-flat-scroll"
+                })
+                .size_full()
+                .p(p.s(4.0))
+                .flex()
+                .flex_col()
+                .gap(p.s(1.0))
+                .children(rows)
                 .overflow_scrollbar()
                 .into_any_element()
         };
@@ -1176,6 +1290,245 @@ impl GraftWindow {
             .into_any_element()
     }
 
+    /// Shared renderer for a commit changed-files section (grouped directory/module tree
+    /// or flat `IntListRow` list), reused by regular commits, merge conflict rows, and
+    /// per-parent merge sections.
+    #[allow(clippy::too_many_arguments)]
+    fn render_commit_file_section_rows(
+        &self,
+        files: &[graft_git_core::pool::CommitFileChange],
+        commit_oid: &str,
+        parent_oid: Option<&str>,
+        active_parent_oid: Option<&str>,
+        id_prefix: &str,
+        tree_prefix: &str,
+        base_depth: usize,
+        color_override: Option<u32>,
+        group_as_tree: bool,
+        group_by_module: bool,
+        pane_id: graft_ui_shell::ActivePane,
+        pane_active: bool,
+        p: &IntUiPalette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let t = p.tokens;
+        let sel_bg = if pane_active {
+            rgb(t.selected_active)
+        } else {
+            rgb(t.selected_inactive)
+        };
+        let mut items = Vec::new();
+        if group_as_tree {
+            let tree = if group_by_module {
+                build_commit_file_module_tree(files)
+            } else {
+                build_commit_file_tree(files)
+            };
+            let mut rows = Vec::new();
+            flatten_commit_file_tree(
+                &tree,
+                tree_prefix,
+                base_depth,
+                &self.commit_details_ui.collapsed_file_dirs,
+                &mut rows,
+            );
+            for (idx, row) in rows.into_iter().enumerate() {
+                match row {
+                    CommitFileTreeRow::Dir {
+                        key,
+                        label,
+                        file_count,
+                        depth,
+                        expanded,
+                    } => {
+                        let indent = p.s(6.0 + depth as f32 * 14.0);
+                        items.push(
+                            div()
+                                .id(SharedString::from(format!("{id_prefix}-dir-{idx}")))
+                                .w_full()
+                                .h(p.s(22.0))
+                                .pl(indent)
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(5.0))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(t.hover_surface)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.shell.set_active_pane(pane_id);
+                                    if !this.commit_details_ui.collapsed_file_dirs.remove(&key) {
+                                        this.commit_details_ui
+                                            .collapsed_file_dirs
+                                            .insert(key.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(p.icon(
+                                    if expanded {
+                                        "icons/ui/chevron-down.svg"
+                                    } else {
+                                        "icons/ui/chevron-right.svg"
+                                    },
+                                    IconSize::Xs,
+                                    t.text_muted,
+                                ))
+                                .child(p.icon("icons/ui/folder.svg", IconSize::Sm, t.text_muted))
+                                .child(
+                                    div()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(t.text_primary))
+                                        .truncate()
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(p.font(11.0))
+                                        .text_color(rgb(t.text_muted))
+                                        .whitespace_nowrap()
+                                        .child(if file_count == 1 {
+                                            "1 file".to_string()
+                                        } else {
+                                            format!("{file_count} files")
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    CommitFileTreeRow::File {
+                        label,
+                        change,
+                        depth,
+                    } => {
+                        let indent = p.s(6.0 + depth as f32 * 14.0 + 16.0);
+                        let parent_matches =
+                            parent_oid.is_none() || active_parent_oid == parent_oid;
+                        let selected = self.commit_selection.selected_file.as_deref()
+                            == Some(change.path.as_str())
+                            && parent_matches;
+                        let fpath = change.path.clone();
+                        let oid_click = commit_oid.to_string();
+                        let parent_click = parent_oid.map(ToOwned::to_owned);
+                        let col =
+                            color_override.unwrap_or_else(|| commit_change_color(change.status, p));
+                        let code = commit_change_code(change.status);
+                        items.push(
+                            div()
+                                .id(SharedString::from(format!("{id_prefix}-file-tree-{idx}")))
+                                .w_full()
+                                .h(p.s(22.0))
+                                .pl(indent)
+                                .pr(p.s(8.0))
+                                .rounded(p.s(4.0))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(6.0))
+                                .cursor_pointer()
+                                .when(selected, |s| s.bg(sel_bg))
+                                .hover(move |s| {
+                                    if selected {
+                                        s
+                                    } else {
+                                        s.bg(rgb(t.hover_surface))
+                                    }
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.shell.set_active_pane(pane_id);
+                                    this.select_commit_file_against_parent(
+                                        oid_click.clone(),
+                                        parent_click.clone(),
+                                        fpath.clone(),
+                                        cx,
+                                    );
+                                    this.open_commit_diff_tab_against_parent(
+                                        oid_click.clone(),
+                                        parent_click.clone(),
+                                        fpath.clone(),
+                                        cx,
+                                    );
+                                }))
+                                .child(p.icon("icons/ui/file.svg", IconSize::Sm, col))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(p.font(12.0))
+                                        .text_color(rgb(col))
+                                        .truncate()
+                                        .child(label),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(p.mono_font.clone())
+                                        .text_size(p.font(11.0))
+                                        .text_color(rgb(col))
+                                        .flex_shrink_0()
+                                        .child(code),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        } else {
+            for (idx, f) in files.iter().enumerate() {
+                let (fname, dir) = split_file_dir_name(&f.path);
+                let parent_matches = parent_oid.is_none() || active_parent_oid == parent_oid;
+                let selected = self.commit_selection.selected_file.as_deref()
+                    == Some(f.path.as_str())
+                    && parent_matches;
+                let fpath = f.path.clone();
+                let oid_click = commit_oid.to_string();
+                let parent_click = parent_oid.map(ToOwned::to_owned);
+                let col = color_override.unwrap_or_else(|| commit_change_color(f.status, p));
+                let code = commit_change_code(f.status);
+                let mut row = IntListRow::new(format!("{id_prefix}-file-{idx}"), p)
+                    .height(22)
+                    .selected(selected, pane_active)
+                    .leading(p.icon("icons/ui/file.svg", IconSize::Sm, col))
+                    .label(fname.to_string())
+                    .label_color(col)
+                    .trailing(
+                        div()
+                            .font_family(p.mono_font.clone())
+                            .text_size(p.font(11.0))
+                            .text_color(rgb(col))
+                            .child(code),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.shell.set_active_pane(pane_id);
+                        this.select_commit_file_against_parent(
+                            oid_click.clone(),
+                            parent_click.clone(),
+                            fpath.clone(),
+                            cx,
+                        );
+                        this.open_commit_diff_tab_against_parent(
+                            oid_click.clone(),
+                            parent_click.clone(),
+                            fpath.clone(),
+                            cx,
+                        );
+                    }));
+                if let Some(d) = dir {
+                    row = row.secondary(d.to_string());
+                }
+                if base_depth > 0 {
+                    items.push(
+                        div()
+                            .w_full()
+                            .pl(p.s(14.0 * base_depth as f32))
+                            .child(row)
+                            .into_any_element(),
+                    );
+                } else {
+                    items.push(row.into_any_element());
+                }
+            }
+        }
+        items
+    }
+
     fn render_view_option_row(
         id: &'static str,
         label: &'static str,
@@ -1275,9 +1628,14 @@ impl GraftWindow {
         };
         let parent_oid = self
             .commit_selection
-            .details
-            .as_ref()
-            .and_then(|d| d.parents.first().map(String::as_str));
+            .selected_parent_oid
+            .as_deref()
+            .or_else(|| {
+                self.commit_selection
+                    .details
+                    .as_ref()
+                    .and_then(|d| d.parents.first().map(String::as_str))
+            });
         let (left_rev, right_rev) = revision_labels(
             &self.diff_data.source,
             self.commit_selection.selected_oid.as_deref(),
@@ -2838,6 +3196,25 @@ impl GraftWindow {
         let commit_oid = details.oid.clone();
         let pane_active = self.shell.active_pane == diff_pane_id_for(self.shell.git_log_placement);
 
+        let active_parent_oid = self.commit_selection.selected_parent_oid.clone();
+        let display_files: &[graft_git_core::pool::CommitFileChange] =
+            if details.parents.len() >= 2 && !details.merge_parents.is_empty() {
+                active_parent_oid
+                    .as_deref()
+                    .and_then(|p_oid| {
+                        details
+                            .merge_parents
+                            .iter()
+                            .find(|mp| mp.parent_oid == p_oid)
+                            .map(|mp| mp.files.as_slice())
+                    })
+                    .or_else(|| details.merge_parents.first().map(|mp| mp.files.as_slice()))
+                    .unwrap_or(&details.files)
+            } else {
+                &details.files
+            };
+        let header_file_count = display_files.len();
+
         div()
             .w_full()
             .flex()
@@ -2918,8 +3295,7 @@ impl GraftWindow {
                                     .text_size(p.font(12.0))
                                     .text_color(rgb(t.text_muted))
                                     .child(format!(
-                                        "{} {}",
-                                        details.files.len(),
+                                        "{header_file_count} {}",
                                         translate("commit_log.details_files")
                                     )),
                             ),
@@ -2933,12 +3309,13 @@ impl GraftWindow {
                     .py(p.s(4.0))
                     .border_t_1()
                     .border_color(rgb(t.hairline_border))
-                    .children(details.files.iter().enumerate().map(|(idx, f)| {
+                    .children(display_files.iter().enumerate().map(|(idx, f)| {
                         let (fname, dir) = split_file_dir_name(&f.path);
                         let selected =
                             self.commit_selection.selected_file.as_deref() == Some(f.path.as_str());
                         let fpath = f.path.clone();
                         let oid_click = commit_oid.clone();
+                        let parent_click = active_parent_oid.clone();
                         let col = commit_change_color(f.status, p);
                         let code = commit_change_code(f.status);
                         let mut row = IntListRow::new(format!("commit-file-{idx}"), p)
@@ -2955,8 +3332,18 @@ impl GraftWindow {
                                     .child(code),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_commit_file(oid_click.clone(), fpath.clone(), cx);
-                                this.open_commit_diff_tab(oid_click.clone(), fpath.clone(), cx);
+                                this.select_commit_file_against_parent(
+                                    oid_click.clone(),
+                                    parent_click.clone(),
+                                    fpath.clone(),
+                                    cx,
+                                );
+                                this.open_commit_diff_tab_against_parent(
+                                    oid_click.clone(),
+                                    parent_click.clone(),
+                                    fpath.clone(),
+                                    cx,
+                                );
                             }));
                         if let Some(d) = dir {
                             row = row.secondary(d.to_string());

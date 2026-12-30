@@ -153,6 +153,14 @@ pub(crate) fn flatten_commit_file_tree<'a>(
 }
 
 pub(crate) fn collect_commit_file_dir_keys(files: &[CommitFileChange]) -> Vec<String> {
+    collect_commit_file_dir_keys_prefixed(files, "", false)
+}
+
+pub(crate) fn collect_commit_file_dir_keys_prefixed(
+    files: &[CommitFileChange],
+    prefix: &str,
+    group_by_module: bool,
+) -> Vec<String> {
     fn collect_node(node: &CommitFileTreeNode<'_>, prefix: &str, out: &mut Vec<String>) {
         for (dir_name, child) in &node.dirs {
             let mut key = if prefix.is_empty() {
@@ -171,9 +179,13 @@ pub(crate) fn collect_commit_file_dir_keys(files: &[CommitFileChange]) -> Vec<St
             collect_node(cursor, &key, out);
         }
     }
-    let root = build_commit_file_tree(files);
+    let root = if group_by_module {
+        build_commit_file_module_tree(files)
+    } else {
+        build_commit_file_tree(files)
+    };
     let mut keys = Vec::new();
-    collect_node(&root, "", &mut keys);
+    collect_node(&root, prefix, &mut keys);
     keys
 }
 

@@ -18,7 +18,38 @@ use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const LANE_SPACING_PX: f32 = 14.0;
-const MAX_INLINE_REF_PILLS: usize = 2;
+const MAX_INLINE_REF_PILLS: usize = 3;
+
+/// Compute the available logical (`1x`) width of the Git Log toolbar in points.
+///
+/// `viewport_w`, `left_dock_w`, and `right_dock_w` are already in unscaled window
+/// pixels, whereas tool stripes, island gaps, and the optional bottom-dock branch rail
+/// are scaled by `ui_scale`.
+pub(crate) fn compute_log_filter_avail_logical_w(
+    viewport_w: f32,
+    ui_scale: f32,
+    left_dock_w: f32,
+    right_dock_w: f32,
+    in_bottom_dock: bool,
+) -> f32 {
+    let scale = ui_scale.max(0.5);
+    let scaled_chrome_px = (80.0 + 24.0 + if in_bottom_dock { 210.0 } else { 0.0 }) * scale;
+    ((viewport_w - scaled_chrome_px - left_dock_w - right_dock_w) / scale).max(0.0)
+}
+
+/// Abbreviate long slash-separated ref names in Compact References View
+/// (matching IntelliJ IDEA's `../leaf` style, e.g. `feature/AI1-5836-foo` -> `../AI1-5836-foo`).
+pub(crate) fn abbreviate_compact_ref_name(name: &str) -> String {
+    if name.chars().count() <= 16 {
+        return name.to_string();
+    }
+    if let Some((_, tail)) = name.rsplit_once('/')
+        && !tail.is_empty()
+    {
+        return format!("../{tail}");
+    }
+    name.to_string()
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_relative_time_with(
@@ -1037,15 +1068,31 @@ impl GraftWindow {
                                     .child({
                                         // Official IntelliJ IDEA style: commit summary on left, compact stacked
                                         // colored tag icons + muted ref summary (`origin & master`) on right.
-                                        let all_ref_names: String = inline_badges
-                                            .iter()
-                                            .map(|b| b.name.as_str())
-                                            .collect::<Vec<_>>()
-                                            .join(" & ");
+                                        let compact_refs = this.commit_log_filter.compact_refs;
                                         let has_refs = !inline_badges.is_empty();
                                         let wt_folder = inline_badges
                                             .iter()
                                             .find_map(|b| b.worktree_folder.clone());
+                                        // In Compact References View, stack overlapping colored tag icons for
+                                        // up to 3 refs (inline + overflow) beside one compact abbreviated label.
+                                        let compact_icon_kinds: Vec<BranchPillKind> = if compact_refs {
+                                            inline_badges
+                                                .iter()
+                                                .chain(overflow_badges.iter())
+                                                .take(3)
+                                                .map(|b| b.kind)
+                                                .collect()
+                                        } else {
+                                            Vec::new()
+                                        };
+                                        let compact_label = if compact_refs {
+                                            inline_badges
+                                                .first()
+                                                .map(|b| abbreviate_compact_ref_name(&b.name))
+                                                .unwrap_or_default()
+                                        } else {
+                                            String::new()
+                                        };
                                         div()
                                             .flex_1()
                                             .min_w_0()
@@ -1055,58 +1102,65 @@ impl GraftWindow {
                                             .overflow_hidden()
                                             .child(summary_el)
                                             .when(has_refs, |el| {
-                                                el.child(
-                                                    div()
-                                                        .id(SharedString::from(format!(
-                                                            "ref-cluster-{commit_idx}"
-                                                        )))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(p_cloned.s(4.0))
-                                                        .flex_shrink_0()
-                                                        .cursor_pointer()
-                                                        .on_click(cx.listener(
-                                                            move |this, ev: &ClickEvent, _, cx| {
-                                                                cx.stop_propagation();
-                                                                this.commit_log_filter.branch_menu_open = false;
-                                                                this.commit_log_filter.branch_submenu = None;
-                                                                this.commit_log_filter.author_menu_open = false;
-                                                                this.commit_log_filter.date_menu_open = false;
-                                                                this.commit_log_filter.search_history_open = false;
-                                                                if this
-                                                                    .commit_log_filter.ref_overflow_oid
-                                                                    .as_deref()
-                                                                    == Some(overflow_oid.as_str())
-                                                                {
-                                                                    this.commit_log_filter.ref_overflow_oid =
-                                                                        None;
-                                                                    this.commit_log_filter.ref_overflow_pos =
-                                                                        None;
-                                                                } else {
-                                                                    this.commit_log_filter.ref_overflow_oid =
-                                                                        Some(overflow_oid.clone());
-                                                                    this.commit_log_filter.ref_overflow_pos =
-                                                                        Some(ev.position());
-                                                                }
-                                                                cx.notify();
-                                                            },
-                                                        ))
+                                                let cluster = div()
+                                                    .id(SharedString::from(format!(
+                                                        "ref-cluster-{commit_idx}"
+                                                    )))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(p_cloned.s(4.0))
+                                                    .flex_shrink_0()
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(
+                                                        move |this, ev: &ClickEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.commit_log_filter.branch_menu_open = false;
+                                                            this.commit_log_filter.branch_submenu = None;
+                                                            this.commit_log_filter.author_menu_open = false;
+                                                            this.commit_log_filter.date_menu_open = false;
+                                                            this.commit_log_filter.search_history_open = false;
+                                                            if this
+                                                                .commit_log_filter.ref_overflow_oid
+                                                                .as_deref()
+                                                                == Some(overflow_oid.as_str())
+                                                            {
+                                                                this.commit_log_filter.ref_overflow_oid =
+                                                                    None;
+                                                                this.commit_log_filter.ref_overflow_pos =
+                                                                    None;
+                                                            } else {
+                                                                this.commit_log_filter.ref_overflow_oid =
+                                                                    Some(overflow_oid.clone());
+                                                                this.commit_log_filter.ref_overflow_pos =
+                                                                    Some(ev.position());
+                                                            }
+                                                            this.notify_commit_log(cx);
+                                                            cx.notify();
+                                                        },
+                                                    ));
+                                                let cluster = if compact_refs {
+                                                    // IntelliJ IDEA Compact References View: stacked overlapping tag
+                                                    // icons + borderless abbreviated primary ref label + `+N` count.
+                                                    cluster
                                                         .child(
                                                             div()
                                                                 .flex()
                                                                 .items_center()
                                                                 .children(
-                                                                    inline_badges
-                                                                        .iter()
+                                                                    compact_icon_kinds
+                                                                        .into_iter()
                                                                         .enumerate()
-                                                                        .map(|(ti, tag)| {
-                                                                            let ic_col = match tag.kind {
+                                                                        .map(|(ti, kind)| {
+                                                                            let ic_col = match kind {
                                                                                 BranchPillKind::Head => tt.ref_head_icon,
                                                                                 BranchPillKind::Local => tt.ref_local_icon,
                                                                                 BranchPillKind::Remote => tt.ref_remote_icon,
                                                                             };
                                                                             div()
-                                                                                .when(ti > 0, |d| d.ml(px(-4.0)))
+                                                                                .when(ti > 0, |d| {
+                                                                                    d.ml(p_cloned
+                                                                                        .s(-4.0))
+                                                                                })
                                                                                 .child(p_cloned.icon(
                                                                                     "icons/ui/tag.svg",
                                                                                     IconSize::Sm,
@@ -1117,24 +1171,54 @@ impl GraftWindow {
                                                         )
                                                         .child(
                                                             div()
-                                                                .max_w(p_cloned.s(150.0))
+                                                                .max_w(p_cloned.s(112.0))
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()
                                                                 .whitespace_nowrap()
                                                                 .text_size(p_cloned.font(12.0))
                                                                 .text_color(rgb(tt.text_muted))
                                                                 .child(if overflow_count > 0 {
-                                                                    format!("{all_ref_names} +{overflow_count}")
+                                                                    format!("{compact_label} +{overflow_count}")
                                                                 } else {
-                                                                    all_ref_names
+                                                                    compact_label
                                                                 }),
                                                         )
-                                                        .when_some(wt_folder, |el, folder| {
-                                                            el.child(IntWorktreeBadge::new(
-                                                                folder, &p_cloned,
-                                                            ))
-                                                        }),
-                                                )
+                                                } else {
+                                                    // Expanded References View: distinct bordered IntelliJ ref pills
+                                                    // per branch/tag with full names and a trailing `+N` counter chip.
+                                                    cluster
+                                                        .children(inline_badges.iter().map(|tag| {
+                                                            IntBranchPill::new(
+                                                                tag.name.clone(),
+                                                                tag.kind,
+                                                                &p_cloned,
+                                                            )
+                                                        }))
+                                                        .when(overflow_count > 0, |c| {
+                                                            c.child(
+                                                                div()
+                                                                    .h(p_cloned.s(18.0))
+                                                                    .px(p_cloned.s(5.0))
+                                                                    .rounded(p_cloned.s(4.0))
+                                                                    .bg(rgb(tt.ref_pill_bg))
+                                                                    .border_1()
+                                                                    .border_color(rgb(tt.ref_pill_border))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .text_size(p_cloned.font(11.0))
+                                                                    .text_color(rgb(tt.text_secondary))
+                                                                    .child(format!("+{overflow_count}")),
+                                                            )
+                                                        })
+                                                };
+                                                el.child(cluster.when_some(
+                                                    wt_folder,
+                                                    |c, folder| {
+                                                        c.child(IntWorktreeBadge::new(
+                                                            folder, &p_cloned,
+                                                        ))
+                                                    },
+                                                ))
                                             })
                                     })
                                     .when(this.commit_log_filter.show_author_col, |el| {
@@ -1229,20 +1313,24 @@ impl GraftWindow {
         } else {
             0.0
         };
-        let bottom_rail_w = if in_bottom_dock { 210.0 } else { 0.0 };
-        let log_avail_w =
-            (viewport_w / p.ui_scale() - 80.0 - left_dock_w - right_dock_w - bottom_rail_w)
-                .max(0.0);
+        let log_avail_w = compute_log_filter_avail_logical_w(
+            viewport_w,
+            p.ui_scale(),
+            left_dock_w,
+            right_dock_w,
+            in_bottom_dock,
+        );
+        let search_field_w = if log_avail_w < 660.0 { 196.0 } else { 236.0 };
         let show_author_inline =
-            log_avail_w >= 580.0 || self.commit_log_filter.author_filter.is_some();
+            log_avail_w >= 460.0 || self.commit_log_filter.author_filter.is_some();
         let show_date_inline =
-            log_avail_w >= 650.0 || date_filter != crate::workbench::CommitDateFilter::All;
+            log_avail_w >= 520.0 || date_filter != crate::workbench::CommitDateFilter::All;
         let show_paths_inline =
-            log_avail_w >= 710.0 || self.commit_log_filter.path_filter.is_some();
+            log_avail_w >= 580.0 || self.commit_log_filter.path_filter.is_some();
         let has_overflow_filters = !show_author_inline || !show_date_inline || !show_paths_inline;
 
-        // Exact X offset of the Branch filter pill (immediately right of the fixed 236px search field).
-        let branch_menu_left = PANEL_PADDING_X_PX as f32 + 236.0 + CONTROL_GAP_PX as f32;
+        // Exact X offset of the Branch filter pill (immediately right of the search field).
+        let branch_menu_left = PANEL_PADDING_X_PX as f32 + search_field_w + CONTROL_GAP_PX as f32;
         let _ = &active_branch_owned;
 
         let bottom_branch_rail = grouped_branches.map(|grouped| {
@@ -1434,7 +1522,7 @@ impl GraftWindow {
                     .child(
                         div()
                             .relative()
-                            .w(p.s(236.0))
+                            .w(p.s(search_field_w))
                             .flex_shrink_0()
                             .child(
                                 IntTextField::new("log-filter-field", p)
@@ -1658,7 +1746,7 @@ impl GraftWindow {
                                 deferred(
                                     div()
                                         .absolute()
-                                        .top(p.s(28.0))
+                                        .top(p.s(30.0))
                                         .left_0()
                                         .occlude()
                                         .child(panel),
@@ -2385,6 +2473,7 @@ impl GraftWindow {
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.commit_log_filter.compact_refs = !this.commit_log_filter.compact_refs;
+                                        this.notify_commit_log(cx);
                                         cx.notify();
                                     }),
                                 ))
@@ -2395,6 +2484,7 @@ impl GraftWindow {
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.commit_log_filter.show_author_col = !this.commit_log_filter.show_author_col;
+                                        this.notify_commit_log(cx);
                                         cx.notify();
                                     }),
                                 ))
@@ -2405,6 +2495,7 @@ impl GraftWindow {
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.commit_log_filter.show_date_col = !this.commit_log_filter.show_date_col;
+                                        this.notify_commit_log(cx);
                                         cx.notify();
                                     }),
                                 ))
@@ -2415,6 +2506,7 @@ impl GraftWindow {
                                     p,
                                     cx.listener(|this, _, _, cx| {
                                         this.commit_log_filter.show_hash_col = !this.commit_log_filter.show_hash_col;
+                                        this.notify_commit_log(cx);
                                         cx.notify();
                                     }),
                                 ));
@@ -3480,5 +3572,29 @@ mod tests {
         assert!(!super::should_prefetch_more_commits(
             420, 470, 500, 500, false, false, 0
         ));
+    }
+
+    #[core::prelude::v1::test]
+    fn filter_toolbar_avail_width_handles_ui_scale_and_compact_ref_abbreviation() {
+        // 1600px window with 260px left dock, 400px right dock, 16px UI font (~1.23x scale):
+        // true center width = 1600 - 104*1.23 - 260 - 400 = 812px => ~660 logical units,
+        // which easily fits Paths inline (>= 580.0) instead of hiding it behind `>`.
+        let avail =
+            super::compute_log_filter_avail_logical_w(1600.0, 16.0 / 13.0, 260.0, 400.0, false);
+        assert!((640.0..=680.0).contains(&avail), "unexpected avail={avail}");
+
+        // Short refs remain intact; deep slash-separated refs abbreviate like IDEA (`../leaf`).
+        assert_eq!(
+            super::abbreviate_compact_ref_name("origin/master"),
+            "origin/master"
+        );
+        assert_eq!(
+            super::abbreviate_compact_ref_name("feature/AI1-5836-search-cleanup"),
+            "../AI1-5836-search-cleanup"
+        );
+        assert_eq!(
+            super::abbreviate_compact_ref_name("origin/fix/DEV-147177-noimage"),
+            "../DEV-147177-noimage"
+        );
     }
 }

@@ -399,8 +399,8 @@ pub(crate) fn styled_code_line_with_ws(
 }
 
 /// Maximum number of shaped diff lines retained in `DiffShapedLineCache`
-/// (covers >10 full viewports while keeping DirectWrite/GPUI glyph retention lean).
-const MAX_DIFF_SHAPED_LINES: usize = 512;
+/// (covers ~8 full viewports while keeping DirectWrite/GPUI glyph retention lean).
+const MAX_DIFF_SHAPED_LINES: usize = 384;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiffFontContext {

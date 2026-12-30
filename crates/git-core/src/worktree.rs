@@ -173,18 +173,34 @@ pub async fn add_worktree(
     let target = target_path.to_string_lossy();
     let out = match new_branch {
         Some(branch) => {
-            run_git(
-                repo,
-                &[
-                    "worktree",
-                    "add",
-                    "-b",
-                    branch,
-                    target.as_ref(),
-                    start_point,
-                ],
-            )
-            .await?
+            if crate::ops::is_matching_remote_branch(repo, start_point, branch).await {
+                run_git(
+                    repo,
+                    &[
+                        "worktree",
+                        "add",
+                        "-b",
+                        branch,
+                        target.as_ref(),
+                        start_point,
+                    ],
+                )
+                .await?
+            } else {
+                run_git(
+                    repo,
+                    &[
+                        "worktree",
+                        "add",
+                        "--no-track",
+                        "-b",
+                        branch,
+                        target.as_ref(),
+                        start_point,
+                    ],
+                )
+                .await?
+            }
         }
         None => run_git(repo, &["worktree", "add", target.as_ref(), start_point]).await?,
     };

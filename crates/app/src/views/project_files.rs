@@ -1649,6 +1649,31 @@ impl GraftWindow {
         let lang = detect_language(Path::new(rel_path), text.lines().next())
             .gpui_language_name()
             .unwrap_or("text");
+        if let Some(tab) = self
+            .center_tabs
+            .files
+            .iter_mut()
+            .find(|t| t.rel_path == rel_path)
+            && let FileViewerContent::Text {
+                lines,
+                total_lines,
+                truncated,
+                ..
+            } = &mut tab.content
+            && lines.is_empty()
+            && *total_lines > 0
+        {
+            let mut count = 0usize;
+            for line in text.lines() {
+                if count < MAX_VIEWER_LINES {
+                    lines.push(line.trim_end_matches('\r').to_string());
+                }
+                count += 1;
+            }
+            lines.shrink_to_fit();
+            *total_lines = count;
+            *truncated = count > MAX_VIEWER_LINES;
+        }
         let file_editor = self.ensure_file_editor(window, cx);
         self.file_editor.syncing = true;
         file_editor.update(cx, |ed, cx| {
@@ -2645,7 +2670,7 @@ impl GraftWindow {
                 .flex_shrink_0()
                 .child(
                     div()
-                        .h(p.s(32.0))
+                        .h(p.s(36.0))
                         .w_full()
                         .px(p.s(12.0))
                         .flex()
@@ -2779,7 +2804,7 @@ impl GraftWindow {
                     el.child(
                         div()
                             .id("file-viewer-replace-row")
-                            .h(p.s(30.0))
+                            .h(p.s(34.0))
                             .w_full()
                             .px(p.s(12.0))
                             .pl(p.s(38.0))
@@ -2840,7 +2865,7 @@ impl GraftWindow {
                 .is_focused(window);
             div()
                 .id("file-viewer-goto-bar")
-                .h(p.s(32.0))
+                .h(p.s(36.0))
                 .w_full()
                 .px(p.s(12.0))
                 .bg(rgb(t.panel_surface))

@@ -164,6 +164,8 @@ pub struct AppSettings {
     pub compact_density: bool,
     #[serde(default)]
     pub open_project_in: ProjectOpenBehavior,
+    #[serde(default = "default_true")]
+    pub confirm_before_exit: bool,
     #[serde(default)]
     pub git_log_placement_bottom: bool,
     #[serde(default = "default_true")]
@@ -223,6 +225,7 @@ impl Default for AppSettings {
             worktree_path_template: "../<repo>-worktrees/<branch>".to_string(),
             compact_density: false,
             open_project_in: ProjectOpenBehavior::Ask,
+            confirm_before_exit: true,
             git_log_placement_bottom: false,
             auto_refresh: true,
             ui_zoom_percent: UI_ZOOM_DEFAULT_PERCENT,

@@ -896,6 +896,10 @@ pub(crate) enum PendingTextPrompt {
     RenameBranch {
         old_name: String,
     },
+    SetBranchUpstream {
+        branch: String,
+        current_upstream: Option<String>,
+    },
     NewProjectFile {
         parent_dir: String,
     },
@@ -1010,6 +1014,12 @@ pub(crate) struct PendingOpenProjectModal {
     pub(crate) dont_ask_again: bool,
 }
 
+/// IntelliJ IDEA-style "Confirm Exit" prompt shown when closing the last open project window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct PendingConfirmExitModal {
+    pub(crate) dont_ask_again: bool,
+}
+
 pub(crate) struct ModalsState {
     pub(crate) pending_prompt: Option<PendingTextPrompt>,
     pub(crate) prompt_branch_checkout: bool,
@@ -1021,6 +1031,7 @@ pub(crate) struct ModalsState {
     pub(crate) pending_remotes: Option<PendingRemotesModal>,
     pub(crate) pending_confirm: Option<PendingConfirm>,
     pub(crate) pending_open_project: Option<PendingOpenProjectModal>,
+    pub(crate) pending_confirm_exit: Option<PendingConfirmExitModal>,
     pub(crate) commit_compare: Option<CommitCompareModalState>,
     pub(crate) branch_filter_modal: Option<PendingBranchFilterModal>,
     pub(crate) patch_preview: Option<PatchPreviewState>,
@@ -1040,6 +1051,7 @@ impl ModalsState {
             pending_remotes: None,
             pending_confirm: None,
             pending_open_project: None,
+            pending_confirm_exit: None,
             commit_compare: None,
             branch_filter_modal: None,
             patch_preview: None,
@@ -1177,9 +1189,12 @@ pub(crate) struct CommitSelectionState {
     pub(crate) anchor_oid: Option<String>,
     pub(crate) details: Option<CommitDetails>,
     pub(crate) selected_file: Option<String>,
+    /// For merge commits, tracks which parent commit the selected file diff is compared against.
+    pub(crate) selected_parent_oid: Option<String>,
     pub(crate) details_cache: VecDeque<(String, CommitDetails)>,
     #[allow(clippy::type_complexity)]
-    pub(crate) file_pair_cache: VecDeque<((String, String), (Arc<[u8]>, Arc<[u8]>))>,
+    pub(crate) file_pair_cache:
+        VecDeque<((String, Option<String>, String), (Arc<[u8]>, Arc<[u8]>))>,
 }
 
 impl Default for CommitSelectionState {
@@ -1190,6 +1205,7 @@ impl Default for CommitSelectionState {
             anchor_oid: None,
             details: None,
             selected_file: None,
+            selected_parent_oid: None,
             details_cache: VecDeque::with_capacity(16),
             file_pair_cache: VecDeque::with_capacity(8),
         }
@@ -1285,8 +1301,14 @@ pub(crate) struct RepoDataState {
 /// Unique identity key for an open Diff tab in the main center editor tab bar.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum DiffTabKey {
-    WorkingFile { path: String },
-    CommitFile { oid: String, path: String },
+    WorkingFile {
+        path: String,
+    },
+    CommitFile {
+        oid: String,
+        parent_oid: Option<String>,
+        path: String,
+    },
 }
 
 impl DiffTabKey {
@@ -1333,6 +1355,11 @@ pub(crate) struct CenterTabsState {
     pub(crate) diff_access_seq: u64,
     pub(crate) files: Vec<crate::views::project_files::CenterFileTab>,
     pub(crate) terminals: Vec<crate::views::terminal::OpenTerminalTab>,
+    pub(crate) tab_scroll_handle: ScrollHandle,
+    pub(crate) tab_overflow_open: bool,
+    /// Deferred fractional horizontal scroll target (`0.0..=1.0`) applied after GPUI finishes
+    /// laying out newly opened or selected center tabs.
+    pub(crate) pending_tab_scroll_frac: Option<f32>,
 }
 
 impl Default for CenterTabsState {
@@ -1343,6 +1370,9 @@ impl Default for CenterTabsState {
             diff_access_seq: 0,
             files: Vec::new(),
             terminals: Vec::new(),
+            tab_scroll_handle: ScrollHandle::new(),
+            tab_overflow_open: false,
+            pending_tab_scroll_frac: None,
         }
     }
 }
