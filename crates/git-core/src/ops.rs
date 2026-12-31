@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::cli::{run_git, run_git_with_stdin};
+use crate::cli::{run_git, run_git_with_stdin, spawn_git_stdout};
 use crate::worktree::{WorktreeInfo, find_branch_occupant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -2500,6 +2500,68 @@ pub async fn read_blob_at_revision(repo: &Path, rev: &str, path: &str) -> Result
         return Ok(Vec::new());
     }
     Ok(out.stdout.into_bytes())
+}
+
+/// Stream at most `max_bytes` of `<rev>:<path>` without ever buffering the full blob in memory.
+/// Returns `(prefix_bytes, total_blob_bytes, truncated)`.
+pub async fn stream_blob_prefix(
+    repo: &Path,
+    rev: &str,
+    path: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u64, bool)> {
+    use tokio::io::AsyncReadExt;
+
+    let rev = validate_git_ref_arg("revision", rev)?;
+    let spec = format!("{rev}:{path}");
+
+    // Pre-flight size check via `git cat-file -s`.
+    let size_out = run_git(repo, &["cat-file", "-s", &spec]).await?;
+    if !size_out.success() {
+        return Ok((Vec::new(), 0, false));
+    }
+    let total_bytes: u64 = size_out.stdout.trim().parse().unwrap_or(0);
+    if total_bytes == 0 || max_bytes == 0 {
+        return Ok((Vec::new(), total_bytes, total_bytes > 0));
+    }
+
+    let mut child = spawn_git_stdout(repo, &["show", &spec])?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Ok((Vec::new(), total_bytes, false));
+    };
+
+    let target = (total_bytes as usize).min(max_bytes);
+    let mut buf = Vec::with_capacity(target.min(256 * 1024));
+    let mut chunk = [0u8; 16 * 1024];
+    let mut truncated = false;
+
+    loop {
+        let n = stdout.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let remain = max_bytes.saturating_sub(buf.len());
+        if n > remain {
+            buf.extend_from_slice(&chunk[..remain]);
+            truncated = true;
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() >= max_bytes && total_bytes > max_bytes as u64 {
+            truncated = true;
+            break;
+        }
+    }
+
+    drop(stdout);
+    if truncated {
+        let _ = child.kill().await;
+    }
+    let _ = child.wait().await;
+    let total = total_bytes.max(buf.len() as u64);
+    Ok((buf, total, truncated))
 }
 
 /// List files that differ between `rev` and the current working tree (`git diff --name-status <rev>`).

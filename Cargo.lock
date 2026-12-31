@@ -2998,6 +2998,7 @@ name = "graft-git-core"
 version = "0.1.12"
 dependencies = [
  "anyhow",
+ "graft-diff-engine",
  "graft-observability",
  "serde",
  "tempfile",

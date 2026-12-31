@@ -1,10 +1,11 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::cli::{run_git, run_git_bytes, spawn_git_stdout};
+use crate::cli::{run_git, run_git_bytes, run_git_with_stdin, spawn_git_stdout};
 use crate::dag::CommitNode;
 use crate::worktree::{WorktreeInfo, parse_porcelain_worktrees};
 use anyhow::{Result, bail};
+use graft_diff_engine::{DiffHunk, DiffLineKind, DiffOptions, parse_unified_diff};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
@@ -16,6 +17,33 @@ pub const MAX_GIT_READ_WORKERS: usize = 4;
 
 /// Default chunk size for streaming incremental `git log` reads.
 pub const COMMIT_LOG_STREAM_CHUNK_SIZE: usize = 200;
+
+/// Files strictly larger than 2 MiB on either side bypass full-blob loading and use streaming `git diff -U3`.
+pub const LARGE_DIFF_THRESHOLD: u64 = 2 * 1024 * 1024;
+/// Maximum raw unified diff bytes buffered from streaming `git diff -U3`.
+pub const MAX_LARGE_DIFF_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum parsed diff lines buffered from streaming `git diff -U3` (aligned with UI `MAX_DIFF_LINES`).
+pub const MAX_LARGE_DIFF_LINES: usize = 2_000;
+
+/// Result of a size-aware diff load: small pairs load full blobs for complete syntax/edit context;
+/// large pairs (`> 2 MiB`) stream bounded unified hunks directly from `git diff -U3`.
+#[derive(Debug, Clone)]
+pub enum DiffLoadOutcome {
+    FullPair {
+        old_bytes: Vec<u8>,
+        new_bytes: Vec<u8>,
+    },
+    StreamingLarge {
+        hunks: Vec<DiffHunk>,
+        old_bytes: u64,
+        new_bytes: u64,
+        truncated: bool,
+    },
+    Binary {
+        old_bytes: u64,
+        new_bytes: u64,
+    },
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BranchInfo {
@@ -593,6 +621,567 @@ impl GitReadPool {
         }
         Ok(out.stdout)
     }
+
+    /// Pre-flight size check for the three Git merge stages (`:1:`, `:2:`, `:3:`) without loading blobs.
+    pub async fn stat_merge_stages_bytes(
+        &self,
+        repo: &Path,
+        file_path: &str,
+    ) -> Result<(u64, u64, u64)> {
+        let _permit = self.semaphore.acquire().await?;
+        let s1 = format!(":1:{file_path}");
+        let s2 = format!(":2:{file_path}");
+        let s3 = format!(":3:{file_path}");
+        let sizes = stat_blob_sizes(repo, &[s1.as_str(), s2.as_str(), s3.as_str()]).await?;
+        Ok((
+            sizes.first().copied().flatten().unwrap_or(0),
+            sizes.get(1).copied().flatten().unwrap_or(0),
+            sizes.get(2).copied().flatten().unwrap_or(0),
+        ))
+    }
+
+    /// Size-aware working-tree or staged diff loader. Files `<= 2 MiB` return `FullPair`;
+    /// files `> 2 MiB` stream `git diff -U3` capped at `4 MiB` / `2,000` lines.
+    pub async fn load_working_diff(
+        &self,
+        repo: &Path,
+        file_path: &str,
+        staged: bool,
+        opts: DiffOptions,
+    ) -> Result<DiffLoadOutcome> {
+        let (old_size, new_size, in_index) = {
+            let _permit = self.semaphore.acquire().await?;
+            if staged {
+                let head_spec = format!("HEAD:{file_path}");
+                let idx_spec = format!(":0:{file_path}");
+                let sizes = stat_blob_sizes(repo, &[head_spec.as_str(), idx_spec.as_str()]).await?;
+                let old_s = sizes.first().copied().flatten().unwrap_or(0);
+                let new_opt = sizes.get(1).copied().flatten();
+                (old_s, new_opt.unwrap_or(0), new_opt.is_some())
+            } else {
+                let idx_spec = format!(":0:{file_path}");
+                let head_spec = format!("HEAD:{file_path}");
+                let sizes = stat_blob_sizes(repo, &[idx_spec.as_str(), head_spec.as_str()]).await?;
+                let idx_opt = sizes.first().copied().flatten();
+                let head_opt = sizes.get(1).copied().flatten();
+                let old_s = idx_opt.or(head_opt).unwrap_or(0);
+                let full_path = repo.join(file_path);
+                let new_s = tokio::task::spawn_blocking(move || {
+                    std::fs::metadata(full_path).map(|m| m.len()).unwrap_or(0)
+                })
+                .await
+                .unwrap_or(0);
+                (old_s, new_s, idx_opt.is_some() || head_opt.is_some())
+            }
+        };
+
+        if old_size <= LARGE_DIFF_THRESHOLD && new_size <= LARGE_DIFF_THRESHOLD {
+            let (old_bytes, new_bytes) = if staged {
+                self.read_head_index_pair(repo, file_path).await?
+            } else {
+                self.read_index_working_pair(repo, file_path).await?
+            };
+            return Ok(DiffLoadOutcome::FullPair {
+                old_bytes,
+                new_bytes,
+            });
+        }
+
+        let _permit = self.semaphore.acquire().await?;
+
+        // Fast binary detection before streaming.
+        if !staged && new_size > 0 && sniff_working_file_binary(repo.join(file_path)).await {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+
+        // Untracked large file: synthesize streaming added hunk from disk without loading full file.
+        if !staged && !in_index {
+            let (hunks, truncated) = stream_untracked_file_as_hunk(
+                repo.join(file_path),
+                MAX_LARGE_DIFF_BYTES,
+                MAX_LARGE_DIFF_LINES,
+            )
+            .await?;
+            return Ok(DiffLoadOutcome::StreamingLarge {
+                hunks,
+                old_bytes: 0,
+                new_bytes: new_size,
+                truncated,
+            });
+        }
+
+        let numstat_args: Vec<&str> = if staged {
+            vec!["diff", "--cached", "--numstat", "--", file_path]
+        } else {
+            vec!["diff", "--numstat", "--", file_path]
+        };
+        if is_numstat_binary(repo, &numstat_args).await {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+
+        let ctx_arg = format!("-U{}", opts.context_lines);
+        let mut args: Vec<&str> = vec!["diff"];
+        if staged {
+            args.push("--cached");
+        }
+        args.push(&ctx_arg);
+        args.push("--no-color");
+        args.push("--no-ext-diff");
+        if opts.ignore_crlf {
+            args.push("--ignore-cr-at-eol");
+        }
+        if opts.ignore_whitespace {
+            args.push("-w");
+        }
+        args.push("--");
+        args.push(file_path);
+
+        let (hunks, truncated, saw_binary) =
+            stream_unified_diff_cmd(repo, &args, MAX_LARGE_DIFF_BYTES, MAX_LARGE_DIFF_LINES)
+                .await?;
+        if saw_binary {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+        Ok(DiffLoadOutcome::StreamingLarge {
+            hunks,
+            old_bytes: old_size,
+            new_bytes: new_size,
+            truncated,
+        })
+    }
+
+    /// Size-aware commit diff loader (handles normal commits, merge parents, renames, and root commits).
+    pub async fn load_commit_diff(
+        &self,
+        repo: &Path,
+        parent_oid: Option<&str>,
+        oid: &str,
+        file_path: &str,
+        original_path: Option<&str>,
+        opts: DiffOptions,
+    ) -> Result<DiffLoadOutcome> {
+        let old_path = original_path.unwrap_or(file_path);
+        let explicit_parent = parent_oid.filter(|p| !p.is_empty());
+
+        let (old_size, new_size, has_parent_commit) = {
+            let _permit = self.semaphore.acquire().await?;
+            let parent_ref = match explicit_parent {
+                Some(p) => p.to_string(),
+                None => format!("{oid}^"),
+            };
+            let parent_blob = format!("{parent_ref}:{old_path}");
+            let cur_blob = format!("{oid}:{file_path}");
+            let sizes = stat_blob_sizes(
+                repo,
+                &[parent_blob.as_str(), cur_blob.as_str(), parent_ref.as_str()],
+            )
+            .await?;
+            (
+                sizes.first().copied().flatten().unwrap_or(0),
+                sizes.get(1).copied().flatten().unwrap_or(0),
+                sizes.get(2).copied().flatten().is_some(),
+            )
+        };
+
+        if old_size <= LARGE_DIFF_THRESHOLD && new_size <= LARGE_DIFF_THRESHOLD {
+            let (old_bytes, new_bytes) = self
+                .read_commit_file_pair_against_parent(
+                    repo,
+                    explicit_parent,
+                    oid,
+                    file_path,
+                    original_path,
+                )
+                .await?;
+            return Ok(DiffLoadOutcome::FullPair {
+                old_bytes,
+                new_bytes,
+            });
+        }
+
+        let _permit = self.semaphore.acquire().await?;
+        let ctx_arg = format!("-U{}", opts.context_lines);
+
+        let owned_parent: String = if has_parent_commit {
+            match explicit_parent {
+                Some(p) => p.to_string(),
+                None => format!("{oid}^"),
+            }
+        } else {
+            String::new()
+        };
+
+        let mut ns_args: Vec<&str> = Vec::new();
+        let mut d_args: Vec<&str> = Vec::new();
+
+        if has_parent_commit {
+            ns_args.extend([
+                "diff",
+                "--numstat",
+                owned_parent.as_str(),
+                oid,
+                "--",
+                file_path,
+            ]);
+            if old_path != file_path {
+                ns_args.push(old_path);
+            }
+
+            d_args.extend(["diff", &ctx_arg, "--no-color", "--no-ext-diff"]);
+            if opts.ignore_crlf {
+                d_args.push("--ignore-cr-at-eol");
+            }
+            if opts.ignore_whitespace {
+                d_args.push("-w");
+            }
+            d_args.extend([owned_parent.as_str(), oid, "--", file_path]);
+            if old_path != file_path {
+                d_args.push(old_path);
+            }
+        } else {
+            // Root commit (no parent): use `git diff-tree -p --root`.
+            ns_args.extend([
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "--numstat",
+                "-r",
+                oid,
+                "--",
+                file_path,
+            ]);
+            d_args.extend([
+                "diff-tree",
+                "-p",
+                "--root",
+                "--no-commit-id",
+                &ctx_arg,
+                "--no-color",
+                "--no-ext-diff",
+            ]);
+            if opts.ignore_crlf {
+                d_args.push("--ignore-cr-at-eol");
+            }
+            if opts.ignore_whitespace {
+                d_args.push("-w");
+            }
+            d_args.extend([oid, "--", file_path]);
+        }
+
+        if is_numstat_binary(repo, &ns_args).await {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+
+        let (hunks, truncated, saw_binary) =
+            stream_unified_diff_cmd(repo, &d_args, MAX_LARGE_DIFF_BYTES, MAX_LARGE_DIFF_LINES)
+                .await?;
+        if saw_binary {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+        Ok(DiffLoadOutcome::StreamingLarge {
+            hunks,
+            old_bytes: old_size,
+            new_bytes: new_size,
+            truncated,
+        })
+    }
+
+    /// Size-aware arbitrary revision pair diff (`Compare Commits` when `new_rev` is `Some`,
+    /// or `Compare with Local` when `new_rev` is `None`).
+    pub async fn load_rev_pair_diff(
+        &self,
+        repo: &Path,
+        old_rev: &str,
+        new_rev: Option<&str>,
+        file_path: &str,
+        opts: DiffOptions,
+    ) -> Result<DiffLoadOutcome> {
+        let (old_size, new_size) = {
+            let _permit = self.semaphore.acquire().await?;
+            let old_spec = format!("{old_rev}:{file_path}");
+            if let Some(nr) = new_rev {
+                let new_spec = format!("{nr}:{file_path}");
+                let sizes = stat_blob_sizes(repo, &[old_spec.as_str(), new_spec.as_str()]).await?;
+                (
+                    sizes.first().copied().flatten().unwrap_or(0),
+                    sizes.get(1).copied().flatten().unwrap_or(0),
+                )
+            } else {
+                let sizes = stat_blob_sizes(repo, &[old_spec.as_str()]).await?;
+                let old_s = sizes.first().copied().flatten().unwrap_or(0);
+                let full_path = repo.join(file_path);
+                let new_s = tokio::task::spawn_blocking(move || {
+                    std::fs::metadata(full_path).map(|m| m.len()).unwrap_or(0)
+                })
+                .await
+                .unwrap_or(0);
+                (old_s, new_s)
+            }
+        };
+
+        if old_size <= LARGE_DIFF_THRESHOLD && new_size <= LARGE_DIFF_THRESHOLD {
+            let _permit = self.semaphore.acquire().await?;
+            let old_spec = format!("{old_rev}:{file_path}");
+            let old_bytes = match run_git_bytes(repo, &["show", &old_spec]).await {
+                Ok(out) if out.success() => out.stdout,
+                _ => Vec::new(),
+            };
+            let new_bytes = if let Some(nr) = new_rev {
+                let new_spec = format!("{nr}:{file_path}");
+                match run_git_bytes(repo, &["show", &new_spec]).await {
+                    Ok(out) if out.success() => out.stdout,
+                    _ => Vec::new(),
+                }
+            } else {
+                let full_path = repo.join(file_path);
+                tokio::task::spawn_blocking(move || std::fs::read(full_path))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_default()
+            };
+            return Ok(DiffLoadOutcome::FullPair {
+                old_bytes,
+                new_bytes,
+            });
+        }
+
+        let _permit = self.semaphore.acquire().await?;
+        if new_rev.is_none()
+            && new_size > 0
+            && sniff_working_file_binary(repo.join(file_path)).await
+        {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+
+        let mut ns_args: Vec<&str> = vec!["diff", "--numstat", old_rev];
+        if let Some(nr) = new_rev {
+            ns_args.push(nr);
+        }
+        ns_args.extend(["--", file_path]);
+        if is_numstat_binary(repo, &ns_args).await {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+
+        let ctx_arg = format!("-U{}", opts.context_lines);
+        let mut d_args: Vec<&str> = vec!["diff", &ctx_arg, "--no-color", "--no-ext-diff"];
+        if opts.ignore_crlf {
+            d_args.push("--ignore-cr-at-eol");
+        }
+        if opts.ignore_whitespace {
+            d_args.push("-w");
+        }
+        d_args.push(old_rev);
+        if let Some(nr) = new_rev {
+            d_args.push(nr);
+        }
+        d_args.extend(["--", file_path]);
+
+        let (hunks, truncated, saw_binary) =
+            stream_unified_diff_cmd(repo, &d_args, MAX_LARGE_DIFF_BYTES, MAX_LARGE_DIFF_LINES)
+                .await?;
+        if saw_binary {
+            return Ok(DiffLoadOutcome::Binary {
+                old_bytes: old_size,
+                new_bytes: new_size,
+            });
+        }
+        Ok(DiffLoadOutcome::StreamingLarge {
+            hunks,
+            old_bytes: old_size,
+            new_bytes: new_size,
+            truncated,
+        })
+    }
+}
+
+/// Stat multiple Git object specs in a single `git cat-file --batch-check=%(objectsize)` call.
+async fn stat_blob_sizes(repo: &Path, specs: &[&str]) -> Result<Vec<Option<u64>>> {
+    if specs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stdin = String::new();
+    for s in specs {
+        stdin.push_str(s);
+        stdin.push('\n');
+    }
+    let out =
+        run_git_with_stdin(repo, &["cat-file", "--batch-check=%(objectsize)"], &stdin).await?;
+    let mut results = Vec::with_capacity(specs.len());
+    for line in out.stdout.lines() {
+        let trimmed = line.trim();
+        results.push(trimmed.parse::<u64>().ok());
+    }
+    while results.len() < specs.len() {
+        results.push(None);
+    }
+    Ok(results)
+}
+
+async fn sniff_working_file_binary(full_path: std::path::PathBuf) -> bool {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let Ok(mut f) = std::fs::File::open(full_path) else {
+            return false;
+        };
+        let mut buf = [0u8; 8 * 1024];
+        let Ok(n) = f.read(&mut buf) else {
+            return false;
+        };
+        buf[..n].contains(&0)
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn is_numstat_binary(repo: &Path, args: &[&str]) -> bool {
+    match run_git(repo, args).await {
+        Ok(out) if out.success() => out.stdout.lines().any(|l| l.starts_with("-\t-\t")),
+        _ => false,
+    }
+}
+
+async fn stream_untracked_file_as_hunk(
+    full_path: std::path::PathBuf,
+    max_bytes: usize,
+    max_lines: usize,
+) -> Result<(Vec<DiffHunk>, bool)> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader as StdBufReader};
+        let Ok(file) = std::fs::File::open(&full_path) else {
+            return Ok((Vec::new(), false));
+        };
+        let mut reader = StdBufReader::with_capacity(64 * 1024, file);
+        let mut lines = Vec::new();
+        let mut raw = Vec::new();
+        let mut bytes_read = 0usize;
+        let mut truncated = false;
+
+        loop {
+            raw.clear();
+            let n = reader.read_until(b'\n', &mut raw)?;
+            if n == 0 {
+                break;
+            }
+            if lines.len() >= max_lines || bytes_read.saturating_add(n) > max_bytes {
+                truncated = true;
+                break;
+            }
+            bytes_read += n;
+            while matches!(raw.last(), Some(b'\n' | b'\r')) {
+                raw.pop();
+            }
+            let text = String::from_utf8_lossy(&raw).into_owned();
+            lines.push((DiffLineKind::Added, text));
+        }
+
+        if lines.is_empty() {
+            return Ok((Vec::new(), truncated));
+        }
+        let count = lines.len();
+        Ok((
+            vec![DiffHunk {
+                old_start: 0,
+                old_count: 0,
+                new_start: 1,
+                new_count: count,
+                lines,
+            }],
+            truncated,
+        ))
+    })
+    .await?
+}
+
+async fn stream_unified_diff_cmd(
+    repo: &Path,
+    args: &[&str],
+    max_bytes: usize,
+    max_lines: usize,
+) -> Result<(Vec<DiffHunk>, bool, bool)> {
+    let mut child = spawn_git_stdout(repo, args)?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Ok((Vec::new(), false, false));
+    };
+
+    let mut reader = BufReader::with_capacity(64 * 1024, stdout);
+    let mut line_buf = Vec::with_capacity(512);
+    let mut collected = String::new();
+    let mut in_hunk = false;
+    let mut diff_lines = 0usize;
+    let mut truncated = false;
+    let mut saw_binary = false;
+
+    loop {
+        line_buf.clear();
+        let n = reader.read_until(b'\n', &mut line_buf).await?;
+        if n == 0 {
+            break;
+        }
+        let line_str = String::from_utf8_lossy(&line_buf);
+        if !in_hunk
+            && (line_str.starts_with("Binary files ") || line_str.starts_with("GIT binary patch"))
+        {
+            saw_binary = true;
+            break;
+        }
+        if line_str.starts_with("@@ ") {
+            in_hunk = true;
+        } else if line_str.starts_with("diff --git ")
+            || line_str.starts_with("--- ")
+            || line_str.starts_with("+++ ")
+        {
+            in_hunk = false;
+        } else if in_hunk && matches!(line_buf.first(), Some(b'+' | b'-' | b' ')) {
+            if diff_lines >= max_lines {
+                truncated = true;
+                break;
+            }
+            diff_lines += 1;
+        }
+
+        if collected.len().saturating_add(line_str.len()) > max_bytes {
+            truncated = true;
+            break;
+        }
+        collected.push_str(&line_str);
+    }
+
+    drop(reader);
+    if truncated || saw_binary {
+        let _ = child.kill().await;
+    }
+    let _ = child.wait().await;
+
+    if saw_binary {
+        return Ok((Vec::new(), false, true));
+    }
+
+    let (hunks, parse_truncated) = parse_unified_diff(&collected, max_lines);
+    Ok((hunks, truncated || parse_truncated, false))
 }
 
 pub(crate) fn parse_commit_record(record: &str) -> Option<CommitNode> {

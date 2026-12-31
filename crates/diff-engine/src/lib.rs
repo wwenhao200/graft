@@ -613,6 +613,104 @@ pub fn compute_inline_diff_spans(
     (coalesce_spans(old_spans), coalesce_spans(new_spans))
 }
 
+/// Default horizontal display character limit for long lines in Diff/Viewer before clipping.
+pub const DEFAULT_LINE_DISPLAY_CHARS: usize = 4_096;
+
+/// Lines strictly longer than this byte length skip O(N*M) word-level inline diff spans.
+pub const DIFF_WORD_SPAN_MAX_LINE_BYTES: usize = 1_024;
+
+/// Clip a display line to `max_chars` Unicode scalar values without mutating the underlying raw hunk.
+/// Returns `Some((prefix, omitted_chars))` only when `line` strictly exceeds `max_chars`.
+pub fn truncate_display_line(line: &str, max_chars: usize) -> Option<(String, usize)> {
+    let mut chars = line.char_indices();
+    if let Some((byte_idx, _)) = chars.nth(max_chars) {
+        let omitted = 1 + chars.count();
+        Some((line[..byte_idx].to_string(), omitted))
+    } else {
+        None
+    }
+}
+
+/// Parse a unified diff stream (`git diff -U3` / `git diff-tree -p --root -U3`) into hunks,
+/// capping total parsed diff lines at `max_lines` and returning `(hunks, truncated)`.
+pub fn parse_unified_diff(input: &str, max_lines: usize) -> (Vec<DiffHunk>, bool) {
+    let mut hunks = Vec::new();
+    let mut current: Option<DiffHunk> = None;
+    let mut parsed_lines = 0usize;
+    let mut truncated = false;
+
+    for raw_line in input.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.starts_with("@@ ") {
+            if let Some(hunk) = current.take()
+                && !hunk.lines.is_empty()
+            {
+                hunks.push(hunk);
+            }
+            if parsed_lines >= max_lines {
+                truncated = true;
+                break;
+            }
+            if let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(line) {
+                current = Some(DiffHunk {
+                    old_start,
+                    old_count,
+                    new_start,
+                    new_count,
+                    lines: Vec::new(),
+                });
+            }
+            continue;
+        }
+        if line.starts_with("diff --git ")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("new file mode ")
+            || line.starts_with("deleted file mode ")
+            || line.starts_with("old mode ")
+            || line.starts_with("new mode ")
+            || line.starts_with("similarity index ")
+            || line.starts_with("rename from ")
+            || line.starts_with("rename to ")
+        {
+            if let Some(hunk) = current.take()
+                && !hunk.lines.is_empty()
+            {
+                hunks.push(hunk);
+            }
+            continue;
+        }
+        if line.starts_with("\\ No newline at end of file") {
+            continue;
+        }
+        if let Some(hunk) = current.as_mut() {
+            let entry = if let Some(rest) = line.strip_prefix('+') {
+                Some((DiffLineKind::Added, rest.to_string()))
+            } else if let Some(rest) = line.strip_prefix('-') {
+                Some((DiffLineKind::Removed, rest.to_string()))
+            } else {
+                line.strip_prefix(' ')
+                    .map(|rest| (DiffLineKind::Context, rest.to_string()))
+            };
+            if let Some(item) = entry {
+                if parsed_lines >= max_lines {
+                    truncated = true;
+                    break;
+                }
+                hunk.lines.push(item);
+                parsed_lines += 1;
+            }
+        }
+    }
+    if let Some(hunk) = current
+        && !hunk.lines.is_empty()
+    {
+        hunks.push(hunk);
+    }
+    (hunks, truncated)
+}
+
 /// Parse a standard unified diff patch (`git show --patch` / `git diff`) into structured hunks.
 pub fn parse_unified_patch_hunks(patch: &str) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
@@ -739,6 +837,57 @@ mod tests {
         let patch = format_hunk_patch("src/lib.rs", &hunks[0]);
         assert!(patch.starts_with("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,4 @@\n"));
         assert!(patch.contains("-old2\n+new2a\n+new2b\n"));
+    }
+
+    #[test]
+    fn parses_multi_hunk_unified_diff_single_line_hunks_and_no_newline_marker() {
+        let patch = "\
+diff --git a/big.log b/big.log
+index 1111111..2222222 100644
+--- a/big.log
++++ b/big.log
+@@ -1 +1 @@
+-old-one
++new-one
+@@ -100,2 +100,3 @@ fn main()
+ ctx
+-rm
++add1
++add2
+\\ No newline at end of file
+";
+        let (hunks, truncated) = parse_unified_diff(patch, 2_000);
+        assert!(!truncated);
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].old_start, 1);
+        assert_eq!(hunks[0].old_count, 1);
+        assert_eq!(hunks[0].new_start, 1);
+        assert_eq!(hunks[0].new_count, 1);
+        assert_eq!(hunks[0].lines.len(), 2);
+        assert_eq!(hunks[1].old_start, 100);
+        assert_eq!(hunks[1].new_count, 3);
+        assert_eq!(hunks[1].lines.len(), 4);
+    }
+
+    #[test]
+    fn caps_unified_diff_parsing_at_max_lines_and_sets_truncated() {
+        let mut patch = String::from("--- a/x\n+++ b/x\n@@ -1,500 +1,500 @@\n");
+        for i in 0..500 {
+            patch.push_str(&format!("+line-{i}\n"));
+        }
+        let (hunks, truncated) = parse_unified_diff(&patch, 100);
+        assert!(truncated);
+        let total: usize = hunks.iter().map(|h| h.lines.len()).sum();
+        assert_eq!(total, 100);
+    }
+
+    #[test]
+    fn truncate_display_line_handles_multibyte_utf8_cleanly() {
+        assert_eq!(truncate_display_line("short", 10), None);
+        assert_eq!(truncate_display_line("你好世界", 4), None);
+        let (prefix, omitted) = truncate_display_line("你好世界额外内容", 4).expect("truncated");
+        assert_eq!(prefix, "你好世界");
+        assert_eq!(omitted, 4);
     }
 
     #[test]
