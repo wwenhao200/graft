@@ -8,6 +8,13 @@ authors.workspace = true
 
 [dependencies]
 memchr = "2"
+regex.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+] }
 
 [dev-dependencies]
 graft-observability.workspace = true

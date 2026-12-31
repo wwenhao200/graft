@@ -4,9 +4,12 @@
 //! Disk-backed Piece Table (`LargeText`) with bounded memoized line-offset lookup,
 //! horizontal window slicing, bounded undo/redo history, and bounded clipboard extraction.
 
-use crate::index::{Checkpoint, IndexedFile, complete_utf8_prefix_len, count_utf8_chars};
-use crate::reader::{DiskReader, FileSnapshot};
-use crate::{LineEnding, MAX_UNDO_BYTES, MEMO_CAP, ReadOnlyReason};
+use crate::index::{
+    Checkpoint, IndexedFile, complete_utf8_prefix_len, count_utf8_chars, scan_appended_tail,
+};
+use crate::reader::{DiskReader, FileSnapshot, IntegrityState};
+use crate::save::{SaveError, save_large_text_atomic};
+use crate::{LINE_READONLY_CAP, LineEnding, MAX_UNDO_BYTES, MEMO_CAP, ReadOnlyReason};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::ops::Range;
@@ -47,6 +50,23 @@ impl std::fmt::Display for EditError {
 }
 
 impl std::error::Error for EditError {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowOutcome {
+    Unchanged,
+    Appended { added_lines: u64, new_size: u64 },
+    NeedsReload,
+    DirtyConflict(IntegrityState),
+}
+
+#[derive(Clone)]
+pub struct LargeTextSnapshot {
+    pub(crate) reader: Arc<DiskReader>,
+    pub(crate) bom_len: u64,
+    pub(crate) pieces: Arc<Vec<Piece>>,
+    pub(crate) added: Arc<String>,
+    pub(crate) total_bytes: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -694,6 +714,130 @@ impl LargeText {
         }
     }
 
+    pub fn search_snapshot(&self) -> LargeTextSnapshot {
+        let total_bytes = self.pieces.iter().map(|p| p.bytes).sum();
+        LargeTextSnapshot {
+            reader: Arc::clone(&self.reader),
+            bom_len: self.bom_len,
+            pieces: Arc::new(self.pieces.clone()),
+            added: Arc::new(self.added.clone()),
+            total_bytes,
+        }
+    }
+
+    pub fn check_and_grow(&mut self) -> io::Result<GrowOutcome> {
+        match self.reader.check_integrity(&self.snapshot) {
+            IntegrityState::Unchanged => Ok(GrowOutcome::Unchanged),
+            IntegrityState::BackingCorrupted => {
+                if self.is_dirty() {
+                    Ok(GrowOutcome::DirtyConflict(IntegrityState::BackingCorrupted))
+                } else {
+                    Ok(GrowOutcome::NeedsReload)
+                }
+            }
+            IntegrityState::TailAppended { new_len } => {
+                if self.is_dirty() {
+                    return Ok(GrowOutcome::DirtyConflict(IntegrityState::TailAppended {
+                        new_len,
+                    }));
+                }
+                let old_content_len = self.snapshot.size.saturating_sub(self.bom_len);
+                let new_content_len = new_len.saturating_sub(self.bom_len);
+                if new_content_len <= old_content_len {
+                    return Ok(GrowOutcome::Unchanged);
+                }
+
+                let tail = scan_appended_tail(
+                    &self.reader,
+                    self.bom_len,
+                    old_content_len,
+                    new_content_len,
+                    LINE_READONLY_CAP,
+                )
+                .map_err(|e| io::Error::other(e.to_string()))?;
+
+                let base_lines = self.total_newlines;
+                let base_chars = self.total_chars;
+                let cps = Arc::make_mut(&mut self.checkpoints);
+                for mut cp in tail.checkpoints {
+                    cp.line += base_lines;
+                    cp.char_offset += base_chars;
+                    if cps.last().is_none_or(|last| last.byte < cp.byte) {
+                        cps.push(cp);
+                    }
+                }
+
+                self.total_newlines += tail.newlines;
+                self.total_chars += tail.chars;
+                if tail.lossy_utf8 && self.readonly_reason.is_none() {
+                    self.readonly_reason = Some(ReadOnlyReason::LossyUtf8);
+                } else if tail.has_oversized_line && self.readonly_reason.is_none() {
+                    self.readonly_reason = Some(ReadOnlyReason::OversizedLine);
+                }
+
+                self.snapshot = self.reader.snapshot()?;
+                self.pieces = vec![Piece {
+                    source: Source::Original,
+                    start: 0,
+                    bytes: new_content_len,
+                    chars: self.total_chars,
+                    newlines: self.total_newlines,
+                    orig_line: 0,
+                    orig_char: 0,
+                }];
+                self.clear_memo();
+
+                Ok(GrowOutcome::Appended {
+                    added_lines: tail.newlines,
+                    new_size: new_len,
+                })
+            }
+        }
+    }
+
+    pub fn save_atomic(&mut self, force_on_tail_append: bool) -> Result<u64, SaveError> {
+        save_large_text_atomic(self, force_on_tail_append)
+    }
+
+    pub(crate) fn reset_from_saved(&mut self, indexed: IndexedFile) {
+        let content_bytes = indexed.snapshot.size.saturating_sub(indexed.bom_len);
+        let total_newlines = indexed.total_lines.saturating_sub(1);
+        self.reader = indexed.reader;
+        self.snapshot = indexed.snapshot;
+        self.bom_len = indexed.bom_len;
+        self.line_ending = indexed.line_ending;
+        self.checkpoints = indexed.checkpoints;
+        self.pieces = if content_bytes > 0 {
+            vec![Piece {
+                source: Source::Original,
+                start: 0,
+                bytes: content_bytes,
+                chars: indexed.total_chars,
+                newlines: total_newlines,
+                orig_line: 0,
+                orig_char: 0,
+            }]
+        } else {
+            Vec::new()
+        };
+        self.added.clear();
+        self.added.shrink_to_fit();
+        self.total_chars = indexed.total_chars;
+        self.total_newlines = total_newlines;
+        self.readonly_reason = if indexed.lossy_utf8 {
+            Some(ReadOnlyReason::LossyUtf8)
+        } else if indexed.has_oversized_line {
+            Some(ReadOnlyReason::OversizedLine)
+        } else {
+            None
+        };
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.undo_bytes = 0;
+        self.clean_edit_gen = self.current_edit_gen;
+        self.clear_memo();
+    }
+
     pub(crate) fn clear_memo(&self) {
         if let Ok(mut memo) = self.memo.lock() {
             memo.clear();
@@ -1286,5 +1430,45 @@ mod tests {
             lt.undo_bytes(),
             MAX_UNDO_BYTES
         );
+    }
+
+    #[test]
+    fn check_and_grow_indexes_only_appended_tail() {
+        use std::io::Write;
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("tail.log");
+        let initial: String = (0..100).map(|i| format!("init-{i:04}\n")).collect();
+        std::fs::write(&path, &initial).expect("write");
+        let LargeOpenOutcome::Indexed(idx) = probe_and_index(&path, None).expect("idx") else {
+            panic!("expected indexed");
+        };
+        let mut lt = LargeText::from_indexed(idx);
+        assert_eq!(lt.line_count(), 101);
+
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .expect("open append");
+        for i in 0..500 {
+            writeln!(f, "appended-{i:04}").expect("append");
+        }
+        f.flush().expect("flush");
+        drop(f);
+
+        let outcome = lt.check_and_grow().expect("check_and_grow");
+        assert!(
+            matches!(
+                outcome,
+                GrowOutcome::Appended {
+                    added_lines: 500,
+                    ..
+                }
+            ),
+            "unexpected grow outcome: {outcome:?}"
+        );
+        assert_eq!(lt.line_count(), 601);
+        let last_non_empty = lt.read_line_window(599, 0, 128).expect("read last");
+        assert_eq!(last_non_empty.text, "appended-0499");
     }
 }

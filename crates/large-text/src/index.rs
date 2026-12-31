@@ -382,6 +382,25 @@ fn plan_segments(
     Ok(boundaries.windows(2).map(|w| (w[0], w[1])).collect())
 }
 
+/// Incrementally scan only a newly appended byte range `[start_content_byte..end_content_byte]`
+/// (relative to `bom_len`) for `LargeText::check_and_grow`.
+pub(crate) fn scan_appended_tail(
+    reader: &DiskReader,
+    bom_len: u64,
+    start_content_byte: u64,
+    end_content_byte: u64,
+    line_readonly_cap: u64,
+) -> Result<SegmentScan, LargeOpenError> {
+    scan_segment(
+        reader,
+        bom_len,
+        start_content_byte,
+        end_content_byte,
+        line_readonly_cap,
+        None,
+    )
+}
+
 fn scan_segment(
     reader: &DiskReader,
     bom_len: u64,

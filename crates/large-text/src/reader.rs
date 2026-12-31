@@ -7,6 +7,7 @@
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use std::time::SystemTime;
 
 /// Sample length from head and tail of the file for fast mid-file mutation detection.
@@ -31,23 +32,15 @@ pub enum IntegrityState {
 #[derive(Debug)]
 pub struct DiskReader {
     path: PathBuf,
-    file: File,
+    file: RwLock<Option<File>>,
 }
 
 impl DiskReader {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_SHARE_READ (1) | FILE_SHARE_WRITE (2) | FILE_SHARE_DELETE (4)
-            opts.share_mode(0x7);
-        }
-        let file = opts.open(path)?;
+        let file = open_shared_read(path)?;
         Ok(Self {
             path: path.to_path_buf(),
-            file,
+            file: RwLock::new(Some(file)),
         })
     }
 
@@ -55,14 +48,45 @@ impl DiskReader {
         &self.path
     }
 
+    /// Release the underlying OS file handle (needed on Windows right before atomic
+    /// `MoveFileExW` replaces the target path).
+    pub(crate) fn close_handle(&self) {
+        if let Ok(mut guard) = self.file.write() {
+            *guard = None;
+        }
+    }
+
+    /// Re-open the underlying OS file handle if it was released.
+    pub(crate) fn reopen_handle(&self) -> io::Result<()> {
+        let file = open_shared_read(&self.path)?;
+        if let Ok(mut guard) = self.file.write() {
+            *guard = Some(file);
+        }
+        Ok(())
+    }
+
     pub fn file_len(&self) -> io::Result<u64> {
-        self.file.metadata().map(|m| m.len())
+        let guard = self
+            .file
+            .read()
+            .map_err(|_| io::Error::other("DiskReader lock poisoned"))?;
+        let file = guard
+            .as_ref()
+            .ok_or_else(|| io::Error::other("DiskReader handle closed"))?;
+        file.metadata().map(|m| m.len())
     }
 
     pub fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        let guard = self
+            .file
+            .read()
+            .map_err(|_| io::Error::other("DiskReader lock poisoned"))?;
+        let file = guard
+            .as_ref()
+            .ok_or_else(|| io::Error::other("DiskReader handle closed"))?;
         let mut total = 0usize;
         while total < buf.len() {
-            let n = read_at_once(&self.file, offset + total as u64, &mut buf[total..])?;
+            let n = read_at_once(file, offset + total as u64, &mut buf[total..])?;
             if n == 0 {
                 break;
             }
@@ -72,9 +96,17 @@ impl DiskReader {
     }
 
     pub fn snapshot(&self) -> io::Result<FileSnapshot> {
-        let meta = self.file.metadata()?;
-        let size = meta.len();
-        let mtime = meta.modified().ok();
+        let (size, mtime) = {
+            let guard = self
+                .file
+                .read()
+                .map_err(|_| io::Error::other("DiskReader lock poisoned"))?;
+            let file = guard
+                .as_ref()
+                .ok_or_else(|| io::Error::other("DiskReader handle closed"))?;
+            let meta = file.metadata()?;
+            (meta.len(), meta.modified().ok())
+        };
         let head_len = (size as usize).min(INTEGRITY_SAMPLE_BYTES);
         let mut head_sample = vec![0u8; head_len];
         let n_head = self.read_exact_at(0, &mut head_sample)?;
@@ -101,7 +133,13 @@ impl DiskReader {
         let Ok(path_meta) = std::fs::metadata(&self.path) else {
             return IntegrityState::BackingCorrupted;
         };
-        let Ok(handle_meta) = self.file.metadata() else {
+        let Ok(handle_meta) = self
+            .file
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|f| f.metadata().ok()))
+            .ok_or(())
+        else {
             return IntegrityState::BackingCorrupted;
         };
         let path_len = path_meta.len();
@@ -152,6 +190,18 @@ impl DiskReader {
         }
         true
     }
+}
+
+fn open_shared_read(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ (1) | FILE_SHARE_WRITE (2) | FILE_SHARE_DELETE (4)
+        opts.share_mode(0x7);
+    }
+    opts.open(path)
 }
 
 #[cfg(windows)]
