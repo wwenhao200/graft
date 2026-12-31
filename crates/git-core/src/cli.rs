@@ -208,6 +208,16 @@ pub async fn run_git(cwd: &Path, args: &[&str]) -> Result<GitOutput> {
 
 /// Execute system `git` CLI while piping `stdin_data` into its standard input (e.g., `git apply --cached -`).
 pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> Result<GitOutput> {
+    run_git_with_stdin_bytes(cwd, args, stdin_data.as_bytes()).await
+}
+
+/// Execute system `git` CLI while piping raw `stdin_bytes` into its standard input
+/// (e.g., `git blame --porcelain --contents - -- <path>`).
+pub async fn run_git_with_stdin_bytes(
+    cwd: &Path,
+    args: &[&str],
+    stdin_bytes: &[u8],
+) -> Result<GitOutput> {
     let _guard = ActiveGitOpGuard::enter();
     let started = Instant::now();
     let subcmd = extract_git_subcommand(args);
@@ -222,7 +232,7 @@ pub async fn run_git_with_stdin(cwd: &Path, args: &[&str], stdin_data: &str) -> 
         .with_context(|| format!("Failed to spawn git with stdin args {:?}", args))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(stdin_data.as_bytes()).await?;
+        stdin.write_all(stdin_bytes).await?;
         stdin.shutdown().await?;
     }
 

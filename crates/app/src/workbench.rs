@@ -8863,24 +8863,49 @@ impl GraftWindow {
             self.diff_data.blame_loaded_for = None;
             return;
         }
-        let (path, rev) = match &self.diff_data.source {
-            DiffSource::WorkingFile { path, .. } => (path.clone(), Some("HEAD".to_string())),
-            DiffSource::CommitFile { path, .. } => {
-                (path.clone(), self.commit_selection.selected_oid.clone())
+        let active_commit_tab_oid = match &self.center_tabs.active {
+            CenterTab::Diff(DiffTabKey::CommitFile { oid, path, .. }) => {
+                Some((path.as_str(), oid.as_str()))
             }
-            DiffSource::None => return,
+            _ => None,
         };
-        let key = format!("{}@{}", path, rev.as_deref().unwrap_or("WT"));
+        let compare_target = if self.diff_data.compare_labels.is_some() {
+            self.modals
+                .commit_compare
+                .as_ref()
+                .map(|c| (c.compare_with_local, c.new_oid.as_str()))
+        } else {
+            None
+        };
+        let Some(target) = resolve_diff_blame_target(
+            &self.diff_data.source,
+            active_commit_tab_oid,
+            compare_target,
+            self.commit_selection.selected_oid.as_deref(),
+        ) else {
+            self.diff_data.blame_lines.clear();
+            self.diff_data.blame_loaded_for = None;
+            return;
+        };
+        let key = target.cache_key();
         if self.diff_data.blame_loaded_for.as_deref() == Some(key.as_str()) {
             return;
         }
+        self.diff_data.blame_lines.clear();
         self.diff_data.blame_loaded_for = Some(key.clone());
         let repo = self.active_repo_path();
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         cx.spawn(async move |this, cx| {
             let res = run_bg(&bg_rt, async move {
-                ops::blame_file(&repo, rev.as_deref(), &path).await
+                match target {
+                    DiffBlameTarget::WorkingContents { path, contents, .. } => {
+                        ops::blame_file_with_contents(&repo, &path, &contents).await
+                    }
+                    DiffBlameTarget::Commit { path, rev, .. } => {
+                        ops::blame_file(&repo, Some(&rev), &path).await
+                    }
+                }
             })
             .await
             .and_then(|r| r);
@@ -8894,6 +8919,7 @@ impl GraftWindow {
                     Ok(lines) => view.diff_data.blame_lines = lines,
                     Err(_) => view.diff_data.blame_lines.clear(),
                 }
+                view.notify_diff_viewer(cx);
                 cx.notify();
             });
         })
@@ -13745,6 +13771,99 @@ fn configure_windows_dialog_window(
 ) {
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DiffBlameTarget {
+    WorkingContents {
+        path: String,
+        key: String,
+        contents: Arc<[u8]>,
+    },
+    Commit {
+        path: String,
+        rev: String,
+        key: String,
+    },
+}
+
+impl DiffBlameTarget {
+    fn cache_key(&self) -> String {
+        match self {
+            Self::WorkingContents { key, .. } | Self::Commit { key, .. } => key.clone(),
+        }
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Resolve the exact right-side blame target for the active diff so working-tree / staged edits
+/// blame the displayed `new_bytes` (covering lines shifted beyond `HEAD`'s length) and commit diff
+/// tabs blame their own revision rather than an unrelated log selection.
+fn resolve_diff_blame_target(
+    source: &DiffSource,
+    active_commit_tab: Option<(&str, &str)>,
+    compare_target: Option<(bool, &str)>,
+    selected_commit_oid: Option<&str>,
+) -> Option<DiffBlameTarget> {
+    match source {
+        DiffSource::WorkingFile {
+            path,
+            scope,
+            new_bytes,
+            ..
+        } => {
+            if new_bytes.is_empty() {
+                return None;
+            }
+            let hash = fnv1a_64(new_bytes);
+            let key = format!("{path}@WT:{scope:?}:{}:{hash:016x}", new_bytes.len());
+            Some(DiffBlameTarget::WorkingContents {
+                path: path.clone(),
+                key,
+                contents: Arc::clone(new_bytes),
+            })
+        }
+        DiffSource::CommitFile {
+            path, new_bytes, ..
+        } => {
+            if let Some((compare_with_local, new_oid)) = compare_target {
+                if compare_with_local {
+                    if new_bytes.is_empty() {
+                        return None;
+                    }
+                    let hash = fnv1a_64(new_bytes);
+                    let key = format!("{path}@CMP_WT:{}:{hash:016x}", new_bytes.len());
+                    return Some(DiffBlameTarget::WorkingContents {
+                        path: path.clone(),
+                        key,
+                        contents: Arc::clone(new_bytes),
+                    });
+                }
+                return Some(DiffBlameTarget::Commit {
+                    path: path.clone(),
+                    rev: new_oid.to_string(),
+                    key: format!("{path}@{new_oid}"),
+                });
+            }
+            let rev = active_commit_tab
+                .and_then(|(tab_path, tab_oid)| (tab_path == path).then_some(tab_oid))
+                .or(selected_commit_oid)?;
+            Some(DiffBlameTarget::Commit {
+                path: path.clone(),
+                rev: rev.to_string(),
+                key: format!("{path}@{rev}"),
+            })
+        }
+        DiffSource::None => None,
+    }
+}
+
 #[cfg(test)]
 mod review_fix_tests {
     use super::*;
@@ -13823,6 +13942,52 @@ mod review_fix_tests {
         assert!(GraftWindow::is_valid_blame_commit_oid(
             "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
         ));
+    }
+
+    #[core::prelude::v1::test]
+    fn resolve_diff_blame_target_uses_working_contents_and_active_commit_tab_oid() {
+        let wt_source = DiffSource::WorkingFile {
+            path: "SkuMatchingBizServiceImpl.java".to_string(),
+            scope: DiffStagedScope::Unstaged,
+            has_both_staged_and_unstaged: false,
+            old_bytes: Arc::from(b"a\nb\n".as_slice()),
+            new_bytes: Arc::from(b"x\ny\na\nb\n".as_slice()),
+        };
+        let target = resolve_diff_blame_target(&wt_source, None, None, Some("deadbeef"))
+            .expect("working blame target");
+        assert!(matches!(
+            target,
+            DiffBlameTarget::WorkingContents { ref path, ref contents, .. }
+                if path == "SkuMatchingBizServiceImpl.java" && contents.as_ref() == b"x\ny\na\nb\n"
+        ));
+
+        // Commit diff tab must blame its own tab OID even if Git Log selected a different commit.
+        let commit_source = DiffSource::CommitFile {
+            path: "src/lib.rs".to_string(),
+            old_bytes: Arc::from(b"old".as_slice()),
+            new_bytes: Arc::from(b"new".as_slice()),
+        };
+        let tab_target = resolve_diff_blame_target(
+            &commit_source,
+            Some(("src/lib.rs", "1111111")),
+            None,
+            Some("9999999"),
+        )
+        .expect("commit tab target");
+        assert!(matches!(
+            tab_target,
+            DiffBlameTarget::Commit { ref rev, .. } if rev == "1111111"
+        ));
+
+        // Compare-with-local must blame the right-side working contents, not the old commit.
+        let cmp_local = resolve_diff_blame_target(
+            &commit_source,
+            Some(("src/lib.rs", "1111111")),
+            Some((true, "1111111")),
+            Some("9999999"),
+        )
+        .expect("compare with local target");
+        assert!(matches!(cmp_local, DiffBlameTarget::WorkingContents { .. }));
     }
 
     #[core::prelude::v1::test]

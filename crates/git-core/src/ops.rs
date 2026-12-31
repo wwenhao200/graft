@@ -1,7 +1,7 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::cli::{run_git, run_git_with_stdin, spawn_git_stdout};
+use crate::cli::{run_git, run_git_with_stdin, run_git_with_stdin_bytes, spawn_git_stdout};
 use crate::worktree::{WorktreeInfo, find_branch_occupant};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -1917,6 +1917,27 @@ pub async fn blame_file(
     Ok(parse_blame_porcelain(&out.stdout))
 }
 
+/// Run `git blame --porcelain --contents - -- <path>` against exact in-memory buffer `contents`
+/// (matching either the staged Index or working-tree right side of a diff 1:1, including shifted
+/// lines beyond `HEAD`'s line count and staged renames). Falls back to working-tree `blame_file`
+/// if `--contents -` is unsupported or fails.
+pub async fn blame_file_with_contents(
+    repo: &Path,
+    path: &str,
+    contents: &[u8],
+) -> Result<HashMap<usize, BlameLine>> {
+    if contents.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let args = ["blame", "--porcelain", "--contents", "-", "--", path];
+    if let Ok(out) = run_git_with_stdin_bytes(repo, &args, contents).await
+        && out.success()
+    {
+        return Ok(parse_blame_porcelain(&out.stdout));
+    }
+    blame_file(repo, None, path).await
+}
+
 /// Parse `git blame --porcelain` output into 1-based line metadata, sharing `Arc<str>`
 /// buffers across all lines originating from the same commit.
 pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
@@ -1938,18 +1959,31 @@ pub fn parse_blame_porcelain(raw: &str) -> HashMap<usize, BlameLine> {
     for line in raw.lines() {
         if line.starts_with('\t') {
             if let Some(oid_str) = cur_oid.take() {
+                let is_uncommitted_oid = !oid_str.is_empty() && oid_str.bytes().all(|b| b == b'0');
                 let (oid, author, author_email, ts, summary) = if let Some(a) = cur_author.take() {
                     let oid_arc: Arc<str> = Arc::from(oid_str);
-                    let a_arc: Arc<str> = Arc::from(a);
-                    let email_arc: Arc<str> = cur_email
-                        .take()
-                        .map(Arc::from)
-                        .unwrap_or_else(|| Arc::clone(&empty_str));
+                    let normalized_author =
+                        if is_uncommitted_oid && a == "External file (--contents)" {
+                            "Not Committed Yet".to_string()
+                        } else {
+                            a
+                        };
+                    let a_arc: Arc<str> = Arc::from(normalized_author);
+                    let email_arc: Arc<str> = match cur_email.take() {
+                        Some(e) if is_uncommitted_oid && e == "<external.file>" => {
+                            Arc::clone(&empty_str)
+                        }
+                        Some(e) => Arc::from(e),
+                        None => Arc::clone(&empty_str),
+                    };
                     let t = cur_ts.take().unwrap_or(0);
-                    let sum_arc: Arc<str> = cur_summary
-                        .take()
-                        .map(Arc::from)
-                        .unwrap_or_else(|| Arc::clone(&empty_str));
+                    let sum_arc: Arc<str> = match cur_summary.take() {
+                        Some(s) if is_uncommitted_oid && s.starts_with("Version of ") => {
+                            Arc::from("Not Committed Yet")
+                        }
+                        Some(s) => Arc::from(s),
+                        None => Arc::clone(&empty_str),
+                    };
                     commit_meta.insert(
                         Arc::clone(&oid_arc),
                         (
@@ -3322,6 +3356,54 @@ filename main.rs
         assert_eq!(blame[&2].timestamp, 1_705_278_600);
         assert!(std::sync::Arc::ptr_eq(&blame[&1].author, &blame[&2].author));
         assert!(std::sync::Arc::ptr_eq(&blame[&1].oid, &blame[&2].oid));
+    }
+
+    #[tokio::test]
+    async fn blame_file_with_contents_tracks_shifted_lines_beyond_head_length_and_renames() {
+        let dir = tempdir().expect("tempdir");
+        run_git(dir.path(), &["init", "-b", "main"]).await.unwrap();
+        run_git(dir.path(), &["config", "user.name", "Grace Hopper"])
+            .await
+            .unwrap();
+        run_git(dir.path(), &["config", "user.email", "grace@example.com"])
+            .await
+            .unwrap();
+
+        let base = "public class SkuService {\n    int alpha = 1;\n    int beta = 2;\n}\n";
+        fs::write(dir.path().join("svc.java"), base).unwrap();
+        stage_files(dir.path(), &["svc.java"]).await.unwrap();
+        commit(dir.path(), "initial").await.unwrap();
+
+        // Prepend 2 uncommitted lines so original lines 1..=4 shift to 3..=6 (past HEAD's 4-line length).
+        let updated = format!("// header 1\n// header 2\n{base}");
+        fs::write(dir.path().join("svc.java"), updated.as_bytes()).unwrap();
+
+        let blame = blame_file_with_contents(dir.path(), "svc.java", updated.as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(blame.len(), 6);
+        assert_eq!(blame[&1].author.as_ref(), "Not Committed Yet");
+        assert_eq!(blame[&2].author.as_ref(), "Not Committed Yet");
+        for ln in 3..=6 {
+            assert_eq!(
+                blame[&ln].author.as_ref(),
+                "Grace Hopper",
+                "shifted line {ln} beyond HEAD length must retain original commit blame"
+            );
+            assert!(!blame[&ln].oid.bytes().all(|b| b == b'0'));
+        }
+
+        // Staged rename with shifted lines must also preserve original commit blame.
+        run_git(dir.path(), &["mv", "svc.java", "svc_renamed.java"])
+            .await
+            .unwrap();
+        fs::write(dir.path().join("svc_renamed.java"), updated.as_bytes()).unwrap();
+        let renamed_blame =
+            blame_file_with_contents(dir.path(), "svc_renamed.java", updated.as_bytes())
+                .await
+                .unwrap();
+        assert_eq!(renamed_blame.len(), 6);
+        assert_eq!(renamed_blame[&6].author.as_ref(), "Grace Hopper");
     }
 
     #[tokio::test]
