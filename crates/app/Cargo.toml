@@ -79,6 +79,7 @@ windows = { version = "0.62", optional = true, features = [
 embed-resource = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 block2 = { version = "0.6", optional = true }
 objc2 = { version = "0.6", default-features = false, optional = true, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, optional = true, features = [

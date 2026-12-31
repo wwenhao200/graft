@@ -3428,6 +3428,38 @@ mod tests {
             }
         }
 
+        // 2b. Large-file architecture guardrails (zero mmap in crates/large-text, virtualized viewer + scrollbar).
+        let large_text_cargo =
+            fs::read_to_string(workspace_root.join("crates/large-text/Cargo.toml"))
+                .expect("read large-text Cargo.toml");
+        assert!(
+            !large_text_cargo.contains("memmap2"),
+            "crates/large-text must never use memmap2 (SIGBUS risk on external truncation)"
+        );
+        let mut large_text_rs = Vec::new();
+        collect_rs_files(
+            &workspace_root.join("crates/large-text/src"),
+            &mut large_text_rs,
+        );
+        assert!(!large_text_rs.is_empty(), "expected large-text src files");
+        for file in &large_text_rs {
+            let src = fs::read_to_string(file).expect("read large-text rs");
+            let code = strip_test_module(&src);
+            assert!(
+                !code.contains("memmap2") && !code.contains("libc::mmap"),
+                "crates/large-text must never mmap user files: {}",
+                file.display()
+            );
+        }
+        let large_file_view =
+            fs::read_to_string(views_dir.join("large_file.rs")).expect("read large_file.rs");
+        let large_file_code = strip_test_module(&large_file_view);
+        assert!(
+            large_file_code.contains("\"large-file-vlist\"")
+                && large_file_code.contains("IntScrollbar::vertical"),
+            "large_file.rs must render via virtualized uniform_list(\"large-file-vlist\") + IntScrollbar::vertical"
+        );
+
         // 3. Verify every `"icons/...svg"` literal referenced in any crate resolves via GraftAssets.
         let assets = crate::assets::GraftAssets;
         for file in &all_rs {

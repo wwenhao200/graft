@@ -6,6 +6,13 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(target_os = "macos")]
+mod large_alloc;
+
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOC: large_alloc::LargeAlloc = large_alloc::LargeAlloc;
+
 #[cfg(feature = "gui")]
 mod app_menu;
 #[cfg(feature = "gui")]
