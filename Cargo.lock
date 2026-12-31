@@ -2947,7 +2947,7 @@ dependencies = [
 
 [[package]]
 name = "graft-agent-manager"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "portable-pty",
  "serde",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "graft-app"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2997,11 +2997,11 @@ dependencies = [
 
 [[package]]
 name = "graft-diff-engine"
-version = "0.1.12"
+version = "0.1.13"
 
 [[package]]
 name = "graft-git-core"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "graft-diff-engine",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "graft-i18n"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "rust-i18n 3.1.5",
  "serde",
@@ -3022,7 +3022,7 @@ dependencies = [
 
 [[package]]
 name = "graft-large-text"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "graft-observability",
  "memchr",
@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "graft-markdown"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "graft-observability",
  "memchr",
@@ -3042,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "graft-observability"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "hex",
@@ -3056,14 +3056,14 @@ dependencies = [
 
 [[package]]
 name = "graft-syntax"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "limn-hl",
 ]
 
 [[package]]
 name = "graft-theme-intui"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "serde",
@@ -3072,7 +3072,7 @@ dependencies = [
 
 [[package]]
 name = "graft-ui-shell"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "gpui-kit",
  "graft-theme-intui",
@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "graft-updater"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyhow",
  "hex",
@@ -3093,7 +3093,7 @@ dependencies = [
 
 [[package]]
 name = "graft-views"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "graft-agent-manager",
  "graft-git-core",
