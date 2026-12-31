@@ -587,8 +587,6 @@ impl Render for LargeFileEditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let focus = self.focus_handle.clone();
-        let bounds_cell = std::rc::Rc::new(std::cell::Cell::new(self.last_bounds.get()));
-        let bounds_cell_paint = std::rc::Rc::clone(&bounds_cell);
         div()
             .id("large-file-ime-host")
             .track_focus(&self.focus_handle)
@@ -597,12 +595,9 @@ impl Render for LargeFileEditorView {
             .h(px(1.0))
             .child(
                 canvas(
-                    move |bounds, window, cx| {
-                        bounds_cell.set(bounds);
+                    move |bounds, _, _| bounds,
+                    move |bounds, _, window, cx| {
                         window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
-                    },
-                    move |_, _, _, _| {
-                        let _ = bounds_cell_paint.get();
                     },
                 )
                 .size_full(),

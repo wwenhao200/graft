@@ -116,7 +116,15 @@ async fn streams_16mb_small_edit_and_caps_massive_rewrite_within_rss_ceiling() {
     let baseline_rss = graft_observability::memory::sample_process_rss_mb();
     let started = Instant::now();
     let small_edit_outcome = pool
-        .load_working_diff(repo, "huge.log", false, DiffOptions::default())
+        .load_working_diff(
+            repo,
+            "huge.log",
+            false,
+            DiffOptions {
+                context_lines: 100_000,
+                ..DiffOptions::default()
+            },
+        )
         .await
         .expect("working diff");
     let elapsed_ms = started.elapsed().as_millis();
@@ -133,6 +141,11 @@ async fn streams_16mb_small_edit_and_caps_massive_rewrite_within_rss_ceiling() {
             assert!(old_bytes > 16 * 1024 * 1024);
             assert!(new_bytes > old_bytes);
             assert_eq!(hunks.len(), 1);
+            assert!(
+                hunks[0].lines.len() <= 20,
+                "streaming large diff must clamp context_lines to -U3 even when caller asks for 100_000, got {} lines",
+                hunks[0].lines.len()
+            );
             let added = hunks[0]
                 .lines
                 .iter()

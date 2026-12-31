@@ -1221,7 +1221,24 @@ pub fn run_ui_verification(capture_dir: Option<PathBuf>) -> Result<()> {
                             Ok::<(), anyhow::Error>(())
                         })?;
                         let _ = initial_hunk_count;
-                        settle(350, cx).await;
+                        for _ in 0..20 {
+                            settle(100, cx).await;
+                            let ready = handle.update(cx, |_, _, cx| {
+                                view_task.read_with(cx, |v, _| {
+                                    matches!(
+                                        &v.diff_data.source,
+                                        crate::workbench::DiffSource::WorkingFile {
+                                            path,
+                                            scope: DiffStagedScope::Unstaged,
+                                            ..
+                                        } if path == "src/engine.rs"
+                                    ) && matches!(&v.diff_data.content, DiffContent::Hunks(h) if !h.is_empty())
+                                })
+                            })?;
+                            if ready {
+                                break;
+                            }
+                        }
 
                         let hunks_before = handle.update(cx, |_, _, cx| {
                             view_task.update(cx, |v, cx| {
@@ -3217,6 +3234,444 @@ pub fn max_workers() -> usize {
                             })
                         })??;
                         settle(60, cx).await;
+
+                        // === L3 Scenario 20: Large File (16 MiB), Streaming Large Diff (4 MiB), Large Conflict & Hard RSS Gate ===
+                        let active_repo = handle.update(cx, |_, _, cx| {
+                            view_task.read(cx).active_repo_path()
+                        })?;
+                        {
+                            use std::io::Write;
+                            let run_git_fixture = |args: &[&str]| -> Result<()> {
+                                let out = std::process::Command::new("git")
+                                    .current_dir(&active_repo)
+                                    .env("LC_ALL", "C")
+                                    .args(args)
+                                    .output()?;
+                                if !out.status.success() {
+                                    return Err(anyhow!(
+                                        "fixture git {:?} failed: {}",
+                                        args,
+                                        String::from_utf8_lossy(&out.stderr)
+                                    ));
+                                }
+                                Ok(())
+                            };
+
+                            // 1. 16 MiB untracked log with unique needle at ~75% offset.
+                            let logs_dir = active_repo.join("logs");
+                            fs::create_dir_all(&logs_dir)?;
+                            let log_16mb = logs_dir.join("app_16mb.log");
+                            {
+                                let f = fs::File::create(&log_16mb)?;
+                                let mut w = std::io::BufWriter::with_capacity(256 * 1024, f);
+                                let total_lines = 260_000usize;
+                                let needle_line = (total_lines * 3) / 4;
+                                for i in 0..total_lines {
+                                    if i == needle_line {
+                                        writeln!(
+                                            w,
+                                            "2026-12-31T12:00:00Z ERROR VERIFY_NEEDLE_75PCT row={i:07} payload-ok"
+                                        )?;
+                                    } else {
+                                        writeln!(
+                                            w,
+                                            "2026-12-31T12:00:00Z INFO  worker-heartbeat-msg row={i:07} payload-ok"
+                                        )?;
+                                    }
+                                }
+                                w.flush()?;
+                            }
+
+                            // 2. Tracked 4 MiB file + 4 MiB conflicted file (`:1:/:2:/:3:` stages).
+                            let data_dir = active_repo.join("data");
+                            fs::create_dir_all(&data_dir)?;
+                            let tracked_4mb = data_dir.join("large_tracked.txt");
+                            let conflict_4mb = data_dir.join("large_conflict.txt");
+                            let write_4mb = |p: &Path, tag: &str| -> Result<()> {
+                                let f = fs::File::create(p)?;
+                                let mut w = std::io::BufWriter::with_capacity(256 * 1024, f);
+                                for i in 0..70_000usize {
+                                    if i == 0 {
+                                        writeln!(w, "HEADER-{tag}-0000000 payload-0123456789abcdef0123456789abcdef")?;
+                                    } else {
+                                        writeln!(w, "ROW-{i:07} stable-payload-0123456789abcdef0123456789abcdef")?;
+                                    }
+                                }
+                                w.flush()?;
+                                Ok(())
+                            };
+                            write_4mb(&tracked_4mb, "BASE")?;
+                            write_4mb(&conflict_4mb, "BASE")?;
+                            run_git_fixture(&["add", "data/large_tracked.txt", "data/large_conflict.txt"])?;
+                            run_git_fixture(&["commit", "-m", "fixture: add 4 MiB tracked & conflict base"])?;
+
+                            let cur_branch = String::from_utf8_lossy(
+                                &std::process::Command::new("git")
+                                    .current_dir(&active_repo)
+                                    .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                                    .output()?
+                                    .stdout,
+                            )
+                            .trim()
+                            .to_string();
+                            run_git_fixture(&["checkout", "-b", "verify-large-conflict-side"])?;
+                            write_4mb(&conflict_4mb, "THEIRS")?;
+                            run_git_fixture(&["add", "data/large_conflict.txt"])?;
+                            run_git_fixture(&["commit", "-m", "fixture: theirs 4 MiB edit"])?;
+
+                            run_git_fixture(&["checkout", &cur_branch])?;
+                            write_4mb(&conflict_4mb, "OURS")?;
+                            run_git_fixture(&["add", "data/large_conflict.txt"])?;
+                            run_git_fixture(&["commit", "-m", "fixture: ours 4 MiB edit"])?;
+
+                            // Trigger a real merge conflict (exit 1 expected).
+                            let _ = std::process::Command::new("git")
+                                .current_dir(&active_repo)
+                                .env("LC_ALL", "C")
+                                .args(["merge", "verify-large-conflict-side"])
+                                .output()?;
+
+                            // Modify 5 lines at the tail of `data/large_tracked.txt`.
+                            {
+                                let mut f = fs::OpenOptions::new().append(true).open(&tracked_4mb)?;
+                                for k in 0..5 {
+                                    writeln!(f, "WORKING_EDIT_{k} streaming-diff-line")?;
+                                }
+                                f.flush()?;
+                            }
+                        }
+
+                        // Refresh status cleanly & capture baseline RSS after closing prior scenario tabs.
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.close_all_center_tabs(cx);
+                                v.reload_active_worktree_status(cx);
+                            });
+                        })?;
+                        settle(300, cx).await;
+                        let rss_before_trim =
+                            graft_observability::memory::sample_process_rss_mb();
+                        crate::workbench::reclaim_diff_and_os_heap();
+                        // Render one clean post-trim frame so GPUI's already-allocated D3D11/font
+                        // working set is resident before taking the baseline RSS measurement.
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 700.0, 260.0);
+                        })?;
+                        settle(120, cx).await;
+
+                        let baseline_rss_mb =
+                            graft_observability::memory::sample_process_rss_mb();
+                        tracing::info!(rss_before_trim, baseline_rss_mb, "Scenario 20 RSS start");
+                        let mut peak_rss_mb = baseline_rss_mb;
+                        let mut record_rss = |label: &'static str| {
+                            let cur = graft_observability::memory::sample_process_rss_mb();
+                            tracing::info!(step = label, rss_mb = cur, "Scenario 20 RSS sample");
+                            if cur > peak_rss_mb {
+                                peak_rss_mb = cur;
+                            }
+                        };
+
+                        // 20a. Open 16 MiB log, wait for background checkpoint indexing, sweep mouse/scroll.
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_project_file_tab("logs/app_16mb.log".to_string(), cx);
+                            });
+                        })?;
+                        for _ in 0..40 {
+                            settle(100, cx).await;
+                            let ready = handle.update(cx, |_, _, cx| {
+                                view_task.read(cx).center_tabs.files.iter().any(|t| {
+                                    t.rel_path == "logs/app_16mb.log"
+                                        && matches!(
+                                            &t.content,
+                                            crate::views::project_files::FileViewerContent::Large(h)
+                                                if h.is_indexed()
+                                        )
+                                })
+                            })?;
+                            if ready {
+                                break;
+                            }
+                        }
+                        record_rss("20a_indexed");
+                        handle.update(cx, |_, window, cx| -> anyhow::Result<()> {
+                            let indexed_lines = view_task
+                                .read(cx)
+                                .center_tabs
+                                .files
+                                .iter()
+                                .find(|t| t.rel_path == "logs/app_16mb.log")
+                                .and_then(|t| match &t.content {
+                                    crate::views::project_files::FileViewerContent::Large(h)
+                                        if h.is_indexed() =>
+                                    {
+                                        Some(h.line_count())
+                                    }
+                                    _ => None,
+                                })
+                                .ok_or_else(|| {
+                                    anyhow!("logs/app_16mb.log did not finish indexing as Large tab")
+                                })?;
+                            if indexed_lines < 200_000 {
+                                return Err(anyhow!(
+                                    "Expected >200k lines in 16 MiB log, got {indexed_lines}"
+                                ));
+                            }
+                            dispatch_move(window, cx, 700.0, 260.0);
+                            dispatch_scroll(window, cx, 700.0, 260.0, 0.0, -320.0);
+                            dispatch_move(window, cx, 700.0, 420.0);
+                            dispatch_scroll(window, cx, 700.0, 420.0, 0.0, 200.0);
+                            Ok(())
+                        })??;
+                        settle(80, cx).await;
+                        record_rss("20a_scrolled");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_file_viewer_find(false, window, cx);
+                                v.file_find.query = "VERIFY_NEEDLE_75PCT".to_string();
+                                v.start_large_file_search("logs/app_16mb.log", cx);
+                            });
+                        })?;
+                        for _ in 0..40 {
+                            settle(100, cx).await;
+                            let done = handle.update(cx, |_, _, cx| {
+                                view_task
+                                    .read(cx)
+                                    .center_tabs
+                                    .files
+                                    .iter()
+                                    .find(|t| t.rel_path == "logs/app_16mb.log")
+                                    .and_then(|t| match &t.content {
+                                        crate::views::project_files::FileViewerContent::Large(h) => {
+                                            h.search_progress().map(|p| p.done)
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or(false)
+                            })?;
+                            if done {
+                                break;
+                            }
+                        }
+                        record_rss("20b_searched");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                let match_count = v
+                                    .center_tabs
+                                    .files
+                                    .iter()
+                                    .find(|t| t.rel_path == "logs/app_16mb.log")
+                                    .and_then(|t| match &t.content {
+                                        crate::views::project_files::FileViewerContent::Large(h) => {
+                                            h.search_progress().map(|p| p.matches.len())
+                                        }
+                                        _ => None,
+                                    })
+                                    .unwrap_or(0);
+                                if match_count != 1 {
+                                    return Err(anyhow!(
+                                        "Expected 1 streaming match for VERIFY_NEEDLE_75PCT, got {match_count}"
+                                    ));
+                                }
+                                v.jump_large_file_match("logs/app_16mb.log", 1, cx);
+                                v.open_file_viewer_goto(window, cx);
+                                v.file_find.goto_input.update(cx, |inp, cx| {
+                                    inp.set_value("10", window, cx);
+                                });
+                                v.submit_file_viewer_goto(window, cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(80, cx).await;
+                        record_rss("20b_jumped");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.enter_large_file_edit_mode("logs/app_16mb.log", window, cx);
+                                let handle_arc = v
+                                    .center_tabs
+                                    .files
+                                    .iter()
+                                    .find(|t| t.rel_path == "logs/app_16mb.log")
+                                    .and_then(|t| match &t.content {
+                                        crate::views::project_files::FileViewerContent::Large(h) => {
+                                            Some(std::sync::Arc::clone(h))
+                                        }
+                                        _ => None,
+                                    })
+                                    .ok_or_else(|| anyhow!("missing LargeFileTabHandle"))?;
+                                {
+                                    let mut g = handle_arc.inner.lock().unwrap();
+                                    let crate::views::large_file::LargeFileInner {
+                                        text: Some(lt),
+                                        editor_state,
+                                        ..
+                                    } = &mut *g
+                                    else {
+                                        return Err(anyhow!("LargeText not indexed"));
+                                    };
+                                    editor_state.set_cursor(0, lt.total_chars(), false);
+                                    editor_state
+                                        .replace_text(lt, None, "[VERIFY-EDIT] ")
+                                        .map_err(|e| anyhow!("large edit failed: {e}"))?;
+                                    if !lt.is_dirty() {
+                                        return Err(anyhow!("LargeText must be dirty after edit"));
+                                    }
+                                    if !editor_state.undo(lt) || lt.is_dirty() {
+                                        return Err(anyhow!("LargeText undo failed"));
+                                    }
+                                    if !editor_state.redo(lt) || !lt.is_dirty() {
+                                        return Err(anyhow!("LargeText redo failed"));
+                                    }
+                                }
+                                if v.active_dirty_file_path().as_deref()
+                                    != Some("logs/app_16mb.log")
+                                {
+                                    return Err(anyhow!(
+                                        "active_dirty_file_path did not report dirty large file"
+                                    ));
+                                }
+                                v.save_large_file("logs/app_16mb.log", false, cx);
+                                Ok(())
+                            })
+                        })??;
+                        for _ in 0..40 {
+                            settle(100, cx).await;
+                            let clean = handle.update(cx, |_, _, cx| {
+                                view_task.read(cx).active_dirty_file_path().is_none()
+                            })?;
+                            if clean {
+                                break;
+                            }
+                        }
+                        record_rss("20c_saved");
+                        {
+                            use std::io::Read as _;
+                            let mut f = fs::File::open(active_repo.join("logs/app_16mb.log"))?;
+                            let mut head = [0u8; 32];
+                            let n = f.read(&mut head)?;
+                            let head_str = String::from_utf8_lossy(&head[..n]);
+                            if !head_str.starts_with("[VERIFY-EDIT] ") {
+                                return Err(anyhow!(
+                                    "Saved 16 MiB file did not start with [VERIFY-EDIT]: {head_str:?}"
+                                ));
+                            }
+                        }
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.file_find.open = false;
+                                v.close_center_file_tab("logs/app_16mb.log", cx);
+                            });
+                        })?;
+                        settle(80, cx).await;
+                        record_rss("20c_closed");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_working_diff_tab("data/large_tracked.txt".to_string(), cx);
+                                v.select_working_file(
+                                    "data/large_tracked.txt".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })?;
+                        settle(400, cx).await;
+                        record_rss("20d_diff_loaded");
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 980.0, 320.0);
+                            view_task.update(cx, |v, cx| {
+                                if v.diff_data.large_diff_meta.is_none() {
+                                    return Err(anyhow!(
+                                        "4 MiB tracked diff did not populate large_diff_meta"
+                                    ));
+                                }
+                                v.action_stage_hunk_by_idx(0, cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(300, cx).await;
+                        record_rss("20d_hunk_staged");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_working_diff_tab("data/large_conflict.txt".to_string(), cx);
+                                v.select_working_file(
+                                    "data/large_conflict.txt".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })?;
+                        settle(400, cx).await;
+                        record_rss("20e_conflict_loaded");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                if v.shell.workspace_mode
+                                    == graft_ui_shell::WorkspaceMode::ThreeWayMerge
+                                {
+                                    return Err(anyhow!(
+                                        "4 MiB conflicted file must NOT enter ThreeWayMerge"
+                                    ));
+                                }
+                                if v.diff_data.large_conflict_notice.is_none() {
+                                    return Err(anyhow!(
+                                        "4 MiB conflicted file must set large_conflict_notice"
+                                    ));
+                                }
+                                v.open_file_from_diff_banner(
+                                    "data/large_conflict.txt".to_string(),
+                                    window,
+                                    cx,
+                                );
+                                Ok(())
+                            })
+                        })??;
+                        settle(300, cx).await;
+                        record_rss("20e_conflict_opened_large");
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                let opened_large = v.center_tabs.files.iter().any(|t| {
+                                    t.rel_path == "data/large_conflict.txt"
+                                        && matches!(
+                                            &t.content,
+                                            crate::views::project_files::FileViewerContent::Large(_)
+                                        )
+                                });
+                                if !opened_large {
+                                    return Err(anyhow!(
+                                        "Open Full File from large conflict banner did not open Large tab"
+                                    ));
+                                }
+                                v.close_all_center_tabs(cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(120, cx).await;
+                        crate::workbench::reclaim_diff_and_os_heap();
+                        settle(120, cx).await;
+
+                        let final_rss_mb =
+                            graft_observability::memory::sample_process_rss_mb();
+                        let peak_delta_mb = peak_rss_mb.saturating_sub(baseline_rss_mb);
+                        let final_ceiling_mb = if cfg!(debug_assertions) { 160 } else { 100 };
+                        tracing::info!(
+                            baseline_rss_mb,
+                            peak_rss_mb,
+                            peak_delta_mb,
+                            final_rss_mb,
+                            final_ceiling_mb,
+                            "Scenario 20 Large File & Streaming Diff RSS gate"
+                        );
+                        if peak_delta_mb > 40 {
+                            return Err(anyhow!(
+                                "Scenario 20 peak RSS delta {peak_delta_mb} MiB exceeded 40 MiB ceiling (baseline={baseline_rss_mb}, peak={peak_rss_mb})"
+                            ));
+                        }
+                        if final_rss_mb > final_ceiling_mb {
+                            return Err(anyhow!(
+                                "Scenario 20 post-close RSS {final_rss_mb} MiB exceeded {final_ceiling_mb} MiB ceiling"
+                            ));
+                        }
 
                         Ok(())
                     }

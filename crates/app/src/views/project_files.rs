@@ -1153,7 +1153,22 @@ impl GraftWindow {
         if !self.has_valid_repo {
             return;
         }
+        // Skip full-file git gutter diffing for large files (> 2 MiB) to keep RSS bounded.
+        let is_large_tab =
+            self.center_tabs.files.iter().any(|t| {
+                t.rel_path == rel_path && matches!(t.content, FileViewerContent::Large(_))
+            });
+        if is_large_tab {
+            return;
+        }
         let repo = self.active_repo_path();
+        if std::fs::metadata(repo.join(&rel_path))
+            .map(|m| m.len())
+            .unwrap_or(0)
+            > graft_large_text::LARGE_FILE_THRESHOLD
+        {
+            return;
+        }
         let pool = self.pool.clone();
         let bg_rt = Arc::clone(&self.bg_rt);
         let req_gen = self.repo_generation;

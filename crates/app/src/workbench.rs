@@ -8614,6 +8614,12 @@ impl GraftWindow {
         if !self.diff_opts.show_blame || !self.has_valid_repo {
             return;
         }
+        // Skip full-file `git blame --porcelain` on streaming large diffs (> 2 MiB) to protect RSS.
+        if self.diff_data.large_diff_meta.is_some() {
+            self.diff_data.blame_lines.clear();
+            self.diff_data.blame_loaded_for = None;
+            return;
+        }
         let (path, rev) = match &self.diff_data.source {
             DiffSource::WorkingFile { path, .. } => (path.clone(), Some("HEAD".to_string())),
             DiffSource::CommitFile { path, .. } => {

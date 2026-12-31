@@ -640,8 +640,9 @@ impl GitReadPool {
         ))
     }
 
-    /// Size-aware working-tree or staged diff loader. Files `<= 2 MiB` return `FullPair`;
-    /// files `> 2 MiB` stream `git diff -U3` capped at `4 MiB` / `2,000` lines.
+    /// Size-aware working-tree or staged diff loader. Files `<= 2 MiB` return `FullPair` in a
+    /// single Git round-trip (zero extra `cat-file` latency); files `> 2 MiB` stream `git diff -U3`
+    /// capped at `4 MiB` / `2,000` lines.
     pub async fn load_working_diff(
         &self,
         repo: &Path,
@@ -649,45 +650,109 @@ impl GitReadPool {
         staged: bool,
         opts: DiffOptions,
     ) -> Result<DiffLoadOutcome> {
-        let (old_size, new_size, in_index) = {
-            let _permit = self.semaphore.acquire().await?;
-            if staged {
-                let head_spec = format!("HEAD:{file_path}");
-                let idx_spec = format!(":0:{file_path}");
-                let sizes = stat_blob_sizes(repo, &[head_spec.as_str(), idx_spec.as_str()]).await?;
-                let old_s = sizes.first().copied().flatten().unwrap_or(0);
-                let new_opt = sizes.get(1).copied().flatten();
-                (old_s, new_opt.unwrap_or(0), new_opt.is_some())
-            } else {
-                let idx_spec = format!(":0:{file_path}");
-                let head_spec = format!("HEAD:{file_path}");
-                let sizes = stat_blob_sizes(repo, &[idx_spec.as_str(), head_spec.as_str()]).await?;
-                let idx_opt = sizes.first().copied().flatten();
-                let head_opt = sizes.get(1).copied().flatten();
-                let old_s = idx_opt.or(head_opt).unwrap_or(0);
-                let full_path = repo.join(file_path);
-                let new_s = tokio::task::spawn_blocking(move || {
-                    std::fs::metadata(full_path).map(|m| m.len()).unwrap_or(0)
-                })
-                .await
-                .unwrap_or(0);
-                (old_s, new_s, idx_opt.is_some() || head_opt.is_some())
-            }
-        };
-
-        if old_size <= LARGE_DIFF_THRESHOLD && new_size <= LARGE_DIFF_THRESHOLD {
-            let (old_bytes, new_bytes) = if staged {
-                self.read_head_index_pair(repo, file_path).await?
-            } else {
-                self.read_index_working_pair(repo, file_path).await?
-            };
-            return Ok(DiffLoadOutcome::FullPair {
-                old_bytes,
-                new_bytes,
-            });
-        }
-
         let _permit = self.semaphore.acquire().await?;
+
+        let (old_size, new_size, in_index) = if staged {
+            let head_spec = format!("HEAD:{file_path}");
+            let idx_spec = format!(":0:{file_path}");
+            let (head_res, idx_res) = tokio::join!(
+                read_blob_if_under_limit(repo, &head_spec, LARGE_DIFF_THRESHOLD as usize),
+                read_blob_if_under_limit(repo, &idx_spec, LARGE_DIFF_THRESHOLD as usize),
+            );
+            match (head_res, idx_res) {
+                (BlobUnderLimit::Loaded(old_bytes), BlobUnderLimit::Loaded(new_bytes)) => {
+                    return Ok(DiffLoadOutcome::FullPair {
+                        old_bytes,
+                        new_bytes,
+                    });
+                }
+                (BlobUnderLimit::Missing, BlobUnderLimit::Loaded(new_bytes)) => {
+                    return Ok(DiffLoadOutcome::FullPair {
+                        old_bytes: Vec::new(),
+                        new_bytes,
+                    });
+                }
+                (BlobUnderLimit::Loaded(old_bytes), BlobUnderLimit::Missing) => {
+                    return Ok(DiffLoadOutcome::FullPair {
+                        old_bytes,
+                        new_bytes: Vec::new(),
+                    });
+                }
+                (BlobUnderLimit::Missing, BlobUnderLimit::Missing) => {
+                    return Ok(DiffLoadOutcome::FullPair {
+                        old_bytes: Vec::new(),
+                        new_bytes: Vec::new(),
+                    });
+                }
+                _ => {
+                    let sizes =
+                        stat_blob_sizes(repo, &[head_spec.as_str(), idx_spec.as_str()]).await?;
+                    let old_s = sizes.first().copied().flatten().unwrap_or(0);
+                    let new_opt = sizes.get(1).copied().flatten();
+                    (old_s, new_opt.unwrap_or(0), new_opt.is_some())
+                }
+            }
+        } else {
+            let full_path = repo.join(file_path);
+            let new_s = tokio::task::spawn_blocking(move || {
+                std::fs::metadata(full_path).map(|m| m.len()).unwrap_or(0)
+            })
+            .await
+            .unwrap_or(0);
+
+            if new_s <= LARGE_DIFF_THRESHOLD {
+                let idx_spec = format!(":0:{file_path}");
+                let full_read = repo.join(file_path);
+                let (idx_res, wt_bytes) = tokio::join!(
+                    read_blob_if_under_limit(repo, &idx_spec, LARGE_DIFF_THRESHOLD as usize),
+                    tokio::task::spawn_blocking(
+                        move || std::fs::read(full_read).unwrap_or_default()
+                    ),
+                );
+                let new_bytes = wt_bytes.unwrap_or_default();
+                match idx_res {
+                    BlobUnderLimit::Loaded(old_bytes) => {
+                        return Ok(DiffLoadOutcome::FullPair {
+                            old_bytes,
+                            new_bytes,
+                        });
+                    }
+                    BlobUnderLimit::Missing => {
+                        let head_spec = format!("HEAD:{file_path}");
+                        match read_blob_if_under_limit(
+                            repo,
+                            &head_spec,
+                            LARGE_DIFF_THRESHOLD as usize,
+                        )
+                        .await
+                        {
+                            BlobUnderLimit::Loaded(old_bytes) => {
+                                return Ok(DiffLoadOutcome::FullPair {
+                                    old_bytes,
+                                    new_bytes,
+                                });
+                            }
+                            BlobUnderLimit::Missing => {
+                                return Ok(DiffLoadOutcome::FullPair {
+                                    old_bytes: Vec::new(),
+                                    new_bytes,
+                                });
+                            }
+                            BlobUnderLimit::Oversized => {}
+                        }
+                    }
+                    BlobUnderLimit::Oversized => {}
+                }
+            }
+
+            let idx_spec = format!(":0:{file_path}");
+            let head_spec = format!("HEAD:{file_path}");
+            let sizes = stat_blob_sizes(repo, &[idx_spec.as_str(), head_spec.as_str()]).await?;
+            let idx_opt = sizes.first().copied().flatten();
+            let head_opt = sizes.get(1).copied().flatten();
+            let old_s = idx_opt.or(head_opt).unwrap_or(0);
+            (old_s, new_s, idx_opt.is_some() || head_opt.is_some())
+        };
 
         // Fast binary detection before streaming.
         if !staged && new_size > 0 && sniff_working_file_binary(repo.join(file_path)).await {
@@ -725,7 +790,10 @@ impl GitReadPool {
             });
         }
 
-        let ctx_arg = format!("-U{}", opts.context_lines);
+        // Always clamp streaming large diffs to at most 3 context lines so "show all
+        // unchanged lines" (`context_lines = 100_000`) never streams tens of thousands of
+        // unchanged lines into the diff DOM.
+        let ctx_arg = format!("-U{}", opts.context_lines.min(3));
         let mut args: Vec<&str> = vec!["diff"];
         if staged {
             args.push("--cached");
@@ -760,6 +828,7 @@ impl GitReadPool {
     }
 
     /// Size-aware commit diff loader (handles normal commits, merge parents, renames, and root commits).
+    /// Files `<= 2 MiB` load in a single parallel Git round-trip (zero extra `cat-file` latency).
     pub async fn load_commit_diff(
         &self,
         repo: &Path,
@@ -769,47 +838,58 @@ impl GitReadPool {
         original_path: Option<&str>,
         opts: DiffOptions,
     ) -> Result<DiffLoadOutcome> {
+        let _permit = self.semaphore.acquire().await?;
         let old_path = original_path.unwrap_or(file_path);
         let explicit_parent = parent_oid.filter(|p| !p.is_empty());
-
-        let (old_size, new_size, has_parent_commit) = {
-            let _permit = self.semaphore.acquire().await?;
-            let parent_ref = match explicit_parent {
-                Some(p) => p.to_string(),
-                None => format!("{oid}^"),
-            };
-            let parent_blob = format!("{parent_ref}:{old_path}");
-            let cur_blob = format!("{oid}:{file_path}");
-            let sizes = stat_blob_sizes(
-                repo,
-                &[parent_blob.as_str(), cur_blob.as_str(), parent_ref.as_str()],
-            )
-            .await?;
-            (
-                sizes.first().copied().flatten().unwrap_or(0),
-                sizes.get(1).copied().flatten().unwrap_or(0),
-                sizes.get(2).copied().flatten().is_some(),
-            )
+        let parent_ref = match explicit_parent {
+            Some(p) => p.to_string(),
+            None => format!("{oid}^"),
         };
+        let parent_blob = format!("{parent_ref}:{old_path}");
+        let cur_blob = format!("{oid}:{file_path}");
 
-        if old_size <= LARGE_DIFF_THRESHOLD && new_size <= LARGE_DIFF_THRESHOLD {
-            let (old_bytes, new_bytes) = self
-                .read_commit_file_pair_against_parent(
-                    repo,
-                    explicit_parent,
-                    oid,
-                    file_path,
-                    original_path,
-                )
-                .await?;
-            return Ok(DiffLoadOutcome::FullPair {
-                old_bytes,
-                new_bytes,
-            });
+        let (old_res, new_res) = tokio::join!(
+            read_blob_if_under_limit(repo, &parent_blob, LARGE_DIFF_THRESHOLD as usize),
+            read_blob_if_under_limit(repo, &cur_blob, LARGE_DIFF_THRESHOLD as usize),
+        );
+        match (old_res, new_res) {
+            (BlobUnderLimit::Loaded(old_bytes), BlobUnderLimit::Loaded(new_bytes)) => {
+                return Ok(DiffLoadOutcome::FullPair {
+                    old_bytes,
+                    new_bytes,
+                });
+            }
+            (BlobUnderLimit::Missing, BlobUnderLimit::Loaded(new_bytes)) => {
+                return Ok(DiffLoadOutcome::FullPair {
+                    old_bytes: Vec::new(),
+                    new_bytes,
+                });
+            }
+            (BlobUnderLimit::Loaded(old_bytes), BlobUnderLimit::Missing) => {
+                return Ok(DiffLoadOutcome::FullPair {
+                    old_bytes,
+                    new_bytes: Vec::new(),
+                });
+            }
+            (BlobUnderLimit::Missing, BlobUnderLimit::Missing) => {
+                return Ok(DiffLoadOutcome::FullPair {
+                    old_bytes: Vec::new(),
+                    new_bytes: Vec::new(),
+                });
+            }
+            _ => {}
         }
 
-        let _permit = self.semaphore.acquire().await?;
-        let ctx_arg = format!("-U{}", opts.context_lines);
+        let sizes = stat_blob_sizes(
+            repo,
+            &[parent_blob.as_str(), cur_blob.as_str(), parent_ref.as_str()],
+        )
+        .await?;
+        let old_size = sizes.first().copied().flatten().unwrap_or(0);
+        let new_size = sizes.get(1).copied().flatten().unwrap_or(0);
+        let has_parent_commit = sizes.get(2).copied().flatten().is_some();
+
+        let ctx_arg = format!("-U{}", opts.context_lines.min(3));
 
         let owned_parent: String = if has_parent_commit {
             match explicit_parent {
@@ -984,7 +1064,7 @@ impl GitReadPool {
             });
         }
 
-        let ctx_arg = format!("-U{}", opts.context_lines);
+        let ctx_arg = format!("-U{}", opts.context_lines.min(3));
         let mut d_args: Vec<&str> = vec!["diff", &ctx_arg, "--no-color", "--no-ext-diff"];
         if opts.ignore_crlf {
             d_args.push("--ignore-cr-at-eol");
@@ -1013,6 +1093,55 @@ impl GitReadPool {
             new_bytes: new_size,
             truncated,
         })
+    }
+}
+
+enum BlobUnderLimit {
+    Loaded(Vec<u8>),
+    Missing,
+    Oversized,
+}
+
+/// Stream `git show <spec>` up to `max_bytes`; kills the child immediately if the blob exceeds
+/// `max_bytes`, avoiding an extra `git cat-file` subprocess on normal `<= 2 MiB` files.
+async fn read_blob_if_under_limit(repo: &Path, spec: &str, max_bytes: usize) -> BlobUnderLimit {
+    let Ok(mut child) = spawn_git_stdout(repo, &["show", spec]) else {
+        return BlobUnderLimit::Missing;
+    };
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return BlobUnderLimit::Missing;
+    };
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 32 * 1024];
+    let mut oversized = false;
+    loop {
+        match stdout.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > max_bytes {
+                    oversized = true;
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return BlobUnderLimit::Missing;
+            }
+        }
+    }
+    drop(stdout);
+    if oversized {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return BlobUnderLimit::Oversized;
+    }
+    match child.wait().await {
+        Ok(status) if status.success() => BlobUnderLimit::Loaded(buf),
+        _ => BlobUnderLimit::Missing,
     }
 }
 
