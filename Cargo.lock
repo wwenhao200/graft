@@ -3014,6 +3014,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "graft-large-text"
+version = "0.1.12"
+dependencies = [
+ "graft-observability",
+ "memchr",
+ "tempfile",
+]
+
+[[package]]
 name = "graft-observability"
 version = "0.1.12"
 dependencies = [

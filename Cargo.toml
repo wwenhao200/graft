@@ -12,6 +12,7 @@ members = [
     "crates/diff-engine",
     "crates/views",
     "crates/observability",
+    "crates/large-text",
 ]
 
 [workspace.package]
