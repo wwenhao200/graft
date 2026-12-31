@@ -511,6 +511,32 @@ pub(crate) fn request_quit_with_confirm(cx: &mut App) {
     cx.quit();
 }
 
+/// Determine whether closing the window must prompt for unsaved file edits — ALWAYS triggers
+/// whenever any open file (small or large) has unsaved edits, even if `confirm_before_exit == false`.
+pub(crate) fn should_prompt_unsaved_on_window_close(
+    has_dirty_file: bool,
+    allow_close_without_confirm: bool,
+) -> bool {
+    has_dirty_file && !allow_close_without_confirm
+}
+
+/// Pure single-dirty-tab lookup shared across small `FileEditorState` and large `LargeFileTabHandle`.
+pub(crate) fn find_active_dirty_file_path(
+    small_dirty: bool,
+    small_path: Option<&str>,
+    file_tabs: &[crate::views::project_files::CenterFileTab],
+) -> Option<String> {
+    if small_dirty && let Some(p) = small_path {
+        return Some(p.to_string());
+    }
+    file_tabs.iter().find_map(|tab| match &tab.content {
+        crate::views::project_files::FileViewerContent::Large(h) if h.is_dirty() => {
+            Some(tab.rel_path.clone())
+        }
+        _ => None,
+    })
+}
+
 /// Decide whether closing a project window should show IntelliJ IDEA's Confirm Exit dialog.
 ///
 /// Only prompts when the window currently has an open project, it is the last live project
@@ -3844,14 +3870,16 @@ impl GraftWindow {
                     {
                         const MAX_OPEN_FILE_TABS: usize = 12;
                         while view.center_tabs.files.len() >= MAX_OPEN_FILE_TABS {
-                            let evict_idx = view.center_tabs.files.iter().position(|t| {
-                                let is_active_editor = view.file_editor.path.as_deref()
-                                    == Some(t.rel_path.as_str())
-                                    && view.file_editor.dirty;
-                                !is_active_editor
-                            });
+                            let dirty_path = view.active_dirty_file_path();
+                            let evict_idx =
+                                view.center_tabs.files.iter().position(|t| {
+                                    dirty_path.as_deref() != Some(t.rel_path.as_str())
+                                });
                             if let Some(idx) = evict_idx {
-                                view.center_tabs.files.remove(idx);
+                                let removed = view.center_tabs.files.remove(idx);
+                                view.center_tabs
+                                    .large_scroll_handles
+                                    .remove(&removed.rel_path);
                             } else {
                                 break;
                             }
@@ -3885,9 +3913,18 @@ impl GraftWindow {
         .detach();
     }
 
-    /// Close a closable file tab; prompts if the tab has unsaved edits in the inline editor.
+    /// Single source of truth for the currently dirty file tab (small `IntCodeEditor` OR large `LargeText`).
+    pub(crate) fn active_dirty_file_path(&self) -> Option<String> {
+        find_active_dirty_file_path(
+            self.file_editor.dirty,
+            self.file_editor.path.as_deref(),
+            &self.center_tabs.files,
+        )
+    }
+
+    /// Close a closable file tab; prompts if the tab has unsaved edits in the inline or large-file editor.
     pub(crate) fn close_center_file_tab(&mut self, rel_path: &str, cx: &mut Context<Self>) {
-        if self.file_editor.path.as_deref() == Some(rel_path) && self.file_editor.dirty {
+        if self.active_dirty_file_path().as_deref() == Some(rel_path) {
             self.modals.pending_confirm = Some(PendingConfirm::CloseDirtyFileTab {
                 rel_path: rel_path.to_string(),
             });
@@ -3908,6 +3945,14 @@ impl GraftWindow {
         };
         let removed = self.center_tabs.files.remove(idx);
         self.center_tabs.large_scroll_handles.remove(rel_path);
+        if self
+            .center_tabs
+            .large_editor
+            .as_ref()
+            .is_some_and(|(p, _)| p == rel_path)
+        {
+            self.center_tabs.large_editor = None;
+        }
         let was_large = matches!(
             &removed.content,
             crate::views::project_files::FileViewerContent::Large(_)
@@ -3965,16 +4010,13 @@ impl GraftWindow {
         match keep {
             CenterTab::Diff(keep_key) => {
                 self.center_tabs.diffs.retain(|t| &t.key == keep_key);
-                let dirty_path = if self.file_editor.dirty {
-                    self.file_editor.path.clone()
-                } else {
-                    None
-                };
+                let dirty_path = self.active_dirty_file_path();
                 self.center_tabs
                     .files
                     .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
                 if dirty_path.is_none() {
                     self.file_editor.release_editor();
+                    self.center_tabs.large_editor = None;
                 }
                 self.activate_center_diff_tab(keep_key.clone(), cx);
                 if let Some(dirty) = dirty_path {
@@ -3984,13 +4026,7 @@ impl GraftWindow {
             CenterTab::File(keep_path) => {
                 self.center_tabs.diffs.clear();
                 self.diff_right_editor.release_editor();
-                let dirty_other = if self.file_editor.dirty
-                    && self.file_editor.path.as_deref() != Some(keep_path.as_str())
-                {
-                    self.file_editor.path.clone()
-                } else {
-                    None
-                };
+                let dirty_other = self.active_dirty_file_path().filter(|p| p != keep_path);
                 self.center_tabs.files.retain(|t| {
                     t.rel_path == *keep_path || dirty_other.as_deref() == Some(t.rel_path.as_str())
                 });
@@ -4006,16 +4042,13 @@ impl GraftWindow {
             CenterTab::Terminal(keep_id) => {
                 self.center_tabs.diffs.clear();
                 self.diff_right_editor.release_editor();
-                let dirty_path = if self.file_editor.dirty {
-                    self.file_editor.path.clone()
-                } else {
-                    None
-                };
+                let dirty_path = self.active_dirty_file_path();
                 self.center_tabs
                     .files
                     .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
                 if dirty_path.is_none() {
                     self.file_editor.release_editor();
+                    self.center_tabs.large_editor = None;
                 }
                 for tab in &self.center_tabs.terminals {
                     if &tab.id != keep_id {
@@ -4119,14 +4152,9 @@ impl GraftWindow {
             .terminals
             .retain(|t| !close_terms.contains(&t.id));
 
-        let dirty_to_prompt = if self.file_editor.dirty
-            && let Some(dirty_path) = self.file_editor.path.as_ref()
-            && close_files.contains(dirty_path)
-        {
-            Some(dirty_path.clone())
-        } else {
-            None
-        };
+        let dirty_to_prompt = self
+            .active_dirty_file_path()
+            .filter(|dirty_path| close_files.contains(dirty_path));
         self.center_tabs.files.retain(|t| {
             !close_files.contains(&t.rel_path)
                 || dirty_to_prompt.as_deref() == Some(t.rel_path.as_str())
@@ -4209,17 +4237,14 @@ impl GraftWindow {
             tab.detach(cx);
         }
         self.center_tabs.terminals.clear();
-        let dirty_path = if self.file_editor.dirty {
-            self.file_editor.path.clone()
-        } else {
-            None
-        };
+        let dirty_path = self.active_dirty_file_path();
         self.center_tabs
             .files
             .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
         self.diff_right_editor.release_editor();
         if dirty_path.is_none() {
             self.file_editor.release_editor();
+            self.center_tabs.large_editor = None;
             self.center_tabs.active = CenterTab::GitLog;
             self.shell
                 .set_active_pane(commit_log_pane_id_for(self.shell.git_log_placement));
@@ -5559,6 +5584,18 @@ impl GraftWindow {
         live_project_windows: usize,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(dirty_path) = self.active_dirty_file_path()
+            && should_prompt_unsaved_on_window_close(true, self.allow_close_without_confirm)
+        {
+            self.close_transient_popovers();
+            self.project_picker.open = false;
+            self.branch_picker.open = false;
+            self.modals.pending_confirm = Some(PendingConfirm::CloseDirtyFileTab {
+                rel_path: dirty_path,
+            });
+            cx.notify();
+            return false;
+        }
         if should_prompt_confirm_exit(
             self.has_valid_repo,
             self.settings.confirm_before_exit,
@@ -11276,11 +11313,23 @@ impl GraftWindow {
             return;
         }
         if primary && !mods.shift && !mods.alt && key == "s" {
-            if let CenterTab::File(ref active_path) = self.center_tabs.active
-                && self.file_editor.path.as_deref() == Some(active_path.as_str())
-            {
-                self.save_active_file_editor(cx);
-                return;
+            if let CenterTab::File(ref active_path) = self.center_tabs.active {
+                let active_path = active_path.clone();
+                if self.file_editor.path.as_deref() == Some(active_path.as_str()) {
+                    self.save_active_file_editor(cx);
+                    return;
+                }
+                if self.center_tabs.files.iter().any(|t| {
+                    t.rel_path == active_path
+                        && matches!(
+                            &t.content,
+                            crate::views::project_files::FileViewerContent::Large(h)
+                                if h.is_dirty()
+                        )
+                }) {
+                    self.save_large_file(&active_path, false, cx);
+                    return;
+                }
             }
             if let DiffSource::WorkingFile { ref path, .. } = self.diff_data.source
                 && self.diff_right_editor.path.as_deref() == Some(path.as_str())
@@ -11880,8 +11929,12 @@ impl GraftWindow {
                     tab: CenterTab::File(rel),
                 }) if *rel == tab.rel_path
             );
-            let is_dirty = self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
-                && self.file_editor.dirty;
+            let is_dirty = (self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
+                && self.file_editor.dirty)
+                || matches!(
+                    &tab.content,
+                    crate::views::project_files::FileViewerContent::Large(h) if h.is_dirty()
+                );
             let path_activate = tab.rel_path.clone();
             let path_close_btn = tab.rel_path.clone();
             let path_middle = tab.rel_path.clone();
@@ -13737,5 +13790,14 @@ mod review_fix_tests {
         assert!(!should_prompt_confirm_exit(true, true, true, 1));
         // Welcome screen (no project open) -> close without prompting.
         assert!(!should_prompt_confirm_exit(false, true, false, 1));
+    }
+
+    #[core::prelude::v1::test]
+    fn window_close_dirty_guard_triggers_even_when_confirm_before_exit_is_false() {
+        // Unsaved edits MUST prompt on window close even when `confirm_before_exit` is false!
+        assert!(should_prompt_unsaved_on_window_close(true, false));
+        assert!(!should_prompt_confirm_exit(true, false, false, 1));
+        assert!(!should_prompt_unsaved_on_window_close(false, false));
+        assert!(!should_prompt_unsaved_on_window_close(true, true));
     }
 }

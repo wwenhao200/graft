@@ -1050,6 +1050,23 @@ impl GraftWindow {
         let crate::workbench::CenterTab::File(active_path) = self.center_tabs.active.clone() else {
             return;
         };
+        let is_large =
+            self.center_tabs.files.iter().any(|t| {
+                t.rel_path == active_path && matches!(t.content, FileViewerContent::Large(_))
+            });
+        if is_large {
+            if replace_all {
+                self.push_toast(
+                    translate("file_viewer.replace_all"),
+                    translate("file_viewer.large_replace_all_disabled"),
+                    false,
+                    cx,
+                );
+            } else {
+                self.replace_current_large_file_match(&active_path, window, cx);
+            }
+            return;
+        }
         let query = self.file_find.query.clone();
         if query.is_empty() {
             return;
@@ -1793,7 +1810,9 @@ impl GraftWindow {
             file_editor.read(cx).focus_handle(cx).focus(window, cx);
             return;
         }
-        if self.file_editor.path.is_some() && self.file_editor.dirty {
+        if let Some(dirty_other) = self.active_dirty_file_path()
+            && dirty_other != rel_path
+        {
             self.push_toast(
                 translate("file_viewer.edit_failed"),
                 translate("file_viewer.unsaved_other"),
@@ -1952,9 +1971,17 @@ impl GraftWindow {
         let is_dirty = (self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
             && self.file_editor.dirty)
             || large_handle.as_ref().is_some_and(|h| h.is_dirty());
-        let can_edit = matches!(&tab.content, FileViewerContent::Text { .. });
+        let can_edit_large = large_handle
+            .as_ref()
+            .is_some_and(|h| h.is_indexed() && h.readonly_reason().is_none());
+        let large_save_blocked = large_handle.as_ref().is_some_and(|h| {
+            h.inner.lock().ok().is_some_and(|g| {
+                g.external_conflict == Some(graft_large_text::IntegrityState::BackingCorrupted)
+            })
+        });
+        let can_edit = matches!(&tab.content, FileViewerContent::Text { .. }) || can_edit_large;
         let can_find = can_edit || is_large;
-        let editor_backed = can_edit
+        let editor_backed = matches!(&tab.content, FileViewerContent::Text { .. })
             && (is_editing
                 || self.file_editor.loaded_path.as_deref() == Some(tab.rel_path.as_str()));
         let breadcrumb = tab.rel_path.split('/').collect::<Vec<_>>().join(" › ");
@@ -2241,6 +2268,8 @@ impl GraftWindow {
                             })),
                     )
                     .when(is_editing, |el| {
+                        let save_rel = tab.rel_path.clone();
+                        let save_disabled = is_large && is_dirty && large_save_blocked;
                         el.child(
                             IntButton::new(
                                 "btn-file-viewer-save",
@@ -2261,10 +2290,17 @@ impl GraftWindow {
                                 if is_dirty { t.accent } else { t.text_secondary },
                             )
                             .compact()
+                            .disabled(save_disabled)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    if is_dirty {
+                                    if is_large {
+                                        if is_dirty {
+                                            this.save_large_file(&save_rel, false, cx);
+                                        } else {
+                                            this.exit_large_file_edit_mode(&save_rel, cx);
+                                        }
+                                    } else if is_dirty {
                                         if this.save_active_file_editor(cx) {
                                             this.exit_file_edit_mode(cx);
                                         }
@@ -2289,7 +2325,11 @@ impl GraftWindow {
                             .on_click(cx.listener(
                                 move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    this.enter_file_edit_mode(&p_btn, window, cx);
+                                    if is_large {
+                                        this.enter_large_file_edit_mode(&p_btn, window, cx);
+                                    } else {
+                                        this.enter_file_edit_mode(&p_btn, window, cx);
+                                    }
                                 },
                             )),
                         )
@@ -2985,7 +3025,11 @@ impl GraftWindow {
                                 )
                                 .variant(IntButtonVariant::Ghost)
                                 .compact()
-                                .disabled(self.file_find.query.is_empty() || find_regex_invalid)
+                                .disabled(
+                                    is_large
+                                        || self.file_find.query.is_empty()
+                                        || find_regex_invalid,
+                                )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         cx.stop_propagation();

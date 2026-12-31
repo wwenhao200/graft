@@ -1372,6 +1372,10 @@ pub(crate) struct CenterTabsState {
     pub(crate) diff_access_seq: u64,
     pub(crate) files: Vec<crate::views::project_files::CenterFileTab>,
     pub(crate) large_scroll_handles: HashMap<String, UniformListScrollHandle>,
+    pub(crate) large_editor: Option<(
+        String,
+        Entity<crate::views::large_file::LargeFileEditorView>,
+    )>,
     pub(crate) terminals: Vec<crate::views::terminal::OpenTerminalTab>,
     pub(crate) tab_scroll_handle: ScrollHandle,
     pub(crate) tab_overflow_open: bool,
@@ -1388,6 +1392,7 @@ impl Default for CenterTabsState {
             diff_access_seq: 0,
             files: Vec::new(),
             large_scroll_handles: HashMap::new(),
+            large_editor: None,
             terminals: Vec::new(),
             tab_scroll_handle: ScrollHandle::new(),
             tab_overflow_open: false,

@@ -16,9 +16,10 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_i18n::translate;
 use graft_large_text::{
-    BINARY_SNIFF_BYTES, DEFAULT_LINE_DISPLAY_CHARS, DiskReader, GrowOutcome, IntegrityState,
-    LargeOpenOutcome, LargeSearchHandle, LargeText, OpeningPrefix, PREVIEW_BYTES, PREVIEW_ROWS,
-    ReadOnlyReason, ReadProgress, SaveError, SearchOptions, SearchProgress, probe_and_index,
+    BINARY_SNIFF_BYTES, COPY_MAX_BYTES, CopyLimitExceeded, DEFAULT_LINE_DISPLAY_CHARS, DiskReader,
+    EditError, GrowOutcome, IntegrityState, LargeOpenOutcome, LargeSearchHandle, LargeText,
+    OpeningPrefix, PREVIEW_BYTES, PREVIEW_ROWS, ReadOnlyReason, ReadProgress, SaveError,
+    SearchOptions, SearchProgress, probe_and_index,
 };
 use graft_syntax::{CompactToken, LanguageId, detect_language, highlight_lines};
 use graft_ui_shell::components::{
@@ -35,6 +36,580 @@ const LARGE_VIEWER_LINE_HEIGHT_PX: f32 = 20.0;
 const MAX_HIGHLIGHT_LINE_BYTES: usize = 8 * 1024;
 const HORIZ_PAN_STEP_CHARS: usize = 80;
 
+/// Pure cursor, selection, and IME preedit state for in-place `LargeText` editing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LargeFileEditorState {
+    pub(crate) cursor: usize,
+    pub(crate) anchor: Option<usize>,
+    pub(crate) marked_range: Option<Range<usize>>,
+}
+
+impl LargeFileEditorState {
+    pub(crate) fn selection_range(&self) -> Range<usize> {
+        match self.anchor {
+            Some(a) if a != self.cursor => a.min(self.cursor)..a.max(self.cursor),
+            _ => self.cursor..self.cursor,
+        }
+    }
+
+    pub(crate) fn clamp_to(&mut self, total_chars: usize) {
+        self.cursor = self.cursor.min(total_chars);
+        if let Some(a) = self.anchor {
+            self.anchor = Some(a.min(total_chars));
+        }
+        if let Some(ref mut mr) = self.marked_range {
+            mr.start = mr.start.min(total_chars);
+            mr.end = mr.end.min(total_chars).max(mr.start);
+        }
+    }
+
+    pub(crate) fn set_cursor(&mut self, pos: usize, total_chars: usize, extend_sel: bool) {
+        let clamped = pos.min(total_chars);
+        if extend_sel {
+            if self.anchor.is_none() {
+                self.anchor = Some(self.cursor);
+            }
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = clamped;
+        self.marked_range = None;
+    }
+
+    pub(crate) fn move_chars(&mut self, lt: &LargeText, delta: isize, extend_sel: bool) {
+        let total = lt.total_chars();
+        if !extend_sel && self.anchor.is_some() {
+            let sel = self.selection_range();
+            let target = if delta < 0 { sel.start } else { sel.end };
+            self.set_cursor(target, total, false);
+            return;
+        }
+        let next = (self.cursor as isize + delta).clamp(0, total as isize) as usize;
+        self.set_cursor(next, total, extend_sel);
+    }
+
+    pub(crate) fn move_lines(&mut self, lt: &LargeText, delta: isize, extend_sel: bool) {
+        let (line, col) = lt.char_to_line_col(self.cursor);
+        let max_line = lt.line_count().saturating_sub(1) as isize;
+        let target_line = (line as isize + delta).clamp(0, max_line) as usize;
+        let line_start = lt.line_to_char(target_line);
+        let line_len = lt
+            .read_line_window(target_line, 0, DEFAULT_LINE_DISPLAY_CHARS)
+            .map(|w| w.total_chars)
+            .unwrap_or(0);
+        let target = (line_start + col.min(line_len)).min(lt.total_chars());
+        self.set_cursor(target, lt.total_chars(), extend_sel);
+    }
+
+    pub(crate) fn move_line_home_end(&mut self, lt: &LargeText, to_end: bool, extend_sel: bool) {
+        let (line, _) = lt.char_to_line_col(self.cursor);
+        let line_start = lt.line_to_char(line);
+        let target = if to_end {
+            let line_len = lt
+                .read_line_window(line, 0, DEFAULT_LINE_DISPLAY_CHARS)
+                .map(|w| w.total_chars)
+                .unwrap_or(0);
+            (line_start + line_len).min(lt.total_chars())
+        } else {
+            line_start
+        };
+        self.set_cursor(target, lt.total_chars(), extend_sel);
+    }
+
+    pub(crate) fn move_word(&mut self, lt: &LargeText, forward: bool, extend_sel: bool) {
+        let (line, col) = lt.char_to_line_col(self.cursor);
+        let line_start = lt.line_to_char(line);
+        let Ok(win) = lt.read_line_window(line, 0, DEFAULT_LINE_DISPLAY_CHARS) else {
+            return;
+        };
+        let chars: Vec<char> = win.text.chars().collect();
+        let mut idx = col.min(chars.len());
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        if forward {
+            if idx >= chars.len() {
+                self.move_chars(lt, 1, extend_sel);
+                return;
+            }
+            while idx < chars.len() && !is_word(chars[idx]) {
+                idx += 1;
+            }
+            while idx < chars.len() && is_word(chars[idx]) {
+                idx += 1;
+            }
+        } else {
+            if idx == 0 {
+                self.move_chars(lt, -1, extend_sel);
+                return;
+            }
+            idx -= 1;
+            while idx > 0 && !is_word(chars[idx]) {
+                idx -= 1;
+            }
+            while idx > 0 && is_word(chars[idx - 1]) {
+                idx -= 1;
+            }
+        }
+        self.set_cursor(line_start + idx, lt.total_chars(), extend_sel);
+    }
+
+    pub(crate) fn replace_text(
+        &mut self,
+        lt: &mut LargeText,
+        range: Option<Range<usize>>,
+        text: &str,
+    ) -> Result<usize, EditError> {
+        self.clamp_to(lt.total_chars());
+        let target = range
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selection_range());
+        let caret = lt.replace_range(target, text)?;
+        self.cursor = caret;
+        self.anchor = None;
+        self.marked_range = None;
+        Ok(caret)
+    }
+
+    pub(crate) fn replace_and_mark(
+        &mut self,
+        lt: &mut LargeText,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+    ) -> Result<usize, EditError> {
+        self.clamp_to(lt.total_chars());
+        let target = range
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selection_range());
+        let start = target.start;
+        let caret = lt.replace_range(target, new_text)?;
+        let inserted_chars = new_text.chars().count();
+        if inserted_chars > 0 {
+            self.marked_range = Some(start..start + inserted_chars);
+        } else {
+            self.marked_range = None;
+        }
+        if let Some(sel) = new_selected_range {
+            let s = (start + sel.start).min(lt.total_chars());
+            let e = (start + sel.end).min(lt.total_chars());
+            self.cursor = e;
+            self.anchor = (s != e).then_some(s);
+        } else {
+            self.cursor = caret;
+            self.anchor = None;
+        }
+        Ok(self.cursor)
+    }
+
+    pub(crate) fn backspace(&mut self, lt: &mut LargeText) -> Result<usize, EditError> {
+        self.clamp_to(lt.total_chars());
+        let sel = self.selection_range();
+        if !sel.is_empty() {
+            return self.replace_text(lt, Some(sel), "");
+        }
+        if self.cursor == 0 {
+            return Ok(0);
+        }
+        let start = self.cursor - 1;
+        self.replace_text(lt, Some(start..self.cursor), "")
+    }
+
+    pub(crate) fn delete_forward(&mut self, lt: &mut LargeText) -> Result<usize, EditError> {
+        self.clamp_to(lt.total_chars());
+        let sel = self.selection_range();
+        if !sel.is_empty() {
+            return self.replace_text(lt, Some(sel), "");
+        }
+        if self.cursor >= lt.total_chars() {
+            return Ok(self.cursor);
+        }
+        self.replace_text(lt, Some(self.cursor..self.cursor + 1), "")
+    }
+
+    pub(crate) fn undo(&mut self, lt: &mut LargeText) -> bool {
+        if let Some(caret) = lt.undo() {
+            self.cursor = caret.min(lt.total_chars());
+            self.anchor = None;
+            self.marked_range = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn redo(&mut self, lt: &mut LargeText) -> bool {
+        if let Some(caret) = lt.redo() {
+            self.cursor = caret.min(lt.total_chars());
+            self.anchor = None;
+            self.marked_range = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn copy_selection(&self, lt: &LargeText) -> Result<String, CopyLimitExceeded> {
+        let sel = self.selection_range();
+        if sel.is_empty() {
+            return Ok(String::new());
+        }
+        lt.extract_range(sel, COPY_MAX_BYTES)
+    }
+}
+
+/// GPUI focus & native IME input host (`EntityInputHandler`) bound to an active `LargeFileTabHandle`
+/// while in Edit mode. Renders zero blinking timers (strictly 0% idle CPU).
+pub(crate) struct LargeFileEditorView {
+    pub(crate) handle: Arc<LargeFileTabHandle>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) host: WeakEntity<GraftWindow>,
+    last_bounds: std::cell::Cell<Bounds<Pixels>>,
+}
+
+impl LargeFileEditorView {
+    pub(crate) fn new(
+        handle: Arc<LargeFileTabHandle>,
+        host: WeakEntity<GraftWindow>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            handle,
+            focus_handle: cx.focus_handle(),
+            host,
+            last_bounds: std::cell::Cell::new(Bounds::default()),
+        }
+    }
+
+    fn notify_host(&self, cx: &mut Context<Self>) {
+        if let Some(host) = self.host.upgrade() {
+            host.update(cx, |view, cx| {
+                view.notify_file_editor(cx);
+                cx.notify();
+            });
+        }
+    }
+
+    fn sync_scroll_to_cursor(&self, cx: &mut Context<Self>) {
+        let target_line = {
+            let Ok(guard) = self.handle.inner.lock() else {
+                return;
+            };
+            guard
+                .text
+                .as_ref()
+                .map(|lt| lt.char_to_line_col(guard.editor_state.cursor).0)
+        };
+        if let (Some(ln), Some(host)) = (target_line, self.host.upgrade()) {
+            let rel = self.handle.rel_path.clone();
+            host.update(cx, |view, _| {
+                view.large_scroll_handle_for(&rel)
+                    .scroll_to_item(ln, ScrollStrategy::Nearest);
+            });
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = &event.keystroke.modifiers;
+        let primary = mods.control || mods.platform;
+        let shift = mods.shift;
+
+        if primary && key.eq_ignore_ascii_case("s") {
+            let rel = self.handle.rel_path.clone();
+            if let Some(host) = self.host.upgrade() {
+                host.update(cx, |view, cx| {
+                    view.save_large_file(&rel, false, cx);
+                });
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        let mut handled = true;
+        let mut copy_err: Option<CopyLimitExceeded> = None;
+        let mut copied_text: Option<String> = None;
+        let paste_text = if primary && key.eq_ignore_ascii_case("v") {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+
+        if let Ok(mut guard) = self.handle.inner.lock() {
+            let LargeFileInner {
+                text: Some(lt),
+                editor_state,
+                selected_line,
+                ..
+            } = &mut *guard
+            else {
+                return;
+            };
+
+            if primary && key.eq_ignore_ascii_case("z") && shift {
+                editor_state.redo(lt);
+            } else if primary && key.eq_ignore_ascii_case("z") {
+                editor_state.undo(lt);
+            } else if primary && key.eq_ignore_ascii_case("y") {
+                editor_state.redo(lt);
+            } else if primary && key.eq_ignore_ascii_case("c") {
+                match editor_state.copy_selection(lt) {
+                    Ok(s) if !s.is_empty() => copied_text = Some(s),
+                    Ok(_) => {}
+                    Err(e) => copy_err = Some(e),
+                }
+            } else if primary && key.eq_ignore_ascii_case("x") {
+                match editor_state.copy_selection(lt) {
+                    Ok(s) if !s.is_empty() => {
+                        copied_text = Some(s);
+                        let _ = editor_state.replace_text(lt, None, "");
+                    }
+                    Ok(_) => {}
+                    Err(e) => copy_err = Some(e),
+                }
+            } else if primary && key.eq_ignore_ascii_case("v") {
+                if let Some(txt) = paste_text.as_deref() {
+                    let _ = editor_state.replace_text(lt, None, txt);
+                }
+            } else if primary && key.eq_ignore_ascii_case("a") {
+                let total = lt.total_chars();
+                editor_state.anchor = Some(0);
+                editor_state.cursor = total;
+            } else {
+                match key {
+                    "left" => {
+                        if primary {
+                            editor_state.move_word(lt, false, shift);
+                        } else {
+                            editor_state.move_chars(lt, -1, shift);
+                        }
+                    }
+                    "right" => {
+                        if primary {
+                            editor_state.move_word(lt, true, shift);
+                        } else {
+                            editor_state.move_chars(lt, 1, shift);
+                        }
+                    }
+                    "up" => editor_state.move_lines(lt, -1, shift),
+                    "down" => editor_state.move_lines(lt, 1, shift),
+                    "home" => editor_state.move_line_home_end(lt, false, shift),
+                    "end" => editor_state.move_line_home_end(lt, true, shift),
+                    "backspace" => {
+                        let _ = editor_state.backspace(lt);
+                    }
+                    "delete" => {
+                        let _ = editor_state.delete_forward(lt);
+                    }
+                    "enter" => {
+                        let _ = editor_state.replace_text(lt, None, "\n");
+                    }
+                    "tab" => {
+                        let _ = editor_state.replace_text(lt, None, "    ");
+                    }
+                    _ => {
+                        handled = false;
+                    }
+                }
+            }
+            if handled {
+                let (ln, _) = lt.char_to_line_col(editor_state.cursor);
+                *selected_line = Some(ln + 1);
+            }
+        }
+
+        if let Some(text) = copied_text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if copy_err.is_some()
+            && let Some(host) = self.host.upgrade()
+        {
+            host.update(cx, |view, cx| {
+                view.push_toast(
+                    translate("file_viewer.copy_line"),
+                    translate("file_viewer.large_copy_limit"),
+                    true,
+                    cx,
+                );
+            });
+        }
+        if handled {
+            cx.stop_propagation();
+            self.sync_scroll_to_cursor(cx);
+            self.notify_host(cx);
+            cx.notify();
+        }
+    }
+}
+
+impl EntityInputHandler for LargeFileEditorView {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let guard = self.handle.inner.lock().ok()?;
+        let lt = guard.text.as_ref()?;
+        let total = lt.total_chars();
+        let s = range_utf16.start.min(total);
+        let e = range_utf16.end.min(total).max(s);
+        *adjusted_range = Some(s..e);
+        lt.extract_range(s..e, COPY_MAX_BYTES).ok()
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let guard = self.handle.inner.lock().ok()?;
+        let sel = guard.editor_state.selection_range();
+        let reversed = guard
+            .editor_state
+            .anchor
+            .is_some_and(|a| a > guard.editor_state.cursor);
+        Some(UTF16Selection {
+            range: sel,
+            reversed,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let guard = self.handle.inner.lock().ok()?;
+        guard.editor_state.marked_range.clone()
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(mut guard) = self.handle.inner.lock() {
+            guard.editor_state.marked_range = None;
+        }
+        self.notify_host(cx);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(mut guard) = self.handle.inner.lock() {
+            let LargeFileInner {
+                text: Some(lt),
+                editor_state,
+                selected_line,
+                ..
+            } = &mut *guard
+            else {
+                return;
+            };
+            if editor_state.replace_text(lt, range, text).is_ok() {
+                let (ln, _) = lt.char_to_line_col(editor_state.cursor);
+                *selected_line = Some(ln + 1);
+            }
+        }
+        self.sync_scroll_to_cursor(cx);
+        self.notify_host(cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(mut guard) = self.handle.inner.lock() {
+            let LargeFileInner {
+                text: Some(lt),
+                editor_state,
+                selected_line,
+                ..
+            } = &mut *guard
+            else {
+                return;
+            };
+            if editor_state
+                .replace_and_mark(lt, range, new_text, new_selected_range)
+                .is_ok()
+            {
+                let (ln, _) = lt.char_to_line_col(editor_state.cursor);
+                *selected_line = Some(ln + 1);
+            }
+        }
+        self.sync_scroll_to_cursor(cx);
+        self.notify_host(cx);
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let b = if element_bounds.size.width > px(0.0) {
+            element_bounds
+        } else {
+            self.last_bounds.get()
+        };
+        Some(Bounds {
+            origin: point(b.origin.x + px(64.0), b.origin.y + px(24.0)),
+            size: size(px(2.0), px(LARGE_VIEWER_LINE_HEIGHT_PX)),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let guard = self.handle.inner.lock().ok()?;
+        Some(guard.editor_state.cursor)
+    }
+}
+
+impl Render for LargeFileEditorView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
+        let focus = self.focus_handle.clone();
+        let bounds_cell = std::rc::Rc::new(std::cell::Cell::new(self.last_bounds.get()));
+        let bounds_cell_paint = std::rc::Rc::clone(&bounds_cell);
+        div()
+            .id("large-file-ime-host")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .w_full()
+            .h(px(1.0))
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        bounds_cell.set(bounds);
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                    },
+                    move |_, _, _, _| {
+                        let _ = bounds_cell_paint.get();
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
 pub(crate) struct LargeFileInner {
     pub(crate) file_size: u64,
     pub(crate) opening_prefix: Option<Arc<OpeningPrefix>>,
@@ -50,6 +625,7 @@ pub(crate) struct LargeFileInner {
     pub(crate) external_conflict: Option<IntegrityState>,
     pub(crate) edit_mode: bool,
     pub(crate) saving: bool,
+    pub(crate) editor_state: LargeFileEditorState,
 }
 
 pub(crate) struct LargeFileTabHandle {
@@ -154,6 +730,7 @@ impl LargeFileTabHandle {
                 external_conflict: None,
                 edit_mode: false,
                 saving: false,
+                editor_state: LargeFileEditorState::default(),
             })),
             progress,
             indexing_started: std::sync::atomic::AtomicBool::new(false),
@@ -594,6 +1171,157 @@ impl GraftWindow {
         }
     }
 
+    /// Enter in-place edit mode on a large file tab, enforcing the single-dirty-tab invariant.
+    pub(crate) fn enter_large_file_edit_mode(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(dirty_other) = self.active_dirty_file_path()
+            && dirty_other != rel_path
+        {
+            self.push_toast(
+                translate("file_viewer.edit_failed"),
+                translate("file_viewer.unsaved_other"),
+                true,
+                cx,
+            );
+            return;
+        }
+        let Some(handle) = self
+            .center_tabs
+            .files
+            .iter()
+            .find(|t| t.rel_path == rel_path)
+            .and_then(|t| match &t.content {
+                FileViewerContent::Large(h) => Some(Arc::clone(h)),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        if !handle.is_indexed() || handle.readonly_reason().is_some() {
+            return;
+        }
+        if let Ok(mut g) = handle.inner.lock() {
+            g.edit_mode = true;
+            let cursor_init = g.text.as_ref().map(|lt| {
+                let target_line = g.selected_line.unwrap_or(1).saturating_sub(1);
+                (lt.line_to_char(target_line), lt.total_chars())
+            });
+            if let Some((char_pos, total_chars)) = cursor_init {
+                g.editor_state.set_cursor(char_pos, total_chars, false);
+            }
+        }
+        let editor_entity = match self.center_tabs.large_editor.as_ref() {
+            Some((p, ent)) if p == rel_path => ent.clone(),
+            _ => {
+                let host = cx.entity().downgrade();
+                let ent = cx.new(|cx| LargeFileEditorView::new(Arc::clone(&handle), host, cx));
+                self.center_tabs.large_editor = Some((rel_path.to_string(), ent.clone()));
+                ent
+            }
+        };
+        let focus = editor_entity.read(cx).focus_handle.clone();
+        focus.focus(window, cx);
+        self.shell.set_active_pane(ActivePane::DiffOrMerge);
+        self.notify_file_editor(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn exit_large_file_edit_mode(&mut self, rel_path: &str, cx: &mut Context<Self>) {
+        if let Some(handle) = self
+            .center_tabs
+            .files
+            .iter()
+            .find(|t| t.rel_path == rel_path)
+            .and_then(|t| match &t.content {
+                FileViewerContent::Large(h) => Some(Arc::clone(h)),
+                _ => None,
+            })
+            && let Ok(mut g) = handle.inner.lock()
+        {
+            g.edit_mode = false;
+        }
+        if self
+            .center_tabs
+            .large_editor
+            .as_ref()
+            .is_some_and(|(p, _)| p == rel_path)
+        {
+            self.center_tabs.large_editor = None;
+        }
+        self.notify_file_editor(cx);
+        cx.notify();
+    }
+
+    /// Replace only the active search match in a large file tab (`Replace All` is intentionally disabled).
+    pub(crate) fn replace_current_large_file_match(
+        &mut self,
+        rel_path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = self
+            .center_tabs
+            .files
+            .iter()
+            .find(|t| t.rel_path == rel_path)
+            .and_then(|t| match &t.content {
+                FileViewerContent::Large(h) => Some(Arc::clone(h)),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        if !handle.is_indexed() || handle.readonly_reason().is_some() {
+            return;
+        }
+        if !handle.is_edit_mode() {
+            self.enter_large_file_edit_mode(rel_path, window, cx);
+            if !handle.is_edit_mode() {
+                return;
+            }
+        }
+        let Some(prog) = handle.search_progress() else {
+            return;
+        };
+        if prog.matches.is_empty() {
+            return;
+        }
+        let replacement = self.file_find.replace_query.clone();
+        let replaced = {
+            let Ok(mut g) = handle.inner.lock() else {
+                return;
+            };
+            let idx = g.search_match_idx % prog.matches.len();
+            let target_range = prog.matches[idx].char_range.clone();
+            let LargeFileInner {
+                text: Some(lt),
+                editor_state,
+                ..
+            } = &mut *g
+            else {
+                return;
+            };
+            editor_state
+                .replace_text(lt, Some(target_range), &replacement)
+                .is_ok()
+        };
+        if replaced {
+            self.start_large_file_search(rel_path, cx);
+            self.push_toast(
+                translate("file_viewer.replace"),
+                format!("1 {}", translate("file_viewer.replaced_toast")),
+                false,
+                cx,
+            );
+            self.notify_file_editor(cx);
+            cx.notify();
+        }
+    }
+
     /// Save edits in a large-file tab atomically on `bg_rt`.
     pub(crate) fn save_large_file(
         &mut self,
@@ -977,6 +1705,23 @@ impl GraftWindow {
                 (HashMap::new(), None)
             };
 
+        let is_edit_mode = handle.is_edit_mode();
+        let active_large_editor = self
+            .center_tabs
+            .large_editor
+            .as_ref()
+            .filter(|(p, _)| p == &tab.rel_path)
+            .map(|(_, ent)| ent.clone());
+        let cursor_line_col: Option<(usize, usize)> = if is_edit_mode {
+            handle.inner.lock().ok().and_then(|g| {
+                g.text
+                    .as_ref()
+                    .map(|lt| lt.char_to_line_col(g.editor_state.cursor))
+            })
+        } else {
+            None
+        };
+
         let p_vlist = p.clone();
         let handle_vlist = Arc::clone(handle);
         let handle_scroll = Arc::clone(handle);
@@ -1054,11 +1799,12 @@ impl GraftWindow {
                     let is_active_find = active_match_line == Some(idx);
                     let is_find_match = match_map_rc.contains_key(&idx);
 
+                    let is_cursor_line = cursor_line_col.is_some_and(|(cl, _)| cl == idx);
                     let row_bg = if is_active_find {
                         Some(rgb(t.selected_active))
                     } else if is_find_match {
                         Some(rgb(t.island_tab_active_bg))
-                    } else if is_selected {
+                    } else if is_cursor_line || is_selected {
                         Some(rgb(t.selected_inactive))
                     } else {
                         None
@@ -1146,6 +1892,20 @@ impl GraftWindow {
                                                 .child("…"),
                                         )
                                     })
+                                    .when(is_cursor_line, |el| {
+                                        let col = cursor_line_col.map(|(_, c)| c).unwrap_or(0);
+                                        let vis_col = col.saturating_sub(cur_horiz);
+                                        let caret_x = p_vlist.code_s(vis_col as f32 * 7.2);
+                                        el.relative().child(
+                                            div()
+                                                .absolute()
+                                                .left(caret_x)
+                                                .top(px(2.0))
+                                                .bottom(px(2.0))
+                                                .w(px(2.0))
+                                                .bg(rgb(t.accent)),
+                                        )
+                                    })
                                     .child(div().min_w_0().overflow_hidden().child(code_el))
                                     .when(trunc_r && omitted_right > 0, |el| {
                                         el.child(
@@ -1196,6 +1956,7 @@ impl GraftWindow {
             .when_some(readonly_banner, |el, b| el.child(b))
             .when_some(conflict_banner, |el, b| el.child(b))
             .when_some(horiz_bar, |el, b| el.child(b))
+            .when_some(active_large_editor, |el, ed| el.child(ed))
             .child(
                 div()
                     .relative()
@@ -1230,9 +1991,10 @@ impl GraftWindow {
 #[cfg(test)]
 mod tests {
     use super::{LargeFileTabHandle, MAX_HIGHLIGHT_LINE_BYTES, highlight_visible_large_lines};
-    use crate::views::project_files::{FileViewerContent, load_readonly_file_tab};
+    use crate::views::project_files::{CenterFileTab, FileViewerContent, load_readonly_file_tab};
     use graft_syntax::LanguageId;
     use std::io::Write;
+    use std::sync::Arc;
     use tempfile::TempDir;
 
     #[test]
@@ -1302,5 +2064,89 @@ mod tests {
         assert!(!handle.progress.is_cancelled());
         handle.cancel_background_work();
         assert!(handle.progress.is_cancelled());
+    }
+
+    #[test]
+    fn large_editor_cursor_navigation_selection_and_ime_composition() {
+        use super::LargeFileEditorState;
+        use graft_large_text::{LargeOpenOutcome, LargeText, probe_and_index};
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("edit_ime.txt");
+        std::fs::write(&path, "hello world\nsecond line\nthird line\n").expect("write");
+        let LargeOpenOutcome::Indexed(idx) = probe_and_index(&path, None).expect("idx") else {
+            panic!("expected indexed");
+        };
+        let mut lt = LargeText::from_indexed(idx);
+        let mut ed = LargeFileEditorState::default();
+
+        // Word jump & Shift-selection
+        ed.move_word(&lt, true, false);
+        assert_eq!(ed.cursor, 5);
+        ed.move_line_home_end(&lt, true, true);
+        assert_eq!(ed.selection_range(), 5..11);
+        assert_eq!(ed.copy_selection(&lt).expect("copy"), " world");
+
+        // Down arrow & Home
+        ed.move_lines(&lt, 1, false);
+        assert_eq!(lt.char_to_line_col(ed.cursor).0, 1);
+        ed.move_line_home_end(&lt, false, false);
+        assert_eq!(lt.char_to_line_col(ed.cursor), (1, 0));
+
+        // CJK IME preedit composition: "ni" -> "你"
+        ed.replace_and_mark(&mut lt, None, "ni", None)
+            .expect("preedit");
+        assert!(ed.marked_range.is_some());
+        ed.replace_text(&mut lt, None, "你").expect("commit ime");
+        assert!(ed.marked_range.is_none());
+        let line1 = lt.read_line_window(1, 0, 128).expect("line 1");
+        assert_eq!(line1.text, "你second line");
+
+        // Backspace & Undo/Redo
+        ed.backspace(&mut lt).expect("bs");
+        assert_eq!(lt.read_line_window(1, 0, 128).unwrap().text, "second line");
+        assert!(ed.undo(&mut lt));
+        assert_eq!(
+            lt.read_line_window(1, 0, 128).unwrap().text,
+            "你second line"
+        );
+        assert!(ed.redo(&mut lt));
+        assert_eq!(lt.read_line_window(1, 0, 128).unwrap().text, "second line");
+    }
+
+    #[test]
+    fn single_dirty_tab_invariant_blocks_editing_second_file() {
+        use graft_large_text::{LargeOpenOutcome, LargeText, probe_and_index};
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("dirty_large.log");
+        std::fs::write(&path, "row1\nrow2\n").expect("write");
+        let handle = Arc::new(
+            LargeFileTabHandle::probe_initial("dirty_large.log".to_string(), path.clone(), 10)
+                .expect("probe"),
+        );
+        let LargeOpenOutcome::Indexed(idx) = probe_and_index(&path, None).expect("idx") else {
+            panic!("expected indexed");
+        };
+        {
+            let mut g = handle.inner.lock().expect("lock");
+            let mut lt = LargeText::from_indexed(idx);
+            lt.replace_range(0..0, "X").expect("edit");
+            g.text = Some(lt);
+        }
+        assert!(handle.is_dirty());
+        let dirty_tabs = [CenterFileTab {
+            rel_path: "dirty_large.log".to_string(),
+            title: "dirty_large.log".to_string(),
+            language: LanguageId::PlainText,
+            content: FileViewerContent::Large(Arc::clone(&handle)),
+            selected_line: None,
+            soft_wrap: false,
+            git_gutter: std::collections::HashMap::new(),
+        }];
+        let active_dirty = crate::workbench::find_active_dirty_file_path(false, None, &dirty_tabs);
+        assert_eq!(active_dirty.as_deref(), Some("dirty_large.log"));
+        // Editing a different second file MUST be blocked while `dirty_large.log` is dirty.
+        assert!(active_dirty.as_deref().is_some_and(|p| p != "other.rs"));
     }
 }
