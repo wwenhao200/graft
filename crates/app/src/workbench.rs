@@ -2207,6 +2207,7 @@ impl GraftWindow {
                 }
                 if let CenterTab::File(active_file) = view.center_tabs.active.clone() {
                     view.load_file_tab_git_gutter(active_file, cx);
+                    view.check_active_large_file_disk_sync(cx);
                 }
                 cx.notify();
             });
@@ -3855,7 +3856,20 @@ impl GraftWindow {
                                 break;
                             }
                         }
+                        let large_to_index = match &tab.content {
+                            crate::views::project_files::FileViewerContent::Large(h) => {
+                                Some(Arc::clone(h))
+                            }
+                            _ => None,
+                        };
                         view.center_tabs.files.push(tab);
+                        if let Some(h) = large_to_index {
+                            view.center_tabs
+                                .large_scroll_handles
+                                .entry(rel_path.clone())
+                                .or_default();
+                            view.ensure_large_file_indexing(rel_path.clone(), h, cx);
+                        }
                     }
                     crate::logging::record_breadcrumb("open_project_file_tab");
                     view.center_tabs.active = CenterTab::File(rel_path.clone());
@@ -3892,7 +3906,19 @@ impl GraftWindow {
         else {
             return;
         };
-        self.center_tabs.files.remove(idx);
+        let removed = self.center_tabs.files.remove(idx);
+        self.center_tabs.large_scroll_handles.remove(rel_path);
+        let was_large = matches!(
+            &removed.content,
+            crate::views::project_files::FileViewerContent::Large(_)
+        );
+        if let crate::views::project_files::FileViewerContent::Large(h) = &removed.content {
+            h.cancel_background_work();
+        }
+        drop(removed);
+        if was_large {
+            trim_os_working_set();
+        }
         if self.file_editor.path.as_deref() == Some(rel_path) {
             self.file_editor.path = None;
             self.file_editor.dirty = false;

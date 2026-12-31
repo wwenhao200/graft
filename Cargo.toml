@@ -50,6 +50,7 @@ graft-git-core = { path = "crates/git-core" }
 graft-diff-engine = { path = "crates/diff-engine" }
 graft-views = { path = "crates/views" }
 graft-observability = { path = "crates/observability" }
+graft-large-text = { path = "crates/large-text" }
 gpui-kit = { version = "1.1.0", default-features = false, features = [
     "gpui-pre",
     "component",

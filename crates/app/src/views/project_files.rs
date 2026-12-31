@@ -1,7 +1,8 @@
 // Copyright 2026 Graft Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use crate::views::diff::resolve_captures_style;
+use crate::views::diff::{format_byte_size_short, resolve_captures_style};
+use crate::views::large_file::LargeFileTabHandle;
 use crate::workbench::{CenterTab, GraftWindow, run_bg};
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
@@ -40,6 +41,7 @@ pub(crate) enum FileViewerContent {
         total_lines: usize,
         truncated: bool,
     },
+    Large(Arc<LargeFileTabHandle>),
     Binary {
         size_bytes: u64,
     },
@@ -306,18 +308,46 @@ pub(crate) fn load_readonly_file_tab(repo_root: &Path, rel_path: &str) -> Center
         }
     };
 
-    if meta.len() > MAX_VIEWER_BYTES {
-        return CenterFileTab {
-            rel_path: rel_path.to_string(),
-            title,
-            language: detect_language(Path::new(rel_path), None),
-            content: FileViewerContent::Binary {
-                size_bytes: meta.len(),
-            },
-            selected_line: None,
-            soft_wrap: false,
-            git_gutter: HashMap::new(),
-        };
+    if meta.len() > graft_large_text::LARGE_FILE_THRESHOLD {
+        match LargeFileTabHandle::probe_initial(rel_path.to_string(), full_path.clone(), meta.len())
+        {
+            Ok(handle) if handle.is_binary() => {
+                return CenterFileTab {
+                    rel_path: rel_path.to_string(),
+                    title,
+                    language: LanguageId::PlainText,
+                    content: FileViewerContent::Binary {
+                        size_bytes: meta.len(),
+                    },
+                    selected_line: None,
+                    soft_wrap: false,
+                    git_gutter: HashMap::new(),
+                };
+            }
+            Ok(handle) => {
+                let lang = handle.language;
+                return CenterFileTab {
+                    rel_path: rel_path.to_string(),
+                    title,
+                    language: lang,
+                    content: FileViewerContent::Large(Arc::new(handle)),
+                    selected_line: None,
+                    soft_wrap: false,
+                    git_gutter: HashMap::new(),
+                };
+            }
+            Err(err) => {
+                return CenterFileTab {
+                    rel_path: rel_path.to_string(),
+                    title,
+                    language: LanguageId::PlainText,
+                    content: FileViewerContent::Error(err),
+                    selected_line: None,
+                    soft_wrap: false,
+                    git_gutter: HashMap::new(),
+                };
+            }
+        }
     }
 
     let bytes = match std::fs::read(&full_path) {
@@ -836,11 +866,19 @@ impl GraftWindow {
         Ok(Vec::new())
     }
 
-    pub(crate) fn sync_file_viewer_find_selection(&mut self, cx: &Context<Self>) {
+    pub(crate) fn sync_file_viewer_find_selection(&mut self, cx: &mut Context<Self>) {
         let crate::workbench::CenterTab::File(active_path) = &self.center_tabs.active else {
             return;
         };
         let active_path = active_path.clone();
+        let is_large =
+            self.center_tabs.files.iter().any(|t| {
+                t.rel_path == active_path && matches!(t.content, FileViewerContent::Large(_))
+            });
+        if is_large {
+            self.start_large_file_search(&active_path, cx);
+            return;
+        }
         let matches = self
             .collect_file_viewer_find_matches(&active_path, cx)
             .unwrap_or_default();
@@ -867,11 +905,19 @@ impl GraftWindow {
     }
 
     /// Steps forward (`delta > 0`) or backward (`delta < 0`) through in-file find matches.
-    pub(crate) fn step_file_viewer_find(&mut self, delta: isize, cx: &Context<Self>) {
+    pub(crate) fn step_file_viewer_find(&mut self, delta: isize, cx: &mut Context<Self>) {
         let crate::workbench::CenterTab::File(active_path) = &self.center_tabs.active else {
             return;
         };
         let active_path = active_path.clone();
+        let is_large =
+            self.center_tabs.files.iter().any(|t| {
+                t.rel_path == active_path && matches!(t.content, FileViewerContent::Large(_))
+            });
+        if is_large {
+            self.jump_large_file_match(&active_path, delta, cx);
+            return;
+        }
         let matches = self
             .collect_file_viewer_find_matches(&active_path, cx)
             .unwrap_or_default();
@@ -951,18 +997,37 @@ impl GraftWindow {
         };
         let raw = self.file_find.goto_input.read(cx).value().to_string();
         let mut jumped = None;
+        let mut large_jump_ln: Option<usize> = None;
         if let Some(tab) = self
             .center_tabs
             .files
             .iter_mut()
             .find(|t| t.rel_path == active_path)
-            && let FileViewerContent::Text { total_lines, .. } = &tab.content
-            && let Some(ln) = parse_goto_line(&raw, *total_lines)
         {
-            tab.selected_line = Some(ln);
-            jumped = Some(ln);
+            match &tab.content {
+                FileViewerContent::Text { total_lines, .. } => {
+                    if let Some(ln) = parse_goto_line(&raw, *total_lines) {
+                        tab.selected_line = Some(ln);
+                        jumped = Some(ln);
+                    }
+                }
+                FileViewerContent::Large(handle) => {
+                    let total = handle.line_count();
+                    if let Some(ln) = parse_goto_line(&raw, total) {
+                        tab.selected_line = Some(ln);
+                        if let Ok(mut g) = handle.inner.lock() {
+                            g.selected_line = Some(ln);
+                        }
+                        large_jump_ln = Some(ln);
+                    }
+                }
+                _ => {}
+            }
         }
-        if let Some(ln) = jumped {
+        if let Some(ln) = large_jump_ln {
+            self.large_scroll_handle_for(&active_path)
+                .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
+        } else if let Some(ln) = jumped {
             self.file_viewer_scroll_handle
                 .scroll_to_item(ln.saturating_sub(1), ScrollStrategy::Center);
             if self.file_editor.path.as_deref() == Some(active_path.as_str())
@@ -1872,11 +1937,23 @@ impl GraftWindow {
             return div().size_full().into_any_element();
         };
 
-        let selected_line = tab.selected_line;
+        let selected_line = match &tab.content {
+            FileViewerContent::Large(h) => h.inner.lock().ok().and_then(|g| g.selected_line),
+            _ => tab.selected_line,
+        };
         let soft_wrap = tab.soft_wrap;
-        let is_editing = self.file_editor.path.as_deref() == Some(tab.rel_path.as_str());
-        let is_dirty = is_editing && self.file_editor.dirty;
+        let large_handle = match &tab.content {
+            FileViewerContent::Large(h) => Some(Arc::clone(h)),
+            _ => None,
+        };
+        let is_large = large_handle.is_some();
+        let is_editing = self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
+            || large_handle.as_ref().is_some_and(|h| h.is_edit_mode());
+        let is_dirty = (self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
+            && self.file_editor.dirty)
+            || large_handle.as_ref().is_some_and(|h| h.is_dirty());
         let can_edit = matches!(&tab.content, FileViewerContent::Text { .. });
+        let can_find = can_edit || is_large;
         let editor_backed = can_edit
             && (is_editing
                 || self.file_editor.loaded_path.as_deref() == Some(tab.rel_path.as_str()));
@@ -1921,6 +1998,15 @@ impl GraftWindow {
 
         let line_count_label = match &tab.content {
             FileViewerContent::Text { total_lines, .. } => format!("{total_lines} lines"),
+            FileViewerContent::Large(handle) => {
+                let sz = format_byte_size_short(handle.file_size());
+                if handle.is_indexed() {
+                    format!("{sz} · {} lines", handle.line_count())
+                } else {
+                    let pct = (handle.progress.fraction() * 100.0).round() as u32;
+                    format!("{sz} · {pct}%")
+                }
+            }
             FileViewerContent::Binary { size_bytes } => format!("{size_bytes} bytes"),
             FileViewerContent::Error(_) => "Error".to_string(),
         };
@@ -2002,7 +2088,7 @@ impl GraftWindow {
                             )
                         })
                     })
-                    .when(can_edit && selected_line.is_none(), |el| {
+                    .when(can_find && selected_line.is_none(), |el| {
                         el.child(
                             div()
                                 .id("btn-file-viewer-goto-empty")
@@ -2022,7 +2108,7 @@ impl GraftWindow {
                                 .child("Ln —"),
                         )
                     })
-                    .when(can_edit, |el| {
+                    .when(can_find, |el| {
                         el.child(
                             IntIconButton::new("btn-file-viewer-find", "icons/ui/search.svg", p)
                                 .compact()
@@ -2047,7 +2133,7 @@ impl GraftWindow {
                             .whitespace_nowrap()
                             .child(line_count_label),
                     )
-                    .when(!editor_backed, |el| {
+                    .when(!editor_backed && !is_large, |el| {
                         let path_wrap = path_wrap.clone();
                         el.child(
                             IntButton::new(
@@ -2118,7 +2204,22 @@ impl GraftWindow {
                                                 reloaded.selected_line = prev_line
                                                     .filter(|&ln| ln >= 1 && ln <= *total_lines);
                                             }
+                                            if let FileViewerContent::Large(old_h) = &entry.content
+                                            {
+                                                old_h.cancel_background_work();
+                                            }
+                                            let new_large = match &reloaded.content {
+                                                FileViewerContent::Large(h) => Some(Arc::clone(h)),
+                                                _ => None,
+                                            };
                                             *entry = reloaded;
+                                            if let Some(h) = new_large {
+                                                view.ensure_large_file_indexing(
+                                                    rel_ui.clone(),
+                                                    h,
+                                                    cx,
+                                                );
+                                            }
                                             if view.file_editor.path.as_deref()
                                                 == Some(rel_ui.as_str())
                                             {
@@ -2218,6 +2319,9 @@ impl GraftWindow {
                 .into_any_element()
         } else {
             match &tab.content {
+                FileViewerContent::Large(handle) => {
+                    self.render_large_file_viewer(tab, handle, p, window, cx)
+                }
                 FileViewerContent::Binary { size_bytes } => div()
                     .flex_1()
                     .min_h_0()
@@ -2652,7 +2756,38 @@ impl GraftWindow {
             let case_on = self.file_find.case_sensitive;
             let regex_on = self.file_find.regex;
             let replace_open = self.file_find.replace_open;
-            let count_label = if find_regex_invalid {
+            let count_label = if let Some(ref lh) = large_handle {
+                if self.file_find.query.trim().is_empty() {
+                    String::new()
+                } else if let Some(sp) = lh.search_progress() {
+                    if sp.error.is_some() {
+                        translate("file_viewer.invalid_regex").to_string()
+                    } else if !sp.done {
+                        let pct = if sp.total_bytes > 0 {
+                            ((sp.bytes_scanned as f64 / sp.total_bytes as f64) * 100.0).round()
+                                as u32
+                        } else {
+                            0
+                        };
+                        translate("file_viewer.large_search_scanning")
+                            .replace("{pct}", &pct.to_string())
+                    } else if sp.matches.is_empty() {
+                        "0 results".to_string()
+                    } else if sp.capped {
+                        translate("file_viewer.large_search_capped")
+                            .replace("{count}", &sp.matches.len().to_string())
+                    } else {
+                        let cur = lh
+                            .inner
+                            .lock()
+                            .map(|g| g.search_match_idx % sp.matches.len())
+                            .unwrap_or(0);
+                        format!("{}/{}", cur + 1, sp.matches.len())
+                    }
+                } else {
+                    String::new()
+                }
+            } else if find_regex_invalid {
                 translate("file_viewer.invalid_regex").to_string()
             } else if self.file_find.query.trim().is_empty() {
                 String::new()
