@@ -3914,17 +3914,53 @@ impl GraftWindow {
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         let rel_bg = rel_path.clone();
+        let load_md_preview_single_pass = graft_markdown::is_markdown_path(&rel_path)
+            && self.state.markdown_view_mode == crate::views::markdown::MarkdownViewMode::Preview;
         cx.spawn(async move |this, cx| {
-            let tab = run_bg(&bg_rt, async move {
-                crate::views::project_files::load_readonly_file_tab(&root, &rel_bg)
+            let loaded = run_bg(&bg_rt, async move {
+                tokio::task::spawn_blocking(move || {
+                    if load_md_preview_single_pass
+                        && let Ok(full) =
+                            crate::views::project_files::resolve_repo_file_path(&root, &rel_bg)
+                        && let Ok(meta) = std::fs::metadata(&full)
+                        && meta.len() as usize <= graft_markdown::MAX_MARKDOWN_PREVIEW_BYTES
+                        && let Ok(bytes) = std::fs::read(&full)
+                        && !bytes.iter().take(8192).any(|&b| b == 0)
+                        && let Ok(text) = String::from_utf8(bytes)
+                    {
+                        let total_lines = text.lines().count();
+                        let doc = Arc::new(graft_markdown::parse(&text));
+                        let title = rel_bg.rsplit('/').next().unwrap_or(&rel_bg).to_string();
+                        let tab = crate::views::project_files::CenterFileTab {
+                            rel_path: rel_bg,
+                            title,
+                            language: graft_syntax::LanguageId::Markdown,
+                            content: crate::views::project_files::FileViewerContent::Text {
+                                lines: Vec::new(),
+                                syntax_lines: graft_syntax::HighlightedLines::default(),
+                                total_lines,
+                                truncated: false,
+                            },
+                            selected_line: None,
+                            soft_wrap: false,
+                            git_gutter: HashMap::new(),
+                        };
+                        return (tab, Some((doc, Arc::<str>::from(text))));
+                    }
+                    let tab = crate::views::project_files::load_readonly_file_tab(&root, &rel_bg);
+                    (tab, None)
+                })
+                .await
+                .ok()
             })
             .await
-            .ok();
+            .ok()
+            .flatten();
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
                 }
-                if let Some(tab) = tab {
+                if let Some((tab, pre_parsed_md)) = loaded {
                     if !view
                         .center_tabs
                         .files
@@ -3967,7 +4003,13 @@ impl GraftWindow {
                     view.evict_inactive_file_tab_lines();
                     view.scroll_center_tabs_to_end();
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
-                    if graft_markdown::is_markdown_path(&rel_path)
+                    if let Some((doc, src)) = pre_parsed_md {
+                        view.markdown_previews.retain(|k, _| k == &rel_path);
+                        view.markdown_previews.insert(
+                            rel_path.clone(),
+                            crate::views::markdown::MarkdownPreviewState::new(doc, src),
+                        );
+                    } else if graft_markdown::is_markdown_path(&rel_path)
                         && view.state.markdown_view_mode
                             != crate::views::markdown::MarkdownViewMode::Source
                     {

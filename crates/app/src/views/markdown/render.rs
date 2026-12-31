@@ -281,7 +281,6 @@ impl GraftWindow {
         let list_state = state.list_state.clone();
         let doc = Arc::clone(&state.doc);
         let toc_open = state.toc_open;
-        let toc_entries = doc.toc.clone();
         let total_blocks = doc.blocks.len();
         let top_ix = list_state.logical_scroll_top().item_ix;
         let approx_visible_end = (top_ix + 24).min(total_blocks);
@@ -346,6 +345,7 @@ impl GraftWindow {
             .child(IntScrollbar::vertical(&list_for_scrollbar));
 
         let toc_sidebar = if toc_open {
+            let toc_entries = doc.toc.clone();
             let owner_toc = owner.clone();
             Some(
                 div()
@@ -482,8 +482,6 @@ impl GraftWindow {
         let is_active_match =
             state.search_matches.get(state.active_search_match).copied() == Some(block_idx);
         let is_details_expanded = state.expanded_details.contains(&block_idx);
-        let plain_for_copy = block.plain_text();
-        let raw_for_copy = state.block_markdown_source(block_idx);
 
         // Pre-compute syntax highlight for code blocks using the per-document cache.
         let code_hl = if let MdBlock::Code(c) = block {
@@ -506,6 +504,7 @@ impl GraftWindow {
             cx,
             0,
         );
+        let owner_ctx = owner.clone();
 
         div()
             .id(SharedString::from(format!("md-blk-{block_idx}")))
@@ -517,15 +516,28 @@ impl GraftWindow {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.context_menu = Some(ActiveContextMenu {
-                        left_px: f32::from(ev.position.x),
-                        top_px: f32::from(ev.position.y),
-                        target: ContextMenuTarget::MarkdownBlock {
-                            plain_text: plain_for_copy.clone(),
-                            markdown_source: raw_for_copy.clone(),
-                        },
-                    });
-                    cx.notify();
+                    let state_opt = match &owner_ctx {
+                        MarkdownPreviewOwner::ProjectFile(rel) => this.markdown_previews.get(rel),
+                        MarkdownPreviewOwner::RevisionBrowser => this
+                            .modals
+                            .revision_browser
+                            .as_ref()
+                            .and_then(|rb| rb.markdown_preview.as_ref()),
+                        MarkdownPreviewOwner::RichDiff { .. } => None,
+                    };
+                    if let Some(st) = state_opt
+                        && let Some(blk) = st.doc.blocks.get(block_idx)
+                    {
+                        this.context_menu = Some(ActiveContextMenu {
+                            left_px: f32::from(ev.position.x),
+                            top_px: f32::from(ev.position.y),
+                            target: ContextMenuTarget::MarkdownBlock {
+                                plain_text: blk.plain_text(),
+                                markdown_source: st.block_markdown_source(block_idx),
+                            },
+                        });
+                        cx.notify();
+                    }
                 }),
             )
             .child(
@@ -1961,8 +1973,29 @@ impl GraftWindow {
                     if let Some(existing) = view.markdown_previews.get_mut(&rel_key) {
                         existing.update_doc(doc, src);
                     } else {
+                        // Keep only the active Markdown preview resident so switching between
+                        // large Markdown files never accumulates multiple multi-MB ASTs in RAM.
+                        view.markdown_previews.retain(|k, _| k == &rel_key);
                         view.markdown_previews
-                            .insert(rel_key, MarkdownPreviewState::new(doc, src));
+                            .insert(rel_key.clone(), MarkdownPreviewState::new(doc, src));
+                    }
+                    // Release redundant read-only source lines while in Preview mode.
+                    if view.state.markdown_view_mode
+                        == crate::views::markdown::MarkdownViewMode::Preview
+                        && let Some(tab) = view
+                            .center_tabs
+                            .files
+                            .iter_mut()
+                            .find(|t| t.rel_path == rel_key)
+                        && let crate::views::project_files::FileViewerContent::Text {
+                            lines,
+                            syntax_lines,
+                            ..
+                        } = &mut tab.content
+                    {
+                        lines.clear();
+                        lines.shrink_to_fit();
+                        *syntax_lines = HighlightedLines::default();
                     }
                     view.notify_file_editor(cx);
                 });
@@ -1991,6 +2024,10 @@ impl GraftWindow {
                 } else {
                     None
                 };
+                if !self.file_editor.dirty && self.file_editor.editor.is_some() {
+                    self.file_editor.release_editor();
+                    crate::workbench::trim_os_working_set();
+                }
                 self.ensure_project_markdown_preview(rel_path, live_src, cx);
             }
             crate::views::markdown::MarkdownViewMode::Split => {
@@ -2022,6 +2059,7 @@ impl GraftWindow {
             }
             crate::views::markdown::MarkdownViewMode::Source => {
                 self.evict_all_markdown_images(cx);
+                self.sync_file_editor_for_view(rel_path, window, cx);
             }
         }
         self.notify_file_editor(cx);
@@ -2234,8 +2272,11 @@ impl GraftWindow {
     /// Immediately release Rich Diff parsed docs, caches, and GPU images.
     pub(crate) fn clear_diff_markdown_rich(&mut self, cx: &mut Context<Self>) {
         self.diff_data.markdown_rich_seq = self.diff_data.markdown_rich_seq.wrapping_add(1);
-        self.diff_data.markdown_rich_diff = None;
+        let had_rich = self.diff_data.markdown_rich_diff.take().is_some();
         self.evict_all_markdown_images(cx);
+        if had_rich {
+            crate::workbench::trim_os_working_set();
+        }
     }
 
     /// Parse old/new Markdown buffers for the active Diff source on `bg_rt` and compute Rich Diff.

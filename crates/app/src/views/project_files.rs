@@ -1169,6 +1169,13 @@ impl GraftWindow {
         if is_large_tab {
             return;
         }
+        // Skip full-file git gutter diffing when viewing a Markdown file in Preview mode
+        // (no source gutter is rendered in Preview).
+        if graft_markdown::is_markdown_path(&rel_path)
+            && self.state.markdown_view_mode == crate::views::markdown::MarkdownViewMode::Preview
+        {
+            return;
+        }
         let repo = self.active_repo_path();
         if std::fs::metadata(repo.join(&rel_path))
             .map(|m| m.len())
@@ -1778,6 +1785,13 @@ impl GraftWindow {
                 t.rel_path == rel_path && matches!(t.content, FileViewerContent::Text { .. })
             });
         if !is_text_tab {
+            return;
+        }
+        // Never eagerly mount `IntCodeEditor` (Rope + full-file syntax highlighter) for Markdown
+        // files viewed in `Preview` mode — keeps 1–2 MiB Markdown previews ~30 MiB lighter.
+        if graft_markdown::is_markdown_path(rel_path)
+            && self.state.markdown_view_mode == crate::views::markdown::MarkdownViewMode::Preview
+        {
             return;
         }
         let root = self.active_repo_path();

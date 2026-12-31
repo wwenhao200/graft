@@ -3673,6 +3673,475 @@ pub fn max_workers() -> usize {
                             ));
                         }
 
+                        // 21. Native Markdown Preview (`Source | Split | Preview`, TOC, local PNG,
+                        //     checkbox toggle, 1 MiB 2,500+ block doc) + Rich Diff (SBS & Unified)
+                        //     + Revision Browser `.md` Preview + Hard 30 MiB RSS Gate.
+                        {
+                            use std::fmt::Write as _;
+                            let docs_dir = active_repo.join("docs");
+                            fs::create_dir_all(&docs_dir)?;
+
+                            // 21.1 Generate real 128x128 local PNG fixture (`docs/sample.png`).
+                            let sample_png = docs_dir.join("sample.png");
+                            let png_img = image::RgbaImage::from_pixel(
+                                128,
+                                128,
+                                image::Rgba([53, 116, 240, 255]),
+                            );
+                            png_img.save(&sample_png)?;
+
+                            // 21.2 Rich GFM guide (`docs/guide.md`).
+                            let guide_md = "\
+# Graft Markdown Guide
+
+## Overview
+
+A paragraph with **bold**, *italic*, `inline_code`, and [Details](#details-section).
+
+![Sample Diagram](sample.png)
+
+> [!NOTE]
+> Native GPUI Markdown preview with zero WebView overhead.
+
+- [ ] Verify checkbox toggle
+- [x] Already done task
+
+| Column A | Column B | Column C |
+| :--- | :---: | ---: |
+| left | center | 42 |
+
+```rust
+fn verify_markdown() -> bool {
+    true
+}
+```
+
+### Details Section
+
+<details>
+<summary>Expandable Notes</summary>
+
+Hidden detail paragraph inside details block.
+
+</details>
+";
+                            fs::write(docs_dir.join("guide.md"), guide_md)?;
+
+                            // Clean up Scenario 20's intentional merge conflict state before committing README.md.
+                            let _ = std::process::Command::new("git")
+                                .current_dir(&active_repo)
+                                .env("LC_ALL", "C")
+                                .args(["merge", "--abort"])
+                                .output();
+
+                            // 21.3 Ensure tracked `README.md` exists and has working-tree edits.
+                            let readme_path = active_repo.join("README.md");
+                            if !readme_path.exists() {
+                                fs::write(
+                                    &readme_path,
+                                    "# Fixture Repo\n\nOriginal overview paragraph.\n\n## Removed Section\n\nWill be deleted.\n",
+                                )?;
+                                let st = std::process::Command::new("git")
+                                    .current_dir(&active_repo)
+                                    .env("LC_ALL", "C")
+                                    .args(["add", "README.md"])
+                                    .status()?;
+                                if !st.success() {
+                                    return Err(anyhow!("git add README.md failed"));
+                                }
+                                let st = std::process::Command::new("git")
+                                    .current_dir(&active_repo)
+                                    .env("LC_ALL", "C")
+                                    .args(["commit", "-m", "fixture: add README.md"])
+                                    .status()?;
+                                if !st.success() {
+                                    return Err(anyhow!("git commit README.md failed"));
+                                }
+                            }
+                            fs::write(
+                                &readme_path,
+                                "# Fixture Repo\n\nUpdated overview paragraph with **Rich Diff** verification.\n\n## Added Section\n\nBrand new section added in working tree.\n",
+                            )?;
+
+                            // 21.4 Generate 1 MiB Markdown spec (> 2,500 blocks > SHED_BLOCKS).
+                            let mut big_md = String::with_capacity(1024 * 1024 + 8192);
+                            let mut sec = 0usize;
+                            while big_md.len() < 1024 * 1024 {
+                                writeln!(big_md, "## Spec Section {sec}\n")?;
+                                writeln!(
+                                    big_md,
+                                    "Section `{sec}` covers **virtualized GPUI list rendering**, recursive vector shrinking, content-addressed Rich Diff alignment, and sliding-window cache shedding for large technical specifications so memory remains tightly bounded across Windows and macOS workstations.\n"
+                                )?;
+                                writeln!(
+                                    big_md,
+                                    "- Item {sec}.1: virtualize top-level blocks with GPUI variable-height list\n- [x] Item {sec}.2: evict off-screen images and derived syntax caches cleanly\n"
+                                )?;
+                                if sec.is_multiple_of(4) {
+                                    writeln!(
+                                        big_md,
+                                        "```rust\nfn spec_{sec}(v: usize) -> usize {{\n    let clamped = v.min(1024);\n    clamped.saturating_add({sec})\n}}\n```\n"
+                                    )?;
+                                }
+                                sec += 1;
+                            }
+                            fs::write(docs_dir.join("large_spec.md"), big_md)?;
+                        }
+
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.close_all_center_tabs(cx);
+                                v.state.markdown_view_mode =
+                                    crate::views::markdown::MarkdownViewMode::Preview;
+                                v.reload_active_worktree_status(cx);
+                            });
+                            dispatch_move(window, cx, 700.0, 260.0);
+                        })?;
+                        settle(260, cx).await;
+                        crate::workbench::reclaim_diff_and_os_heap();
+                        handle.update(cx, |_, window, cx| {
+                            dispatch_move(window, cx, 700.0, 260.0);
+                        })?;
+                        settle(120, cx).await;
+
+                        let md_baseline_rss_mb =
+                            graft_observability::memory::sample_process_rss_mb();
+                        let mut md_peak_rss_mb = md_baseline_rss_mb;
+                        let mut record_md_rss = |label: &'static str| {
+                            let cur = graft_observability::memory::sample_process_rss_mb();
+                            tracing::info!(step = label, rss_mb = cur, "Scenario 21 RSS sample");
+                            if cur > md_peak_rss_mb {
+                                md_peak_rss_mb = cur;
+                            }
+                        };
+
+                        // 21a. Open `docs/guide.md` in default Preview mode, verify TOC, local PNG,
+                        //      checkbox toggle, Split live re-parse, and Source toggle.
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_project_file_tab("docs/guide.md".to_string(), cx);
+                            });
+                        })?;
+                        for _ in 0..30 {
+                            settle(80, cx).await;
+                            let ready = handle.update(cx, |_, _, cx| {
+                                view_task
+                                    .read(cx)
+                                    .markdown_previews
+                                    .contains_key("docs/guide.md")
+                            })?;
+                            if ready {
+                                break;
+                            }
+                        }
+                        settle(160, cx).await;
+                        record_md_rss("21a_guide_preview");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                if v.state.markdown_view_mode
+                                    != crate::views::markdown::MarkdownViewMode::Preview
+                                {
+                                    return Err(anyhow!(
+                                        "docs/guide.md did not open in default Preview mode"
+                                    ));
+                                }
+                                let st = v
+                                    .markdown_previews
+                                    .get("docs/guide.md")
+                                    .ok_or_else(|| anyhow!("missing MarkdownPreviewState for docs/guide.md"))?;
+                                if st.doc.toc.len() < 3 {
+                                    return Err(anyhow!(
+                                        "expected >= 3 TOC entries in docs/guide.md, got {}",
+                                        st.doc.toc.len()
+                                    ));
+                                }
+                                let cb_off = st
+                                    .doc
+                                    .blocks
+                                    .iter()
+                                    .find_map(|b| match b {
+                                        graft_markdown::MdBlock::List { items, .. } => items
+                                            .iter()
+                                            .find_map(|it| it.checkbox_byte_offset),
+                                        _ => None,
+                                    })
+                                    .ok_or_else(|| anyhow!("missing task checkbox byte offset"))?;
+                                v.toggle_markdown_toc(
+                                    &crate::views::markdown::render::MarkdownPreviewOwner::ProjectFile(
+                                        "docs/guide.md".to_string(),
+                                    ),
+                                    cx,
+                                );
+                                if let Some(st2) = v.markdown_previews.get("docs/guide.md") {
+                                    st2.jump_to_slug("details-section");
+                                }
+                                v.toggle_markdown_task_checkbox("docs/guide.md", cb_off, window, cx);
+                                Ok(())
+                            })?;
+                            dispatch_move(window, cx, 720.0, 280.0);
+                            dispatch_scroll(window, cx, 720.0, 280.0, 0.0, -160.0);
+                            Ok::<_, anyhow::Error>(())
+                        })??;
+                        settle(200, cx).await;
+                        record_md_rss("21a_guide_checkbox_toc");
+
+                        // Verify checkbox write-through persisted `[x] Verify checkbox toggle`.
+                        {
+                            let disk_guide = fs::read_to_string(active_repo.join("docs/guide.md"))?;
+                            if !disk_guide.contains("- [x] Verify checkbox toggle") {
+                                return Err(anyhow!(
+                                    "Markdown Preview checkbox toggle did not write through to docs/guide.md"
+                                ));
+                            }
+                        }
+
+                        // Switch to Split mode -> type live edit -> verify debounced preview updates -> discard & switch Source -> Preview.
+                        let split_editor = handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_project_markdown_mode(
+                                    "docs/guide.md",
+                                    crate::views::markdown::MarkdownViewMode::Split,
+                                    window,
+                                    cx,
+                                );
+                                v.file_editor.editor.clone()
+                            })
+                        })?;
+                        if let Some(ed) = split_editor {
+                            handle.update(cx, |_, window, cx| {
+                                ed.update(cx, |inp, cx| {
+                                    inp.insert(
+                                        "\n## Split Live Heading\n\nLive split body.\n",
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })?;
+                        }
+                        settle(260, cx).await;
+                        record_md_rss("21a_guide_split_live");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                let has_live = v
+                                    .markdown_previews
+                                    .get("docs/guide.md")
+                                    .is_some_and(|st| {
+                                        st.doc
+                                            .toc
+                                            .iter()
+                                            .any(|e| e.title.contains("Split Live Heading"))
+                                    });
+                                if !has_live {
+                                    return Err(anyhow!(
+                                        "Split mode live edit did not update MarkdownPreviewState"
+                                    ));
+                                }
+                                // Discard unsaved edit cleanly before switching modes.
+                                v.exit_file_edit_mode(cx);
+                                v.set_project_markdown_mode(
+                                    "docs/guide.md",
+                                    crate::views::markdown::MarkdownViewMode::Source,
+                                    window,
+                                    cx,
+                                );
+                                v.set_project_markdown_mode(
+                                    "docs/guide.md",
+                                    crate::views::markdown::MarkdownViewMode::Preview,
+                                    window,
+                                    cx,
+                                );
+                                Ok(())
+                            })?;
+                            dispatch_move(window, cx, 720.0, 300.0);
+                            Ok::<_, anyhow::Error>(())
+                        })??;
+                        settle(120, cx).await;
+
+                        // 21b. Open modified `README.md` in Diff -> Rich Diff (Side-by-Side & Unified)
+                        //      -> switch back to Code Diff and verify hunk staging still works.
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_working_diff_tab("README.md".to_string(), cx);
+                                v.select_working_file(
+                                    "README.md".to_string(),
+                                    DiffStagedScope::Unstaged,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        })?;
+                        settle(320, cx).await;
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.set_diff_markdown_mode(
+                                    crate::views::markdown::DiffMarkdownMode::Rich,
+                                    cx,
+                                );
+                            });
+                        })?;
+                        for _ in 0..30 {
+                            settle(60, cx).await;
+                            let ready = handle.update(cx, |_, _, cx| {
+                                view_task.read(cx).diff_data.markdown_rich_diff.is_some()
+                            })?;
+                            if ready {
+                                break;
+                            }
+                        }
+                        record_md_rss("21b_rich_diff_sbs");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                let rich = v
+                                    .diff_data
+                                    .markdown_rich_diff
+                                    .as_ref()
+                                    .ok_or_else(|| anyhow!("README.md Rich Diff did not load"))?;
+                                if rich.rows.is_empty() {
+                                    return Err(anyhow!("README.md Rich Diff rows were empty"));
+                                }
+                                v.diff_opts.view_mode = DiffViewMode::Unified;
+                                cx.notify();
+                                Ok(())
+                            })?;
+                            dispatch_move(window, cx, 960.0, 320.0);
+                            dispatch_scroll(window, cx, 960.0, 320.0, 0.0, -180.0);
+                            Ok::<_, anyhow::Error>(())
+                        })??;
+                        settle(120, cx).await;
+                        record_md_rss("21b_rich_diff_unified");
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                v.diff_opts.view_mode = DiffViewMode::SideBySide;
+                                v.set_diff_markdown_mode(
+                                    crate::views::markdown::DiffMarkdownMode::Code,
+                                    cx,
+                                );
+                                if v.diff_data.markdown_rich_diff.is_some() {
+                                    return Err(anyhow!(
+                                        "Switching back to Code Diff must drop markdown_rich_diff"
+                                    ));
+                                }
+                                v.action_stage_hunk_by_idx(0, cx);
+                                Ok(())
+                            })
+                        })??;
+                        settle(260, cx).await;
+
+                        // 21c. Open `1 MiB` `docs/large_spec.md` (> 2,500 blocks > SHED_BLOCKS),
+                        //      sweep real ScrollWheel top/middle/bottom, close all tabs, verify cleanup.
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.open_project_file_tab("docs/large_spec.md".to_string(), cx);
+                            });
+                        })?;
+                        for _ in 0..40 {
+                            settle(80, cx).await;
+                            let ready = handle.update(cx, |_, _, cx| {
+                                view_task
+                                    .read(cx)
+                                    .markdown_previews
+                                    .contains_key("docs/large_spec.md")
+                            })?;
+                            if ready {
+                                break;
+                            }
+                        }
+                        record_md_rss("21c_large_spec_loaded");
+                        handle.update(cx, |_, window, cx| {
+                            view_task.update(cx, |v, _| -> anyhow::Result<()> {
+                                let blocks = v
+                                    .markdown_previews
+                                    .get("docs/large_spec.md")
+                                    .map(|s| s.doc.blocks.len())
+                                    .unwrap_or(0);
+                                if blocks <= graft_markdown::SHED_BLOCKS {
+                                    return Err(anyhow!(
+                                        "docs/large_spec.md expected > SHED_BLOCKS, got {blocks}"
+                                    ));
+                                }
+                                Ok(())
+                            })?;
+                            dispatch_move(window, cx, 720.0, 320.0);
+                            dispatch_scroll(window, cx, 720.0, 320.0, 0.0, -480.0);
+                            dispatch_scroll(window, cx, 720.0, 320.0, 0.0, -480.0);
+                            dispatch_scroll(window, cx, 720.0, 320.0, 0.0, 480.0);
+                            Ok::<_, anyhow::Error>(())
+                        })??;
+                        settle(120, cx).await;
+                        record_md_rss("21c_large_spec_scrolled");
+
+                        // 21d. Revision Browser `.md` Preview check.
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.action_show_repo_at_revision("HEAD".to_string(), cx);
+                            });
+                        })?;
+                        for _ in 0..25 {
+                            settle(80, cx).await;
+                            let ready = handle.update(cx, |_, _, cx| {
+                                view_task.read(cx).modals.revision_browser.is_some()
+                            })?;
+                            if ready {
+                                break;
+                            }
+                        }
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| {
+                                v.select_revision_browser_file("README.md".to_string(), cx);
+                            });
+                        })?;
+                        settle(220, cx).await;
+                        record_md_rss("21d_revision_browser_md");
+                        handle.update(cx, |_, _, cx| {
+                            view_task.update(cx, |v, cx| -> anyhow::Result<()> {
+                                let has_rb_md = v
+                                    .modals
+                                    .revision_browser
+                                    .as_ref()
+                                    .and_then(|rb| rb.markdown_preview.as_ref())
+                                    .is_some();
+                                if !has_rb_md {
+                                    return Err(anyhow!(
+                                        "Revision Browser did not populate Markdown preview for README.md"
+                                    ));
+                                }
+                                v.modals.revision_browser = None;
+                                v.close_all_center_tabs(cx);
+                                v.evict_all_markdown_images(cx);
+                                let retained_imgs = v.markdown_image_cache.borrow().ready_count();
+                                if retained_imgs != 0 {
+                                    return Err(anyhow!(
+                                        "Expected 0 retained Markdown images after close, got {retained_imgs}"
+                                    ));
+                                }
+                                Ok(())
+                            })
+                        })??;
+                        settle(120, cx).await;
+                        crate::workbench::reclaim_diff_and_os_heap();
+                        settle(120, cx).await;
+
+                        let md_final_rss_mb =
+                            graft_observability::memory::sample_process_rss_mb();
+                        let md_peak_delta_mb = md_peak_rss_mb.saturating_sub(md_baseline_rss_mb);
+                        tracing::info!(
+                            baseline_rss_mb = md_baseline_rss_mb,
+                            peak_rss_mb = md_peak_rss_mb,
+                            peak_delta_mb = md_peak_delta_mb,
+                            final_rss_mb = md_final_rss_mb,
+                            final_ceiling_mb,
+                            "Scenario 21 Markdown Preview & Rich Diff RSS gate"
+                        );
+                        if md_peak_delta_mb > 30 {
+                            return Err(anyhow!(
+                                "Scenario 21 Markdown peak RSS delta {md_peak_delta_mb} MiB exceeded 30 MiB ceiling (baseline={md_baseline_rss_mb}, peak={md_peak_rss_mb})"
+                            ));
+                        }
+                        if md_final_rss_mb > final_ceiling_mb {
+                            return Err(anyhow!(
+                                "Scenario 21 post-close RSS {md_final_rss_mb} MiB exceeded {final_ceiling_mb} MiB ceiling"
+                            ));
+                        }
+
                         Ok(())
                     }
                     .await;
@@ -3913,6 +4382,28 @@ mod tests {
             large_file_code.contains("\"large-file-vlist\"")
                 && large_file_code.contains("IntScrollbar::vertical"),
             "large_file.rs must render via virtualized uniform_list(\"large-file-vlist\") + IntScrollbar::vertical"
+        );
+
+        // 2c. Markdown architecture guardrails (zero WebView, default-features = false on pulldown-cmark,
+        //     GPUI variable-height list() virtualization + IntScrollbar::vertical).
+        let md_cargo = fs::read_to_string(workspace_root.join("crates/markdown/Cargo.toml"))
+            .expect("read markdown Cargo.toml");
+        assert!(
+            md_cargo.contains("default-features = false"),
+            "crates/markdown/Cargo.toml must disable pulldown-cmark default features"
+        );
+        for forbidden in ["wry", "webkit", "cef", "chromium", "tauri", "tao"] {
+            assert!(
+                !md_cargo.contains(forbidden),
+                "crates/markdown/Cargo.toml must never depend on WebView crate `{forbidden}`"
+            );
+        }
+        let md_render = fs::read_to_string(views_dir.join("markdown/render.rs"))
+            .expect("read markdown/render.rs");
+        let md_render_code = strip_test_module(&md_render);
+        assert!(
+            md_render_code.contains("list(") && md_render_code.contains("IntScrollbar::vertical"),
+            "markdown/render.rs must virtualize top-level blocks with GPUI `list(` + `IntScrollbar::vertical`"
         );
 
         // 3. Verify every `"icons/...svg"` literal referenced in any crate resolves via GraftAssets.
