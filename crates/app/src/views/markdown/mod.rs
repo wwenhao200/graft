@@ -38,6 +38,8 @@ pub struct MarkdownPreviewState {
     pub expanded_details: HashSet<usize>,
     pub toc_open: bool,
     pub last_visible_range: Cell<(usize, usize)>,
+    pub rendered_top_ix: Cell<usize>,
+    pub rendered_block_range: Cell<(usize, usize)>,
     pub search_query: String,
     pub search_matches: Vec<usize>,
     pub active_search_match: usize,
@@ -54,6 +56,8 @@ impl MarkdownPreviewState {
             expanded_details: HashSet::new(),
             toc_open: false,
             last_visible_range: Cell::new((0, 0)),
+            rendered_top_ix: Cell::new(0),
+            rendered_block_range: Cell::new((0, 0)),
             search_query: String::new(),
             search_matches: Vec::new(),
             active_search_match: 0,
@@ -213,6 +217,8 @@ pub struct MarkdownRichDiffState {
     pub code_hl_cache: RefCell<HashMap<u64, Arc<HighlightedLines>>>,
     pub expanded_details: HashSet<(bool, usize)>,
     pub last_visible_range: Cell<(usize, usize)>,
+    pub rendered_top_ix: Cell<usize>,
+    pub rendered_row_range: Cell<(usize, usize)>,
 }
 
 impl MarkdownRichDiffState {
@@ -241,6 +247,8 @@ impl MarkdownRichDiffState {
             code_hl_cache: RefCell::new(HashMap::new()),
             expanded_details: HashSet::new(),
             last_visible_range: Cell::new((0, 0)),
+            rendered_top_ix: Cell::new(0),
+            rendered_row_range: Cell::new((0, 0)),
         }
     }
 

@@ -459,6 +459,12 @@ pub(crate) struct DiffViewerPane {
     host: WeakEntity<GraftWindow>,
     show_commit_details: bool,
     detached_scroll_handle: Option<ScrollHandle>,
+    /// Per-pane measured logical widths (px) of the left and right Side-by-Side code viewports
+    /// so Main Window and `DetachedDiffWindow` never ping-pong `window.refresh()`.
+    code_viewport_widths: (
+        std::rc::Rc<std::cell::Cell<f32>>,
+        std::rc::Rc<std::cell::Cell<f32>>,
+    ),
     _host_sub: Subscription,
 }
 
@@ -473,6 +479,10 @@ impl DiffViewerPane {
             host: host.downgrade(),
             show_commit_details,
             detached_scroll_handle: None,
+            code_viewport_widths: (
+                std::rc::Rc::new(std::cell::Cell::new(0.0)),
+                std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            ),
             _host_sub: host_sub,
         }
     }
@@ -485,6 +495,10 @@ impl DiffViewerPane {
             host: host.downgrade(),
             show_commit_details: false,
             detached_scroll_handle: Some(ScrollHandle::new()),
+            code_viewport_widths: (
+                std::rc::Rc::new(std::cell::Cell::new(0.0)),
+                std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            ),
             _host_sub: host_sub,
         }
     }
@@ -499,6 +513,10 @@ impl Render for DiffViewerPane {
         let p = IntUiPalette::from_theme(Theme::global(cx));
         let show_commit_details = self.show_commit_details;
         let detached_scroll = self.detached_scroll_handle.clone();
+        let pane_widths = (
+            self.code_viewport_widths.0.clone(),
+            self.code_viewport_widths.1.clone(),
+        );
         let (content, detail) = host.update(cx, |host, host_cx| {
             let hunks = match &host.diff_data.content {
                 crate::workbench::DiffContent::Hunks(h) => h.len(),
@@ -510,6 +528,7 @@ impl Render for DiffViewerPane {
                     &p,
                     show_commit_details,
                     detached_scroll.as_ref(),
+                    &pane_widths,
                     host_cx,
                 ),
                 detail,
@@ -1686,6 +1705,10 @@ impl GraftWindow {
         p: &IntUiPalette,
         show_commit_inspector: bool,
         detached_scroll_handle: Option<&ScrollHandle>,
+        pane_widths: &(
+            std::rc::Rc<std::cell::Cell<f32>>,
+            std::rc::Rc<std::cell::Cell<f32>>,
+        ),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
@@ -1859,7 +1882,7 @@ impl GraftWindow {
                         self.render_side_by_side_editable_right(hunks, p, cx)
                             .into_any_element()
                     } else {
-                        self.render_side_by_side_hunks(hunks, p, cx)
+                        self.render_side_by_side_hunks(hunks, pane_widths, p, cx)
                             .into_any_element()
                     }
                 }
@@ -3340,6 +3363,20 @@ impl GraftWindow {
             })
         };
 
+        let is_rich_md_diff = self.diff_data.markdown_mode
+            == crate::views::markdown::DiffMarkdownMode::Rich
+            && self.diff_data.large_diff_meta.is_none()
+            && !matches!(
+                self.diff_data.content,
+                DiffContent::Binary | DiffContent::LfsPointer
+            )
+            && match &self.diff_data.source {
+                DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                    graft_markdown::is_markdown_path(path)
+                }
+                DiffSource::None => false,
+            };
+
         div()
             .id("diff-pane-root")
             .relative()
@@ -3384,21 +3421,7 @@ impl GraftWindow {
                                     .h_full()
                                     .child(cont)
                                     .into_any_element()
-                            } else if self.diff_data.markdown_mode
-                                == crate::views::markdown::DiffMarkdownMode::Rich
-                                && self.diff_data.large_diff_meta.is_none()
-                                && !matches!(
-                                    self.diff_data.content,
-                                    DiffContent::Binary | DiffContent::LfsPointer
-                                )
-                                && match &self.diff_data.source {
-                                    DiffSource::WorkingFile { path, .. }
-                                    | DiffSource::CommitFile { path, .. } => {
-                                        graft_markdown::is_markdown_path(path)
-                                    }
-                                    DiffSource::None => false,
-                                }
-                            {
+                            } else if is_rich_md_diff {
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -3447,7 +3470,8 @@ impl GraftWindow {
                             .when(
                                 !overview_markers.is_empty()
                                     && !is_right_editing
-                                    && !is_continuous_active,
+                                    && !is_continuous_active
+                                    && !is_rich_md_diff,
                                 |el| el.child(render_overview_stripe(overview_markers)),
                             ),
                     )
@@ -3455,10 +3479,11 @@ impl GraftWindow {
                         if self.diff_opts.view_mode == DiffViewMode::SideBySide
                             && !is_right_editing
                             && !is_continuous_active
+                            && !is_rich_md_diff
                         {
                             match &self.diff_data.content {
                                 DiffContent::Hunks(hunks) => {
-                                    self.render_sbs_hscroll_bar(hunks, p, cx)
+                                    self.render_sbs_hscroll_bar(hunks, pane_widths, p, cx)
                                 }
                                 _ => {
                                     self.diff_viewport

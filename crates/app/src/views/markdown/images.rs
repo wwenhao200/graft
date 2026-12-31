@@ -321,6 +321,15 @@ pub fn resolve_markdown_working_asset(
     if !canon_target.starts_with(&canon_root) {
         return Err(format!("Symlink escape outside repository blocked: {rel}"));
     }
+    if let Ok(rel_canon) = canon_target.strip_prefix(&canon_root)
+        && rel_canon.components().any(|c| {
+            matches!(c, Component::Normal(seg) if seg.to_string_lossy().eq_ignore_ascii_case(".git"))
+        })
+    {
+        return Err(format!(
+            "Symlink target inside .git directory is blocked: {rel}"
+        ));
+    }
     Ok((rel, full))
 }
 

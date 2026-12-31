@@ -335,10 +335,17 @@ impl GraftWindow {
         }
     }
 
-    fn sbs_pane_viewport_widths(&self, p: &IntUiPalette) -> (f32, f32) {
+    fn sbs_pane_viewport_widths(
+        &self,
+        pane_widths: &(
+            std::rc::Rc<std::cell::Cell<f32>>,
+            std::rc::Rc<std::cell::Cell<f32>>,
+        ),
+        p: &IntUiPalette,
+    ) -> (f32, f32) {
         let fallback = p.code_s_f32(360.0);
-        let left_w = self.diff_viewport.left_code_viewport_w.get();
-        let right_w = self.diff_viewport.right_code_viewport_w.get();
+        let left_w = pane_widths.0.get();
+        let right_w = pane_widths.1.get();
         (
             if left_w > 40.0 { left_w } else { fallback },
             if right_w > 40.0 { right_w } else { fallback },
@@ -351,6 +358,10 @@ impl GraftWindow {
     pub(super) fn render_side_by_side_hunks(
         &self,
         hunks: &[DiffHunk],
+        pane_widths: &(
+            std::rc::Rc<std::cell::Cell<f32>>,
+            std::rc::Rc<std::cell::Cell<f32>>,
+        ),
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -379,7 +390,7 @@ impl GraftWindow {
         } else {
             compute_sbs_content_widths(hunks, p)
         };
-        let (left_pane_w, right_pane_w) = self.sbs_pane_viewport_widths(p);
+        let (left_pane_w, right_pane_w) = self.sbs_pane_viewport_widths(pane_widths, p);
         let max_left_scroll = if self.diff_opts.soft_wrap {
             0.0
         } else {
@@ -1013,8 +1024,7 @@ impl GraftWindow {
                                     .h_full()
                                     .overflow_hidden()
                                     .when(hunk_idx == 0, |el| {
-                                        let width_cell =
-                                            self.diff_viewport.left_code_viewport_w.clone();
+                                        let width_cell = pane_widths.0.clone();
                                         el.child(
                                             div()
                                                 .absolute()
@@ -1192,8 +1202,7 @@ impl GraftWindow {
                                     .h_full()
                                     .overflow_hidden()
                                     .when(hunk_idx == 0, |el| {
-                                        let width_cell =
-                                            self.diff_viewport.right_code_viewport_w.clone();
+                                        let width_cell = pane_widths.1.clone();
                                         el.child(
                                             div()
                                                 .absolute()
@@ -1447,6 +1456,10 @@ impl GraftWindow {
     pub(super) fn render_sbs_hscroll_bar(
         &self,
         hunks: &[DiffHunk],
+        pane_widths: &(
+            std::rc::Rc<std::cell::Cell<f32>>,
+            std::rc::Rc<std::cell::Cell<f32>>,
+        ),
         p: &IntUiPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1464,7 +1477,7 @@ impl GraftWindow {
             } else {
                 compute_sbs_content_widths(hunks, p)
             };
-        let (left_pane_w, right_pane_w) = self.sbs_pane_viewport_widths(p);
+        let (left_pane_w, right_pane_w) = self.sbs_pane_viewport_widths(pane_widths, p);
         let max_left = (left_content_w - left_pane_w).max(0.0);
         let max_right = (right_content_w - right_pane_w).max(0.0);
         if max_left <= 1.0 && max_right <= 1.0 {

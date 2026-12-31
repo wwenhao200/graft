@@ -1125,9 +1125,6 @@ pub(crate) struct DiffViewportState {
     pub(crate) left_code_origin_y: Rc<Cell<f32>>,
     pub(crate) right_code_origin_x: Rc<Cell<f32>>,
     pub(crate) unified_code_origin_x: Rc<Cell<f32>>,
-    /// Measured logical widths (px) of the left and right Side-by-Side Diff code viewports.
-    pub(crate) left_code_viewport_w: Rc<Cell<f32>>,
-    pub(crate) right_code_viewport_w: Rc<Cell<f32>>,
     /// Last painted window-space bounds of `#sbs-hscroll-bar` for layout verification.
     pub(crate) last_hscroll_bar_bounds: Rc<Cell<gpui_kit::Bounds<gpui_kit::Pixels>>>,
     /// Selected text in the Diff header (commit hash / relative path) for quick `Ctrl+C` copy.
@@ -1148,8 +1145,6 @@ impl DiffViewportState {
             left_code_origin_y: Rc::new(Cell::new(0.0)),
             right_code_origin_x: Rc::new(Cell::new(0.0)),
             unified_code_origin_x: Rc::new(Cell::new(0.0)),
-            left_code_viewport_w: Rc::new(Cell::new(0.0)),
-            right_code_viewport_w: Rc::new(Cell::new(0.0)),
             last_hscroll_bar_bounds: Rc::new(Cell::new(gpui_kit::Bounds::default())),
             selected_header_text: None,
         }

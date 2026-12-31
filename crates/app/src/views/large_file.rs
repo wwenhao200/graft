@@ -326,7 +326,7 @@ impl LargeFileEditorView {
 
     fn sync_scroll_to_cursor(&self, cx: &mut Context<Self>) {
         let target_line = {
-            let Ok(guard) = self.handle.inner.lock() else {
+            let Ok(guard) = self.handle.inner.try_lock() else {
                 return;
             };
             guard
@@ -374,7 +374,7 @@ impl LargeFileEditorView {
             None
         };
 
-        if let Ok(mut guard) = self.handle.inner.lock() {
+        if let Ok(mut guard) = self.handle.inner.try_lock() {
             let LargeFileInner {
                 text: Some(lt),
                 editor_state,
@@ -459,6 +459,8 @@ impl LargeFileEditorView {
                 let (ln, _) = lt.char_to_line_col(editor_state.cursor);
                 *selected_line = Some(ln + 1);
             }
+        } else {
+            handled = false;
         }
 
         if let Some(text) = copied_text {
@@ -493,7 +495,7 @@ impl EntityInputHandler for LargeFileEditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let guard = self.handle.inner.lock().ok()?;
+        let guard = self.handle.inner.try_lock().ok()?;
         let lt = guard.text.as_ref()?;
         let total = lt.total_chars();
         let s = range_utf16.start.min(total);
@@ -508,7 +510,7 @@ impl EntityInputHandler for LargeFileEditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let guard = self.handle.inner.lock().ok()?;
+        let guard = self.handle.inner.try_lock().ok()?;
         let sel = guard.editor_state.selection_range();
         let reversed = guard
             .editor_state
@@ -525,12 +527,12 @@ impl EntityInputHandler for LargeFileEditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        let guard = self.handle.inner.lock().ok()?;
+        let guard = self.handle.inner.try_lock().ok()?;
         guard.editor_state.marked_range.clone()
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(mut guard) = self.handle.inner.lock() {
+        if let Ok(mut guard) = self.handle.inner.try_lock() {
             guard.editor_state.marked_range = None;
         }
         self.notify_host(cx);
@@ -543,7 +545,7 @@ impl EntityInputHandler for LargeFileEditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(mut guard) = self.handle.inner.lock() {
+        if let Ok(mut guard) = self.handle.inner.try_lock() {
             let LargeFileInner {
                 text: Some(lt),
                 editor_state,
@@ -571,7 +573,7 @@ impl EntityInputHandler for LargeFileEditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(mut guard) = self.handle.inner.lock() {
+        if let Ok(mut guard) = self.handle.inner.try_lock() {
             let LargeFileInner {
                 text: Some(lt),
                 editor_state,
@@ -618,7 +620,7 @@ impl EntityInputHandler for LargeFileEditorView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let guard = self.handle.inner.lock().ok()?;
+        let guard = self.handle.inner.try_lock().ok()?;
         Some(guard.editor_state.cursor)
     }
 }
@@ -851,7 +853,7 @@ impl LargeFileTabHandle {
 
     pub(crate) fn cancel_background_work(&self) {
         self.progress.cancel();
-        if let Ok(mut guard) = self.inner.lock()
+        if let Ok(mut guard) = self.inner.try_lock()
             && let Some(sh) = guard.search_handle.take()
         {
             sh.cancel();
@@ -1025,7 +1027,7 @@ impl GraftWindow {
         };
 
         let snapshot = {
-            let Ok(mut guard) = handle.inner.lock() else {
+            let Ok(mut guard) = handle.inner.try_lock() else {
                 return;
             };
             if let Some(prev) = guard.search_handle.take() {
@@ -1050,8 +1052,11 @@ impl GraftWindow {
             let _ = wake_tx.send(());
         });
 
-        if let Ok(mut guard) = handle.inner.lock() {
+        if let Ok(mut guard) = handle.inner.try_lock() {
             guard.search_handle = Some(search_handle);
+        } else {
+            search_handle.cancel();
+            return;
         }
 
         let handle_ui = Arc::clone(&handle);
@@ -1076,7 +1081,7 @@ impl GraftWindow {
                         jumped_first = true;
                         view.large_scroll_handle_for(&rel_ui)
                             .scroll_to_item(ln, ScrollStrategy::Center);
-                        if let Ok(mut g) = handle_ui.inner.lock() {
+                        if let Ok(mut g) = handle_ui.inner.try_lock() {
                             g.selected_line = Some(ln + 1);
                         }
                     }
@@ -1124,7 +1129,7 @@ impl GraftWindow {
             return;
         }
         let len = prog.matches.len() as isize;
-        let next_idx = if let Ok(mut guard) = handle.inner.lock() {
+        let next_idx = if let Ok(mut guard) = handle.inner.try_lock() {
             let cur = (guard.search_match_idx % prog.matches.len()) as isize;
             let next = (cur + delta).rem_euclid(len) as usize;
             guard.search_match_idx = next;
@@ -1296,19 +1301,24 @@ impl GraftWindow {
         else {
             return;
         };
-        if !handle.is_indexed() || handle.readonly_reason().is_some() {
+        if !handle.is_indexed()
+            || handle.readonly_reason().is_some()
+            || handle.saving.load(std::sync::atomic::Ordering::Acquire)
+        {
             return;
         }
-        if let Ok(mut g) = handle.inner.lock() {
-            g.edit_mode = true;
-            let cursor_init = g.text.as_ref().map(|lt| {
-                let target_line = g.selected_line.unwrap_or(1).saturating_sub(1);
-                (lt.line_to_char(target_line), lt.total_chars())
-            });
-            if let Some((char_pos, total_chars)) = cursor_init {
-                g.editor_state.set_cursor(char_pos, total_chars, false);
-            }
+        let Ok(mut g) = handle.inner.try_lock() else {
+            return;
+        };
+        g.edit_mode = true;
+        let cursor_init = g.text.as_ref().map(|lt| {
+            let target_line = g.selected_line.unwrap_or(1).saturating_sub(1);
+            (lt.line_to_char(target_line), lt.total_chars())
+        });
+        if let Some((char_pos, total_chars)) = cursor_init {
+            g.editor_state.set_cursor(char_pos, total_chars, false);
         }
+        drop(g);
         let editor_entity = match self.center_tabs.large_editor.as_ref() {
             Some((p, ent)) if p == rel_path && Arc::ptr_eq(&ent.read(cx).handle, &handle) => {
                 ent.clone()
@@ -1337,7 +1347,7 @@ impl GraftWindow {
                 FileViewerContent::Large(h) => Some(Arc::clone(h)),
                 _ => None,
             })
-            && let Ok(mut g) = handle.inner.lock()
+            && let Ok(mut g) = handle.inner.try_lock()
         {
             g.edit_mode = false;
         }
@@ -1389,7 +1399,7 @@ impl GraftWindow {
         }
         let replacement = self.file_find.replace_query.clone();
         let replaced = {
-            let Ok(mut g) = handle.inner.lock() else {
+            let Ok(mut g) = handle.inner.try_lock() else {
                 return;
             };
             let idx = g.search_match_idx % prog.matches.len();
@@ -1765,7 +1775,7 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if let Ok(mut g) = handle_dismiss.inner.lock() {
+                            if let Ok(mut g) = handle_dismiss.inner.try_lock() {
                                 g.external_conflict = None;
                             }
                             this.notify_file_editor(cx);
@@ -1801,7 +1811,7 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if let Ok(mut g) = h_left.inner.lock() {
+                            if let Ok(mut g) = h_left.inner.try_lock() {
                                 g.horiz_char_offset =
                                     g.horiz_char_offset.saturating_sub(HORIZ_PAN_STEP_CHARS);
                             }
@@ -1814,7 +1824,7 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if let Ok(mut g) = h_reset.inner.lock() {
+                            if let Ok(mut g) = h_reset.inner.try_lock() {
                                 g.horiz_char_offset = 0;
                             }
                             this.notify_file_editor(cx);
@@ -1826,7 +1836,7 @@ impl GraftWindow {
                         .compact()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            if let Ok(mut g) = h_right.inner.lock() {
+                            if let Ok(mut g) = h_right.inner.try_lock() {
                                 g.horiz_char_offset =
                                     g.horiz_char_offset.saturating_add(HORIZ_PAN_STEP_CHARS);
                             }
@@ -2089,7 +2099,8 @@ impl GraftWindow {
                                                 .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.stop_propagation();
-                                                    if let Ok(mut g) = handle_pan_r.inner.lock() {
+                                                    if let Ok(mut g) = handle_pan_r.inner.try_lock()
+                                                    {
                                                         g.horiz_char_offset = g
                                                             .horiz_char_offset
                                                             .saturating_add(HORIZ_PAN_STEP_CHARS);
@@ -2131,7 +2142,7 @@ impl GraftWindow {
                         if ev.modifiers.shift {
                             let delta = ev.delta.pixel_delta(px(20.0));
                             let dy = f32::from(delta.y) + f32::from(delta.x);
-                            if let Ok(mut g) = handle_scroll.inner.lock() {
+                            if let Ok(mut g) = handle_scroll.inner.try_lock() {
                                 if dy < 0.0 {
                                     g.horiz_char_offset = g
                                         .horiz_char_offset

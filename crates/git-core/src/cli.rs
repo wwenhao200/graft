@@ -231,12 +231,27 @@ pub async fn run_git_with_stdin_bytes(
         .spawn()
         .with_context(|| format!("Failed to spawn git with stdin args {:?}", args))?;
 
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(stdin_bytes).await?;
-        stdin.shutdown().await?;
+    let stdin_opt = child.stdin.take();
+    let write_fut = async move {
+        if let Some(mut stdin) = stdin_opt {
+            if let Err(e) = stdin.write_all(stdin_bytes).await
+                && e.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                return Err(e);
+            }
+            if let Err(e) = stdin.shutdown().await
+                && e.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                return Err(e);
+            }
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let (write_res, output_res) = tokio::join!(write_fut, child.wait_with_output());
+    let output = output_res?;
+    if output.status.success() {
+        write_res?;
     }
-
-    let output = child.wait_with_output().await?;
     let status_code = output.status.code().unwrap_or(-1);
     graft_observability::record_op(
         OpCategory::Git,

@@ -286,13 +286,23 @@ impl GraftWindow {
         let toc_open = state.toc_open;
         let total_blocks = doc.blocks.len();
         let top_ix = list_state.logical_scroll_top().item_ix;
-        let approx_visible_end = (top_ix + 24).min(total_blocks);
-        state.last_visible_range.set((top_ix, approx_visible_end));
-        state.shed_caches_if_needed(top_ix, approx_visible_end);
+        if state.rendered_top_ix.get() != top_ix {
+            state.rendered_top_ix.set(top_ix);
+            state.rendered_block_range.set((top_ix, top_ix));
+        }
+        let (rendered_lo, rendered_hi) = state.rendered_block_range.get();
+        let approx_visible_end = (top_ix + 24)
+            .max(rendered_hi.saturating_add(1))
+            .min(total_blocks);
+        let visible_start = top_ix.min(rendered_lo);
+        state
+            .last_visible_range
+            .set((visible_start, approx_visible_end));
+        state.shed_caches_if_needed(visible_start, approx_visible_end);
 
         // Collect all local image keys within `visible ± IMAGE_KEEP_MARGIN_BLOCKS` to trigger
         // background loads and evict off-screen GPU textures immediately.
-        let keep_start = top_ix.saturating_sub(IMAGE_KEEP_MARGIN_BLOCKS);
+        let keep_start = visible_start.saturating_sub(IMAGE_KEEP_MARGIN_BLOCKS);
         let keep_end = (approx_visible_end + IMAGE_KEEP_MARGIN_BLOCKS).min(total_blocks);
         let mut kept_keys = HashSet::new();
         let mut urls_buf = Vec::new();
@@ -477,6 +487,10 @@ impl GraftWindow {
         let Some(state) = state else {
             return div().into_any_element();
         };
+        let (cur_lo, cur_hi) = state.rendered_block_range.get();
+        state
+            .rendered_block_range
+            .set((cur_lo.min(block_idx), cur_hi.max(block_idx)));
         let Some(block) = state.doc.blocks.get(block_idx) else {
             return div().into_any_element();
         };
@@ -585,12 +599,21 @@ impl GraftWindow {
         let list_state = rich.list_state.clone();
         let total_rows = rich.rows.len();
         let top_ix = list_state.logical_scroll_top().item_ix;
-        let approx_visible_end = (top_ix + 20).min(total_rows);
-        rich.last_visible_range.set((top_ix, approx_visible_end));
-        rich.shed_caches_if_needed(top_ix, approx_visible_end);
+        if rich.rendered_top_ix.get() != top_ix {
+            rich.rendered_top_ix.set(top_ix);
+            rich.rendered_row_range.set((top_ix, top_ix));
+        }
+        let (rendered_lo, rendered_hi) = rich.rendered_row_range.get();
+        let approx_visible_end = (top_ix + 20)
+            .max(rendered_hi.saturating_add(1))
+            .min(total_rows);
+        let visible_start = top_ix.min(rendered_lo);
+        rich.last_visible_range
+            .set((visible_start, approx_visible_end));
+        rich.shed_caches_if_needed(visible_start, approx_visible_end);
 
         // Collect & evict off-screen images across both old/new sides of the visible Rich Diff rows.
-        let keep_start = top_ix.saturating_sub(IMAGE_KEEP_MARGIN_BLOCKS);
+        let keep_start = visible_start.saturating_sub(IMAGE_KEEP_MARGIN_BLOCKS);
         let keep_end = (approx_visible_end + IMAGE_KEEP_MARGIN_BLOCKS).min(total_rows);
         let mut kept_keys = HashSet::new();
         let mut urls_buf = Vec::new();
@@ -715,6 +738,9 @@ impl GraftWindow {
         let Some(rich) = self.diff_data.markdown_rich_diff.as_ref() else {
             return div().into_any_element();
         };
+        let (cur_lo, cur_hi) = rich.rendered_row_range.get();
+        rich.rendered_row_range
+            .set((cur_lo.min(row_idx), cur_hi.max(row_idx)));
         let Some(row) = rich.rows.get(row_idx).cloned() else {
             return div().into_any_element();
         };
