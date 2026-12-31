@@ -3571,6 +3571,7 @@ impl GraftWindow {
                 self.diff_data.large_conflict_notice = None;
                 self.diff_data.syntax_cache = tab.syntax_cache;
                 self.diff_data.render_cache = tab.render_cache;
+                self.sync_diff_markdown_rich_for_active_source(cx);
                 self.load_diff_blame_if_needed(cx);
             } else {
                 match &key {
@@ -3976,9 +3977,25 @@ impl GraftWindow {
                                 });
                             if let Some(idx) = evict_idx {
                                 let removed = view.center_tabs.files.remove(idx);
+                                if let crate::views::project_files::FileViewerContent::Large(h) =
+                                    &removed.content
+                                {
+                                    h.cancel_background_work();
+                                }
                                 view.center_tabs
                                     .large_scroll_handles
                                     .remove(&removed.rel_path);
+                                if view.markdown_previews.remove(&removed.rel_path).is_some() {
+                                    view.evict_all_markdown_images(cx);
+                                }
+                                if view
+                                    .center_tabs
+                                    .large_editor
+                                    .as_ref()
+                                    .is_some_and(|(p, _)| p == &removed.rel_path)
+                                {
+                                    view.center_tabs.large_editor = None;
+                                }
                             } else {
                                 break;
                             }
@@ -4119,15 +4136,75 @@ impl GraftWindow {
         cx.notify();
     }
 
+    /// Prune auxiliary per-tab caches (`markdown_previews`, `large_scroll_handles`,
+    /// `large_editor`) for any file tabs that were removed by batch close operations.
+    fn prune_closed_file_tab_resources(&mut self, cx: &mut Context<Self>) {
+        let open_paths: HashSet<String> = self
+            .center_tabs
+            .files
+            .iter()
+            .map(|t| t.rel_path.clone())
+            .collect();
+        let md_before = self.markdown_previews.len();
+        self.markdown_previews.retain(|k, _| open_paths.contains(k));
+        if self.markdown_previews.len() != md_before {
+            self.evict_all_markdown_images(cx);
+        }
+        self.center_tabs
+            .large_scroll_handles
+            .retain(|k, _| open_paths.contains(k));
+        if self
+            .center_tabs
+            .large_editor
+            .as_ref()
+            .is_some_and(|(p, _)| !open_paths.contains(p))
+        {
+            self.center_tabs.large_editor = None;
+        }
+    }
+
+    /// Synchronize Markdown Rich Diff state whenever the active diff source changes (e.g.
+    /// cached diff tab switch or multi-commit compare file selection).
+    fn sync_diff_markdown_rich_for_active_source(&mut self, cx: &mut Context<Self>) {
+        let is_eligible_md = self.diff_data.large_diff_meta.is_none()
+            && !matches!(
+                self.diff_data.content,
+                DiffContent::Binary | DiffContent::LfsPointer
+            )
+            && match &self.diff_data.source {
+                DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                    graft_markdown::is_markdown_path(path)
+                }
+                DiffSource::None => false,
+            };
+        if self.diff_data.markdown_mode == crate::views::markdown::DiffMarkdownMode::Rich {
+            if is_eligible_md {
+                self.load_diff_markdown_rich_async(cx);
+            } else {
+                self.diff_data.markdown_mode = crate::views::markdown::DiffMarkdownMode::Code;
+                self.clear_diff_markdown_rich(cx);
+            }
+        } else if self.diff_data.markdown_rich_diff.is_some() {
+            self.clear_diff_markdown_rich(cx);
+        }
+    }
+
     /// Close all closable center tabs except `keep` (prompts if a dirty file tab would be closed).
     pub(crate) fn close_other_center_tabs(&mut self, keep: &CenterTab, cx: &mut Context<Self>) {
         match keep {
             CenterTab::Diff(keep_key) => {
                 self.center_tabs.diffs.retain(|t| &t.key == keep_key);
                 let dirty_path = self.active_dirty_file_path();
-                self.center_tabs
-                    .files
-                    .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
+                self.center_tabs.files.retain(|t| {
+                    let keep_tab = dirty_path.as_deref() == Some(t.rel_path.as_str());
+                    if !keep_tab
+                        && let crate::views::project_files::FileViewerContent::Large(h) = &t.content
+                    {
+                        h.cancel_background_work();
+                    }
+                    keep_tab
+                });
+                self.prune_closed_file_tab_resources(cx);
                 if dirty_path.is_none() {
                     self.file_editor.release_editor();
                     self.center_tabs.large_editor = None;
@@ -4142,8 +4219,16 @@ impl GraftWindow {
                 self.diff_right_editor.release_editor();
                 let dirty_other = self.active_dirty_file_path().filter(|p| p != keep_path);
                 self.center_tabs.files.retain(|t| {
-                    t.rel_path == *keep_path || dirty_other.as_deref() == Some(t.rel_path.as_str())
+                    let keep_tab = t.rel_path == *keep_path
+                        || dirty_other.as_deref() == Some(t.rel_path.as_str());
+                    if !keep_tab
+                        && let crate::views::project_files::FileViewerContent::Large(h) = &t.content
+                    {
+                        h.cancel_background_work();
+                    }
+                    keep_tab
                 });
+                self.prune_closed_file_tab_resources(cx);
                 self.activate_center_file_tab(keep_path.clone(), cx);
                 self.clear_diff_data_if_hidden();
                 if self.windows.diff.is_none() {
@@ -4157,9 +4242,16 @@ impl GraftWindow {
                 self.center_tabs.diffs.clear();
                 self.diff_right_editor.release_editor();
                 let dirty_path = self.active_dirty_file_path();
-                self.center_tabs
-                    .files
-                    .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
+                self.center_tabs.files.retain(|t| {
+                    let keep_tab = dirty_path.as_deref() == Some(t.rel_path.as_str());
+                    if !keep_tab
+                        && let crate::views::project_files::FileViewerContent::Large(h) = &t.content
+                    {
+                        h.cancel_background_work();
+                    }
+                    keep_tab
+                });
+                self.prune_closed_file_tab_resources(cx);
                 if dirty_path.is_none() {
                     self.file_editor.release_editor();
                     self.center_tabs.large_editor = None;
@@ -4270,9 +4362,16 @@ impl GraftWindow {
             .active_dirty_file_path()
             .filter(|dirty_path| close_files.contains(dirty_path));
         self.center_tabs.files.retain(|t| {
-            !close_files.contains(&t.rel_path)
-                || dirty_to_prompt.as_deref() == Some(t.rel_path.as_str())
+            let keep_tab = !close_files.contains(&t.rel_path)
+                || dirty_to_prompt.as_deref() == Some(t.rel_path.as_str());
+            if !keep_tab
+                && let crate::views::project_files::FileViewerContent::Large(h) = &t.content
+            {
+                h.cancel_background_work();
+            }
+            keep_tab
         });
+        self.prune_closed_file_tab_resources(cx);
         if dirty_to_prompt.is_none()
             && self
                 .file_editor
@@ -5326,7 +5425,7 @@ impl GraftWindow {
     }
 
     /// Reset all per-repository session state, caches, active drags, filters, and transient overlays.
-    fn reset_repo_session_state(&mut self) {
+    fn reset_repo_session_state(&mut self, cx: &mut Context<Self>) {
         for (_, mut handle) in self.agents.handles.drain() {
             let _ = handle.send_interrupt_or_stop();
         }
@@ -5350,7 +5449,9 @@ impl GraftWindow {
         self.markdown_previews.clear();
         self.diff_data.markdown_mode = crate::views::markdown::DiffMarkdownMode::Code;
         self.diff_data.markdown_rich_diff = None;
-        let _ = self.markdown_image_cache.borrow_mut().evict_all();
+        self.diff_data.large_diff_meta = None;
+        self.diff_data.large_conflict_notice = None;
+        self.evict_all_markdown_images(cx);
         self.commit_selection.details_cache.shrink_to_fit();
         self.commit_selection.file_pair_cache.clear();
         self.commit_selection.file_pair_cache.shrink_to_fit();
@@ -5382,8 +5483,15 @@ impl GraftWindow {
         self.repo_data.op_state = None;
         self.repo_data.remotes.clear();
         self.modals.revision_browser = None;
+        for tab in &self.center_tabs.files {
+            if let crate::views::project_files::FileViewerContent::Large(h) = &tab.content {
+                h.cancel_background_work();
+            }
+        }
         self.center_tabs.diffs.clear();
         self.center_tabs.files.clear();
+        self.center_tabs.large_editor = None;
+        self.center_tabs.large_scroll_handles.clear();
         self.center_tabs.tab_overflow_open = false;
         self.file_editor.release_editor();
         self.diff_right_editor.release_editor();
@@ -5685,7 +5793,7 @@ impl GraftWindow {
         crate::logging::record_breadcrumb(format!("open_repository root={}", root.display()));
         self.repo_root = root.clone();
         self.has_valid_repo = true;
-        self.reset_repo_session_state();
+        self.reset_repo_session_state(cx);
         self.ensure_project_dir_loaded_async(String::new(), cx);
         self.state.record_recent_repo(&root);
         self.refresh_recent_repo_meta(cx);
@@ -5701,7 +5809,7 @@ impl GraftWindow {
         self.repo_root = PathBuf::new();
         self.has_valid_repo = false;
         self.fs_watcher.watcher = None;
-        self.reset_repo_session_state();
+        self.reset_repo_session_state(cx);
         self.state.last_repo_path = None;
         self.status_message = translate("project.no_repo");
         self.sync_status_after_worktree_change();
@@ -8208,7 +8316,10 @@ impl GraftWindow {
                 self.modals.commit_compare = None;
             }
             DialogWindowKind::RevisionBrowser => {
-                self.modals.revision_browser = None;
+                if let Some(rb) = self.modals.revision_browser.take() {
+                    let scope = crate::views::markdown::images::ImageSourceScope::Commit(rb.oid);
+                    self.prune_markdown_images_outside(&[scope], &HashSet::new(), cx);
+                }
             }
             DialogWindowKind::BranchFilter => {
                 self.modals.branch_filter_modal = None;
@@ -9806,6 +9917,7 @@ impl GraftWindow {
                     }
                 }
                 view.sync_diff_tab_cache(&tab_key);
+                view.sync_diff_markdown_rich_for_active_source(cx);
                 view.load_diff_blame_if_needed(cx);
                 cx.notify();
             });
@@ -11171,8 +11283,9 @@ impl GraftWindow {
                 cx.notify();
                 return;
             }
-            if self.modals.revision_browser.is_some() {
-                self.modals.revision_browser = None;
+            if let Some(rb) = self.modals.revision_browser.take() {
+                let scope = crate::views::markdown::images::ImageSourceScope::Commit(rb.oid);
+                self.prune_markdown_images_outside(&[scope], &HashSet::new(), cx);
                 cx.notify();
                 return;
             }

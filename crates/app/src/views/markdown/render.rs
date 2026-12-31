@@ -110,16 +110,18 @@ impl GraftWindow {
         }
     }
 
-    /// Evict off-screen Markdown images outside `kept` and release their GPU textures.
+    /// Evict off-screen Markdown images belonging to `scopes` outside `kept` and release their
+    /// GPU textures without disturbing other concurrently open preview surfaces.
     pub(crate) fn prune_markdown_images_outside(
         &self,
+        scopes: &[ImageSourceScope],
         kept: &HashSet<ImageKey>,
         cx: &mut Context<Self>,
     ) {
         let evicted = self
             .markdown_image_cache
             .borrow_mut()
-            .evict_outside_keep_set(kept);
+            .evict_outside_keep_set_for_scopes(scopes, kept);
         for img in evicted {
             cx.drop_image(img, None);
         }
@@ -240,15 +242,16 @@ impl GraftWindow {
             cx.notify();
             return;
         }
-        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("https://") || lower.starts_with("http://") {
             cx.open_url(trimmed);
             return;
         }
-        if let Ok(target_rel) = resolve_markdown_asset_rel_path(doc_rel_path, trimmed) {
-            let full = self.active_repo_path().join(&target_rel);
-            if full.is_file() {
-                self.open_project_file_tab(target_rel, cx);
-            }
+        if let Ok((target_rel, full)) =
+            resolve_markdown_working_asset(&self.active_repo_path(), doc_rel_path, trimmed)
+            && full.is_file()
+        {
+            self.open_project_file_tab(target_rel, cx);
         }
     }
 
@@ -305,7 +308,7 @@ impl GraftWindow {
                 }
             }
         }
-        self.prune_markdown_images_outside(&kept_keys, cx);
+        self.prune_markdown_images_outside(std::slice::from_ref(&image_scope), &kept_keys, cx);
         for key in &kept_keys {
             self.ensure_markdown_image_loaded(key.clone(), cx);
         }
@@ -623,7 +626,7 @@ impl GraftWindow {
                 }
             }
         }
-        self.prune_markdown_images_outside(&kept_keys, cx);
+        self.prune_markdown_images_outside(&[old_scope.clone(), new_scope.clone()], &kept_keys, cx);
         for key in &kept_keys {
             self.ensure_markdown_image_loaded(key.clone(), cx);
         }
@@ -1442,7 +1445,9 @@ impl GraftWindow {
                                             if !st.expanded_details.remove(&block_idx) {
                                                 st.expanded_details.insert(block_idx);
                                             }
+                                            let prev_top = st.list_state.logical_scroll_top();
                                             st.list_state.reset(st.doc.blocks.len());
+                                            st.list_state.scroll_to(prev_top);
                                         }
                                     }
                                     MarkdownPreviewOwner::RevisionBrowser => {
@@ -1455,7 +1460,9 @@ impl GraftWindow {
                                             if !st.expanded_details.remove(&block_idx) {
                                                 st.expanded_details.insert(block_idx);
                                             }
+                                            let prev_top = st.list_state.logical_scroll_top();
                                             st.list_state.reset(st.doc.blocks.len());
+                                            st.list_state.scroll_to(prev_top);
                                         }
                                     }
                                     MarkdownPreviewOwner::RichDiff { is_new_side } => {
@@ -1466,7 +1473,9 @@ impl GraftWindow {
                                             if !rich.expanded_details.remove(&key) {
                                                 rich.expanded_details.insert(key);
                                             }
+                                            let prev_top = rich.list_state.logical_scroll_top();
                                             rich.list_state.reset(rich.rows.len());
+                                            rich.list_state.scroll_to(prev_top);
                                         }
                                     }
                                 }
@@ -1798,7 +1807,8 @@ impl GraftWindow {
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(t.hover_surface)))
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    if open_url.starts_with("https://") || open_url.starts_with("http://") {
+                    let lower = open_url.to_ascii_lowercase();
+                    if lower.starts_with("https://") || lower.starts_with("http://") {
                         cx.open_url(&open_url);
                     }
                 }))
@@ -1813,16 +1823,26 @@ impl GraftWindow {
         }
 
         let resolved = resolve_markdown_asset_rel_path(doc_rel_path, &inline_img.url);
-        let cache_guard = self.markdown_image_cache.borrow();
-        let slot = resolved.as_ref().ok().and_then(|rel| {
-            cache_guard.get(&ImageKey {
-                source: image_scope.clone(),
-                rel_path: rel.clone(),
-            })
-        });
+        let (slot_snapshot, needs_load) = match resolved.as_ref() {
+            Ok(rel) => {
+                let key = ImageKey {
+                    source: image_scope.clone(),
+                    rel_path: rel.clone(),
+                };
+                let guard = self.markdown_image_cache.borrow();
+                let snap = guard.get(&key).cloned();
+                let need = matches!(snap, None | Some(ImageSlot::MetadataOnly { .. }));
+                drop(guard);
+                (snap, need.then_some(key))
+            }
+            Err(_) => (None, None),
+        };
+        if let Some(key) = needs_load {
+            self.ensure_markdown_image_loaded(key, cx);
+        }
 
         let max_display_w = p.s_f32(780.0);
-        let inner = match slot {
+        let inner = match slot_snapshot.as_ref() {
             Some(ImageSlot::Ready {
                 width_px,
                 height_px,
@@ -2197,14 +2217,8 @@ impl GraftWindow {
                         .map_err(|e| format!("Failed to read file: {e}"))?;
                     let updated = graft_markdown::toggle_checkbox_at(&raw, byte_offset)
                         .ok_or_else(|| "Checkbox offset out of sync".to_string())?;
-                    let tmp = full.with_extension("graft-cb-tmp");
-                    std::fs::write(&tmp, updated.as_bytes())
-                        .map_err(|e| format!("Failed to write temp file: {e}"))?;
-                    if let Err(e) = std::fs::rename(&tmp, &full) {
-                        let _ = std::fs::remove_file(&tmp);
-                        std::fs::write(&full, updated.as_bytes())
-                            .map_err(|e2| format!("Failed to save checkbox ({e} / {e2})"))?;
-                    }
+                    graft_large_text::write_bytes_atomic(&full, updated.as_bytes())
+                        .map_err(|e| format!("Failed to save checkbox: {e}"))?;
                     let doc = Arc::new(graft_markdown::parse(&updated));
                     Ok((doc, Arc::from(updated)))
                 })
@@ -2306,15 +2320,16 @@ impl GraftWindow {
                     self.diff_data.markdown_rich_diff = None;
                     return;
                 }
-                let old_sc = match scope {
-                    crate::window_state::DiffStagedScope::Staged => {
-                        ImageSourceScope::Commit("HEAD".to_string())
-                    }
-                    crate::window_state::DiffStagedScope::Unstaged => {
-                        ImageSourceScope::Commit("HEAD".to_string())
-                    }
+                let (old_sc, new_sc) = match scope {
+                    crate::window_state::DiffStagedScope::Staged => (
+                        ImageSourceScope::Commit("HEAD".to_string()),
+                        ImageSourceScope::Commit(":0".to_string()),
+                    ),
+                    crate::window_state::DiffStagedScope::Unstaged => (
+                        ImageSourceScope::Commit(":0".to_string()),
+                        ImageSourceScope::WorkingTree,
+                    ),
                 };
-                let new_sc = ImageSourceScope::WorkingTree;
                 (
                     path.clone(),
                     Arc::clone(old_bytes),

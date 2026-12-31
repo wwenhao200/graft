@@ -259,6 +259,39 @@ fn atomic_replace(tmp_path: &Path, target: &Path) -> io::Result<()> {
     std::fs::rename(tmp_path, target)
 }
 
+/// Atomically write `bytes` to `target` using a unique sibling temp file, `sync_all`, and
+/// platform-native atomic replace (`MoveFileExW(MOVEFILE_REPLACE_EXISTING)` on Windows,
+/// `rename(2)` on Unix).
+pub fn write_bytes_atomic(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let pid = std::process::id();
+    let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{stem}.graft-tmp-{pid}-{nonce}"));
+
+    let write_res = (|| -> io::Result<()> {
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    if let Err(e) = atomic_replace(&tmp_path, target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

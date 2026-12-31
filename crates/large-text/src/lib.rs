@@ -19,7 +19,7 @@ pub use piece_table::{
     CopyLimitExceeded, EditError, GrowOutcome, LargeText, LargeTextSnapshot, LineWindow,
 };
 pub use reader::{DiskReader, FileSnapshot, IntegrityState};
-pub use save::SaveError;
+pub use save::{SaveError, write_bytes_atomic};
 pub use search::{LargeSearchHandle, SearchMatch, SearchOptions, SearchProgress};
 
 /// Files strictly above this threshold open via `LargeText` instead of full-file `IntCodeEditor`.

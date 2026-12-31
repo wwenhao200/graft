@@ -127,7 +127,7 @@ pub(crate) fn scan_project_dir(repo_root: &Path, rel_dir: &str) -> Vec<ProjectFs
     let mut entries = Vec::new();
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == ".git" {
+        if name.eq_ignore_ascii_case(".git") {
             continue;
         }
         let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
@@ -169,7 +169,7 @@ pub(crate) fn resolve_repo_file_path(repo_root: &Path, rel_path: &str) -> Result
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(format!("Unsafe file path: {rel_path}"));
             }
-            Component::Normal(seg) if seg == ".git" => {
+            Component::Normal(seg) if seg.to_string_lossy().eq_ignore_ascii_case(".git") => {
                 return Err("Access to .git directory is not allowed".to_string());
             }
             Component::CurDir | Component::Normal(_) => {}
@@ -2375,6 +2375,14 @@ impl GraftWindow {
                                             if let FileViewerContent::Large(old_h) = &entry.content
                                             {
                                                 old_h.cancel_background_work();
+                                            }
+                                            if view
+                                                .center_tabs
+                                                .large_editor
+                                                .as_ref()
+                                                .is_some_and(|(p, _)| p == &rel_ui)
+                                            {
+                                                view.center_tabs.large_editor = None;
                                             }
                                             let new_large = match &reloaded.content {
                                                 FileViewerContent::Large(h) => Some(Arc::clone(h)),

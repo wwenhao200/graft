@@ -76,6 +76,12 @@ impl LargeFileEditorState {
         self.marked_range = None;
     }
 
+    fn is_inside_crlf(lt: &LargeText, pos: usize) -> bool {
+        pos > 0
+            && pos < lt.total_chars()
+            && lt.extract_range(pos - 1..pos + 1, 8).ok().as_deref() == Some("\r\n")
+    }
+
     pub(crate) fn move_chars(&mut self, lt: &LargeText, delta: isize, extend_sel: bool) {
         let total = lt.total_chars();
         if !extend_sel && self.anchor.is_some() {
@@ -84,7 +90,14 @@ impl LargeFileEditorState {
             self.set_cursor(target, total, false);
             return;
         }
-        let next = (self.cursor as isize + delta).clamp(0, total as isize) as usize;
+        let mut next = (self.cursor as isize + delta).clamp(0, total as isize) as usize;
+        if Self::is_inside_crlf(lt, next) {
+            next = if delta < 0 {
+                next.saturating_sub(1)
+            } else {
+                (next + 1).min(total)
+            };
+        }
         self.set_cursor(next, total, extend_sel);
     }
 
@@ -209,7 +222,18 @@ impl LargeFileEditorState {
         if self.cursor == 0 {
             return Ok(0);
         }
-        let start = self.cursor - 1;
+        let step = if self.cursor >= 2
+            && lt
+                .extract_range(self.cursor - 2..self.cursor, 8)
+                .ok()
+                .as_deref()
+                == Some("\r\n")
+        {
+            2
+        } else {
+            1
+        };
+        let start = self.cursor - step;
         self.replace_text(lt, Some(start..self.cursor), "")
     }
 
@@ -219,10 +243,22 @@ impl LargeFileEditorState {
         if !sel.is_empty() {
             return self.replace_text(lt, Some(sel), "");
         }
-        if self.cursor >= lt.total_chars() {
+        let total = lt.total_chars();
+        if self.cursor >= total {
             return Ok(self.cursor);
         }
-        self.replace_text(lt, Some(self.cursor..self.cursor + 1), "")
+        let step = if self.cursor + 2 <= total
+            && lt
+                .extract_range(self.cursor..self.cursor + 2, 8)
+                .ok()
+                .as_deref()
+                == Some("\r\n")
+        {
+            2
+        } else {
+            1
+        };
+        self.replace_text(lt, Some(self.cursor..self.cursor + step), "")
     }
 
     pub(crate) fn undo(&mut self, lt: &mut LargeText) -> bool {
@@ -405,7 +441,11 @@ impl LargeFileEditorView {
                         let _ = editor_state.delete_forward(lt);
                     }
                     "enter" => {
-                        let _ = editor_state.replace_text(lt, None, "\n");
+                        let eol = match lt.line_ending() {
+                            graft_large_text::LineEnding::CrLf => "\r\n",
+                            graft_large_text::LineEnding::Lf => "\n",
+                        };
+                        let _ = editor_state.replace_text(lt, None, eol);
                     }
                     "tab" => {
                         let _ = editor_state.replace_text(lt, None, "    ");
@@ -630,6 +670,11 @@ pub(crate) struct LargeFileTabHandle {
     pub(crate) inner: Arc<Mutex<LargeFileInner>>,
     pub(crate) progress: ReadProgress,
     pub(crate) indexing_started: std::sync::atomic::AtomicBool,
+    pub(crate) saving: std::sync::atomic::AtomicBool,
+    pub(crate) syncing: std::sync::atomic::AtomicBool,
+    pub(crate) cached_file_size: std::sync::atomic::AtomicU64,
+    pub(crate) cached_line_count: std::sync::atomic::AtomicUsize,
+    pub(crate) cached_indexed: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for LargeFileTabHandle {
@@ -706,6 +751,7 @@ impl LargeFileTabHandle {
         let progress = ReadProgress::default();
         progress.begin(file_size);
 
+        let initial_lines = prefix.as_ref().map_or(0, |p| p.lines.len());
         Ok(Self {
             rel_path,
             full_path,
@@ -729,43 +775,62 @@ impl LargeFileTabHandle {
             })),
             progress,
             indexing_started: std::sync::atomic::AtomicBool::new(false),
+            saving: std::sync::atomic::AtomicBool::new(false),
+            syncing: std::sync::atomic::AtomicBool::new(false),
+            cached_file_size: std::sync::atomic::AtomicU64::new(file_size),
+            cached_line_count: std::sync::atomic::AtomicUsize::new(initial_lines),
+            cached_indexed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     pub(crate) fn is_binary(&self) -> bool {
-        self.inner.lock().map(|g| g.is_binary).unwrap_or(false)
+        self.inner.try_lock().map(|g| g.is_binary).unwrap_or(false)
     }
 
     pub(crate) fn file_size(&self) -> u64 {
-        self.inner.lock().map(|g| g.file_size).unwrap_or(0)
+        self.inner
+            .try_lock()
+            .map(|g| g.file_size)
+            .unwrap_or_else(|_| {
+                self.cached_file_size
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
     }
 
     pub(crate) fn is_indexed(&self) -> bool {
-        self.inner.lock().map(|g| g.text.is_some()).unwrap_or(false)
+        self.inner
+            .try_lock()
+            .map(|g| g.text.is_some())
+            .unwrap_or_else(|_| {
+                self.cached_indexed
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
         self.inner
-            .lock()
+            .try_lock()
             .ok()
             .and_then(|g| g.text.as_ref().map(LargeText::is_dirty))
             .unwrap_or(false)
     }
 
     pub(crate) fn is_edit_mode(&self) -> bool {
-        self.inner.lock().map(|g| g.edit_mode).unwrap_or(false)
+        self.inner.try_lock().map(|g| g.edit_mode).unwrap_or(false)
     }
 
     pub(crate) fn readonly_reason(&self) -> Option<ReadOnlyReason> {
         self.inner
-            .lock()
+            .try_lock()
             .ok()
             .and_then(|g| g.text.as_ref().and_then(LargeText::readonly_reason))
     }
 
     pub(crate) fn line_count(&self) -> usize {
-        let Ok(guard) = self.inner.lock() else {
-            return 0;
+        let Ok(guard) = self.inner.try_lock() else {
+            return self
+                .cached_line_count
+                .load(std::sync::atomic::Ordering::Acquire);
         };
         if let Some(lt) = guard.text.as_ref() {
             lt.line_count()
@@ -777,7 +842,7 @@ impl LargeFileTabHandle {
     }
 
     pub(crate) fn search_progress(&self) -> Option<SearchProgress> {
-        let guard = self.inner.lock().ok()?;
+        let guard = self.inner.try_lock().ok()?;
         guard
             .search_handle
             .as_ref()
@@ -832,11 +897,6 @@ pub(crate) fn highlight_visible_large_lines(
         }
     }
     out
-}
-
-pub(crate) fn is_markdown_path(rel_path: &str) -> bool {
-    let lower = rel_path.to_ascii_lowercase();
-    lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".mdown")
 }
 
 impl GraftWindow {
@@ -907,9 +967,21 @@ impl GraftWindow {
                 if let Ok(mut guard) = handle_bg.inner.lock() {
                     match outcome {
                         Some(Ok(LargeOpenOutcome::Indexed(indexed))) => {
-                            guard.file_size = indexed.snapshot.size;
-                            guard.text = Some(LargeText::from_indexed(indexed));
+                            let sz = indexed.snapshot.size;
+                            let lt = LargeText::from_indexed(indexed);
+                            let lines = lt.line_count();
+                            guard.file_size = sz;
+                            guard.text = Some(lt);
                             guard.load_error = None;
+                            handle_bg
+                                .cached_file_size
+                                .store(sz, std::sync::atomic::Ordering::Release);
+                            handle_bg
+                                .cached_line_count
+                                .store(lines, std::sync::atomic::Ordering::Release);
+                            handle_bg
+                                .cached_indexed
+                                .store(true, std::sync::atomic::Ordering::Release);
                         }
                         Some(Ok(LargeOpenOutcome::Binary { size_bytes })) => {
                             guard.file_size = size_bytes;
@@ -1086,27 +1158,47 @@ impl GraftWindow {
         else {
             return;
         };
-        if !handle.is_indexed() {
+        if !handle.is_indexed()
+            || handle.saving.load(std::sync::atomic::Ordering::Acquire)
+            || handle
+                .syncing
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
             return;
         }
 
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         let rel_path = active_path.clone();
-        let inner_bg = Arc::clone(&handle.inner);
+        let handle_bg = Arc::clone(&handle);
 
         cx.spawn(async move |this, cx| {
             let outcome = run_bg(&bg_rt, async move {
                 tokio::task::spawn_blocking(move || {
-                    let mut guard = inner_bg.lock().ok()?;
-                    let lt = guard.text.as_mut()?;
-                    let res = lt.check_and_grow().ok()?;
-                    if let GrowOutcome::Appended { new_size, .. } = res {
-                        guard.file_size = new_size;
-                    } else if let GrowOutcome::DirtyConflict(state) = res {
-                        guard.external_conflict = Some(state);
-                    }
-                    Some(res)
+                    let result = (|| {
+                        let mut guard = handle_bg.inner.lock().ok()?;
+                        let (res, new_lines) = {
+                            let lt = guard.text.as_mut()?;
+                            let res = lt.check_and_grow().ok()?;
+                            (res, lt.line_count())
+                        };
+                        if let GrowOutcome::Appended { new_size, .. } = res {
+                            guard.file_size = new_size;
+                            handle_bg
+                                .cached_file_size
+                                .store(new_size, std::sync::atomic::Ordering::Release);
+                            handle_bg
+                                .cached_line_count
+                                .store(new_lines, std::sync::atomic::Ordering::Release);
+                        } else if let GrowOutcome::DirtyConflict(state) = res {
+                            guard.external_conflict = Some(state);
+                        }
+                        Some(res)
+                    })();
+                    handle_bg
+                        .syncing
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    result
                 })
                 .await
                 .ok()
@@ -1142,6 +1234,14 @@ impl GraftWindow {
         let root = self.active_repo_path();
         let full_path = root.join(rel_path);
         let size = std::fs::metadata(&full_path).map(|m| m.len()).unwrap_or(0);
+        if self
+            .center_tabs
+            .large_editor
+            .as_ref()
+            .is_some_and(|(p, _)| p == rel_path)
+        {
+            self.center_tabs.large_editor = None;
+        }
         if let Some(tab) = self
             .center_tabs
             .files
@@ -1210,7 +1310,9 @@ impl GraftWindow {
             }
         }
         let editor_entity = match self.center_tabs.large_editor.as_ref() {
-            Some((p, ent)) if p == rel_path => ent.clone(),
+            Some((p, ent)) if p == rel_path && Arc::ptr_eq(&ent.read(cx).handle, &handle) => {
+                ent.clone()
+            }
             _ => {
                 let host = cx.entity().downgrade();
                 let ent = cx.new(|cx| LargeFileEditorView::new(Arc::clone(&handle), host, cx));
@@ -1337,8 +1439,14 @@ impl GraftWindow {
             return;
         };
 
+        if handle
+            .saving
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
         // Cancel any active search holding `Arc<DiskReader>` before Windows atomic replace.
-        if let Ok(mut g) = handle.inner.lock() {
+        if let Ok(mut g) = handle.inner.try_lock() {
             if let Some(sh) = g.search_handle.take() {
                 sh.cancel();
             }
@@ -1349,33 +1457,55 @@ impl GraftWindow {
         let req_gen = self.repo_generation;
         let bg_rt = Arc::clone(&self.bg_rt);
         let rel_owned = rel_path.to_string();
-        let inner_bg = Arc::clone(&handle.inner);
+        let handle_bg = Arc::clone(&handle);
 
         cx.spawn(async move |this, cx| {
             let result = run_bg(&bg_rt, async move {
                 tokio::task::spawn_blocking(move || {
-                    let mut guard = inner_bg
-                        .lock()
-                        .map_err(|_| SaveError::Io(std::io::Error::other("lock poisoned")))?;
-                    let res = match guard.text.as_mut() {
-                        Some(lt) => lt.save_atomic(force_on_tail_append),
-                        None => Err(SaveError::Io(std::io::Error::other("file still indexing"))),
-                    };
-                    guard.saving = false;
-                    match &res {
-                        Ok(written) => {
-                            guard.file_size = *written;
-                            guard.external_conflict = None;
+                    let res = (|| {
+                        let mut guard = handle_bg
+                            .inner
+                            .lock()
+                            .map_err(|_| SaveError::Io(std::io::Error::other("lock poisoned")))?;
+                        if let Some(sh) = guard.search_handle.take() {
+                            sh.cancel();
                         }
-                        Err(SaveError::TailAppended { new_len }) => {
-                            guard.external_conflict =
-                                Some(IntegrityState::TailAppended { new_len: *new_len });
+                        guard.saving = true;
+                        let res = match guard.text.as_mut() {
+                            Some(lt) => lt.save_atomic(force_on_tail_append),
+                            None => {
+                                Err(SaveError::Io(std::io::Error::other("file still indexing")))
+                            }
+                        };
+                        guard.saving = false;
+                        match &res {
+                            Ok(written) => {
+                                guard.file_size = *written;
+                                guard.external_conflict = None;
+                                handle_bg
+                                    .cached_file_size
+                                    .store(*written, std::sync::atomic::Ordering::Release);
+                                if let Some(lt) = guard.text.as_ref() {
+                                    handle_bg.cached_line_count.store(
+                                        lt.line_count(),
+                                        std::sync::atomic::Ordering::Release,
+                                    );
+                                }
+                            }
+                            Err(SaveError::TailAppended { new_len }) => {
+                                guard.external_conflict =
+                                    Some(IntegrityState::TailAppended { new_len: *new_len });
+                            }
+                            Err(SaveError::OriginalMutated) => {
+                                guard.external_conflict = Some(IntegrityState::BackingCorrupted);
+                            }
+                            _ => {}
                         }
-                        Err(SaveError::OriginalMutated) => {
-                            guard.external_conflict = Some(IntegrityState::BackingCorrupted);
-                        }
-                        _ => {}
-                    }
+                        res
+                    })();
+                    handle_bg
+                        .saving
+                        .store(false, std::sync::atomic::Ordering::Release);
                     res
                 })
                 .await
@@ -1448,7 +1578,7 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = p.tokens;
-        let readonly_reason = handle.readonly_reason();
+        let is_saving = handle.saving.load(std::sync::atomic::Ordering::Acquire);
         let (
             file_size,
             is_indexed,
@@ -1457,19 +1587,52 @@ impl GraftWindow {
             external_conflict,
             horiz_offset,
             selected_line,
-        ) = {
-            let Ok(g) = handle.inner.lock() else {
-                return div().size_full().into_any_element();
-            };
-            (
-                g.file_size,
-                g.text.is_some(),
-                g.is_binary,
-                g.load_error.clone(),
-                g.external_conflict,
-                g.horiz_char_offset,
-                g.selected_line,
-            )
+            readonly_reason,
+            cursor_line_col,
+        ) = match handle.inner.try_lock() {
+            Ok(g) => {
+                let cursor_lc = if g.edit_mode {
+                    g.text
+                        .as_ref()
+                        .map(|lt| lt.char_to_line_col(g.editor_state.cursor))
+                } else {
+                    None
+                };
+                (
+                    g.file_size,
+                    g.text.is_some(),
+                    g.is_binary,
+                    g.load_error.clone(),
+                    g.external_conflict,
+                    g.horiz_char_offset,
+                    g.selected_line,
+                    g.text.as_ref().and_then(LargeText::readonly_reason),
+                    cursor_lc,
+                )
+            }
+            Err(_) => {
+                let msg = if is_saving {
+                    format!("{}…", translate("file_viewer.save"))
+                } else {
+                    translate("common.loading")
+                };
+                return div()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .bg(rgb(t.editor_bg))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .px(p.s(PANEL_PADDING_X_PX as f32))
+                            .py(p.s(4.0))
+                            .flex_shrink_0()
+                            .child(IntBanner::new(IntBannerKind::Info, msg, p)),
+                    )
+                    .into_any_element();
+            }
         };
 
         if is_binary {
@@ -1537,17 +1700,6 @@ impl GraftWindow {
                         this.notify_file_editor(cx);
                     }),
                 ))
-        });
-
-        let md_skip_banner = is_markdown_path(&tab.rel_path).then(|| {
-            let msg = translate("file_viewer.large_md_preview_skipped")
-                .replace("{size}", &format_byte_size_short(file_size));
-            div()
-                .w_full()
-                .px(p.s(PANEL_PADDING_X_PX as f32))
-                .py(p.s(4.0))
-                .flex_shrink_0()
-                .child(IntBanner::new(IntBannerKind::Info, msg, p))
         });
 
         let readonly_banner = readonly_reason.and_then(|reason| {
@@ -1686,7 +1838,11 @@ impl GraftWindow {
         // Collect active search match lines for highlighting in the visible viewport.
         let (match_line_set, active_match_line): (HashMap<usize, bool>, Option<usize>) =
             if let Some(prog) = handle.search_progress() {
-                let active_idx = handle.inner.lock().map(|g| g.search_match_idx).unwrap_or(0);
+                let active_idx = handle
+                    .inner
+                    .try_lock()
+                    .map(|g| g.search_match_idx)
+                    .unwrap_or(0);
                 let active_ln = prog
                     .matches
                     .get(active_idx % prog.matches.len().max(1))
@@ -1700,22 +1856,12 @@ impl GraftWindow {
                 (HashMap::new(), None)
             };
 
-        let is_edit_mode = handle.is_edit_mode();
         let active_large_editor = self
             .center_tabs
             .large_editor
             .as_ref()
             .filter(|(p, _)| p == &tab.rel_path)
             .map(|(_, ent)| ent.clone());
-        let cursor_line_col: Option<(usize, usize)> = if is_edit_mode {
-            handle.inner.lock().ok().and_then(|g| {
-                g.text
-                    .as_ref()
-                    .map(|lt| lt.char_to_line_col(g.editor_state.cursor))
-            })
-        } else {
-            None
-        };
 
         let p_vlist = p.clone();
         let handle_vlist = Arc::clone(handle);
@@ -1741,7 +1887,7 @@ impl GraftWindow {
                     Vec::with_capacity(range.len());
                 let cur_horiz;
                 {
-                    let Ok(guard) = handle_vlist.inner.lock() else {
+                    let Ok(guard) = handle_vlist.inner.try_lock() else {
                         return Vec::new();
                     };
                     cur_horiz = guard.horiz_char_offset;
@@ -1837,11 +1983,35 @@ impl GraftWindow {
                             .when(row_bg.is_none(), |s| {
                                 s.hover(move |h| h.bg(rgb(t.hover_surface)))
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.shell.set_active_pane(ActivePane::DiffOrMerge);
-                                if let Ok(mut g) = handle_row_click.inner.lock() {
+                                let mut focus_editor = false;
+                                if let Ok(mut g) = handle_row_click.inner.try_lock() {
                                     g.selected_line = Some(line_no);
+                                    if g.edit_mode
+                                        && let Some(pos_and_total) = g
+                                            .text
+                                            .as_ref()
+                                            .map(|lt| (lt.line_to_char(idx), lt.total_chars()))
+                                    {
+                                        g.editor_state.set_cursor(
+                                            pos_and_total.0,
+                                            pos_and_total.1,
+                                            false,
+                                        );
+                                        focus_editor = true;
+                                    }
+                                }
+                                if focus_editor
+                                    && let Some((_, ed)) = this
+                                        .center_tabs
+                                        .large_editor
+                                        .as_ref()
+                                        .filter(|(p, _)| p == &handle_row_click.rel_path)
+                                {
+                                    let focus = ed.read(cx).focus_handle.clone();
+                                    focus.focus(window, cx);
                                 }
                                 this.notify_file_editor(cx);
                             }))
@@ -1947,7 +2117,6 @@ impl GraftWindow {
             .flex_col()
             .bg(rgb(t.editor_bg))
             .when_some(indexing_banner, |el, b| el.child(b))
-            .when_some(md_skip_banner, |el, b| el.child(b))
             .when_some(readonly_banner, |el, b| el.child(b))
             .when_some(conflict_banner, |el, b| el.child(b))
             .when_some(horiz_bar, |el, b| el.child(b))
@@ -2107,6 +2276,40 @@ mod tests {
         );
         assert!(ed.redo(&mut lt));
         assert_eq!(lt.read_line_window(1, 0, 128).unwrap().text, "second line");
+    }
+
+    #[test]
+    fn large_editor_treats_crlf_atomically_on_move_backspace_and_delete() {
+        use super::LargeFileEditorState;
+        use graft_large_text::{LargeOpenOutcome, LargeText, probe_and_index};
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("crlf.txt");
+        std::fs::write(&path, "ab\r\ncd\r\n").expect("write");
+        let LargeOpenOutcome::Indexed(idx) = probe_and_index(&path, None).expect("idx") else {
+            panic!("expected indexed");
+        };
+        let mut lt = LargeText::from_indexed(idx);
+        let mut ed = LargeFileEditorState::default();
+
+        // Start at end of line 0 ("ab", offset 2), move right once -> must skip both \r and \n to offset 4.
+        ed.set_cursor(2, lt.total_chars(), false);
+        ed.move_chars(&lt, 1, false);
+        assert_eq!(ed.cursor, 4);
+        // Move left once from start of line 1 (offset 4) -> must land at offset 2, not 3.
+        ed.move_chars(&lt, -1, false);
+        assert_eq!(ed.cursor, 2);
+
+        // Delete forward at offset 2 -> removes full "\r\n", joining "abcd".
+        ed.delete_forward(&mut lt).expect("delete crlf");
+        assert_eq!(lt.read_line_window(0, 0, 32).expect("line 0").text, "abcd");
+
+        // Re-insert "\r\n" and test backspace from start of line 1.
+        ed.replace_text(&mut lt, None, "\r\n").expect("insert crlf");
+        assert_eq!(ed.cursor, 4);
+        ed.backspace(&mut lt).expect("backspace crlf");
+        assert_eq!(ed.cursor, 2);
+        assert_eq!(lt.read_line_window(0, 0, 32).expect("line 0").text, "abcd");
     }
 
     #[test]

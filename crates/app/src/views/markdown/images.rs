@@ -55,6 +55,9 @@ pub enum ImageSlot {
 #[derive(Default)]
 pub struct MarkdownImageCache {
     slots: HashMap<ImageKey, ImageSlot>,
+    /// Keys currently being decoded on a background task so `MetadataOnly` dimensions remain
+    /// intact during reload (preventing layout jumps) without spawning duplicate loads.
+    inflight: HashSet<ImageKey>,
 }
 
 impl MarkdownImageCache {
@@ -62,19 +65,22 @@ impl MarkdownImageCache {
         self.slots.get(key)
     }
 
-    /// Transition an absent or `MetadataOnly` slot into `Loading`.
+    /// Start loading an absent or `MetadataOnly` slot once per key.
     /// Returns `true` if the caller should spawn a background decode task.
     pub fn begin_load(&mut self, key: ImageKey) -> bool {
+        if self.inflight.contains(&key) {
+            return false;
+        }
         match self.slots.get(&key) {
             None => {
+                self.inflight.insert(key.clone());
                 self.slots.insert(key, ImageSlot::Loading);
                 true
             }
             Some(ImageSlot::MetadataOnly { .. }) => {
-                // Keep `MetadataOnly` dimensions visible while reloading by replacing only on
-                // completion? Wait: we must avoid spawning duplicate loads on every frame.
-                // Mark as `Loading` only if we don't track an inflight set; track inflight cleanly.
-                self.slots.insert(key, ImageSlot::Loading);
+                // Keep `MetadataOnly` dimensions visible while reloading so list row heights
+                // never collapse/jump before the new texture finishes decoding.
+                self.inflight.insert(key);
                 true
             }
             Some(ImageSlot::Loading | ImageSlot::Ready { .. } | ImageSlot::Failed(_)) => false,
@@ -88,6 +94,7 @@ impl MarkdownImageCache {
         height_px: u32,
         image: Arc<RenderImage>,
     ) {
+        self.inflight.remove(&key);
         self.slots.insert(
             key,
             ImageSlot::Ready {
@@ -99,6 +106,7 @@ impl MarkdownImageCache {
     }
 
     pub fn insert_failed(&mut self, key: ImageKey, reason: String) {
+        self.inflight.remove(&key);
         self.slots.insert(key, ImageSlot::Failed(reason));
     }
 
@@ -111,11 +119,46 @@ impl MarkdownImageCache {
             .count()
     }
 
-    /// Evict every `Ready` image whose key is NOT in `kept`, transitioning it to
-    /// `ImageSlot::MetadataOnly { width_px, height_px }` so layout heights remain stable.
+    /// Evict every `Ready` image belonging to `scopes` whose key is NOT in `kept`, transitioning
+    /// it to `ImageSlot::MetadataOnly { width_px, height_px }` so layout heights remain stable.
+    ///
+    /// Scoping eviction prevents concurrent preview surfaces (e.g. Project Files `WorkingTree`
+    /// and Revision Browser `Commit(oid)`) from evicting each other's visible images in a loop.
     ///
     /// Returns all evicted `Arc<RenderImage>` handles so the caller MUST invoke
     /// `window.drop_image(img)` (or `cx.drop_image(img, None)`) to release GPU textures.
+    pub fn evict_outside_keep_set_for_scopes(
+        &mut self,
+        scopes: &[ImageSourceScope],
+        kept: &HashSet<ImageKey>,
+    ) -> Vec<Arc<RenderImage>> {
+        let mut evicted = Vec::new();
+        for (key, slot) in self.slots.iter_mut() {
+            if scopes.contains(&key.source)
+                && !kept.contains(key)
+                && let ImageSlot::Ready {
+                    width_px,
+                    height_px,
+                    ..
+                } = *slot
+            {
+                let prev = std::mem::replace(
+                    slot,
+                    ImageSlot::MetadataOnly {
+                        width_px,
+                        height_px,
+                    },
+                );
+                if let ImageSlot::Ready { image, .. } = prev {
+                    evicted.push(image);
+                }
+            }
+        }
+        evicted
+    }
+
+    /// Evict every `Ready` image across all scopes whose key is NOT in `kept`.
+    #[cfg(test)]
     pub fn evict_outside_keep_set(&mut self, kept: &HashSet<ImageKey>) -> Vec<Arc<RenderImage>> {
         let mut evicted = Vec::new();
         for (key, slot) in self.slots.iter_mut() {
@@ -143,6 +186,7 @@ impl MarkdownImageCache {
 
     /// Drop every slot and return all resident `Arc<RenderImage>` handles for immediate GPU release.
     pub fn evict_all(&mut self) -> Vec<Arc<RenderImage>> {
+        self.inflight.clear();
         let mut evicted = Vec::new();
         for (_, slot) in self.slots.drain() {
             if let ImageSlot::Ready { image, .. } = slot {
@@ -242,7 +286,7 @@ pub fn resolve_markdown_asset_rel_path(
             }
             Component::Normal(part) => {
                 let s = part.to_string_lossy();
-                if s == ".git" {
+                if s.eq_ignore_ascii_case(".git") {
                     return Err("Access to .git directory is blocked".to_string());
                 }
                 segments.push(s.into_owned());
@@ -259,7 +303,8 @@ pub fn resolve_markdown_asset_rel_path(
     Ok(segments.join("/"))
 }
 
-/// Resolve a working-tree Markdown asset path inside `repo_root` with canonical symlink jail check.
+/// Resolve a working-tree Markdown asset path inside `repo_root` with fail-closed canonical
+/// symlink jail verification.
 pub fn resolve_markdown_working_asset(
     repo_root: &Path,
     doc_rel_path: &str,
@@ -267,9 +312,13 @@ pub fn resolve_markdown_working_asset(
 ) -> Result<(String, PathBuf), String> {
     let rel = resolve_markdown_asset_rel_path(doc_rel_path, raw_url)?;
     let full = resolve_repo_file_path(repo_root, &rel)?;
-    if let (Ok(canon_root), Ok(canon_target)) = (repo_root.canonicalize(), full.canonicalize())
-        && !canon_target.starts_with(&canon_root)
-    {
+    let canon_root = repo_root
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize repository root: {e}"))?;
+    let canon_target = full
+        .canonicalize()
+        .map_err(|e| format!("Asset path cannot be resolved inside repository ({rel}): {e}"))?;
+    if !canon_target.starts_with(&canon_root) {
         return Err(format!("Symlink escape outside repository blocked: {rel}"));
     }
     Ok((rel, full))
@@ -374,6 +423,8 @@ mod tests {
             resolve_markdown_asset_rel_path("docs/guide.md", "http://example.com/a.png").is_err()
         );
         assert!(resolve_markdown_asset_rel_path("docs/guide.md", "../.git/config").is_err());
+        assert!(resolve_markdown_asset_rel_path("docs/guide.md", "../.GIT/config").is_err());
+        assert!(resolve_markdown_asset_rel_path("README.md", ".Git/HEAD").is_err());
 
         assert_eq!(
             resolve_markdown_asset_rel_path("docs/sub/guide.md", "../img/pic.png?raw=1#top")
@@ -453,5 +504,57 @@ mod tests {
         let (w, h, img) = decode_image_bytes(svg, "badge.svg").expect("decode svg");
         assert!(w >= 64 && h >= 32);
         assert_eq!(img.frame_count(), 1);
+    }
+
+    #[test]
+    fn scoped_eviction_isolates_surfaces_and_reload_preserves_metadata_dimensions() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="#3574F0"/></svg>"##;
+        let (w, h, img_a) = decode_image_bytes(svg, "a.svg").expect("decode a");
+        let (_, _, img_b) = decode_image_bytes(svg, "b.svg").expect("decode b");
+
+        let mut cache = MarkdownImageCache::default();
+        let wt_key = ImageKey {
+            source: ImageSourceScope::WorkingTree,
+            rel_path: "docs/a.svg".to_string(),
+        };
+        let commit_key = ImageKey {
+            source: ImageSourceScope::Commit("HEAD".to_string()),
+            rel_path: "docs/b.svg".to_string(),
+        };
+
+        assert!(cache.begin_load(wt_key.clone()));
+        assert!(!cache.begin_load(wt_key.clone()), "duplicate load blocked");
+        cache.insert_ready(wt_key.clone(), w, h, img_a);
+        cache.insert_ready(commit_key.clone(), w, h, img_b);
+
+        // Evicting WorkingTree scope must NOT touch Commit("HEAD") slots.
+        let evicted = cache
+            .evict_outside_keep_set_for_scopes(&[ImageSourceScope::WorkingTree], &HashSet::new());
+        assert_eq!(evicted.len(), 1);
+        assert!(matches!(
+            cache.get(&commit_key),
+            Some(ImageSlot::Ready { .. })
+        ));
+        assert!(matches!(
+            cache.get(&wt_key),
+            Some(ImageSlot::MetadataOnly {
+                width_px,
+                height_px
+            }) if *width_px == w && *height_px == h
+        ));
+
+        // Reloading a MetadataOnly slot must keep its dimensions intact while inflight.
+        assert!(cache.begin_load(wt_key.clone()));
+        assert!(
+            !cache.begin_load(wt_key.clone()),
+            "inflight reload must not spawn duplicate task"
+        );
+        assert!(matches!(
+            cache.get(&wt_key),
+            Some(ImageSlot::MetadataOnly {
+                width_px,
+                height_px
+            }) if *width_px == w && *height_px == h
+        ));
     }
 }
