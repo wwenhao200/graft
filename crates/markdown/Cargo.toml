@@ -1,0 +1,15 @@
+[package]
+name = "graft-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Pure-Rust low-memory GFM Markdown parser, incremental re-parser, and block-level Rich Diff aligner for Graft"
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+memchr = "2"
+
+[dev-dependencies]
+graft-observability.workspace = true
