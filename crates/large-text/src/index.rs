@@ -284,6 +284,13 @@ pub(crate) fn probe_and_index_with_cap(
     if cur_len < size {
         return Err(LargeOpenError::OriginalChanged);
     }
+    if !snapshot.head_sample.is_empty() {
+        let mut head_verify = vec![0u8; snapshot.head_sample.len()];
+        let n = reader.read_exact_at(0, &mut head_verify)?;
+        if n != snapshot.head_sample.len() || head_verify != snapshot.head_sample {
+            return Err(LargeOpenError::OriginalChanged);
+        }
+    }
 
     Ok(LargeOpenOutcome::Indexed(IndexedFile {
         path: path.to_path_buf(),

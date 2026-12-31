@@ -380,12 +380,11 @@ fn clamp_excessive_blockquote_nesting(source: &str) -> Option<String> {
 
 #[inline]
 fn is_remote_url(url: &str) -> bool {
-    let lower = url.trim_start();
-    lower.len() >= 7
-        && (lower[..7].eq_ignore_ascii_case("http://")
-            || (lower.len() >= 8 && lower[..8].eq_ignore_ascii_case("https://"))
-            || lower.starts_with("//")
-            || (lower.len() >= 5 && lower[..5].eq_ignore_ascii_case("data:")))
+    let b = url.trim_start().as_bytes();
+    b.starts_with(b"//")
+        || (b.len() >= 5 && b[..5].eq_ignore_ascii_case(b"data:"))
+        || (b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://"))
+        || (b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://"))
 }
 
 #[derive(Default)]

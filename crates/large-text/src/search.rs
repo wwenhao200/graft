@@ -160,6 +160,7 @@ fn run_search(
     let mut doc_char: usize = 0;
     let mut bytes_scanned: u64 = 0;
     let mut found: Vec<SearchMatch> = Vec::new();
+    let mut total_matches: usize = 0;
     let mut capped = false;
 
     let process_complete_lines = |bytes: &[u8],
@@ -168,6 +169,7 @@ fn run_search(
                                   line_byte_offset: &mut usize,
                                   doc_char: &mut usize,
                                   found: &mut Vec<SearchMatch>,
+                                  total_matches: &mut usize,
                                   capped: &mut bool|
      -> usize {
         let mut pos = 0usize;
@@ -190,6 +192,7 @@ fn run_search(
                         *line_byte_offset,
                         seg_start_char,
                         found,
+                        total_matches,
                         capped,
                     );
                     let seg_chars = line_str.chars().count();
@@ -210,6 +213,7 @@ fn run_search(
                             *line_byte_offset,
                             seg_start_char,
                             found,
+                            total_matches,
                             capped,
                         );
                         *doc_char += line_str.chars().count();
@@ -228,6 +232,7 @@ fn run_search(
                                 *line_byte_offset,
                                 seg_start_char,
                                 found,
+                                total_matches,
                                 capped,
                             );
                             *doc_char += line_str.chars().count();
@@ -280,6 +285,7 @@ fn run_search(
                 &mut line_byte_offset_in_line,
                 &mut doc_char,
                 &mut found,
+                &mut total_matches,
                 &mut capped,
             );
             if consumed > 0 {
@@ -305,6 +311,7 @@ fn run_search(
             &mut line_byte_offset_in_line,
             &mut doc_char,
             &mut found,
+            &mut total_matches,
             &mut capped,
         );
     }
@@ -321,6 +328,7 @@ fn run_search(
     on_progress();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_line_matches(
     re: &regex::Regex,
     line_str: &str,
@@ -328,12 +336,13 @@ fn scan_line_matches(
     base_byte_in_line: usize,
     seg_start_char: usize,
     found: &mut Vec<SearchMatch>,
+    total_matches: &mut usize,
     capped: &mut bool,
 ) {
     let mut last_byte = 0usize;
     let mut last_char = seg_start_char;
     for m in re.find_iter(line_str) {
-        if found.len() >= MAX_SEARCH_MATCHES {
+        if *total_matches >= MAX_SEARCH_MATCHES {
             *capped = true;
             break;
         }
@@ -349,7 +358,8 @@ fn scan_line_matches(
             byte_in_line: (base_byte_in_line + m.start())..(base_byte_in_line + m.end()),
             char_range: start_char..end_char,
         });
-        if found.len() >= MAX_SEARCH_MATCHES {
+        *total_matches += 1;
+        if *total_matches >= MAX_SEARCH_MATCHES {
             *capped = true;
             break;
         }
@@ -438,6 +448,30 @@ mod tests {
         assert!(p_cap.done);
         assert!(p_cap.capped);
         assert_eq!(p_cap.matches.len(), MAX_SEARCH_MATCHES);
+
+        // Multi-chunk (> 2 MiB) cap regression (C2): cap must hold across SCAN_CHUNK boundaries.
+        let big_many_path = dir.path().join("many_multi_chunk.log");
+        let line = format!("hit {}\n", "x".repeat(160));
+        let big_many = line.repeat(MAX_SEARCH_MATCHES + 5_000);
+        assert!(big_many.len() > 2 * 1024 * 1024);
+        std::fs::write(&big_many_path, &big_many).expect("write multi-chunk many");
+        let LargeOpenOutcome::Indexed(big_idx) =
+            probe_and_index(&big_many_path, None).expect("idx big")
+        else {
+            panic!("expected indexed");
+        };
+        let big_lt = LargeText::from_indexed(big_idx);
+        let h_big = LargeSearchHandle::start(
+            big_lt.search_snapshot(),
+            "hit".to_string(),
+            SearchOptions::default(),
+            || {},
+        );
+        h_big.wait();
+        let p_big = h_big.snapshot();
+        assert!(p_big.done);
+        assert!(p_big.capped);
+        assert_eq!(p_big.matches.len(), MAX_SEARCH_MATCHES);
 
         // Cancel check
         let h_cancel = LargeSearchHandle::start(

@@ -56,6 +56,28 @@ fn shift_offset(offset: usize, old_range: &Range<usize>, new_range: &Range<usize
     }
 }
 
+fn shift_checkbox_offsets(blocks: &mut [MdBlock], delta: isize, depth: usize) {
+    if depth > crate::MAX_NESTING || delta == 0 {
+        return;
+    }
+    for blk in blocks.iter_mut() {
+        match blk {
+            MdBlock::List { items, .. } => {
+                for item in items.iter_mut() {
+                    if let Some(off) = item.checkbox_byte_offset.as_mut() {
+                        *off = (*off as isize + delta) as usize;
+                    }
+                    shift_checkbox_offsets(&mut item.blocks, delta, depth + 1);
+                }
+            }
+            MdBlock::Quote { blocks, .. } => shift_checkbox_offsets(blocks, delta, depth + 1),
+            MdBlock::Details(d) => shift_checkbox_offsets(&mut d.blocks, delta, depth + 1),
+            MdBlock::FootnoteDef(f) => shift_checkbox_offsets(&mut f.blocks, delta, depth + 1),
+            _ => {}
+        }
+    }
+}
+
 impl MarkdownDoc {
     /// Attempt a fast local re-parse for an edit replacing `old_range` with `new_range` inside `new_source`.
     ///
@@ -67,10 +89,16 @@ impl MarkdownDoc {
         new_range: Range<usize>,
         new_source: &str,
     ) -> bool {
-        if self.has_link_defs || self.blocks.is_empty() || old_range.start > self.source_len {
-            return false;
-        }
-        if new_range.end > new_source.len() || new_range.start != old_range.start {
+        if self.has_link_defs
+            || self.blocks.is_empty()
+            || old_range.start > old_range.end
+            || old_range.end > self.source_len
+            || new_range.start > new_range.end
+            || new_range.end > new_source.len()
+            || new_range.start != old_range.start
+            || !new_source.is_char_boundary(new_range.start)
+            || !new_source.is_char_boundary(new_range.end)
+        {
             return false;
         }
         let inserted = &new_source[new_range.start..new_range.end];
@@ -188,7 +216,7 @@ impl MarkdownDoc {
             0
         };
 
-        // Shift trailing ranges and source lines before splicing.
+        // Shift trailing ranges, source lines, and task checkbox byte offsets before splicing.
         for r in &mut self.source_ranges[last..] {
             r.start = (r.start as isize + byte_delta) as usize;
             r.end = (r.end as isize + byte_delta) as usize;
@@ -196,10 +224,12 @@ impl MarkdownDoc {
         for ln in &mut self.source_lines[last..] {
             *ln = (*ln as isize + line_delta) as usize;
         }
+        shift_checkbox_offsets(&mut self.blocks[last..], byte_delta, 0);
 
         // Splice new blocks/hashes/lines/ranges in place.
         let new_hashes = local.hashes;
         let mut new_blocks = local.blocks;
+        shift_checkbox_offsets(&mut new_blocks, window_start as isize, 0);
         for b in &mut new_blocks {
             b.shrink_to_fit();
         }

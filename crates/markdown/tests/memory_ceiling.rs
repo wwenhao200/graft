@@ -188,6 +188,21 @@ Footnote reference[^fn1].
             .any(|b| matches!(b, MdBlock::FootnoteDef(f) if f.label == "fn1"))
     );
 
+    // Non-ASCII UTF-8 image paths & short protocol-relative/data URLs must not panic (C1 regression).
+    let utf8_doc = parse("![图](中文图片.png) ![x](//a.io) ![d](data:a)");
+    let mut utf8_imgs = Vec::new();
+    if let MdBlock::Paragraph(p) = &utf8_doc.blocks[0] {
+        p.visit_segments(|seg| {
+            if let InlineSegmentRef::Image(img) = seg {
+                utf8_imgs.push(img);
+            }
+        });
+    }
+    assert_eq!(utf8_imgs.len(), 3);
+    assert!(!utf8_imgs[0].is_remote);
+    assert!(utf8_imgs[1].is_remote);
+    assert!(utf8_imgs[2].is_remote);
+
     // 20,000 nested `> ` prefixes must NOT stack overflow.
     let mut deep = String::with_capacity(40_010);
     for _ in 0..20_000 {
@@ -209,6 +224,9 @@ fn incremental_reparse_matches_full_parse_across_50_edits() {
             "Paragraph number {i} with **bold** and `inline_{i}` text.\n"
         )
         .unwrap();
+        if i % 3 == 0 {
+            writeln!(source, "- [ ] Task {i}a\n- [x] Task {i}b\n").unwrap();
+        }
     }
     let mut doc = parse(&source);
 

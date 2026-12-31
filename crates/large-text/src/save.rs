@@ -88,16 +88,34 @@ pub(crate) fn save_large_text_atomic(
 
     // Re-open and re-index the cleanly saved file so `DiskReader`, `FileSnapshot`,
     // checkpoints, and pieces are completely fresh and dirty state is cleared.
-    match probe_and_index(&lt.path, None) {
-        Ok(LargeOpenOutcome::Indexed(indexed)) => {
-            lt.reset_from_saved(indexed);
-            Ok(bytes_written)
+    // Retry briefly on transient Windows AV sharing locks after MoveFileExW.
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match probe_and_index(&lt.path, None) {
+            Ok(LargeOpenOutcome::Indexed(indexed)) => {
+                lt.reset_from_saved(indexed);
+                return Ok(bytes_written);
+            }
+            Ok(LargeOpenOutcome::Binary { .. }) => {
+                let _ = lt.reader.reopen_handle();
+                return Err(SaveError::Io(io::Error::other(
+                    "saved file unexpectedly detected as binary",
+                )));
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            }
         }
-        Ok(LargeOpenOutcome::Binary { .. }) => Err(SaveError::Io(io::Error::other(
-            "saved file unexpectedly detected as binary",
-        ))),
-        Err(e) => Err(SaveError::Io(io::Error::other(e.to_string()))),
     }
+    let _ = lt.reader.reopen_handle();
+    Err(SaveError::Io(io::Error::other(
+        last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "post-save reindex failed".to_string()),
+    )))
 }
 
 fn make_sibling_temp_path(target: &Path) -> PathBuf {
@@ -121,6 +139,7 @@ fn stream_pieces_to_temp(lt: &LargeText, tmp_path: &Path) -> io::Result<u64> {
     }
 
     let mut disk_buf = vec![0u8; SCAN_CHUNK];
+    let mut prev_byte_was_cr = false;
     for piece in &lt.pieces {
         match piece.source {
             Source::Original => {
@@ -137,6 +156,7 @@ fn stream_pieces_to_temp(lt: &LargeText, tmp_path: &Path) -> io::Result<u64> {
                         ));
                     }
                     writer.write_all(&disk_buf[..n])?;
+                    prev_byte_was_cr = disk_buf[n - 1] == b'\r';
                     off += n as u64;
                     written += n as u64;
                 }
@@ -145,9 +165,12 @@ fn stream_pieces_to_temp(lt: &LargeText, tmp_path: &Path) -> io::Result<u64> {
                 let bytes = &lt.added.as_bytes()
                     [piece.start as usize..(piece.start + piece.bytes) as usize];
                 if lt.line_ending == LineEnding::CrLf {
-                    written += write_with_crlf(&mut writer, bytes)?;
+                    written += write_with_crlf(&mut writer, bytes, &mut prev_byte_was_cr)?;
                 } else {
                     writer.write_all(bytes)?;
+                    if let Some(&last) = bytes.last() {
+                        prev_byte_was_cr = last == b'\r';
+                    }
                     written += bytes.len() as u64;
                 }
             }
@@ -163,14 +186,23 @@ fn stream_pieces_to_temp(lt: &LargeText, tmp_path: &Path) -> io::Result<u64> {
     Ok(written)
 }
 
-fn write_with_crlf(writer: &mut impl Write, bytes: &[u8]) -> io::Result<u64> {
+fn write_with_crlf(
+    writer: &mut impl Write,
+    bytes: &[u8],
+    prev_byte_was_cr: &mut bool,
+) -> io::Result<u64> {
     let mut written = 0u64;
     let mut pos = 0usize;
     while pos < bytes.len() {
         match memchr::memchr(b'\n', &bytes[pos..]) {
             Some(rel) => {
                 let nl_idx = pos + rel;
-                if nl_idx > pos && bytes[nl_idx - 1] == b'\r' {
+                let preceded_by_cr = if nl_idx > pos {
+                    bytes[nl_idx - 1] == b'\r'
+                } else {
+                    *prev_byte_was_cr
+                };
+                if preceded_by_cr {
                     writer.write_all(&bytes[pos..=nl_idx])?;
                     written += (nl_idx - pos + 1) as u64;
                 } else {
@@ -181,11 +213,13 @@ fn write_with_crlf(writer: &mut impl Write, bytes: &[u8]) -> io::Result<u64> {
                     writer.write_all(b"\r\n")?;
                     written += 2;
                 }
+                *prev_byte_was_cr = false;
                 pos = nl_idx + 1;
             }
             None => {
                 writer.write_all(&bytes[pos..])?;
                 written += (bytes.len() - pos) as u64;
+                *prev_byte_was_cr = bytes.last() == Some(&b'\r');
                 break;
             }
         }

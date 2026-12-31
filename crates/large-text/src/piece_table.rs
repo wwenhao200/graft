@@ -775,7 +775,12 @@ impl LargeText {
                     self.readonly_reason = Some(ReadOnlyReason::OversizedLine);
                 }
 
-                self.snapshot = self.reader.snapshot()?;
+                // Capture a snapshot pinned to exact `new_len` (matching the scanned range) and
+                // drop any clean-state undo/redo entries referencing pre-grow byte bounds.
+                self.snapshot = self.reader.snapshot_at_len(new_len)?;
+                self.undo_stack.clear();
+                self.redo_stack.clear();
+                self.undo_bytes = 0;
                 self.pieces = vec![Piece {
                     source: Source::Original,
                     start: 0,

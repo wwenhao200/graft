@@ -636,12 +636,15 @@ pub fn truncate_display_line(line: &str, max_chars: usize) -> Option<(String, us
 pub fn parse_unified_diff(input: &str, max_lines: usize) -> (Vec<DiffHunk>, bool) {
     let mut hunks = Vec::new();
     let mut current: Option<DiffHunk> = None;
+    let mut old_rem: usize = 0;
+    let mut new_rem: usize = 0;
     let mut parsed_lines = 0usize;
     let mut truncated = false;
 
     for raw_line in input.lines() {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.starts_with("@@ ") {
+        let in_active_hunk = current.is_some() && (old_rem > 0 || new_rem > 0);
+        if !in_active_hunk && line.starts_with("@@ ") {
             if let Some(hunk) = current.take()
                 && !hunk.lines.is_empty()
             {
@@ -652,6 +655,8 @@ pub fn parse_unified_diff(input: &str, max_lines: usize) -> (Vec<DiffHunk>, bool
                 break;
             }
             if let Some((old_start, old_count, new_start, new_count)) = parse_hunk_header(line) {
+                old_rem = old_count;
+                new_rem = new_count;
                 current = Some(DiffHunk {
                     old_start,
                     old_count,
@@ -662,23 +667,26 @@ pub fn parse_unified_diff(input: &str, max_lines: usize) -> (Vec<DiffHunk>, bool
             }
             continue;
         }
-        if line.starts_with("diff --git ")
-            || line.starts_with("index ")
-            || line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("new file mode ")
-            || line.starts_with("deleted file mode ")
-            || line.starts_with("old mode ")
-            || line.starts_with("new mode ")
-            || line.starts_with("similarity index ")
-            || line.starts_with("rename from ")
-            || line.starts_with("rename to ")
+        if !in_active_hunk
+            && (line.starts_with("diff --git ")
+                || line.starts_with("index ")
+                || line.starts_with("--- ")
+                || line.starts_with("+++ ")
+                || line.starts_with("new file mode ")
+                || line.starts_with("deleted file mode ")
+                || line.starts_with("old mode ")
+                || line.starts_with("new mode ")
+                || line.starts_with("similarity index ")
+                || line.starts_with("rename from ")
+                || line.starts_with("rename to "))
         {
             if let Some(hunk) = current.take()
                 && !hunk.lines.is_empty()
             {
                 hunks.push(hunk);
             }
+            old_rem = 0;
+            new_rem = 0;
             continue;
         }
         if line.starts_with("\\ No newline at end of file") {
@@ -686,12 +694,17 @@ pub fn parse_unified_diff(input: &str, max_lines: usize) -> (Vec<DiffHunk>, bool
         }
         if let Some(hunk) = current.as_mut() {
             let entry = if let Some(rest) = line.strip_prefix('+') {
+                new_rem = new_rem.saturating_sub(1);
                 Some((DiffLineKind::Added, rest.to_string()))
             } else if let Some(rest) = line.strip_prefix('-') {
+                old_rem = old_rem.saturating_sub(1);
                 Some((DiffLineKind::Removed, rest.to_string()))
             } else {
-                line.strip_prefix(' ')
-                    .map(|rest| (DiffLineKind::Context, rest.to_string()))
+                line.strip_prefix(' ').map(|rest| {
+                    old_rem = old_rem.saturating_sub(1);
+                    new_rem = new_rem.saturating_sub(1);
+                    (DiffLineKind::Context, rest.to_string())
+                })
             };
             if let Some(item) = entry {
                 if parsed_lines >= max_lines {
@@ -1020,5 +1033,32 @@ index 1111111..2222222 100644
         let p_rev_del = format_line_patch("src/lib.rs", &hunk, &[1], true).expect("patch");
         assert!(p_rev_del.contains("@@ -5,4 +5,3 @@\n"));
         assert!(p_rev_del.ends_with(" ctx\n-old_a\n new_a\n new_b\n"));
+    }
+
+    #[test]
+    fn parse_unified_diff_keeps_removed_double_dash_and_added_double_plus_lines() {
+        let diff = "\
+diff --git a/query.sql b/query.sql
+index 1111111..2222222 100644
+--- a/query.sql
++++ b/query.sql
+@@ -1,3 +1,3 @@
+ SELECT 1;
+--- old sql comment
++++ added double plus
+ SELECT 2;
+";
+        let (hunks, truncated) = parse_unified_diff(diff, 100);
+        assert!(!truncated);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines.len(), 4);
+        assert_eq!(
+            hunks[0].lines[1],
+            (DiffLineKind::Removed, "-- old sql comment".to_string())
+        );
+        assert_eq!(
+            hunks[0].lines[2],
+            (DiffLineKind::Added, "++ added double plus".to_string())
+        );
     }
 }

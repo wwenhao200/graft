@@ -916,7 +916,7 @@ impl GitReadPool {
                 ns_args.push(old_path);
             }
 
-            d_args.extend(["diff", &ctx_arg, "--no-color", "--no-ext-diff"]);
+            d_args.extend(["diff", "-M", &ctx_arg, "--no-color", "--no-ext-diff"]);
             if opts.ignore_crlf {
                 d_args.push("--ignore-cr-at-eol");
             }
@@ -1197,7 +1197,7 @@ async fn stream_untracked_file_as_hunk(
     max_lines: usize,
 ) -> Result<(Vec<DiffHunk>, bool)> {
     tokio::task::spawn_blocking(move || {
-        use std::io::{BufRead, BufReader as StdBufReader};
+        use std::io::{BufRead, BufReader as StdBufReader, Read};
         let Ok(file) = std::fs::File::open(&full_path) else {
             return Ok((Vec::new(), false));
         };
@@ -1209,11 +1209,19 @@ async fn stream_untracked_file_as_hunk(
 
         loop {
             raw.clear();
-            let n = reader.read_until(b'\n', &mut raw)?;
+            let remaining = max_bytes.saturating_sub(bytes_read);
+            if lines.len() >= max_lines || remaining == 0 {
+                truncated = true;
+                break;
+            }
+            // Bound every read to remaining byte budget so a single multi-MB minified line
+            // can never allocate beyond `max_bytes` (C7).
+            let mut limited = (&mut reader).take((remaining + 1) as u64);
+            let n = limited.read_until(b'\n', &mut raw)?;
             if n == 0 {
                 break;
             }
-            if lines.len() >= max_lines || bytes_read.saturating_add(n) > max_bytes {
+            if n > remaining {
                 truncated = true;
                 break;
             }
@@ -1243,6 +1251,22 @@ async fn stream_untracked_file_as_hunk(
     .await?
 }
 
+fn parse_hunk_counts(header: &str) -> Option<(usize, usize)> {
+    let rest = header.strip_prefix("@@ ")?;
+    let end = rest.find(" @@")?;
+    let body = &rest[..end];
+    let mut parts = body.split_whitespace();
+    let old_part = parts.next()?.strip_prefix('-')?;
+    let new_part = parts.next()?.strip_prefix('+')?;
+    let parse_count = |s: &str| -> Option<usize> {
+        match s.split_once(',') {
+            Some((_, c)) => c.parse().ok(),
+            None => Some(1),
+        }
+    };
+    Some((parse_count(old_part)?, parse_count(new_part)?))
+}
+
 async fn stream_unified_diff_cmd(
     repo: &Path,
     args: &[&str],
@@ -1259,37 +1283,81 @@ async fn stream_unified_diff_cmd(
     let mut reader = BufReader::with_capacity(64 * 1024, stdout);
     let mut line_buf = Vec::with_capacity(512);
     let mut collected = String::new();
-    let mut in_hunk = false;
+    let mut old_rem: usize = 0;
+    let mut new_rem: usize = 0;
     let mut diff_lines = 0usize;
     let mut truncated = false;
     let mut saw_binary = false;
 
     loop {
         line_buf.clear();
-        let n = reader.read_until(b'\n', &mut line_buf).await?;
+        let remaining = max_bytes.saturating_sub(collected.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        // Cap each line read at `remaining + 1` bytes so a single-line multi-MB diff line
+        // can never blow past `MAX_LARGE_DIFF_BYTES` (C7).
+        let n = {
+            let mut limited = (&mut reader).take((remaining + 1) as u64);
+            limited.read_until(b'\n', &mut line_buf).await?
+        };
         if n == 0 {
             break;
         }
+        if n > remaining {
+            truncated = true;
+            break;
+        }
         let line_str = String::from_utf8_lossy(&line_buf);
+        let in_hunk = old_rem > 0 || new_rem > 0;
         if !in_hunk
             && (line_str.starts_with("Binary files ") || line_str.starts_with("GIT binary patch"))
         {
             saw_binary = true;
             break;
         }
-        if line_str.starts_with("@@ ") {
-            in_hunk = true;
-        } else if line_str.starts_with("diff --git ")
-            || line_str.starts_with("--- ")
-            || line_str.starts_with("+++ ")
-        {
-            in_hunk = false;
-        } else if in_hunk && matches!(line_buf.first(), Some(b'+' | b'-' | b' ')) {
-            if diff_lines >= max_lines {
-                truncated = true;
-                break;
+        if !in_hunk && line_str.starts_with("@@ ") {
+            if let Some((oc, nc)) = parse_hunk_counts(&line_str) {
+                old_rem = oc;
+                new_rem = nc;
             }
-            diff_lines += 1;
+        } else if !in_hunk
+            && (line_str.starts_with("diff --git ")
+                || line_str.starts_with("--- ")
+                || line_str.starts_with("+++ "))
+        {
+            old_rem = 0;
+            new_rem = 0;
+        } else if in_hunk {
+            match line_buf.first() {
+                Some(b'+') => {
+                    if diff_lines >= max_lines {
+                        truncated = true;
+                        break;
+                    }
+                    diff_lines += 1;
+                    new_rem = new_rem.saturating_sub(1);
+                }
+                Some(b'-') => {
+                    if diff_lines >= max_lines {
+                        truncated = true;
+                        break;
+                    }
+                    diff_lines += 1;
+                    old_rem = old_rem.saturating_sub(1);
+                }
+                Some(b' ') => {
+                    if diff_lines >= max_lines {
+                        truncated = true;
+                        break;
+                    }
+                    diff_lines += 1;
+                    old_rem = old_rem.saturating_sub(1);
+                    new_rem = new_rem.saturating_sub(1);
+                }
+                _ => {}
+            }
         }
 
         if collected.len().saturating_add(line_str.len()) > max_bytes {

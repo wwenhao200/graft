@@ -127,6 +127,33 @@ impl DiskReader {
         })
     }
 
+    /// Capture a [`FileSnapshot`] pinned to an exact byte length `size` (used by `check_and_grow`
+    /// so concurrent appends after `check_integrity()` are not silently skipped).
+    pub fn snapshot_at_len(&self, size: u64) -> io::Result<FileSnapshot> {
+        let meta = std::fs::metadata(&self.path)?;
+        let mtime = meta.modified().ok();
+        let head_len = (size as usize).min(INTEGRITY_SAMPLE_BYTES);
+        let mut head_sample = vec![0u8; head_len];
+        if head_len > 0 {
+            let n = self.read_exact_at(0, &mut head_sample)?;
+            head_sample.truncate(n);
+        }
+        let tail_offset = size.saturating_sub(INTEGRITY_SAMPLE_BYTES as u64);
+        let tail_len = (size - tail_offset) as usize;
+        let mut tail_sample = vec![0u8; tail_len];
+        if tail_len > 0 {
+            let n = self.read_exact_at(tail_offset, &mut tail_sample)?;
+            tail_sample.truncate(n);
+        }
+        Ok(FileSnapshot {
+            size,
+            mtime,
+            head_sample,
+            tail_sample,
+            tail_offset,
+        })
+    }
+
     /// Classify whether the backing disk file is unchanged, purely tail-appended, or
     /// mutated/truncated/replaced in-place.
     pub fn check_integrity(&self, snap: &FileSnapshot) -> IntegrityState {
@@ -162,8 +189,9 @@ impl DiskReader {
         if path_len > snap.size {
             return IntegrityState::TailAppended { new_len: path_len };
         }
-        if path_mtime != snap.mtime && handle_meta.modified().ok() != snap.mtime {
-            // Same length, different mtime: conservatively treat as potentially mutated mid-file.
+        if path_mtime != snap.mtime || handle_meta.modified().ok() != snap.mtime {
+            // Same length, different mtime: conservatively treat as potentially mutated mid-file
+            // or atomically replaced.
             return IntegrityState::BackingCorrupted;
         }
         IntegrityState::Unchanged
