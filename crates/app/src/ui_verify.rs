@@ -4142,6 +4142,284 @@ Hidden detail paragraph inside details block.
                             ));
                         }
 
+                        // === L3 Scenario 22: Diff Horizontal Scrollbar Persistence Across Tab Switches + !soft_wrap Text Selection ===
+                        {
+                            // Create a modified file with long lines (>160 chars) so both Side-by-Side
+                            // and Unified views have deterministic horizontal overflow.
+                            let long_rel = "src/long_diff_demo.rs";
+                            let long_path = main_repo.join(long_rel);
+                            let base_line = "pub fn compute_sku_matching_rule_with_extended_parameters(rule_id: u64, supplier_code: &str, warehouse_region: &str, fallback_strategy: &str) -> bool { true }\n";
+                            let mod_line = "pub fn compute_sku_matching_rule_with_extended_parameters(rule_id: u64, supplier_code: &str, warehouse_region: &str, fallback_strategy: &str) -> bool { rule_id > 0 }\n";
+                            fs::write(&long_path, format!("{base_line}{base_line}{base_line}"))?;
+                            for git_args in [
+                                vec!["add", long_rel],
+                                vec!["commit", "-m", "fixture: add long diff demo"],
+                            ] {
+                                let st = std::process::Command::new("git")
+                                    .current_dir(&main_repo)
+                                    .env("LC_ALL", "C")
+                                    .args(&git_args)
+                                    .status()?;
+                                if !st.success() {
+                                    return Err(anyhow!("git {:?} failed", git_args));
+                                }
+                            }
+                            fs::write(&long_path, format!("{mod_line}{base_line}{base_line}"))?;
+
+                            let key_long = crate::workbench::DiffTabKey::WorkingFile {
+                                path: long_rel.to_string(),
+                            };
+                            let key_readme = crate::workbench::DiffTabKey::WorkingFile {
+                                path: "README.md".to_string(),
+                            };
+
+                            handle.update(cx, |_, window, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.diff_opts.view_mode = DiffViewMode::SideBySide;
+                                    v.diff_opts.soft_wrap = false;
+                                    v.diff_opts.all_files_mode = false;
+                                    v.diff_data.continuous_state = None;
+                                    v.open_working_diff_tab(long_rel.to_string(), cx);
+                                    v.select_working_file(
+                                        long_rel.to_string(),
+                                        DiffStagedScope::Unstaged,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })?;
+                            settle(260, cx).await;
+
+                            let assert_hscroll_visible = |label: &str,
+                                                          handle: &AnyWindowHandle,
+                                                          view_task: &Entity<GraftWindow>,
+                                                          cx: &mut AsyncApp|
+                             -> Result<()> {
+                                handle.update(cx, |_, window, cx| {
+                                    let win_h = f32::from(window.bounds().size.height);
+                                    let bounds = view_task
+                                        .read(cx)
+                                        .diff_viewport
+                                        .last_hscroll_bar_bounds
+                                        .get();
+                                    let w = f32::from(bounds.size.width);
+                                    let h = f32::from(bounds.size.height);
+                                    let bottom = f32::from(bounds.bottom());
+                                    if w < 120.0 || h < 8.0 || bottom > win_h + 1.0 {
+                                        return Err(anyhow!(
+                                            "Scenario 22 ({label}): Side-by-Side horizontal scrollbar missing or clipped (w={w:.1}, h={h:.1}, bottom={bottom:.1}, win_h={win_h:.1})"
+                                        ));
+                                    }
+                                    Ok(())
+                                })?
+                            };
+
+                            assert_hscroll_visible("initial_open", &handle, &view_task, cx)?;
+
+                            // Switch to Git Log tab, then click back to Diff tab -> hscroll must remain visible.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.center_tabs.active = crate::workbench::CenterTab::GitLog;
+                                    cx.notify();
+                                });
+                            })?;
+                            settle(100, cx).await;
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.activate_center_diff_tab(key_long.clone(), cx);
+                                });
+                            })?;
+                            settle(160, cx).await;
+                            assert_hscroll_visible("after_git_log_switch", &handle, &view_task, cx)?;
+
+                            // Switch to a Project File tab, then click back to Diff tab -> hscroll must remain visible.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.open_project_file_tab("src/engine.rs".to_string(), cx);
+                                });
+                            })?;
+                            settle(160, cx).await;
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.activate_center_diff_tab(key_long.clone(), cx);
+                                });
+                            })?;
+                            settle(160, cx).await;
+                            assert_hscroll_visible("after_file_tab_switch", &handle, &view_task, cx)?;
+
+                            // Switch to a second Diff tab, then click back to the first Diff tab -> hscroll must remain visible.
+                            handle.update(cx, |_, window, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.open_working_diff_tab("README.md".to_string(), cx);
+                                    v.select_working_file(
+                                        "README.md".to_string(),
+                                        DiffStagedScope::Unstaged,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })?;
+                            settle(200, cx).await;
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.activate_center_diff_tab(key_long.clone(), cx);
+                                });
+                            })?;
+                            settle(200, cx).await;
+                            assert_hscroll_visible("after_second_diff_switch", &handle, &view_task, cx)?;
+
+                            // Verify real mouse drag text selection works when `!soft_wrap` (both unscrolled and horizontally scrolled).
+                            let (orig_x, orig_y) = handle.update(cx, |_, _, cx| {
+                                let v = view_task.read(cx);
+                                (
+                                    v.diff_viewport.left_code_origin_x.get(),
+                                    v.diff_viewport.left_code_origin_y.get(),
+                                )
+                            })?;
+                            if orig_x <= 10.0 || orig_y <= 10.0 {
+                                return Err(anyhow!(
+                                    "Scenario 22: left_code_origin was not measured (x={orig_x:.1}, y={orig_y:.1})"
+                                ));
+                            }
+                            let drag_y = orig_y + 10.0;
+                            handle.update(cx, |_, window, cx| {
+                                let start = point(px(orig_x + 18.0), px(drag_y));
+                                let end = point(px(orig_x + 130.0), px(drag_y));
+                                let _ = window.dispatch_event(
+                                    PlatformInput::MouseDown(MouseDownEvent {
+                                        button: MouseButton::Left,
+                                        position: start,
+                                        modifiers: Modifiers::default(),
+                                        click_count: 1,
+                                        first_mouse: false,
+                                    }),
+                                    cx,
+                                );
+                                let _ = window.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: end,
+                                        pressed_button: Some(MouseButton::Left),
+                                        modifiers: Modifiers::default(),
+                                    }),
+                                    cx,
+                                );
+                                let _ = window.dispatch_event(
+                                    PlatformInput::MouseUp(MouseUpEvent {
+                                        button: MouseButton::Left,
+                                        position: end,
+                                        modifiers: Modifiers::default(),
+                                        click_count: 1,
+                                    }),
+                                    cx,
+                                );
+                            })?;
+                            settle(80, cx).await;
+                            handle.update(cx, |_, _, cx| {
+                                let v = view_task.read(cx);
+                                let sel_text = v.extract_selected_diff_text();
+                                if sel_text.as_deref().unwrap_or("").is_empty() {
+                                    return Err(anyhow!(
+                                        "Scenario 22: mouse drag text selection in !soft_wrap Side-by-Side Diff produced empty selection (orig=({orig_x:.1},{orig_y:.1}), sel={:?})",
+                                        v.diff_viewport.selection
+                                    ));
+                                }
+                                Ok(())
+                            })??;
+
+                            // Also scroll horizontally and verify drag-selection still hits text past the initial viewport.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.diff_viewport.selection = None;
+                                    v.scroll_diff_horizontal(180.0, 600.0, 600.0, cx);
+                                    v.notify_diff_viewer(cx);
+                                });
+                            })?;
+                            settle(100, cx).await;
+                            let (scrolled_orig_x, scrolled_orig_y) = handle.update(cx, |_, _, cx| {
+                                let v = view_task.read(cx);
+                                (
+                                    v.diff_viewport.left_code_origin_x.get(),
+                                    v.diff_viewport.left_code_origin_y.get(),
+                                )
+                            })?;
+                            handle.update(cx, |_, window, cx| {
+                                let visible_x = orig_x + 40.0;
+                                let start = point(px(visible_x), px(scrolled_orig_y + 10.0));
+                                let end = point(px(visible_x + 110.0), px(scrolled_orig_y + 10.0));
+                                let _ = window.dispatch_event(
+                                    PlatformInput::MouseDown(MouseDownEvent {
+                                        button: MouseButton::Left,
+                                        position: start,
+                                        modifiers: Modifiers::default(),
+                                        click_count: 1,
+                                        first_mouse: false,
+                                    }),
+                                    cx,
+                                );
+                                let _ = window.dispatch_event(
+                                    PlatformInput::MouseMove(MouseMoveEvent {
+                                        position: end,
+                                        pressed_button: Some(MouseButton::Left),
+                                        modifiers: Modifiers::default(),
+                                    }),
+                                    cx,
+                                );
+                                let _ = window.dispatch_event(
+                                    PlatformInput::MouseUp(MouseUpEvent {
+                                        button: MouseButton::Left,
+                                        position: end,
+                                        modifiers: Modifiers::default(),
+                                        click_count: 1,
+                                    }),
+                                    cx,
+                                );
+                            })?;
+                            settle(80, cx).await;
+                            handle.update(cx, |_, _, cx| {
+                                let v = view_task.read(cx);
+                                let sel_text = v.extract_selected_diff_text();
+                                if sel_text.as_deref().unwrap_or("").is_empty() {
+                                    return Err(anyhow!(
+                                        "Scenario 22: scrolled !soft_wrap mouse drag produced empty selection (scrolled_orig_x={scrolled_orig_x:.1}, sel={:?})",
+                                        v.diff_viewport.selection
+                                    ));
+                                }
+                                Ok(())
+                            })??;
+
+                            // Verify Unified Diff mode (!soft_wrap) also has horizontal overflow scrollability.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.diff_opts.view_mode = DiffViewMode::Unified;
+                                    v.notify_diff_viewer(cx);
+                                    cx.notify();
+                                });
+                            })?;
+                            settle(140, cx).await;
+                            handle.update(cx, |_, _, cx| {
+                                let max_x = f32::from(
+                                    view_task.read(cx).diff_data.body_scroll_handle.max_offset().x,
+                                );
+                                if max_x <= 1.0 {
+                                    return Err(anyhow!(
+                                        "Scenario 22: Unified Diff (!soft_wrap) horizontal max_offset().x={max_x:.1} should be > 1.0"
+                                    ));
+                                }
+                                Ok(())
+                            })??;
+
+                            // Restore default mode & clean up Scenario 22 tabs.
+                            handle.update(cx, |_, _, cx| {
+                                view_task.update(cx, |v, cx| {
+                                    v.diff_opts.view_mode = DiffViewMode::SideBySide;
+                                    v.close_center_diff_tab(&key_readme, cx);
+                                    v.close_center_diff_tab(&key_long, cx);
+                                    v.force_close_center_file_tab("src/engine.rs", cx);
+                                });
+                            })?;
+                            settle(80, cx).await;
+                        }
+
                         Ok(())
                     }
                     .await;

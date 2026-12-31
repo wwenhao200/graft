@@ -3551,6 +3551,17 @@ impl GraftWindow {
         {
             self.diff_data.compare_labels = None;
             self.clear_diff_hunk_status();
+            self.diff_viewport.selection = None;
+            self.diff_viewport.selecting_lines = false;
+            self.diff_viewport.hscroll_drag = None;
+            self.diff_viewport.left_scroll_x = 0.0;
+            self.diff_viewport.right_scroll_x = 0.0;
+            self.diff_viewport
+                .last_hscroll_bar_bounds
+                .set(Bounds::default());
+            if !self.diff_opts.all_files_mode {
+                self.diff_data.continuous_state = None;
+            }
             self.center_tabs.active = CenterTab::Diff(key.clone());
             self.shell.set_active_pane(ActivePane::DiffOrMerge);
             match &key {
@@ -3630,6 +3641,7 @@ impl GraftWindow {
                                     cx,
                                 );
                                 view.sync_diff_tab_cache(&tab_key);
+                                view.notify_diff_viewer(cx);
                                 cx.notify();
                             });
                         })
@@ -3652,6 +3664,7 @@ impl GraftWindow {
                 }
             }
             self.evict_excess_diff_tab_caches(&key);
+            self.notify_diff_viewer(cx);
             cx.notify();
         }
     }
@@ -12652,7 +12665,16 @@ impl GraftWindow {
                     .flex_col()
                     .overflow_hidden()
                     .child(self.render_center_tab_bar(p, window.is_window_active(), cx))
-                    .child(div().flex_1().min_h_0().w_full().child(body))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(body),
+                    )
                     .into_any_element();
                 (focused, tabbed)
             }
@@ -12669,6 +12691,9 @@ impl GraftWindow {
                                 .flex_1()
                                 .min_h_0()
                                 .w_full()
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
                                 .child(self.render_terminal_tab_pane(id)),
                         )
                         .into_any_element();

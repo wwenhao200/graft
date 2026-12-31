@@ -3420,6 +3420,20 @@ impl GraftWindow {
                                 };
                                 let scroll_handle = detached_scroll_handle
                                     .unwrap_or(&self.diff_data.body_scroll_handle);
+                                let scroll_body = if self.diff_opts.view_mode
+                                    == DiffViewMode::Unified
+                                    && !self.diff_opts.soft_wrap
+                                {
+                                    graft_ui_shell::components::scrollable_xy_with_handle(
+                                        div().id(scroll_id).child(body),
+                                        scroll_handle,
+                                    )
+                                } else {
+                                    graft_ui_shell::components::scrollable_y_with_handle(
+                                        div().id(scroll_id).child(body),
+                                        scroll_handle,
+                                    )
+                                };
                                 div()
                                     .flex_1()
                                     .min_w_0()
@@ -3427,10 +3441,7 @@ impl GraftWindow {
                                     .on_scroll(cx.listener(|this, _, _, cx| {
                                         this.dismiss_blame_popover(cx);
                                     }))
-                                    .child(graft_ui_shell::components::scrollable_y_with_handle(
-                                        div().id(scroll_id).child(body),
-                                        scroll_handle,
-                                    ))
+                                    .child(scroll_body)
                                     .into_any_element()
                             })
                             .when(
@@ -3449,9 +3460,17 @@ impl GraftWindow {
                                 DiffContent::Hunks(hunks) => {
                                     self.render_sbs_hscroll_bar(hunks, p, cx)
                                 }
-                                _ => None,
+                                _ => {
+                                    self.diff_viewport
+                                        .last_hscroll_bar_bounds
+                                        .set(Bounds::default());
+                                    None
+                                }
                             }
                         } else {
+                            self.diff_viewport
+                                .last_hscroll_bar_bounds
+                                .set(Bounds::default());
                             None
                         },
                         |el, bar| el.child(bar),

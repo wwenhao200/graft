@@ -720,6 +720,8 @@ pub(crate) fn cached_diff_code_line(
                     )
                 })
             });
+            let _ =
+                shaped.paint_background(bounds.origin, line_h, TextAlign::Left, None, window, cx);
             let _ = shaped.paint(bounds.origin, line_h, TextAlign::Left, None, window, cx);
         },
     )

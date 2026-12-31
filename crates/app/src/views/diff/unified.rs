@@ -95,6 +95,7 @@ impl GraftWindow {
             });
             self.diff_viewport.selecting_lines = true;
         }
+        self.notify_diff_viewer(cx);
         cx.notify();
     }
 
@@ -493,6 +494,27 @@ impl GraftWindow {
                 );
             }
         }
-        div().min_w_full().flex().flex_col().children(rendered)
+        let max_line_chars = if let Some(rc) = render_cache {
+            rc.max_left_chars.max(rc.max_right_chars)
+        } else {
+            hunks
+                .iter()
+                .flat_map(|h| h.lines.iter())
+                .take(MAX_DIFF_LINES)
+                .map(|(_, s)| s.chars().count())
+                .max()
+                .unwrap_or(0)
+        };
+        let gutter_px = f32::from(p.code_s(if is_working { 89.0 } else { 61.0 }));
+        let unified_content_w =
+            gutter_px + (max_line_chars as f32) * p.code_s_f32(7.5) + p.code_s_f32(40.0);
+        div()
+            .min_w_full()
+            .when(!self.diff_opts.soft_wrap, |d| {
+                d.min_w(px(unified_content_w))
+            })
+            .flex()
+            .flex_col()
+            .children(rendered)
     }
 }

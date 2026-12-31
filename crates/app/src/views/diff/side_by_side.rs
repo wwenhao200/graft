@@ -257,6 +257,7 @@ impl GraftWindow {
             });
             self.diff_viewport.selecting_lines = true;
         }
+        self.notify_diff_viewer(cx);
         cx.notify();
     }
 
@@ -334,6 +335,16 @@ impl GraftWindow {
         }
     }
 
+    fn sbs_pane_viewport_widths(&self, p: &IntUiPalette) -> (f32, f32) {
+        let fallback = p.code_s_f32(360.0);
+        let left_w = self.diff_viewport.left_code_viewport_w.get();
+        let right_w = self.diff_viewport.right_code_viewport_w.get();
+        (
+            if left_w > 40.0 { left_w } else { fallback },
+            if right_w > 40.0 { right_w } else { fallback },
+        )
+    }
+
     /// Official JetBrains Side-by-Side Diff:
     /// Left Editor | Canvas Bezier Divider (`»` / `×` inline hunk controls) | Right Editor
     /// using authentic JetBrains colors (Modified = Blue, Inserted = Green, Deleted = Slate Gray).
@@ -368,16 +379,16 @@ impl GraftWindow {
         } else {
             compute_sbs_content_widths(hunks, p)
         };
-        let approx_pane_w = p.code_s_f32(360.0);
+        let (left_pane_w, right_pane_w) = self.sbs_pane_viewport_widths(p);
         let max_left_scroll = if self.diff_opts.soft_wrap {
             0.0
         } else {
-            (left_content_w - approx_pane_w).max(0.0)
+            (left_content_w - left_pane_w).max(0.0)
         };
         let max_right_scroll = if self.diff_opts.soft_wrap {
             0.0
         } else {
-            (right_content_w - approx_pane_w).max(0.0)
+            (right_content_w - right_pane_w).max(0.0)
         };
         let left_scroll_x = self.diff_viewport.left_scroll_x.clamp(0.0, max_left_scroll);
         let right_scroll_x = self
@@ -581,6 +592,7 @@ impl GraftWindow {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
                                 this.handle_sbs_code_mouse_down(left_target, ev, cx);
                             }),
                         )
@@ -891,6 +903,7 @@ impl GraftWindow {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
                                 this.handle_sbs_code_mouse_down(right_target, ev, cx);
                             }),
                         )
@@ -994,10 +1007,39 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("sbs-left-scroll-{hunk_idx}")))
+                                    .relative()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
+                                    .when(hunk_idx == 0, |el| {
+                                        let width_cell =
+                                            self.diff_viewport.left_code_viewport_w.clone();
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .w_full()
+                                                .h(px(1.0))
+                                                .child(
+                                                    canvas(
+                                                        |_, _, _| (),
+                                                        move |bounds, (), window, _| {
+                                                            let w = f32::from(bounds.size.width);
+                                                            if w > 40.0
+                                                                && (w - width_cell.get()).abs()
+                                                                    > 2.0
+                                                            {
+                                                                width_cell.set(w);
+                                                                window.refresh();
+                                                            }
+                                                        },
+                                                    )
+                                                    .size_full(),
+                                                ),
+                                        )
+                                    })
                                     .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                                         this.dismiss_blame_popover(cx);
                                         let (dx, dy) = match ev.delta {
@@ -1025,12 +1067,17 @@ impl GraftWindow {
                                         div()
                                             .relative()
                                             .min_w_full()
+                                            .when(!self.diff_opts.soft_wrap, |d| {
+                                                d.min_w(px(left_content_w))
+                                            })
                                             .ml(px(-left_scroll_x))
                                             .flex()
                                             .flex_col()
                                             .when(hunk_idx == 0, |el| {
                                                 let origin_cell =
                                                     self.diff_viewport.left_code_origin_x.clone();
+                                                let origin_y_cell =
+                                                    self.diff_viewport.left_code_origin_y.clone();
                                                 el.child(
                                                     div()
                                                         .absolute()
@@ -1038,14 +1085,20 @@ impl GraftWindow {
                                                         .left_0()
                                                         .w(px(1.0))
                                                         .h(px(1.0))
-                                                        .child(canvas(
-                                                            move |bounds, _, _| {
-                                                                origin_cell.set(f32::from(
-                                                                    bounds.origin.x,
-                                                                ));
-                                                            },
-                                                            |_, _, _, _| {},
-                                                        )),
+                                                        .child(
+                                                            canvas(
+                                                                move |bounds, _, _| {
+                                                                    origin_cell.set(f32::from(
+                                                                        bounds.origin.x,
+                                                                    ));
+                                                                    origin_y_cell.set(f32::from(
+                                                                        bounds.origin.y,
+                                                                    ));
+                                                                },
+                                                                |_, _, _, _| {},
+                                                            )
+                                                            .size_full(),
+                                                        ),
                                                 )
                                             })
                                             .children(left_code_rows),
@@ -1133,10 +1186,39 @@ impl GraftWindow {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("sbs-right-scroll-{hunk_idx}")))
+                                    .relative()
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
                                     .overflow_hidden()
+                                    .when(hunk_idx == 0, |el| {
+                                        let width_cell =
+                                            self.diff_viewport.right_code_viewport_w.clone();
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .w_full()
+                                                .h(px(1.0))
+                                                .child(
+                                                    canvas(
+                                                        |_, _, _| (),
+                                                        move |bounds, (), window, _| {
+                                                            let w = f32::from(bounds.size.width);
+                                                            if w > 40.0
+                                                                && (w - width_cell.get()).abs()
+                                                                    > 2.0
+                                                            {
+                                                                width_cell.set(w);
+                                                                window.refresh();
+                                                            }
+                                                        },
+                                                    )
+                                                    .size_full(),
+                                                ),
+                                        )
+                                    })
                                     .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                                         this.dismiss_blame_popover(cx);
                                         let (dx, dy) = match ev.delta {
@@ -1164,6 +1246,9 @@ impl GraftWindow {
                                         div()
                                             .relative()
                                             .min_w_full()
+                                            .when(!self.diff_opts.soft_wrap, |d| {
+                                                d.min_w(px(right_content_w))
+                                            })
                                             .ml(px(-right_scroll_x))
                                             .flex()
                                             .flex_col()
@@ -1379,10 +1464,13 @@ impl GraftWindow {
             } else {
                 compute_sbs_content_widths(hunks, p)
             };
-        let approx_pane_w = p.code_s_f32(360.0);
-        let max_left = (left_content_w - approx_pane_w).max(0.0);
-        let max_right = (right_content_w - approx_pane_w).max(0.0);
+        let (left_pane_w, right_pane_w) = self.sbs_pane_viewport_widths(p);
+        let max_left = (left_content_w - left_pane_w).max(0.0);
+        let max_right = (right_content_w - right_pane_w).max(0.0);
         if max_left <= 1.0 && max_right <= 1.0 {
+            self.diff_viewport
+                .last_hscroll_bar_bounds
+                .set(Bounds::default());
             return None;
         }
 
@@ -1407,6 +1495,7 @@ impl GraftWindow {
             };
 
         let render_track = |is_right: bool,
+                            pane_w: f32,
                             content_w: f32,
                             max_scroll: f32,
                             scroll_x: f32,
@@ -1422,7 +1511,7 @@ impl GraftWindow {
                 .is_some_and(|(r, _, _, _, _)| r == is_right);
             let has_overflow = max_scroll > 1.0;
             let thumb_frac = if has_overflow {
-                (approx_pane_w / content_w.max(1.0)).clamp(0.14, 0.85)
+                (pane_w / content_w.max(1.0)).clamp(0.14, 0.85)
             } else {
                 0.0
             };
@@ -1447,7 +1536,7 @@ impl GraftWindow {
                     let travel_frac = (1.0 - thumb_frac).max(0.01);
                     let left_pct = scroll_frac * travel_frac * 100.0;
                     let width_pct = thumb_frac * 100.0;
-                    let track_est_px = approx_pane_w.max(120.0);
+                    let track_est_px = pane_w.max(120.0);
                     let thumb_travel_px = (track_est_px * travel_frac).max(24.0);
                     track
                         .cursor_pointer()
@@ -1484,9 +1573,11 @@ impl GraftWindow {
                 })
         };
 
+        let bar_bounds_cell = self.diff_viewport.last_hscroll_bar_bounds.clone();
         Some(
             div()
                 .id("sbs-hscroll-bar")
+                .relative()
                 .w_full()
                 .h(p.s(12.0))
                 .flex_shrink_0()
@@ -1497,12 +1588,24 @@ impl GraftWindow {
                 .border_t_1()
                 .border_color(rgb(t.diff_gutter_border))
                 .child(
+                    div().absolute().inset_0().child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), _, _| {
+                                bar_bounds_cell.set(bounds);
+                            },
+                        )
+                        .size_full(),
+                    ),
+                )
+                .child(
                     with_split_flex(div(), left_ratio)
                         .min_w_0()
                         .h_full()
                         .flex()
                         .child(render_track(
                             false,
+                            left_pane_w,
                             left_content_w,
                             max_left,
                             self.diff_viewport.left_scroll_x.clamp(0.0, max_left),
@@ -1539,6 +1642,7 @@ impl GraftWindow {
                         )
                         .child(render_track(
                             true,
+                            right_pane_w,
                             right_content_w,
                             max_right,
                             self.diff_viewport.right_scroll_x.clamp(0.0, max_right),
@@ -1592,6 +1696,7 @@ impl GraftWindow {
             max_scroll_x,
             track_travel_px.max(1.0),
         ));
+        self.notify_diff_viewer(cx);
         cx.notify();
     }
 

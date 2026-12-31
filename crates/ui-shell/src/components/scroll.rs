@@ -36,3 +36,15 @@ pub fn scrollable_x_with_handle(content: Stateful<Div>, handle: &ScrollHandle) -
         .child(IntScrollbar::horizontal(handle))
         .into_any_element()
 }
+
+/// Wrap a stateful `Div` with both vertical and horizontal scrolling bound to an explicit
+/// `ScrollHandle` and paired vertical + horizontal `IntScrollbar` overlays.
+pub fn scrollable_xy_with_handle(content: Stateful<Div>, handle: &ScrollHandle) -> AnyElement {
+    div()
+        .relative()
+        .size_full()
+        .child(content.overflow_scroll().track_scroll(handle).size_full())
+        .child(IntScrollbar::vertical(handle))
+        .child(IntScrollbar::horizontal(handle))
+        .into_any_element()
+}
