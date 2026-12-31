@@ -1214,6 +1214,14 @@ impl Default for CommitSelectionState {
     }
 }
 
+/// Metadata for a streaming large diff (`> 2 MiB` on either side, loaded via `git diff -U3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LargeDiffMeta {
+    pub old_bytes: u64,
+    pub new_bytes: u64,
+    pub truncated: bool,
+}
+
 /// Active diff source, parsed hunks, syntax/render caches, blame lines, and continuous-diff state.
 pub(crate) struct DiffContentState {
     pub(crate) request_seq: u64,
@@ -1221,6 +1229,8 @@ pub(crate) struct DiffContentState {
     pub(crate) options: DiffOptions,
     pub(crate) source: DiffSource,
     pub(crate) content: DiffContent,
+    pub(crate) large_diff_meta: Option<LargeDiffMeta>,
+    pub(crate) large_conflict_notice: Option<(String, u64)>,
     pub(crate) syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
     pub(crate) render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
     pub(crate) blame_lines: HashMap<usize, ops::BlameLine>,
@@ -1244,6 +1254,8 @@ impl Default for DiffContentState {
             },
             source: DiffSource::None,
             content: DiffContent::Empty,
+            large_diff_meta: None,
+            large_conflict_notice: None,
             syntax_cache: None,
             render_cache: None,
             blame_lines: HashMap::new(),
@@ -1338,6 +1350,7 @@ pub(crate) struct CenterDiffTab {
     pub title: String,
     pub source: DiffSource,
     pub content: DiffContent,
+    pub large_diff_meta: Option<LargeDiffMeta>,
     pub syntax_cache: Option<Arc<crate::views::diff::DiffSyntaxCache>>,
     pub render_cache: Option<Arc<crate::views::diff::DiffRenderCache>>,
     pub last_used_seq: u64,

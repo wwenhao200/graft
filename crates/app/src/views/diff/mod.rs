@@ -8,11 +8,14 @@ use crate::workbench::{
 use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use graft_diff_engine::{DiffHunk, DiffLineKind, build_side_by_side_rows};
+use graft_diff_engine::{
+    DEFAULT_LINE_DISPLAY_CHARS, DIFF_WORD_SPAN_MAX_LINE_BYTES, DiffHunk, DiffLineKind,
+    build_side_by_side_rows,
+};
 use graft_i18n::translate;
 use graft_ui_shell::components::{
-    IconSize, IntBannerKind, IntButton, IntButtonVariant, IntDropdown, IntDropdownOption,
-    IntIconButton, IntListRow, IntUiPalette, ScrollableElement,
+    IconSize, IntBanner, IntBannerKind, IntButton, IntButtonVariant, IntDropdown,
+    IntDropdownOption, IntIconButton, IntListRow, IntUiPalette, ScrollableElement,
 };
 use graft_ui_shell::{
     CONTROL_GAP_PX, PANEL_HEADER_HEIGHT_PX, PANEL_PADDING_X_PX, PANEL_TOOLBAR_HEIGHT_PX,
@@ -46,6 +49,18 @@ const MAX_DIFF_LINES: usize = 2_000;
 const DIFF_LINE_HEIGHT_PX: f32 = 20.0;
 const DIFF_DIVIDER_WIDTH_PX: f32 = 4.0;
 const DIFF_OVERVIEW_WIDTH_PX: f32 = 10.0;
+
+pub(crate) fn format_byte_size_short(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else if bytes >= 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiffStats {
@@ -168,8 +183,9 @@ impl DiffRenderCache {
             let mut row_hunk_line_indices = std::collections::HashMap::new();
 
             for (row_idx, r) in sbs_rows.iter().enumerate() {
-                max_left_chars = max_left_chars.max(r.left_text.chars().count());
-                max_right_chars = max_right_chars.max(r.right_text.chars().count());
+                let max_cap = DEFAULT_LINE_DISPLAY_CHARS + 24;
+                max_left_chars = max_left_chars.max(r.left_text.chars().count().min(max_cap));
+                max_right_chars = max_right_chars.max(r.right_text.chars().count().min(max_cap));
                 let removed_idx = (r.left_kind == DiffLineKind::Removed)
                     .then_some(r.left_line_no)
                     .flatten()
@@ -181,7 +197,11 @@ impl DiffRenderCache {
                 if removed_idx.is_some() || added_idx.is_some() {
                     row_hunk_line_indices.insert(row_idx, (removed_idx, added_idx));
                 }
-                if r.left_kind == DiffLineKind::Removed && r.right_kind == DiffLineKind::Added {
+                if r.left_kind == DiffLineKind::Removed
+                    && r.right_kind == DiffLineKind::Added
+                    && r.left_text.len() <= DIFF_WORD_SPAN_MAX_LINE_BYTES
+                    && r.right_text.len() <= DIFF_WORD_SPAN_MAX_LINE_BYTES
+                {
                     let (ow, nw) =
                         graft_diff_engine::compute_inline_diff_spans(&r.left_text, &r.right_text);
                     if !ow.is_empty() || !nw.is_empty() {
@@ -2551,6 +2571,8 @@ impl GraftWindow {
                                         ),
                                     )
                                 } else {
+                                    let disabled_for_large =
+                                        self.diff_data.large_diff_meta.is_some();
                                     el.child(
                                         IntButton::new(
                                             "btn-diff-edit-right",
@@ -2560,11 +2582,19 @@ impl GraftWindow {
                                         .variant(IntButtonVariant::Ghost)
                                         .icon("icons/ui/edit.svg")
                                         .compact()
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                cx.stop_propagation();
-                                                this.enter_diff_right_edit(&edit_path, window, cx);
-                                            }),
+                                        .disabled(disabled_for_large)
+                                        .when(
+                                            !disabled_for_large,
+                                            |btn| {
+                                                btn.on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.enter_diff_right_edit(
+                                                            &edit_path, window, cx,
+                                                        );
+                                                    },
+                                                ))
+                                            },
                                         ),
                                     )
                                 }
@@ -3163,6 +3193,65 @@ impl GraftWindow {
             None
         };
 
+        let large_conflict_banner =
+            self.diff_data
+                .large_conflict_notice
+                .as_ref()
+                .map(|(cpath, bytes)| {
+                    let size_label = format_byte_size_short(*bytes);
+                    let msg =
+                        translate("diff.large_conflict_banner").replace("{size}", &size_label);
+                    let open_path = cpath.clone();
+                    div()
+                        .w_full()
+                        .px(p.s(PANEL_PADDING_X_PX as f32))
+                        .py(p.s(4.0))
+                        .flex_shrink_0()
+                        .child(IntBanner::new(IntBannerKind::Warning, msg, p).action(
+                            translate("diff.open_full_file"),
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_file_from_diff_banner(open_path.clone(), window, cx);
+                            }),
+                        ))
+                });
+
+        let large_diff_banner = if large_conflict_banner.is_some() {
+            None
+        } else {
+            self.diff_data.large_diff_meta.map(|meta| {
+                let max_bytes = meta.old_bytes.max(meta.new_bytes);
+                let size_label = format_byte_size_short(max_bytes);
+                let key = if meta.truncated {
+                    "diff.large_file_truncated_banner"
+                } else {
+                    "diff.large_file_banner"
+                };
+                let kind = if meta.truncated {
+                    IntBannerKind::Warning
+                } else {
+                    IntBannerKind::Info
+                };
+                let msg = translate(key).replace("{size}", &size_label);
+                let mut banner = IntBanner::new(kind, msg, p);
+                if let Some(wpath) = active_working_path.clone() {
+                    banner = banner.action(
+                        translate("diff.open_full_file"),
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_file_from_diff_banner(wpath.clone(), window, cx);
+                        }),
+                    );
+                }
+                div()
+                    .w_full()
+                    .px(p.s(PANEL_PADDING_X_PX as f32))
+                    .py(p.s(4.0))
+                    .flex_shrink_0()
+                    .child(banner)
+            })
+        };
+
         div()
             .id("diff-pane-root")
             .relative()
@@ -3181,6 +3270,8 @@ impl GraftWindow {
             .child(header)
             .when_some(revision_bar, |el, bar| el.child(bar))
             .when_some(breadcrumb_bar, |el, bar| el.child(bar))
+            .when_some(large_conflict_banner, |el, b| el.child(b))
+            .when_some(large_diff_banner, |el, b| el.child(b))
             .when_some(all_files_strip, |el, strip| el.child(strip))
             .child(
                 div()
@@ -4015,5 +4106,48 @@ mod tests {
         assert_eq!(uncached.len(), cached.len());
         assert_eq!(uncached.len(), 1);
         assert_eq!(uncached[0].color, cached[0].color);
+    }
+
+    #[test]
+    fn diff_render_cache_skips_word_spans_for_lines_exceeding_1024_bytes() {
+        let old_long = format!("const A: &str = \"{}\";", "x".repeat(2_048));
+        let new_long = format!("const A: &str = \"{}\";", "y".repeat(2_048));
+        let hunk = DiffHunk {
+            old_start: 1,
+            old_count: 1,
+            new_start: 1,
+            new_count: 1,
+            lines: vec![
+                (DiffLineKind::Removed, old_long.clone()),
+                (DiffLineKind::Added, new_long.clone()),
+            ],
+        };
+        let cache = super::DiffRenderCache::from_hunks(std::slice::from_ref(&hunk));
+        assert_eq!(cache.hunks.len(), 1);
+        assert!(
+            cache.hunks[0].row_word_spans(0).is_none(),
+            "lines > 1024 bytes must skip word-diff spans"
+        );
+        // Raw hunk patch stays 100% byte-exact for staging/reverting.
+        let patch = graft_diff_engine::format_hunk_patch("big.rs", &hunk);
+        assert!(patch.contains(&old_long));
+        assert!(patch.contains(&new_long));
+    }
+
+    #[test]
+    fn display_line_clipping_caps_at_4096_chars_without_mutating_hunk() {
+        let raw_line = "A".repeat(8_000);
+        let hunk = DiffHunk {
+            old_start: 1,
+            old_count: 0,
+            new_start: 1,
+            new_count: 1,
+            lines: vec![(DiffLineKind::Added, raw_line.clone())],
+        };
+        let clipped = super::syntax::clip_diff_display_line(&hunk.lines[0].1);
+        assert!(clipped.starts_with(&"A".repeat(graft_diff_engine::DEFAULT_LINE_DISPLAY_CHARS)));
+        assert!(clipped.contains("+3904"));
+        // Underlying raw hunk remains completely unmutated.
+        assert_eq!(hunk.lines[0].1.len(), 8_000);
     }
 }

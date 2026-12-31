@@ -23,7 +23,7 @@ use gpui_kit::component::theme::Theme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use graft_diff_engine::{DiffLineKind, InlineSpan};
-use graft_git_core::pool::ChangeKind;
+use graft_git_core::pool::{ChangeKind, DiffLoadOutcome};
 use graft_i18n::translate;
 use graft_ui_shell::components::{IconSize, IntIconButton, IntUiPalette};
 use std::collections::HashSet;
@@ -579,31 +579,44 @@ impl GraftWindow {
             let loaded = run_bg(&bg_rt, async move {
                 let mut results = Vec::with_capacity(targets.len());
                 for (idx, path, original_path, staged_only) in targets {
-                    let pair = match &scope {
+                    let outcome = match &scope {
                         MultiFileDiffScope::Commit { oid, parent_oid } => pool
-                            .read_commit_file_pair_against_parent(
+                            .load_commit_diff(
                                 &repo,
                                 parent_oid.as_deref(),
                                 oid,
                                 &path,
                                 original_path.as_deref(),
+                                diff_options,
                             )
                             .await
-                            .unwrap_or_default(),
-                        MultiFileDiffScope::WorkingTree => {
-                            if staged_only {
-                                pool.read_head_index_pair(&repo, &path)
-                                    .await
-                                    .unwrap_or_default()
+                            .ok(),
+                        MultiFileDiffScope::WorkingTree => pool
+                            .load_working_diff(&repo, &path, staged_only, diff_options)
+                            .await
+                            .ok(),
+                    };
+                    let (content, syntax, render_cache) = match outcome {
+                        Some(DiffLoadOutcome::FullPair {
+                            old_bytes,
+                            new_bytes,
+                        }) => GraftWindow::compute_diff_payload(
+                            &path,
+                            &old_bytes,
+                            &new_bytes,
+                            diff_options,
+                        ),
+                        Some(DiffLoadOutcome::StreamingLarge { hunks, .. }) => {
+                            if hunks.is_empty() {
+                                (DiffContent::Empty, None, None)
                             } else {
-                                pool.read_index_working_pair(&repo, &path)
-                                    .await
-                                    .unwrap_or_default()
+                                let rc = Some(Arc::new(DiffRenderCache::from_hunks(&hunks)));
+                                (DiffContent::Hunks(Arc::new(hunks)), None, rc)
                             }
                         }
+                        Some(DiffLoadOutcome::Binary { .. }) => (DiffContent::Binary, None, None),
+                        None => (DiffContent::Empty, None, None),
                     };
-                    let (content, syntax, render_cache) =
-                        GraftWindow::compute_diff_payload(&path, &pair.0, &pair.1, diff_options);
                     let stats = match &content {
                         DiffContent::Hunks(hunks) => compute_diff_stats(hunks),
                         _ => DiffStats {

@@ -577,6 +577,20 @@ pub(crate) fn build_diff_text_runs(
 
 /// Render a diff code line using the per-row `ShapedLine` cache when `!soft_wrap`,
 /// falling back to `StyledText` when `soft_wrap` is enabled.
+/// Clip any diff display line longer than `DEFAULT_LINE_DISPLAY_CHARS` (4,096 chars) without
+/// mutating the underlying raw hunk text used for patch staging/reverting.
+pub(crate) fn clip_diff_display_line(text: &str) -> std::borrow::Cow<'_, str> {
+    match graft_diff_engine::truncate_display_line(
+        text,
+        graft_diff_engine::DEFAULT_LINE_DISPLAY_CHARS,
+    ) {
+        Some((prefix, omitted)) => {
+            std::borrow::Cow::Owned(format!("{prefix} … (+{omitted} chars)"))
+        }
+        None => std::borrow::Cow::Borrowed(text),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cached_diff_code_line(
     text: &str,
@@ -590,6 +604,8 @@ pub(crate) fn cached_diff_code_line(
     default_fg_u32: u32,
     line_h: Pixels,
 ) -> AnyElement {
+    let clipped = clip_diff_display_line(text);
+    let text = clipped.as_ref();
     if soft_wrap {
         return styled_code_line_with_selection(
             text,

@@ -13,7 +13,7 @@ pub(crate) use crate::window_state::{
     ActiveBlamePopover, CenterDiffTab, CenterTab, ChangesGroupKind, ChangesSelection,
     CommitCompareModalState, CommitDateFilter, DiagnosticsTab, DialogWindowKind, DiffContent,
     DiffHighlightMode, DiffSource, DiffStagedScope, DiffTabKey, DiffTextSelection, DiffViewMode,
-    FsWatchKind, GitCommandLogEntry, LogColumn, MergeSyntaxCache, PatchPreviewState,
+    FsWatchKind, GitCommandLogEntry, LargeDiffMeta, LogColumn, MergeSyntaxCache, PatchPreviewState,
     PendingBranchFilterModal, PendingConfirm, PendingInteractiveRebaseModal,
     PendingOpenProjectModal, PendingPushModal, PendingRemotesModal, PendingResetModal,
     PendingTextPrompt, RevisionBrowserState, SearchEverywhereScope, SettingsCategory,
@@ -37,7 +37,9 @@ use graft_diff_engine::{
     is_binary_or_non_utf8, is_git_lfs_pointer,
 };
 use graft_git_core::ops::{self, BranchClickAction, ConfirmationToken};
-use graft_git_core::pool::{ChangeKind, CommitDetails, FileStatusEntry, GitReadPool};
+use graft_git_core::pool::{
+    ChangeKind, CommitDetails, DiffLoadOutcome, FileStatusEntry, GitReadPool, LARGE_DIFF_THRESHOLD,
+};
 use graft_git_core::watch::should_ignore_watch_path;
 use graft_git_core::worktree::{self, ExternalLauncher, WorktreeInfo, WorktreeRemovalGuard};
 use graft_i18n::{AppLocale, translate};
@@ -1779,6 +1781,7 @@ impl GraftWindow {
         let active_wt = self.active_repo_path();
         let include_ignored = self.state.changes_show_ignored;
         let pool = self.pool.clone();
+        let reload_diff_opts = self.diff_data.options;
         let bg_rt = Arc::clone(&self.bg_rt);
         let reload_commit_limit =
             commit_log_reload_limit(self.workbench.commits.len(), COMMIT_LOG_PAGE_SIZE);
@@ -1848,17 +1851,16 @@ impl GraftWindow {
                         } else {
                             scope
                         };
-                        let pair = match eff_scope {
-                            DiffStagedScope::Unstaged => pool
-                                .read_index_working_pair(&active_wt, &diff_path)
-                                .await
-                                .unwrap_or_default(),
-                            DiffStagedScope::Staged => pool
-                                .read_head_index_pair(&active_wt, &diff_path)
-                                .await
-                                .unwrap_or_default(),
-                        };
-                        Some(Some((diff_path, eff_scope, has_both, pair.0, pair.1)))
+                        let outcome = pool
+                            .load_working_diff(
+                                &active_wt,
+                                &diff_path,
+                                eff_scope == DiffStagedScope::Staged,
+                                reload_diff_opts,
+                            )
+                            .await
+                            .ok();
+                        Some(Some((diff_path, eff_scope, has_both, outcome)))
                     } else {
                         Some(None)
                     }
@@ -1912,7 +1914,7 @@ impl GraftWindow {
                     let still_same_working_file = match (&view.diff_data.source, &diff_update) {
                         (
                             DiffSource::WorkingFile { path: cur_path, .. },
-                            Some((upd_path, _, _, _, _)),
+                            Some((upd_path, _, _, _)),
                         ) => cur_path == upd_path && view.commit_selection.details.is_none(),
                         (DiffSource::WorkingFile { .. }, None) => {
                             view.commit_selection.details.is_none()
@@ -1921,20 +1923,16 @@ impl GraftWindow {
                     };
                     if still_same_working_file {
                         match diff_update {
-                            Some((path, scope, has_both, old_bytes, new_bytes)) => {
-                                view.diff_data.source = DiffSource::WorkingFile {
-                                    path,
-                                    scope,
-                                    has_both_staged_and_unstaged: has_both,
-                                    old_bytes: Arc::from(old_bytes),
-                                    new_bytes: Arc::from(new_bytes),
-                                };
-                                view.recompute_diff();
-                                view.load_diff_blame_if_needed(cx);
+                            Some((path, scope, has_both, outcome)) => {
+                                view.apply_working_diff_outcome(
+                                    path, scope, has_both, outcome, None, cx,
+                                );
                             }
                             None => {
                                 view.diff_data.source = DiffSource::None;
                                 view.diff_data.content = DiffContent::Empty;
+                                view.diff_data.large_diff_meta = None;
+                                view.diff_data.large_conflict_notice = None;
                                 view.diff_data.syntax_cache = None;
                                 view.diff_data.render_cache = None;
                                 view.diff_data.blame_lines.clear();
@@ -2127,6 +2125,7 @@ impl GraftWindow {
         let active_wt = self.active_repo_path();
         let include_ignored = self.state.changes_show_ignored;
         let pool = self.pool.clone();
+        let reload_diff_opts = self.diff_data.options;
         let bg_rt = Arc::clone(&self.bg_rt);
         let active_diff_req = match &self.diff_data.source {
             DiffSource::WorkingFile { path, scope, .. } => Some((path.clone(), *scope)),
@@ -2148,17 +2147,16 @@ impl GraftWindow {
                         } else {
                             scope
                         };
-                        let pair = match eff_scope {
-                            DiffStagedScope::Unstaged => pool
-                                .read_index_working_pair(&active_wt, &diff_path)
-                                .await
-                                .unwrap_or_default(),
-                            DiffStagedScope::Staged => pool
-                                .read_head_index_pair(&active_wt, &diff_path)
-                                .await
-                                .unwrap_or_default(),
-                        };
-                        Some(Some((diff_path, eff_scope, has_both, pair.0, pair.1)))
+                        let outcome = pool
+                            .load_working_diff(
+                                &active_wt,
+                                &diff_path,
+                                eff_scope == DiffStagedScope::Staged,
+                                reload_diff_opts,
+                            )
+                            .await
+                            .ok();
+                        Some(Some((diff_path, eff_scope, has_both, outcome)))
                     } else {
                         Some(None)
                     }
@@ -2180,7 +2178,7 @@ impl GraftWindow {
                     let still_same_working_file = match (&view.diff_data.source, &diff_update) {
                         (
                             DiffSource::WorkingFile { path: cur_path, .. },
-                            Some((upd_path, _, _, _, _)),
+                            Some((upd_path, _, _, _)),
                         ) => cur_path == upd_path && view.commit_selection.details.is_none(),
                         (DiffSource::WorkingFile { .. }, None) => {
                             view.commit_selection.details.is_none()
@@ -2189,20 +2187,16 @@ impl GraftWindow {
                     };
                     if still_same_working_file {
                         match diff_update {
-                            Some((path, scope, has_both, old_bytes, new_bytes)) => {
-                                view.diff_data.source = DiffSource::WorkingFile {
-                                    path,
-                                    scope,
-                                    has_both_staged_and_unstaged: has_both,
-                                    old_bytes: Arc::from(old_bytes),
-                                    new_bytes: Arc::from(new_bytes),
-                                };
-                                view.recompute_diff();
-                                view.load_diff_blame_if_needed(cx);
+                            Some((path, scope, has_both, outcome)) => {
+                                view.apply_working_diff_outcome(
+                                    path, scope, has_both, outcome, None, cx,
+                                );
                             }
                             None => {
                                 view.diff_data.source = DiffSource::None;
                                 view.diff_data.content = DiffContent::Empty;
+                                view.diff_data.large_diff_meta = None;
+                                view.diff_data.large_conflict_notice = None;
                                 view.diff_data.syntax_cache = None;
                                 view.diff_data.render_cache = None;
                                 view.diff_data.blame_lines.clear();
@@ -2419,25 +2413,79 @@ impl GraftWindow {
 
         cx.spawn(async move |this, cx| {
             let result = run_bg(&bg_rt, async move {
-                let (pair, was_cached) = match cached_pair {
-                    Some(p) => (p, true),
+                let (pair, was_cached, outcome) = match cached_pair {
+                    Some(p) => (Some(p), true, None),
                     None => {
-                        let (a, b) = pool
-                            .read_commit_file_pair_against_parent(
+                        let out = pool
+                            .load_commit_diff(
                                 &repo,
                                 parent_bg.as_deref(),
                                 &oid_bg,
                                 &path_bg,
                                 original_path.as_deref(),
+                                diff_options,
                             )
                             .await
-                            .unwrap_or_default();
-                        ((Arc::from(a), Arc::from(b)), false)
+                            .ok();
+                        match out {
+                            Some(DiffLoadOutcome::FullPair {
+                                old_bytes,
+                                new_bytes,
+                            }) => (
+                                Some((Arc::from(old_bytes), Arc::from(new_bytes))),
+                                false,
+                                None,
+                            ),
+                            other => (None, false, other),
+                        }
                     }
                 };
-                let (content, syntax, render_cache) =
-                    Self::compute_diff_payload(&path_bg, &pair.0, &pair.1, diff_options);
-                (pair, was_cached, content, syntax, render_cache)
+                if let Some(pair) = pair {
+                    let (content, syntax, render_cache) =
+                        Self::compute_diff_payload(&path_bg, &pair.0, &pair.1, diff_options);
+                    (
+                        Some(pair),
+                        was_cached,
+                        content,
+                        syntax,
+                        render_cache,
+                        None::<LargeDiffMeta>,
+                    )
+                } else {
+                    match outcome {
+                        Some(DiffLoadOutcome::StreamingLarge {
+                            hunks,
+                            old_bytes,
+                            new_bytes,
+                            truncated,
+                        }) => {
+                            let (content, rc) = if hunks.is_empty() {
+                                (DiffContent::Empty, None)
+                            } else {
+                                let rc = Some(Arc::new(
+                                    crate::views::diff::DiffRenderCache::from_hunks(&hunks),
+                                ));
+                                (DiffContent::Hunks(Arc::new(hunks)), rc)
+                            };
+                            (
+                                None,
+                                false,
+                                content,
+                                None,
+                                rc,
+                                Some(LargeDiffMeta {
+                                    old_bytes,
+                                    new_bytes,
+                                    truncated,
+                                }),
+                            )
+                        }
+                        Some(DiffLoadOutcome::Binary { .. }) => {
+                            (None, false, DiffContent::Binary, None, None, None)
+                        }
+                        _ => (None, false, DiffContent::Empty, None, None, None),
+                    }
+                }
             })
             .await
             .ok();
@@ -2446,18 +2494,29 @@ impl GraftWindow {
                 if view.diff_data.request_seq != req_seq {
                     return;
                 }
-                if let Some((pair, was_cached, content, syntax, render_cache)) = result {
-                    if !was_cached {
-                        view.cache_commit_file_pair(
-                            (oid.clone(), parent_oid.clone(), path.clone()),
-                            pair.clone(),
-                        );
+                if let Some((pair, was_cached, content, syntax, render_cache, large_meta)) = result
+                {
+                    view.diff_data.large_conflict_notice = None;
+                    view.diff_data.large_diff_meta = large_meta;
+                    if let Some(pair) = pair {
+                        if !was_cached {
+                            view.cache_commit_file_pair(
+                                (oid.clone(), parent_oid.clone(), path.clone()),
+                                pair.clone(),
+                            );
+                        }
+                        view.diff_data.source = DiffSource::CommitFile {
+                            path: path.clone(),
+                            old_bytes: pair.0,
+                            new_bytes: pair.1,
+                        };
+                    } else {
+                        view.diff_data.source = DiffSource::CommitFile {
+                            path: path.clone(),
+                            old_bytes: Arc::from([] as [u8; 0]),
+                            new_bytes: Arc::from([] as [u8; 0]),
+                        };
                     }
-                    view.diff_data.source = DiffSource::CommitFile {
-                        path: path.clone(),
-                        old_bytes: pair.0,
-                        new_bytes: pair.1,
-                    };
                     view.diff_data.content = content;
                     view.diff_data.syntax_cache = syntax;
                     view.diff_data.render_cache = render_cache;
@@ -2925,40 +2984,60 @@ impl GraftWindow {
 
         let repo = self.active_repo_path();
         let pool = self.pool.clone();
+        let diff_options = self.diff_data.options;
         let bg_rt = Arc::clone(&self.bg_rt);
         let window_handle = window.window_handle();
         let path_bg = path.clone();
 
         cx.spawn(async move |this, cx| {
             let result = run_bg(&bg_rt, async move {
+                let mut large_conflict_bytes: Option<u64> = None;
                 let stages = if is_conflicted {
-                    pool.read_merge_stages(&repo, &path_bg).await.ok().flatten()
+                    let (s1, s2, s3) = pool
+                        .stat_merge_stages_bytes(&repo, &path_bg)
+                        .await
+                        .unwrap_or((0, 0, 0));
+                    let wt_bytes = std::fs::metadata(repo.join(&path_bg))
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    let max_stage = s1.max(s2).max(s3).max(wt_bytes);
+                    if max_stage > LARGE_DIFF_THRESHOLD {
+                        large_conflict_bytes = Some(max_stage);
+                        None
+                    } else {
+                        pool.read_merge_stages(&repo, &path_bg).await.ok().flatten()
+                    }
                 } else {
                     None
                 };
-                let pair = match effective_scope {
-                    DiffStagedScope::Unstaged => pool
-                        .read_index_working_pair(&repo, &path_bg)
-                        .await
-                        .unwrap_or_default(),
-                    DiffStagedScope::Staged => pool
-                        .read_head_index_pair(&repo, &path_bg)
-                        .await
-                        .unwrap_or_default(),
-                };
-                (stages, pair)
+                let outcome = pool
+                    .load_working_diff(
+                        &repo,
+                        &path_bg,
+                        effective_scope == DiffStagedScope::Staged,
+                        diff_options,
+                    )
+                    .await
+                    .ok();
+                (stages, large_conflict_bytes, outcome)
             })
             .await
-            .unwrap_or_else(|_| (None, (Vec::new(), Vec::new())));
+            .unwrap_or((None, None, None));
 
             let _ = this.update(cx, |view, cx| {
                 if view.diff_data.request_seq != req_seq {
                     return;
                 }
-                let (stages, (old_bytes, new_bytes)) = result;
+                let (stages, large_conflict_bytes, outcome) = result;
+                let full_new_bytes: Option<&[u8]> = match &outcome {
+                    Some(DiffLoadOutcome::FullPair { new_bytes, .. }) => Some(new_bytes.as_slice()),
+                    _ => None,
+                };
                 if let Some((base, local, remote)) = stages {
                     let mut session = MergeSession::from_three_way(&base, &local, &remote);
-                    let working_text = String::from_utf8_lossy(&new_bytes);
+                    let working_text = full_new_bytes
+                        .map(|b| String::from_utf8_lossy(b))
+                        .unwrap_or_default();
                     let rerere_hits = session.detect_and_apply_rerere(&working_text);
                     if rerere_hits > 0 {
                         view.status_message = format!(
@@ -2998,8 +3077,10 @@ impl GraftWindow {
                         view.attach_merge_editor(editor, cx);
                     }
                     view.merge.editor_syncing = false;
-                } else {
-                    let new_text = String::from_utf8_lossy(&new_bytes);
+                } else if large_conflict_bytes.is_none()
+                    && let Some(new_bytes) = full_new_bytes
+                {
+                    let new_text = String::from_utf8_lossy(new_bytes);
                     if new_text.contains("<<<<<<<") && new_text.contains(">>>>>>>") {
                         let session = MergeSession::from_conflict_markers(&new_text);
                         if session.remaining_conflicts() > 0 {
@@ -3043,20 +3124,113 @@ impl GraftWindow {
                 }
 
                 let tab_key = DiffTabKey::WorkingFile { path: path.clone() };
-                view.diff_data.source = DiffSource::WorkingFile {
+                let conflict_notice = large_conflict_bytes.map(|bytes| (path.clone(), bytes));
+                view.apply_working_diff_outcome(
                     path,
-                    scope: effective_scope,
-                    has_both_staged_and_unstaged: has_both,
-                    old_bytes: Arc::from(old_bytes),
-                    new_bytes: Arc::from(new_bytes),
-                };
-                view.recompute_diff();
-                view.load_diff_blame_if_needed(cx);
+                    effective_scope,
+                    has_both,
+                    outcome,
+                    conflict_notice,
+                    cx,
+                );
                 view.sync_diff_tab_cache(&tab_key);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    pub(crate) fn apply_working_diff_outcome(
+        &mut self,
+        path: String,
+        scope: DiffStagedScope,
+        has_both: bool,
+        outcome: Option<DiffLoadOutcome>,
+        conflict_notice: Option<(String, u64)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_data.large_conflict_notice = conflict_notice;
+        match outcome {
+            Some(DiffLoadOutcome::FullPair {
+                old_bytes,
+                new_bytes,
+            }) => {
+                self.diff_data.large_diff_meta = None;
+                self.diff_data.source = DiffSource::WorkingFile {
+                    path,
+                    scope,
+                    has_both_staged_and_unstaged: has_both,
+                    old_bytes: Arc::from(old_bytes),
+                    new_bytes: Arc::from(new_bytes),
+                };
+                self.recompute_diff();
+            }
+            Some(DiffLoadOutcome::StreamingLarge {
+                hunks,
+                old_bytes,
+                new_bytes,
+                truncated,
+            }) => {
+                self.diff_data.syntax_cache = None;
+                self.diff_data.large_diff_meta = Some(LargeDiffMeta {
+                    old_bytes,
+                    new_bytes,
+                    truncated,
+                });
+                self.diff_data.source = DiffSource::WorkingFile {
+                    path,
+                    scope,
+                    has_both_staged_and_unstaged: has_both,
+                    old_bytes: Arc::from([] as [u8; 0]),
+                    new_bytes: Arc::from([] as [u8; 0]),
+                };
+                if hunks.is_empty() {
+                    self.diff_data.content = DiffContent::Empty;
+                    self.diff_data.render_cache = None;
+                } else {
+                    self.diff_data.render_cache = Some(Arc::new(
+                        crate::views::diff::DiffRenderCache::from_hunks(&hunks),
+                    ));
+                    self.diff_data.content = DiffContent::Hunks(Arc::new(hunks));
+                }
+            }
+            Some(DiffLoadOutcome::Binary { .. }) => {
+                self.diff_data.syntax_cache = None;
+                self.diff_data.render_cache = None;
+                self.diff_data.large_diff_meta = None;
+                self.diff_data.source = DiffSource::WorkingFile {
+                    path,
+                    scope,
+                    has_both_staged_and_unstaged: has_both,
+                    old_bytes: Arc::from([] as [u8; 0]),
+                    new_bytes: Arc::from([] as [u8; 0]),
+                };
+                self.diff_data.content = DiffContent::Binary;
+            }
+            None => {
+                self.diff_data.syntax_cache = None;
+                self.diff_data.render_cache = None;
+                self.diff_data.large_diff_meta = None;
+                self.diff_data.source = DiffSource::WorkingFile {
+                    path,
+                    scope,
+                    has_both_staged_and_unstaged: has_both,
+                    old_bytes: Arc::from([] as [u8; 0]),
+                    new_bytes: Arc::from([] as [u8; 0]),
+                };
+                self.diff_data.content = DiffContent::Empty;
+            }
+        }
+        self.load_diff_blame_if_needed(cx);
+    }
+
+    pub(crate) fn open_file_from_diff_banner(
+        &mut self,
+        rel_path: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project_file_tab(rel_path, cx);
     }
 
     /// Open (or focus existing, without duplicates) a working-tree file Diff tab in the center area.
@@ -3106,6 +3280,7 @@ impl GraftWindow {
             title: fname.to_string(),
             source: DiffSource::None,
             content: DiffContent::Empty,
+            large_diff_meta: None,
             syntax_cache: None,
             render_cache: None,
             last_used_seq,
@@ -3307,6 +3482,8 @@ impl GraftWindow {
             if !matches!(tab.source, DiffSource::None) {
                 self.diff_data.source = tab.source;
                 self.diff_data.content = tab.content;
+                self.diff_data.large_diff_meta = tab.large_diff_meta;
+                self.diff_data.large_conflict_notice = None;
                 self.diff_data.syntax_cache = tab.syntax_cache;
                 self.diff_data.render_cache = tab.render_cache;
                 self.load_diff_blame_if_needed(cx);
@@ -3333,24 +3510,24 @@ impl GraftWindow {
                         };
                         let repo = self.active_repo_path();
                         let pool = self.pool.clone();
+                        let diff_options = self.diff_data.options;
                         let bg_rt = Arc::clone(&self.bg_rt);
                         let path_owned = path.clone();
                         let path_bg = path_owned.clone();
                         cx.spawn(async move |this, cx| {
-                            let (old_bytes, new_bytes) = run_bg(&bg_rt, async move {
-                                match effective_scope {
-                                    DiffStagedScope::Unstaged => pool
-                                        .read_index_working_pair(&repo, &path_bg)
-                                        .await
-                                        .unwrap_or_default(),
-                                    DiffStagedScope::Staged => pool
-                                        .read_head_index_pair(&repo, &path_bg)
-                                        .await
-                                        .unwrap_or_default(),
-                                }
+                            let outcome = run_bg(&bg_rt, async move {
+                                pool.load_working_diff(
+                                    &repo,
+                                    &path_bg,
+                                    effective_scope == DiffStagedScope::Staged,
+                                    diff_options,
+                                )
+                                .await
+                                .ok()
                             })
                             .await
-                            .unwrap_or_default();
+                            .ok()
+                            .flatten();
                             let _ = this.update(cx, |view, cx| {
                                 if view.diff_data.request_seq != req_seq {
                                     return;
@@ -3358,15 +3535,14 @@ impl GraftWindow {
                                 let tab_key = DiffTabKey::WorkingFile {
                                     path: path_owned.clone(),
                                 };
-                                view.diff_data.source = DiffSource::WorkingFile {
-                                    path: path_owned,
-                                    scope: effective_scope,
-                                    has_both_staged_and_unstaged: has_both,
-                                    old_bytes: Arc::from(old_bytes),
-                                    new_bytes: Arc::from(new_bytes),
-                                };
-                                view.recompute_diff();
-                                view.load_diff_blame_if_needed(cx);
+                                view.apply_working_diff_outcome(
+                                    path_owned,
+                                    effective_scope,
+                                    has_both,
+                                    outcome,
+                                    None,
+                                    cx,
+                                );
                                 view.sync_diff_tab_cache(&tab_key);
                                 cx.notify();
                             });
@@ -4139,6 +4315,7 @@ impl GraftWindow {
         if let Some(tab) = self.center_tabs.diffs.iter_mut().find(|t| &t.key == key) {
             tab.source = self.diff_data.source.clone();
             tab.content = self.diff_data.content.clone();
+            tab.large_diff_meta = self.diff_data.large_diff_meta;
             tab.syntax_cache = self.diff_data.syntax_cache.clone();
             tab.render_cache = self.diff_data.render_cache.clone();
             tab.last_used_seq = next_seq;
@@ -4203,6 +4380,12 @@ impl GraftWindow {
     }
 
     pub(crate) fn recompute_diff(&mut self) {
+        if self.diff_data.large_diff_meta.is_some() {
+            // Streaming large diffs do not buffer full `old_bytes`/`new_bytes` in RAM;
+            // keep their already-streamed hunks intact.
+            self.invalidate_continuous_diff_state();
+            return;
+        }
         // Immediately drop previous syntax & render caches to obey memory budget.
         self.diff_data.syntax_cache = None;
         self.diff_data.render_cache = None;
@@ -9327,6 +9510,8 @@ impl GraftWindow {
         }
         let repo = self.active_repo_path();
         let req_gen = self.repo_generation;
+        let pool = self.pool.clone();
+        let diff_options = self.diff_data.options;
         let bg_rt = Arc::clone(&self.bg_rt);
         let path_bg = path.clone();
         let new_oid_tab = if compare_with_local {
@@ -9335,21 +9520,15 @@ impl GraftWindow {
             new_oid.clone()
         };
         cx.spawn(async move |this, cx| {
-            let pair = run_bg(&bg_rt, async move {
-                let old_bytes = ops::read_blob_at_revision(&repo, &old_oid, &path_bg)
+            let outcome = run_bg(&bg_rt, async move {
+                let new_rev = (!compare_with_local).then_some(new_oid.as_str());
+                pool.load_rev_pair_diff(&repo, &old_oid, new_rev, &path_bg, diff_options)
                     .await
-                    .unwrap_or_default();
-                let new_bytes = if compare_with_local {
-                    std::fs::read(repo.join(&path_bg)).unwrap_or_default()
-                } else {
-                    ops::read_blob_at_revision(&repo, &new_oid, &path_bg)
-                        .await
-                        .unwrap_or_default()
-                };
-                (old_bytes, new_bytes)
+                    .ok()
             })
             .await
-            .unwrap_or_default();
+            .ok()
+            .flatten();
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen || !view.has_valid_repo {
                     return;
@@ -9361,12 +9540,70 @@ impl GraftWindow {
                 };
                 view.open_commit_diff_tab(new_oid_tab, path.clone(), cx);
                 view.diff_data.compare_labels = Some((old_label, new_label));
-                view.diff_data.source = DiffSource::CommitFile {
-                    path,
-                    old_bytes: Arc::from(pair.0),
-                    new_bytes: Arc::from(pair.1),
-                };
-                view.recompute_diff();
+                view.diff_data.large_conflict_notice = None;
+                match outcome {
+                    Some(DiffLoadOutcome::FullPair {
+                        old_bytes,
+                        new_bytes,
+                    }) => {
+                        view.diff_data.large_diff_meta = None;
+                        view.diff_data.source = DiffSource::CommitFile {
+                            path,
+                            old_bytes: Arc::from(old_bytes),
+                            new_bytes: Arc::from(new_bytes),
+                        };
+                        view.recompute_diff();
+                    }
+                    Some(DiffLoadOutcome::StreamingLarge {
+                        hunks,
+                        old_bytes,
+                        new_bytes,
+                        truncated,
+                    }) => {
+                        view.diff_data.syntax_cache = None;
+                        view.diff_data.large_diff_meta = Some(LargeDiffMeta {
+                            old_bytes,
+                            new_bytes,
+                            truncated,
+                        });
+                        view.diff_data.source = DiffSource::CommitFile {
+                            path,
+                            old_bytes: Arc::from([] as [u8; 0]),
+                            new_bytes: Arc::from([] as [u8; 0]),
+                        };
+                        if hunks.is_empty() {
+                            view.diff_data.content = DiffContent::Empty;
+                            view.diff_data.render_cache = None;
+                        } else {
+                            view.diff_data.render_cache = Some(Arc::new(
+                                crate::views::diff::DiffRenderCache::from_hunks(&hunks),
+                            ));
+                            view.diff_data.content = DiffContent::Hunks(Arc::new(hunks));
+                        }
+                    }
+                    Some(DiffLoadOutcome::Binary { .. }) => {
+                        view.diff_data.syntax_cache = None;
+                        view.diff_data.render_cache = None;
+                        view.diff_data.large_diff_meta = None;
+                        view.diff_data.source = DiffSource::CommitFile {
+                            path,
+                            old_bytes: Arc::from([] as [u8; 0]),
+                            new_bytes: Arc::from([] as [u8; 0]),
+                        };
+                        view.diff_data.content = DiffContent::Binary;
+                    }
+                    None => {
+                        view.diff_data.syntax_cache = None;
+                        view.diff_data.render_cache = None;
+                        view.diff_data.large_diff_meta = None;
+                        view.diff_data.source = DiffSource::CommitFile {
+                            path,
+                            old_bytes: Arc::from([] as [u8; 0]),
+                            new_bytes: Arc::from([] as [u8; 0]),
+                        };
+                        view.diff_data.content = DiffContent::Empty;
+                    }
+                }
                 view.sync_diff_tab_cache(&tab_key);
                 view.load_diff_blame_if_needed(cx);
                 cx.notify();
@@ -9418,10 +9655,11 @@ impl GraftWindow {
             let res = run_bg(&bg_rt, async move {
                 let files = ops::list_tree_at_revision(&repo, &oid_bg).await?;
                 let first_preview = if let Some(first) = files.first() {
-                    let bytes = ops::read_blob_at_revision(&repo, &oid_bg, first)
-                        .await
-                        .unwrap_or_default();
-                    format_revision_blob_preview(&bytes)
+                    let (bytes, total, truncated) =
+                        ops::stream_blob_prefix(&repo, &oid_bg, first, 256 * 1024)
+                            .await
+                            .unwrap_or_else(|_| (Vec::new(), 0, false));
+                    format_revision_blob_preview_streamed(&bytes, total, truncated)
                 } else {
                     String::new()
                 };
@@ -9474,14 +9712,14 @@ impl GraftWindow {
         let bg_rt = Arc::clone(&self.bg_rt);
         let path_check = path.clone();
         cx.spawn(async move |this, cx| {
-            let bytes = run_bg(&bg_rt, async move {
-                ops::read_blob_at_revision(&repo, &oid, &path)
+            let (bytes, total, truncated) = run_bg(&bg_rt, async move {
+                ops::stream_blob_prefix(&repo, &oid, &path, 256 * 1024)
                     .await
-                    .unwrap_or_default()
+                    .unwrap_or_else(|_| (Vec::new(), 0, false))
             })
             .await
-            .unwrap_or_default();
-            let text = format_revision_blob_preview(&bytes);
+            .unwrap_or_else(|_| (Vec::new(), 0, false));
+            let text = format_revision_blob_preview_streamed(&bytes, total, truncated);
             let _ = this.update(cx, |view, cx| {
                 if view.repo_generation != req_gen {
                     return;
@@ -9789,6 +10027,20 @@ impl GraftWindow {
         cx: &mut Context<Self>,
     ) {
         let root = self.active_repo_path();
+        if self.diff_data.large_diff_meta.is_some()
+            || std::fs::metadata(root.join(rel_path))
+                .map(|m| m.len())
+                .unwrap_or(0)
+                > LARGE_DIFF_THRESHOLD
+        {
+            self.push_toast(
+                translate("file_viewer.edit"),
+                translate("diff.edit_disabled_large"),
+                false,
+                cx,
+            );
+            return;
+        }
         let (text, uses_crlf) =
             match crate::views::project_files::read_editable_file(&root, rel_path) {
                 Ok(res) => res,
@@ -13018,21 +13270,21 @@ impl Render for DetachedDiffWindow {
     }
 }
 
-fn format_revision_blob_preview(bytes: &[u8]) -> String {
-    const MAX_PREVIEW_BYTES: usize = 256 * 1024;
+fn format_revision_blob_preview_streamed(
+    bytes: &[u8],
+    total_bytes: u64,
+    truncated: bool,
+) -> String {
     if bytes.iter().take(4096).any(|&b| b == 0) {
-        return format!("<Binary file ({} bytes)>", bytes.len());
+        return format!("<Binary file ({total_bytes} bytes)>");
     }
-    if bytes.len() > MAX_PREVIEW_BYTES {
-        let mut s = String::from_utf8_lossy(&bytes[..MAX_PREVIEW_BYTES]).into_owned();
+    let mut s = String::from_utf8_lossy(bytes).into_owned();
+    if truncated {
         s.push_str(&format!(
-            "\n\n... truncated ({} total bytes) ...",
-            bytes.len()
+            "\n\n... truncated ({total_bytes} total bytes) ..."
         ));
-        s
-    } else {
-        String::from_utf8_lossy(bytes).into_owned()
     }
+    s
 }
 
 /// Format a repository-relative path for `Ctrl/Cmd+C` (relative) or `Ctrl/Cmd+Shift+C` (absolute).
