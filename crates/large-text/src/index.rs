@@ -516,7 +516,7 @@ fn scan_segment(
 }
 
 /// Return the longest prefix length of `bytes` that does not end in an incomplete UTF-8 sequence.
-fn complete_utf8_prefix_len(bytes: &[u8]) -> usize {
+pub(crate) fn complete_utf8_prefix_len(bytes: &[u8]) -> usize {
     let len = bytes.len();
     if len == 0 {
         return 0;

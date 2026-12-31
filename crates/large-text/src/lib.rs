@@ -6,12 +6,14 @@
 //! and integrity-checked atomic saving.
 
 pub mod index;
+pub mod piece_table;
 pub mod reader;
 
 pub use index::{
     Checkpoint, IndexedFile, LargeOpenError, LargeOpenOutcome, OpeningPrefix, ReadProgress,
     probe_and_index,
 };
+pub use piece_table::{CopyLimitExceeded, EditError, LargeText, LineWindow};
 pub use reader::{DiskReader, FileSnapshot, IntegrityState};
 
 /// Files strictly above this threshold open via `LargeText` instead of full-file `IntCodeEditor`.
