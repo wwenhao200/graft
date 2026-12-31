@@ -918,6 +918,14 @@ impl GraftWindow {
             self.jump_large_file_match(&active_path, delta, cx);
             return;
         }
+        if graft_markdown::is_markdown_path(&active_path)
+            && self.state.markdown_view_mode == crate::views::markdown::MarkdownViewMode::Preview
+            && let Some(st) = self.markdown_previews.get_mut(&active_path)
+        {
+            st.step_search_match(delta);
+            self.notify_file_editor(cx);
+            return;
+        }
         let matches = self
             .collect_file_viewer_find_matches(&active_path, cx)
             .unwrap_or_default();
@@ -1913,6 +1921,14 @@ impl GraftWindow {
                             }
                             *entry = reloaded;
                         }
+                        if graft_markdown::is_markdown_path(&rel_path) {
+                            view.markdown_previews.remove(&rel_path);
+                            if view.state.markdown_view_mode
+                                != crate::views::markdown::MarkdownViewMode::Source
+                            {
+                                view.ensure_project_markdown_preview(&rel_path, None, cx);
+                            }
+                        }
                         view.push_toast(
                             translate("file_viewer.saved"),
                             rel_path.clone(),
@@ -1981,6 +1997,14 @@ impl GraftWindow {
             _ => None,
         };
         let is_large = large_handle.is_some();
+        let is_markdown = graft_markdown::is_markdown_path(&tab.rel_path);
+        let is_markdown_text = is_markdown && matches!(tab.content, FileViewerContent::Text { .. });
+        let md_mode = self.state.markdown_view_mode;
+        let md_toc_open = is_markdown_text
+            && self
+                .markdown_previews
+                .get(&tab.rel_path)
+                .is_some_and(|st| st.toc_open);
         let is_editing = self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
             || large_handle.as_ref().is_some_and(|h| h.is_edit_mode());
         let is_dirty = (self.file_editor.path.as_deref() == Some(tab.rel_path.as_str())
@@ -2090,6 +2114,94 @@ impl GraftWindow {
                     .items_center()
                     .gap(p.s(6.0))
                     .flex_shrink_0()
+                    .when(is_markdown_text, |el| {
+                        use crate::views::markdown::MarkdownViewMode;
+                        let rel_src = tab.rel_path.clone();
+                        let rel_split = tab.rel_path.clone();
+                        let rel_prev = tab.rel_path.clone();
+                        let rel_toc = tab.rel_path.clone();
+                        let seg_btn = |id: &'static str,
+                                       label: String,
+                                       active: bool,
+                                       target_mode: MarkdownViewMode,
+                                       rel_click: String| {
+                            div()
+                                .id(id)
+                                .h(p.s(20.0))
+                                .px(p.s(7.0))
+                                .rounded(p.s(3.0))
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .text_size(p.font(11.0))
+                                .text_color(rgb(if active {
+                                    t.text_bright
+                                } else {
+                                    t.text_secondary
+                                }))
+                                .when(active, |d| d.bg(rgb(t.selected_active)))
+                                .when(!active, |d| d.hover(move |s| s.bg(rgb(t.hover_surface))))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.set_project_markdown_mode(
+                                        &rel_click,
+                                        target_mode,
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child(label)
+                        };
+                        el.child(
+                            div()
+                                .p(p.s(1.0))
+                                .rounded(p.s(4.0))
+                                .border_1()
+                                .border_color(rgb(t.hairline_border))
+                                .bg(rgb(t.editor_bg))
+                                .flex()
+                                .items_center()
+                                .gap(p.s(1.0))
+                                .child(seg_btn(
+                                    "btn-md-mode-source",
+                                    translate("markdown.mode_source"),
+                                    md_mode == MarkdownViewMode::Source,
+                                    MarkdownViewMode::Source,
+                                    rel_src,
+                                ))
+                                .child(seg_btn(
+                                    "btn-md-mode-split",
+                                    translate("markdown.mode_split"),
+                                    md_mode == MarkdownViewMode::Split,
+                                    MarkdownViewMode::Split,
+                                    rel_split,
+                                ))
+                                .child(seg_btn(
+                                    "btn-md-mode-preview",
+                                    translate("markdown.mode_preview"),
+                                    md_mode == MarkdownViewMode::Preview,
+                                    MarkdownViewMode::Preview,
+                                    rel_prev,
+                                )),
+                        )
+                        .when(md_mode != MarkdownViewMode::Source, |el2| {
+                            el2.child(
+                                IntIconButton::new("btn-md-toc-toggle", "icons/ui/dock.svg", p)
+                                    .toolbar()
+                                    .active(md_toc_open)
+                                    .tooltip(translate("markdown.toc_toggle"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_markdown_toc(
+                                            &crate::views::markdown::render::MarkdownPreviewOwner::ProjectFile(
+                                                rel_toc.clone(),
+                                            ),
+                                            cx,
+                                        );
+                                    })),
+                            )
+                        })
+                    })
                     .when_some(selected_line, |el, ln| {
                         let copy_text = selected_line_text.clone();
                         el.child(
@@ -2795,6 +2907,90 @@ impl GraftWindow {
             }
         };
 
+        let body: AnyElement = if is_markdown && is_large {
+            div()
+                .flex_1()
+                .min_h_0()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .w_full()
+                        .px(p.s(8.0))
+                        .py(p.s(4.0))
+                        .flex_shrink_0()
+                        .child(graft_ui_shell::components::IntBanner::new(
+                            graft_ui_shell::components::IntBannerKind::Info,
+                            translate("markdown.large_preview_disabled"),
+                            p,
+                        )),
+                )
+                .child(div().flex_1().min_h_0().size_full().child(body))
+                .into_any_element()
+        } else if is_markdown_text {
+            use crate::views::markdown::MarkdownViewMode;
+            use crate::views::markdown::images::ImageSourceScope;
+            use crate::views::markdown::render::MarkdownPreviewOwner;
+            match md_mode {
+                MarkdownViewMode::Preview => self.render_markdown_preview_pane(
+                    MarkdownPreviewOwner::ProjectFile(tab.rel_path.clone()),
+                    tab.rel_path.clone(),
+                    ImageSourceScope::WorkingTree,
+                    true,
+                    p,
+                    cx,
+                ),
+                MarkdownViewMode::Split => {
+                    let preview_el = self.render_markdown_preview_pane(
+                        MarkdownPreviewOwner::ProjectFile(tab.rel_path.clone()),
+                        tab.rel_path.clone(),
+                        ImageSourceScope::WorkingTree,
+                        true,
+                        p,
+                        cx,
+                    );
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .size_full()
+                        .flex()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .overflow_hidden()
+                                .child(body),
+                        )
+                        .child(
+                            div()
+                                .w(p.s(4.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .bg(rgb(t.panel_surface))
+                                .border_x_1()
+                                .border_color(rgb(t.hairline_border)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_hidden()
+                                .child(preview_el),
+                        )
+                        .into_any_element()
+                }
+                MarkdownViewMode::Source => body,
+            }
+        } else {
+            body
+        };
+
         let find_bar = self.file_find.open.then(|| {
             let find_focused = self
                 .file_find
@@ -2811,7 +3007,25 @@ impl GraftWindow {
             let case_on = self.file_find.case_sensitive;
             let regex_on = self.file_find.regex;
             let replace_open = self.file_find.replace_open;
-            let count_label = if let Some(ref lh) = large_handle {
+            let count_label = if is_markdown_text
+                && md_mode == crate::views::markdown::MarkdownViewMode::Preview
+            {
+                if self.file_find.query.trim().is_empty() {
+                    String::new()
+                } else if let Some(st) = self.markdown_previews.get(&tab.rel_path) {
+                    if st.search_matches.is_empty() {
+                        "0 results".to_string()
+                    } else {
+                        format!(
+                            "{}/{}",
+                            (st.active_search_match % st.search_matches.len()) + 1,
+                            st.search_matches.len()
+                        )
+                    }
+                } else {
+                    "0 results".to_string()
+                }
+            } else if let Some(ref lh) = large_handle {
                 if self.file_find.query.trim().is_empty() {
                     String::new()
                 } else if let Some(sp) = lh.search_progress() {

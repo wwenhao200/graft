@@ -867,7 +867,6 @@ pub(crate) struct PendingRemotesModal {
     pub(crate) url_input: Entity<InputState>,
 }
 
-#[derive(Debug, Clone)]
 pub(crate) struct RevisionBrowserState {
     pub(crate) oid: String,
     pub(crate) short_oid: String,
@@ -875,6 +874,8 @@ pub(crate) struct RevisionBrowserState {
     pub(crate) selected_file: Option<String>,
     pub(crate) preview_text: gpui_kit::SharedString,
     pub(crate) scroll_handle: UniformListScrollHandle,
+    pub(crate) markdown_preview_mode: bool,
+    pub(crate) markdown_preview: Option<crate::views::markdown::MarkdownPreviewState>,
 }
 
 #[derive(Debug, Clone)]
@@ -1241,6 +1242,9 @@ pub(crate) struct DiffContentState {
     pub(crate) continuous_generation: u64,
     pub(crate) active_hunk_idx: usize,
     pub(crate) body_scroll_handle: ScrollHandle,
+    pub(crate) markdown_mode: crate::views::markdown::DiffMarkdownMode,
+    pub(crate) markdown_rich_diff: Option<crate::views::markdown::MarkdownRichDiffState>,
+    pub(crate) markdown_rich_seq: u64,
 }
 
 impl Default for DiffContentState {
@@ -1266,6 +1270,9 @@ impl Default for DiffContentState {
             continuous_generation: 0,
             active_hunk_idx: 0,
             body_scroll_handle: ScrollHandle::new(),
+            markdown_mode: crate::views::markdown::DiffMarkdownMode::Code,
+            markdown_rich_diff: None,
+            markdown_rich_seq: 0,
         }
     }
 }

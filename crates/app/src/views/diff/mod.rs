@@ -2512,6 +2512,94 @@ impl GraftWindow {
                         .items_center()
                         .gap(p.s(8.0))
                         .flex_shrink_0()
+                        .when(
+                            {
+                                let active_path = match &self.diff_data.source {
+                                    DiffSource::WorkingFile { path, .. }
+                                    | DiffSource::CommitFile { path, .. } => Some(path.as_str()),
+                                    DiffSource::None => None,
+                                };
+                                active_path.is_some_and(graft_markdown::is_markdown_path)
+                                    && self.diff_data.large_diff_meta.is_none()
+                                    && !matches!(
+                                        self.diff_data.content,
+                                        DiffContent::Binary | DiffContent::LfsPointer
+                                    )
+                            },
+                            |el| {
+                                use crate::views::markdown::DiffMarkdownMode;
+                                let is_rich = self.diff_data.markdown_mode
+                                    == DiffMarkdownMode::Rich
+                                    && !self.diff_opts.all_files_mode;
+                                el.child(
+                                    div()
+                                        .p(p.s(1.0))
+                                        .rounded(p.s(4.0))
+                                        .border_1()
+                                        .border_color(rgb(t.hairline_border))
+                                        .bg(rgb(t.editor_bg))
+                                        .flex()
+                                        .items_center()
+                                        .gap(p.s(1.0))
+                                        .child(
+                                            div()
+                                                .id("btn-diff-md-code")
+                                                .h(p.s(20.0))
+                                                .px(p.s(7.0))
+                                                .rounded(p.s(3.0))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_size(p.font(11.0))
+                                                .text_color(rgb(if !is_rich {
+                                                    t.text_bright
+                                                } else {
+                                                    t.text_secondary
+                                                }))
+                                                .when(!is_rich, |d| d.bg(rgb(t.selected_active)))
+                                                .when(is_rich, |d| {
+                                                    d.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.set_diff_markdown_mode(
+                                                        DiffMarkdownMode::Code,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(translate("markdown.diff_mode_code")),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("btn-diff-md-rich")
+                                                .h(p.s(20.0))
+                                                .px(p.s(7.0))
+                                                .rounded(p.s(3.0))
+                                                .flex()
+                                                .items_center()
+                                                .cursor_pointer()
+                                                .text_size(p.font(11.0))
+                                                .text_color(rgb(if is_rich {
+                                                    t.text_bright
+                                                } else {
+                                                    t.text_secondary
+                                                }))
+                                                .when(is_rich, |d| d.bg(rgb(t.selected_active)))
+                                                .when(!is_rich, |d| {
+                                                    d.hover(move |s| s.bg(rgb(t.hover_surface)))
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.set_diff_markdown_mode(
+                                                        DiffMarkdownMode::Rich,
+                                                        cx,
+                                                    );
+                                                }))
+                                                .child(translate("markdown.diff_mode_rich")),
+                                        ),
+                                )
+                            },
+                        )
                         .when(diff_hunk_count > 0, |el| {
                             el.child(
                                 div()
@@ -3295,6 +3383,27 @@ impl GraftWindow {
                                     .min_w_0()
                                     .h_full()
                                     .child(cont)
+                                    .into_any_element()
+                            } else if self.diff_data.markdown_mode
+                                == crate::views::markdown::DiffMarkdownMode::Rich
+                                && self.diff_data.large_diff_meta.is_none()
+                                && !matches!(
+                                    self.diff_data.content,
+                                    DiffContent::Binary | DiffContent::LfsPointer
+                                )
+                                && match &self.diff_data.source {
+                                    DiffSource::WorkingFile { path, .. }
+                                    | DiffSource::CommitFile { path, .. } => {
+                                        graft_markdown::is_markdown_path(path)
+                                    }
+                                    DiffSource::None => false,
+                                }
+                            {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(self.render_markdown_rich_diff_pane(p, cx))
                                     .into_any_element()
                             } else if is_empty_diff || is_right_editing {
                                 div()

@@ -9,6 +9,7 @@ pub mod commit_log;
 pub mod diagnostics;
 pub mod diff;
 pub mod large_file;
+pub mod markdown;
 pub mod merge;
 pub mod overlays;
 pub mod project_files;

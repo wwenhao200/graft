@@ -30,6 +30,10 @@ gui = [
     "dep:graft-agent-manager",
     "dep:graft-syntax",
     "dep:graft-large-text",
+    "dep:graft-markdown",
+    "dep:resvg",
+    "dep:usvg",
+    "dep:tiny-skia",
     "dep:alacritty_terminal",
     "graft-ui-shell/gui",
 ]
@@ -51,12 +55,16 @@ graft-diff-engine = { workspace = true, optional = true }
 graft-agent-manager = { workspace = true, optional = true }
 graft-syntax = { workspace = true, optional = true }
 graft-large-text = { workspace = true, optional = true }
+graft-markdown = { workspace = true, optional = true }
+resvg = { version = "0.49", default-features = false, optional = true }
+usvg = { version = "0.49", default-features = false, optional = true }
+tiny-skia = { version = "0.12", default-features = false, optional = true }
 tokio = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 raw-window-handle = { version = "0.6", optional = true }
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"], optional = true }
 gpui-kit = { workspace = true, optional = true }
 alacritty_terminal = { workspace = true, optional = true }
 

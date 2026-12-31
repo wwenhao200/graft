@@ -2968,6 +2968,7 @@ dependencies = [
  "graft-git-core",
  "graft-i18n",
  "graft-large-text",
+ "graft-markdown",
  "graft-observability",
  "graft-syntax",
  "graft-theme-intui",
@@ -2982,12 +2983,15 @@ dependencies = [
  "objc2-user-notifications",
  "raw-window-handle",
  "regex",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",
+ "tiny-skia",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "usvg",
  "windows 0.62.2",
 ]
 

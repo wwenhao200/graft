@@ -390,6 +390,10 @@ pub(crate) enum ContextMenuTarget {
         tab: CenterTab,
     },
     DiffGutter,
+    MarkdownBlock {
+        plain_text: String,
+        markdown_source: String,
+    },
 }
 
 /// Active floating Int UI context menu state.
@@ -619,6 +623,12 @@ pub struct GraftWindow {
     // Side-by-Side Diff right-pane inline editor state
     pub(crate) diff_right_editor: crate::window_state::DiffRightEditorState,
 
+    // Native Markdown preview, split view, and GPU-evicting image cache
+    pub(crate) markdown_previews: HashMap<String, crate::views::markdown::MarkdownPreviewState>,
+    pub(crate) markdown_image_cache:
+        std::cell::RefCell<crate::views::markdown::images::MarkdownImageCache>,
+    pub(crate) markdown_reparse_seq: u64,
+
     // Overlays, modals & welcome navigation
     pub(crate) project_picker: crate::window_state::ProjectPickerState,
     pub(crate) branch_picker: crate::window_state::BranchPickerState,
@@ -806,7 +816,18 @@ impl GraftWindow {
                 InputEvent::Change => {
                     this.file_find.query = input.read(cx).value().to_string();
                     this.file_find.match_idx = 0;
-                    this.sync_file_viewer_find_selection(cx);
+                    if let CenterTab::File(ref active_path) = this.center_tabs.active
+                        && graft_markdown::is_markdown_path(active_path)
+                        && this.state.markdown_view_mode
+                            == crate::views::markdown::MarkdownViewMode::Preview
+                    {
+                        let q = this.file_find.query.clone();
+                        if let Some(st) = this.markdown_previews.get_mut(active_path) {
+                            st.update_search(&q);
+                        }
+                    } else {
+                        this.sync_file_viewer_find_selection(cx);
+                    }
                     this.notify_file_editor(cx);
                 }
                 InputEvent::PressEnter { .. } => {
@@ -1010,6 +1031,11 @@ impl GraftWindow {
             merge: crate::window_state::MergeState::default(),
             file_editor: crate::window_state::FileEditorState::default(),
             diff_right_editor: crate::window_state::DiffRightEditorState::default(),
+            markdown_previews: HashMap::new(),
+            markdown_image_cache: std::cell::RefCell::new(
+                crate::views::markdown::images::MarkdownImageCache::default(),
+            ),
+            markdown_reparse_seq: 0,
             project_picker: crate::window_state::ProjectPickerState::default(),
             branch_picker: crate::window_state::BranchPickerState::new(branch_picker_input),
             palette: crate::window_state::PaletteOverlayState::new(palette_input),
@@ -2550,6 +2576,21 @@ impl GraftWindow {
                     if view.diff_opts.show_blame {
                         view.load_diff_blame_if_needed(cx);
                     }
+                    let is_md_eligible = graft_markdown::is_markdown_path(&path)
+                        && view.diff_data.large_diff_meta.is_none()
+                        && !matches!(
+                            view.diff_data.content,
+                            DiffContent::Binary | DiffContent::LfsPointer
+                        );
+                    if !is_md_eligible {
+                        view.diff_data.markdown_mode =
+                            crate::views::markdown::DiffMarkdownMode::Code;
+                        view.clear_diff_markdown_rich(cx);
+                    } else if view.diff_data.markdown_mode
+                        == crate::views::markdown::DiffMarkdownMode::Rich
+                    {
+                        view.load_diff_markdown_rich_async(cx);
+                    }
                     if sync_tab {
                         let tab_key = DiffTabKey::CommitFile {
                             oid,
@@ -3249,6 +3290,23 @@ impl GraftWindow {
             }
         }
         self.load_diff_blame_if_needed(cx);
+        let is_md_eligible = match &self.diff_data.source {
+            DiffSource::WorkingFile { path, .. } | DiffSource::CommitFile { path, .. } => {
+                graft_markdown::is_markdown_path(path)
+                    && self.diff_data.large_diff_meta.is_none()
+                    && !matches!(
+                        self.diff_data.content,
+                        DiffContent::Binary | DiffContent::LfsPointer
+                    )
+            }
+            DiffSource::None => false,
+        };
+        if !is_md_eligible {
+            self.diff_data.markdown_mode = crate::views::markdown::DiffMarkdownMode::Code;
+            self.clear_diff_markdown_rich(cx);
+        } else if self.diff_data.markdown_mode == crate::views::markdown::DiffMarkdownMode::Rich {
+            self.load_diff_markdown_rich_async(cx);
+        }
     }
 
     pub(crate) fn open_file_from_diff_banner(
@@ -3843,6 +3901,11 @@ impl GraftWindow {
         {
             self.center_tabs.active = CenterTab::File(rel_path.clone());
             self.shell.set_active_pane(ActivePane::DiffOrMerge);
+            if graft_markdown::is_markdown_path(&rel_path)
+                && self.state.markdown_view_mode != crate::views::markdown::MarkdownViewMode::Source
+            {
+                self.ensure_project_markdown_preview(&rel_path, None, cx);
+            }
             self.load_file_tab_git_gutter(rel_path, cx);
             cx.notify();
             return;
@@ -3904,6 +3967,12 @@ impl GraftWindow {
                     view.evict_inactive_file_tab_lines();
                     view.scroll_center_tabs_to_end();
                     view.shell.set_active_pane(ActivePane::DiffOrMerge);
+                    if graft_markdown::is_markdown_path(&rel_path)
+                        && view.state.markdown_view_mode
+                            != crate::views::markdown::MarkdownViewMode::Source
+                    {
+                        view.ensure_project_markdown_preview(&rel_path, None, cx);
+                    }
                     view.load_file_tab_git_gutter(rel_path, cx);
                     view.sync_observability_counters();
                     cx.notify();
@@ -3945,6 +4014,9 @@ impl GraftWindow {
         };
         let removed = self.center_tabs.files.remove(idx);
         self.center_tabs.large_scroll_handles.remove(rel_path);
+        if self.markdown_previews.remove(rel_path).is_some() {
+            self.evict_all_markdown_images(cx);
+        }
         if self
             .center_tabs
             .large_editor
@@ -4241,6 +4313,10 @@ impl GraftWindow {
         self.center_tabs
             .files
             .retain(|t| dirty_path.as_deref() == Some(t.rel_path.as_str()));
+        self.markdown_previews
+            .retain(|k, _| dirty_path.as_deref() == Some(k.as_str()));
+        self.diff_data.markdown_mode = crate::views::markdown::DiffMarkdownMode::Code;
+        self.clear_diff_markdown_rich(cx);
         self.diff_right_editor.release_editor();
         if dirty_path.is_none() {
             self.file_editor.release_editor();
@@ -4566,14 +4642,24 @@ impl GraftWindow {
             return editor.clone();
         }
         let editor = cx.new(|cx| create_code_editor(window, cx));
-        let sub = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
+        let sub = cx.subscribe(&editor, |this: &mut Self, ed, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
                 && !this.file_editor.syncing
-                && this.file_editor.path.is_some()
-                && !this.file_editor.dirty
+                && let Some(path) = this.file_editor.path.clone()
             {
-                this.file_editor.dirty = true;
-                cx.notify();
+                if !this.file_editor.dirty {
+                    this.file_editor.dirty = true;
+                    cx.notify();
+                }
+                if graft_markdown::is_markdown_path(&path)
+                    && this.state.markdown_view_mode
+                        == crate::views::markdown::MarkdownViewMode::Split
+                {
+                    let state = ed.read(cx);
+                    let value = state.value().to_string();
+                    let cursor_line = state.cursor_position().line as usize;
+                    this.schedule_split_markdown_reparse(path, value, Some(cursor_line), cx);
+                }
             }
         });
         self.file_editor.editor_sub = Some(sub);
@@ -5219,6 +5305,10 @@ impl GraftWindow {
         self.commit_selection.details = None;
         self.commit_selection.selected_file = None;
         self.commit_selection.details_cache.clear();
+        self.markdown_previews.clear();
+        self.diff_data.markdown_mode = crate::views::markdown::DiffMarkdownMode::Code;
+        self.diff_data.markdown_rich_diff = None;
+        let _ = self.markdown_image_cache.borrow_mut().evict_all();
         self.commit_selection.details_cache.shrink_to_fit();
         self.commit_selection.file_pair_cache.clear();
         self.commit_selection.file_pair_cache.shrink_to_fit();
@@ -9750,7 +9840,10 @@ impl GraftWindow {
                             selected_file,
                             preview_text: SharedString::from(preview_text),
                             scroll_handle: UniformListScrollHandle::new(),
+                            markdown_preview_mode: true,
+                            markdown_preview: None,
                         });
+                        view.sync_revision_browser_markdown_preview();
                         cx.notify();
                     }
                     Err(e) => {
@@ -9797,6 +9890,7 @@ impl GraftWindow {
                     && rb.selected_file.as_deref() == Some(path_check.as_str())
                 {
                     rb.preview_text = SharedString::from(text);
+                    view.sync_revision_browser_markdown_preview();
                     cx.notify();
                 }
             });

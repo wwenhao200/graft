@@ -5434,6 +5434,13 @@ impl GraftWindow {
         let scroll_handle = rb.scroll_handle.clone();
         let p_vlist = p.clone();
         let preview_text = rb.preview_text.clone();
+        let selected_file = rb.selected_file.clone();
+        let rb_oid = rb.oid.clone();
+        let is_selected_md = selected_file
+            .as_deref()
+            .is_some_and(graft_markdown::is_markdown_path);
+        let rb_md_preview_mode = rb.markdown_preview_mode;
+        let rb_md_toc_open = rb.markdown_preview.as_ref().is_some_and(|st| st.toc_open);
 
         IntModalDialog::new("revision-browser-dialog", title, p)
             .native_window()
@@ -5443,6 +5450,7 @@ impl GraftWindow {
             .flush_body()
             .on_close(cx.listener(|this, _, _, cx| {
                 this.modals.revision_browser = None;
+                this.evict_all_markdown_images(cx);
                 cx.notify();
             }))
             .body(
@@ -5505,7 +5513,165 @@ impl GraftWindow {
                             )
                             .child(IntScrollbar::vertical(&scroll_handle)),
                     )
-                    .child(
+                    .child(if is_selected_md {
+                        let sel_path = selected_file.unwrap_or_default();
+                        let content_el = if rb_md_preview_mode {
+                            self.render_markdown_preview_pane(
+                                crate::views::markdown::render::MarkdownPreviewOwner::RevisionBrowser,
+                                sel_path.clone(),
+                                crate::views::markdown::images::ImageSourceScope::Commit(rb_oid),
+                                false,
+                                p,
+                                cx,
+                            )
+                        } else {
+                            div()
+                                .id("rev-browser-preview")
+                                .size_full()
+                                .p(p.s(10.0))
+                                .bg(rgb(t.editor_bg))
+                                .font_family(p.mono_font.clone())
+                                .text_size(p.code_font(12.0))
+                                .text_color(rgb(t.text_primary))
+                                .child(preview_text)
+                                .overflow_scrollbar()
+                                .into_any_element()
+                        };
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h(p.s(28.0))
+                                    .px(p.s(10.0))
+                                    .bg(rgb(t.panel_surface))
+                                    .border_b_1()
+                                    .border_color(rgb(t.hairline_border))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(p.s(8.0))
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(p.font(11.0))
+                                            .text_color(rgb(t.text_secondary))
+                                            .truncate()
+                                            .child(sel_path),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(p.s(4.0))
+                                            .child(
+                                                div()
+                                                    .p(p.s(1.0))
+                                                    .rounded(p.s(4.0))
+                                                    .border_1()
+                                                    .border_color(rgb(t.hairline_border))
+                                                    .bg(rgb(t.editor_bg))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(p.s(1.0))
+                                                    .child(
+                                                        div()
+                                                            .id("btn-rev-md-source")
+                                                            .h(p.s(20.0))
+                                                            .px(p.s(7.0))
+                                                            .rounded(p.s(3.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .cursor_pointer()
+                                                            .text_size(p.font(11.0))
+                                                            .text_color(rgb(if !rb_md_preview_mode {
+                                                                t.text_bright
+                                                            } else {
+                                                                t.text_secondary
+                                                            }))
+                                                            .when(!rb_md_preview_mode, |d| {
+                                                                d.bg(rgb(t.selected_active))
+                                                            })
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if let Some(rb) = this
+                                                                    .modals
+                                                                    .revision_browser
+                                                                    .as_mut()
+                                                                {
+                                                                    rb.markdown_preview_mode =
+                                                                        false;
+                                                                    rb.markdown_preview = None;
+                                                                }
+                                                                this.evict_all_markdown_images(cx);
+                                                                cx.notify();
+                                                            }))
+                                                            .child(translate(
+                                                                "markdown.mode_source",
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("btn-rev-md-preview")
+                                                            .h(p.s(20.0))
+                                                            .px(p.s(7.0))
+                                                            .rounded(p.s(3.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .cursor_pointer()
+                                                            .text_size(p.font(11.0))
+                                                            .text_color(rgb(if rb_md_preview_mode {
+                                                                t.text_bright
+                                                            } else {
+                                                                t.text_secondary
+                                                            }))
+                                                            .when(rb_md_preview_mode, |d| {
+                                                                d.bg(rgb(t.selected_active))
+                                                            })
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                if let Some(rb) = this
+                                                                    .modals
+                                                                    .revision_browser
+                                                                    .as_mut()
+                                                                {
+                                                                    rb.markdown_preview_mode = true;
+                                                                }
+                                                                this.sync_revision_browser_markdown_preview();
+                                                                cx.notify();
+                                                            }))
+                                                            .child(translate(
+                                                                "markdown.mode_preview",
+                                                            )),
+                                                    ),
+                                            )
+                                            .when(rb_md_preview_mode, |el| {
+                                                el.child(
+                                                    IntIconButton::new(
+                                                        "btn-rev-md-toc",
+                                                        "icons/ui/dock.svg",
+                                                        p,
+                                                    )
+                                                    .toolbar()
+                                                    .active(rb_md_toc_open)
+                                                    .tooltip(translate("markdown.toc_toggle"))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_markdown_toc(
+                                                            &crate::views::markdown::render::MarkdownPreviewOwner::RevisionBrowser,
+                                                            cx,
+                                                        );
+                                                    })),
+                                                )
+                                            }),
+                                    ),
+                            )
+                            .child(div().flex_1().min_h_0().w_full().child(content_el))
+                            .into_any_element()
+                    } else {
                         div()
                             .id("rev-browser-preview")
                             .flex_1()
@@ -5516,8 +5682,9 @@ impl GraftWindow {
                             .text_size(p.code_font(12.0))
                             .text_color(rgb(t.text_primary))
                             .child(preview_text)
-                            .overflow_scrollbar(),
-                    ),
+                            .overflow_scrollbar()
+                            .into_any_element()
+                    }),
             )
             .into_any_element()
     }
@@ -6654,6 +6821,30 @@ impl GraftWindow {
                 );
 
                 out
+            }
+            ContextMenuTarget::MarkdownBlock {
+                plain_text,
+                markdown_source,
+            } => {
+                let plain_copy = plain_text.clone();
+                let src_copy = markdown_source.clone();
+                vec![
+                    IntMenuItem::action("ctx-md-copy-text", translate("markdown.copy_block_text"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.context_menu = None;
+                            this.copy_to_clipboard(plain_copy.clone(), cx);
+                            cx.notify();
+                        })),
+                    IntMenuItem::action(
+                        "ctx-md-copy-source",
+                        translate("markdown.copy_markdown_source"),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        this.copy_to_clipboard(src_copy.clone(), cx);
+                        cx.notify();
+                    })),
+                ]
             }
             ContextMenuTarget::DiffGutter => {
                 vec![

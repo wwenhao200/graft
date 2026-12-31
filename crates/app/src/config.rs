@@ -141,6 +141,16 @@ impl Default for TelemetryConfig {
     }
 }
 
+/// Display mode for Markdown files inside Project Files (`Source | Split | Preview`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkdownViewMode {
+    Source,
+    Split,
+    #[default]
+    Preview,
+}
+
 /// IntelliJ IDEA-style preference for opening a project when another project is already open.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -337,6 +347,8 @@ pub struct AppState {
     pub diff_split_ratio_permille: u32,
     #[serde(default)]
     pub project_groups: Vec<ProjectGroup>,
+    #[serde(default)]
+    pub markdown_view_mode: MarkdownViewMode,
 }
 
 fn default_diff_split_ratio_permille() -> u32 {
@@ -544,6 +556,7 @@ impl Default for AppState {
             log_search_history: Vec::new(),
             diff_split_ratio_permille: 500,
             project_groups: Vec::new(),
+            markdown_view_mode: MarkdownViewMode::Preview,
         }
     }
 }
